@@ -103,6 +103,10 @@ impl SessionList {
             let Family::Top(marks) = row.family else {
                 continue;
             };
+            // A bot heads the list, whatever it and its channels do.
+            if row.bot.is_some() {
+                continue;
+            }
             let was = last.get(&row.id);
             // Its daemon's end is no news, but for a question that a view of
             // the session knows of. Without its background work, a turn that

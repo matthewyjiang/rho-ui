@@ -131,6 +131,7 @@ impl SessionView {
             ended_above: self.ended_above,
             scrolled_up: self.transcript.scroller().read(cx).is_scrolled_up(),
             foot: self.transcript.foot(),
+            face: self.bot_session().map(|bot| bot.face),
         }
     }
 

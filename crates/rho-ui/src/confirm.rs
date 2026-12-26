@@ -18,12 +18,12 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogDescription, DialogEntrance, DialogFooter, DialogId},
     h_flex,
     scroll::ScrollableElement as _,
-    v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, ThemeStyled as _,
-    WindowExt as _,
+    v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, Sizable as _,
+    ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, BoxShadow, Edges, FocusHandle, FontWeight, Global, InteractiveElement as _,
+    div, rems, App, BoxShadow, Edges, FocusHandle, FontWeight, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
     Window,
 };
@@ -173,7 +173,7 @@ impl Confirmation {
         let question = Question {
             stakes: self.stakes,
             title: self.title,
-            consequence: self.consequence,
+            consequence: Some(self.consequence),
             confirm: self.confirm,
             about: About::Icon {
                 icon: self.icon,
@@ -240,9 +240,48 @@ impl ListedLosses {
             Question {
                 stakes: Stakes::Loss,
                 title,
-                consequence,
+                consequence: Some(consequence),
                 confirm,
                 about: About::List { items, note },
+            },
+            None,
+            window,
+            cx,
+            confirmed,
+        );
+    }
+}
+
+/// A [`Confirmation`] of deleting something with many parts: what goes, a
+/// line each, and what stays.
+pub(crate) struct ListedParts {
+    pub(crate) title: SharedString,
+    pub(crate) deleted: Vec<(Lucide, SharedString)>,
+    pub(crate) kept: SharedString,
+    pub(crate) confirm: SharedString,
+}
+
+impl ListedParts {
+    /// Asks as [`Confirmation::ask`] does.
+    pub(crate) fn ask(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let Self {
+            title,
+            deleted,
+            kept,
+            confirm,
+        } = self;
+        ask(
+            Question {
+                stakes: Stakes::Loss,
+                title,
+                consequence: None,
+                confirm,
+                about: About::Parts { deleted, kept },
             },
             None,
             window,
@@ -256,7 +295,8 @@ impl ListedLosses {
 struct Question {
     stakes: Stakes,
     title: SharedString,
-    consequence: SharedString,
+    /// `None` where what it is about says it all.
+    consequence: Option<SharedString>,
     confirm: SharedString,
     about: About,
 }
@@ -278,6 +318,10 @@ enum About {
     List {
         items: Vec<ListedLoss>,
         note: Option<SharedString>,
+    },
+    Parts {
+        deleted: Vec<(Lucide, SharedString)>,
+        kept: SharedString,
     },
 }
 
@@ -348,18 +392,17 @@ fn ask(
                     window.close_dialog(cx);
                 });
         // Kit cuts a description off where it has no room, and scrolls a child.
-        let says = question.consequence.clone();
-        let alert = if window_fit::is_short(window) {
-            alert.child(
+        let alert = match question.consequence.clone() {
+            None => alert,
+            Some(says) if window_fit::is_short(window) => alert.child(
                 div()
                     .id("confirm-says")
                     .test_support()
                     // It is no longer the dialog's description.
                     .aria_label(says.clone())
                     .child(DialogDescription::new().child(says)),
-            )
-        } else {
-            alert.description(says)
+            ),
+            Some(says) => alert.description(says),
         };
         let alert = match &question.about {
             About::Icon { icon, warning } => alert
@@ -378,6 +421,7 @@ fn ask(
             About::List { items, note } => alert
                 .width(window.rem_size() * LIST_WIDTH_REMS)
                 .child(losses(items, note.as_ref(), window, cx)),
+            About::Parts { deleted, kept } => alert.child(parts(deleted, kept, cx)),
         };
         alert
             .on_ok(|_, _, _| false)
@@ -420,6 +464,36 @@ fn answers<F: FnOnce(&mut Window, &mut App) + 'static>(
             chosen(window, cx);
         }
     })
+}
+
+/// The lines `deleted` under their name, and what is `kept` under its own.
+fn parts(deleted: &[(Lucide, SharedString)], kept: &SharedString, cx: &App) -> impl IntoElement {
+    let named = |name: &'static str| {
+        let name = div().text_color(cx.theme().muted_foreground).child(name);
+        v_flex().gap(space::PART).child(name)
+    };
+    let lines = deleted.iter().enumerate().map(|(ix, (icon, line))| {
+        h_flex()
+            .id(("confirm-deleted", ix))
+            .test_support()
+            .aria_label(line.clone())
+            .items_start()
+            .gap(space::SIBLING)
+            // As tall as its first line, to stay beside it.
+            .child(h_flex().h_5().child(Icon::new(*icon).small()))
+            .child(div().flex_1().min_w_0().child(line.clone()))
+    });
+    let kept_line = div()
+        .id("confirm-kept")
+        .test_support()
+        .aria_label(kept.clone())
+        .child(kept.clone());
+    v_flex()
+        .gap(space::GROUP)
+        .text_sm()
+        .line_height(rems(1.25))
+        .children((!deleted.is_empty()).then(|| named("Deleted").children(lines)))
+        .child(named("Kept").child(kept_line))
 }
 
 /// `items` in a box that scrolls past [`LIST_SHARE`] of the window, and

@@ -89,7 +89,7 @@ impl SessionView {
             (Some(_), Fetch::Failed) => Older::Failed,
             (Some(_), _) => Older::Left,
         };
-        self.transcript.set_older(older, cx);
+        self.transcript.set_older(older, self.session.entries(), cx);
     }
 
     /// The session replayed anew, as after a reconnect or a rewind: a

@@ -42,6 +42,8 @@ def open_view(page, daemon, name):
 
     if view.get("syncs"):
         daemon.share_settings()
+    if view.get("bot"):
+        daemon.keep_bot()
     if view["open"] or "menu" in view:
         assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
     for id in view["open"]:

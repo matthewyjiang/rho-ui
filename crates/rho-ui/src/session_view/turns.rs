@@ -64,7 +64,7 @@ impl SessionView {
             Writer::Run | Writer::Observing { .. } | Writer::Joining { .. } => false,
         };
         let caught_up = matches!(self.loading, Loading::Ready) && !self.session.is_replaying();
-        if !alone || !caught_up || !matches!(self.rail.ask, Ask::Wanted) || self.is_subagent() {
+        if !alone || !caught_up || !matches!(self.rail.ask, Ask::Wanted) || !self.has_tree() {
             return;
         }
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
@@ -81,12 +81,16 @@ impl SessionView {
         self.rail.ask = Ask::Reading { _read: read };
     }
 
-    /// The rail of the session's turns, over the transcript.
+    /// The rail of the session's turns, over the transcript; none in a bot's
+    /// chats, which run too long for one.
     pub(super) fn render_turn_rail(
         &self,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
+        if self.bot_session().is_some() {
+            return None;
+        }
         let view = cx.entity().downgrade();
         let left = view.clone();
         let source = RailSource {

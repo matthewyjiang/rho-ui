@@ -95,7 +95,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Copy, InputEvent, TextareaState},
     menu::PopupMenu,
@@ -115,10 +115,11 @@ use gpui_kit::{
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
-    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry,
-    HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode,
-    Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate,
-    SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
+    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
+    Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef,
+    PermissionMode, Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions,
+    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
+    Unsteered,
 };
 
 use self::back::Back;
@@ -136,7 +137,9 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
+    bot::{BotSession, Bots, Seat},
+    bot_face::face,
+    composer::{self, Composer, ComposerMode, ComposerState, FooterFit, McpLink},
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
@@ -155,7 +158,7 @@ use crate::{
     pull_requests::{PrLink, PrPart, PullRequests},
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelRequest, Surface, Visibility},
+    right_panel::{Owner, PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, PrTree, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -165,10 +168,11 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
-    title_bar::{TitleBar, TitleFit},
+    title_bar::{whole_on_hover, TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
+        find::Direction, latest_handoff, ActionHandler, Chat, Feed, Handlers, HandoffRetry,
+        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
+        Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
     usage::UsageRing,
@@ -202,6 +206,8 @@ pub(crate) enum SessionEvent {
     /// Open another session on this one's machine, such as one this one
     /// started, from a card about it.
     GoToSession(SessionId),
+    /// Open a session on a linked machine.
+    GoToSessionOn(DaemonId, SessionId),
     /// Show a session: one above this one, from the title bar, or this
     /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
@@ -421,6 +427,15 @@ struct Listed {
     back: Option<Back>,
 }
 
+/// The machines' bots, one of which may speak in the session.
+#[derive(Default)]
+struct BotLink {
+    bots: Option<(Entity<Bots>, Subscription)>,
+    session: Option<BotSession>,
+    /// Whether its machine has yet to say which sessions are its bot's.
+    unsaid: bool,
+}
+
 /// How well a view has kept up with its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pace {
@@ -490,6 +505,7 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
+    bot: BotLink,
     pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
     /// What the sidebar's list says of the session.
     listed: Listed,
@@ -666,16 +682,7 @@ impl SessionView {
         let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
-        let settings = cx.new(|cx| {
-            SessionSettings::new(
-                daemon.clone(),
-                session.id().clone(),
-                session.options(),
-                Scope::Session,
-                window,
-                cx,
-            )
-        });
+        let settings = Self::settings_of(&daemon, &session, window, cx);
         let title_fit = cx.new(|_| TitleFit::new());
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions = vec![
@@ -716,6 +723,7 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
+            bot: BotLink::default(),
             owner: None,
             listed: Listed::default(),
             opened_from: None,
@@ -766,6 +774,24 @@ impl SessionView {
         };
         view.initialize(window, cx);
         view
+    }
+
+    fn settings_of(
+        daemon: &Daemon,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<SessionSettings> {
+        cx.new(|cx| {
+            SessionSettings::new(
+                daemon.clone(),
+                session.id().clone(),
+                session.options(),
+                Scope::Session,
+                window,
+                cx,
+            )
+        })
     }
 
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1066,18 +1092,99 @@ impl SessionView {
     pub(crate) fn with_session_list(
         mut self,
         sidebar: Entity<SidebarView>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let sync = cx.observe(&sidebar, |this, _, cx| {
+        let sync = cx.observe_in(&sidebar, window, |this, _, window, cx| {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
             this.sync_listed(cx);
+            this.sync_bot(window, cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
         self.sync_listed(cx);
         self
+    }
+
+    /// Shows the session as its machine's bot's, if it is one of those, and
+    /// takes no messages once its channel has another.
+    pub(crate) fn with_bots(
+        mut self,
+        bots: Entity<Bots>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let sync = cx.observe_in(&bots, window, |this, _, window, cx| {
+            this.sync_bot(window, cx);
+        });
+        self.bot.bots = Some((bots, sync));
+        self.sync_bot(window, cx);
+        self
+    }
+
+    /// Tells the card what to call the account that asked for work.
+    fn name_asker(&self, cx: &mut Context<'_, Self>) {
+        let (Some((card, _)), Some((bots, _))) = (&self.card, &self.bot.bots) else {
+            return;
+        };
+        let request = card.read(cx).request();
+        if let Some(asker) = request.work().and_then(|work| work.asker.as_ref()) {
+            let machine = self.key().machine;
+            // Away, its bot isn't known: the name found before stays.
+            if !bots.read(cx).is_read(&machine) && card.read(cx).has_asker() {
+                return;
+            }
+            let name = bots.read(cx).called(&machine, asker);
+            card.update(cx, |card, cx| card.name_asker(name.into(), cx));
+        }
+    }
+
+    fn sync_bot(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let (Some((sidebar, _)), Some((bots, _))) = (&self.session_list, &self.bot.bots) else {
+            return;
+        };
+        let key = self.key();
+        let channel = sidebar.read(cx).list().bot_channel(&key);
+        let was = self.bot.session.as_ref();
+        let bots = bots.read(cx);
+        let session = bots.session(&key, channel, was);
+        let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
+        let new_faces = self.transcript.set_bots(bots.faces());
+        let reached = bots.reached();
+        if self.transcript.set_reached(reached, cx) || new_faces {
+            cx.notify();
+        }
+        self.name_asker(cx);
+        if session == self.bot.session {
+            if was_unsaid && self.has_tree() {
+                self.read_rail_tree(cx);
+                self.read_history(window, cx);
+            }
+            return;
+        }
+        let chat = session.as_ref().map(|session| Chat {
+            face: session.face,
+            private: session.seat == Seat::Private,
+            details: session.details,
+        });
+        self.bot.session = session;
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.set_chat(chat, entries, cx);
+        self.sync_kind(window, cx);
+        self.forget_tree(cx);
+        cx.notify();
+    }
+
+    /// Whether its folder is in a repository.
+    pub(crate) fn has_repository(&self, cx: &App) -> bool {
+        self.workspace.read(cx).branch.is_some()
+    }
+
+    /// What the session is of its machine's bot, if anything.
+    pub(crate) fn bot_session(&self) -> Option<&BotSession> {
+        self.bot.session.as_ref()
     }
 
     /// Reads what the sidebar's list says of the session, redrawing only when
@@ -1475,6 +1582,16 @@ impl SessionView {
         }
     }
 
+    /// Whose session it is, for what it offers: of `kind` unless the bot's.
+    pub(crate) fn owner(&self, kind: Kind, cx: &App) -> Owner {
+        if self.bot_session().is_some() {
+            let versioned = self.has_repository(cx);
+            Owner::Bot { versioned }
+        } else {
+            Owner::Session(kind)
+        }
+    }
+
     /// Why the session's runtime can't serve `surface`
     /// ([`Surface::needs`]); `None` when it can.
     pub(crate) fn lacks(&self, surface: Surface) -> Option<SharedString> {
@@ -1582,6 +1699,14 @@ impl SessionView {
         }
     }
 
+    /// Why a session of a bot's takes no more messages, if it doesn't. A
+    /// turn that still runs can be stopped first.
+    fn over(&self) -> Option<&'static str> {
+        let seat = self.bot.session.as_ref().map(|session| &session.seat);
+        let over = matches!(seat, Some(Seat::Channel { over: true, .. })) && !self.is_busy();
+        over.then_some("This session is over")
+    }
+
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
@@ -1590,6 +1715,9 @@ impl SessionView {
         }
         if self.failed_to_attach() {
             return ComposerMode::Closed("Couldn't open this session");
+        }
+        if let Some(why) = self.over() {
+            return ComposerMode::Closed(why);
         }
         match self.link {
             Link::Lost => return ComposerMode::Unconnected("Disconnected from Rho"),
@@ -2787,13 +2915,18 @@ impl SessionView {
         self.send_held(window, cx);
     }
 
-    /// Sends the held message as a prompt once it is due.
+    /// Sends the held message as a prompt once it is due, or gives it back
+    /// if the session is over by then.
     fn send_held(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.outgoing.is_some() || !self.holds() {
             return;
         }
         if let Some(prompt) = self.session.take_due() {
-            self.submit(prompt, window, cx);
+            if self.over().is_some() {
+                self.give_back(prompt, window, cx);
+            } else {
+                self.submit(prompt, window, cx);
+            }
         }
     }
 
@@ -2925,7 +3058,7 @@ impl SessionView {
         .detach();
     }
 
-    /// Shows the oldest open request in the card, keeping what the user
+    /// Shows the first open request in the card, keeping what the user
     /// filled in while it is the same request. A subagent's session the
     /// view doesn't hold shows none: its questions go to its parent.
     fn sync_card(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2949,6 +3082,7 @@ impl SessionView {
         // closed before its card sent anything, as when another client answered
         // it, takes the keyboard nowhere: what the user goes on typing or
         // pasting would reach the composer, and from there the agent.
+        let replaces = shown.is_some();
         let focused = shown
             .as_ref()
             .is_some_and(|card| card.read(cx).contains_focus(window, cx));
@@ -2957,13 +3091,20 @@ impl SessionView {
         let unsent_secret = secret.is_some_and(|card| !card.read(cx).is_sending());
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
+        let machine = self.daemon.info().identity();
+        let machine = machine.map(|machine| machine.name.clone().into());
         let links = self.transcript.links().clone();
         self.card = inputs.first().cloned().map(|request| {
+            let home = home.as_deref();
             let card =
-                cx.new(|cx| InputCard::new(request, queue, home.as_deref(), links, window, cx));
+                cx.new(|cx| InputCard::new(request, queue, home, machine, links, window, cx));
+            if replaces {
+                card.update(cx, InputCard::take_place);
+            }
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
+        self.name_asker(cx);
         if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
@@ -3047,9 +3188,12 @@ impl SessionView {
                     // closes, as for an answer the daemon took.
                     Ok(Answered::Taken | Answered::NotOpen) => {}
                     Err(error) => {
-                        let _ = card.update(cx, InputCard::answer_failed);
-                        this.error = Some(format!("Couldn't send the answer: {error}"));
-                        cx.notify();
+                        let why = error.to_string();
+                        let on_card = card.update(cx, |card, cx| card.answer_failed(&why, cx));
+                        if !on_card.unwrap_or(false) {
+                            this.error = Some(format!("Couldn't send the answer: {why}"));
+                            cx.notify();
+                        }
                         return;
                     }
                 }
@@ -3305,6 +3449,10 @@ impl SessionView {
         }
         let hint = self
             .follow_up_hint()
+            .or_else(|| {
+                let name = self.bot.session.as_ref()?.name.as_ref()?;
+                Some(format!("Message {name}").into())
+            })
             .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()).into());
         self.composer
             .update(cx, |composer, cx| composer.set_hint(hint, window, cx));
@@ -3586,7 +3734,15 @@ impl SessionView {
                     .description(EmptyDescription::new().child("Loading session…")),
             ),
             Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
-            Loading::Ready => placeholder,
+            Loading::Ready => match &self.bot.session {
+                // Gives way to the message box in a low window.
+                Some(bot) => placeholder.min_h_0().overflow_hidden().header(
+                    EmptyHeader::new()
+                        .media(EmptyMedia::new().child(face(bot.face, rems(4.5))))
+                        .title(EmptyTitle::new().children(bot.name.clone())),
+                ),
+                None => placeholder,
+            },
         }
         .into_any_element()
     }
@@ -3906,12 +4062,6 @@ impl SessionView {
                                 let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
                             },
                         )
-                        .leading({
-                            let settings = self.settings.clone();
-                            move |fit, window, cx| {
-                                SessionSettings::render_mode(&settings, fit, window, cx)
-                            }
-                        })
                         .trailing(SessionSettings::render_panel_button(
                             &self.settings,
                             window,
@@ -3919,12 +4069,44 @@ impl SessionView {
                         ))
                         .status(self.mcp.clone())
                         .usage(Some(self.usage_ring(cx)))
-                        .refused(self.send_refusal(cx))
+                        .refused(
+                            self.over()
+                                .map(Into::into)
+                                .or_else(|| self.send_refusal(cx)),
+                        )
                         .suggestion(self.suggestion())
-                        .on_machine(&self.cwd.machine),
+                        .on_machine(&self.cwd.machine)
+                        .leading(self.leading()),
                     )
                 }),
         )
+    }
+
+    /// What the composer has before its other controls: the mode, or the
+    /// channel the bot answers in, where what it may do goes by who asks.
+    fn leading(&self) -> impl FnOnce(FooterFit, &Window, &App) -> AnyElement + 'static {
+        let settings = self.settings.clone();
+        let seat = self
+            .bot
+            .session
+            .as_ref()
+            .map(|session| session.seat.clone());
+        move |fit, window, cx| match seat {
+            Some(Seat::Channel { name, .. }) => h_flex()
+                .min_w_0()
+                .gap(space::PART)
+                .text_sm()
+                .child(Icon::new(Lucide::Hash).small().flex_shrink_0())
+                .child(whole_on_hover(
+                    div().id("composer-channel"),
+                    match name {
+                        Some(name) => format!("Answers in {name}").into(),
+                        None => "Answers on Discord".into(),
+                    },
+                ))
+                .into_any_element(),
+            _ => SessionSettings::render_mode(&settings, fit, window, cx).into_any_element(),
+        }
     }
 
     /// The failed request's error, if one failed outside a turn, which
@@ -4219,6 +4401,7 @@ impl SessionView {
                 SessionEvent::Panel(PanelRequest::PullRequest(PrLink { id, part }))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
+            rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
             rail::Link::Subagent { session, title } => {
                 SessionEvent::OpenSubagent { session, title }
@@ -4338,9 +4521,25 @@ impl SessionView {
             above.push(view);
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
-        let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
-            .holding(&self.held_repositories(cx))
-            .runtime(self.session.engine().external());
+        // A bot's folder is no project.
+        let bar = match &self.bot.session {
+            Some(BotSession {
+                name, face, seat, ..
+            }) => {
+                let named = |name: &Option<SharedString>| {
+                    name.clone().unwrap_or_else(|| self.title().into())
+                };
+                match seat {
+                    Seat::Private => TitleBar::new(&[], named(name), machine).bot(*face, None),
+                    Seat::Channel { name: channel, .. } => {
+                        TitleBar::new(&[], named(channel), machine).bot(*face, name.clone())
+                    }
+                }
+            }
+            None => TitleBar::new(&self.projects(cx), self.title(), machine)
+                .holding(&self.held_repositories(cx)),
+        };
+        let mut bar = bar.runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
             let this = this.clone();
@@ -4706,7 +4905,7 @@ const PROMPT_TITLE_CHARS: usize = 80;
 /// the title needs: one character more tells whether to cut.
 fn first_prompt(session: &Session) -> Option<String> {
     let text = session.entries().iter().find_map(|entry| match entry {
-        Entry::User(message) => Some(message.text()),
+        Entry::User(message) => Some(message.words()),
         Entry::Agent(_)
         | Entry::Thought(_)
         | Entry::Tool(_)

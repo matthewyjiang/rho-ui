@@ -1,4 +1,5 @@
-//! Emoji, drawn as images on Linux. GPUI's Linux text system draws a glyph
+//! Emoji, drawn as images on Linux, in a terminal's cells and as a bot's
+//! reaction. GPUI's Linux text system draws a glyph
 //! from its COLR v0 layers, a bitmap or its outline (swash, in
 //! `gpui_renderer_wgpu`'s `cosmic_text_system.rs`), and a COLR v1 emoji font has
 //! none of them: Fedora's only emoji font, Noto Color Emoji in COLR v1,
@@ -6,18 +7,18 @@
 //! v1, and bitmap fonts too, so an emoji cell is drawn from an SVG `<text>`
 //! of its grapheme, in the emoji font the renderer picks.
 
-use std::{collections::HashMap, mem, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, mem, sync::Arc};
 
 use gpui_kit::{px, App, Bounds, Corners, Hsla, Pixels, RenderImage, Size, SvgSize, Window};
 
 /// Whether emoji draw as images here: elsewhere the platform's text
 /// system draws them in color itself.
-pub(super) const AS_IMAGES: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+pub(crate) const AS_IMAGES: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
 /// Whether `grapheme` is an emoji, drawn apart from the row's text: a
 /// character shown as emoji by default or asked to be with a variation
 /// selector, or one with a skin tone; not one asked to be text.
-pub(super) fn is_emoji(grapheme: &str) -> bool {
+pub(crate) fn is_emoji(grapheme: &str) -> bool {
     static PRESENTATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^\p{Emoji_Presentation}").expect("a valid pattern")
     });
@@ -43,7 +44,7 @@ type Key = (String, u8, u32);
 /// frame while they stay on screen. Each frame asks for its emoji between
 /// [`Self::begin`] and [`Self::finish`].
 #[derive(Default)]
-pub(super) struct EmojiImages {
+pub(crate) struct EmojiImages {
     /// The cell size and scale factor the images are drawn at.
     drawn_at: Option<(Size<Pixels>, f32)>,
     /// The last frame's images; `None` where no font has the emoji.
@@ -55,7 +56,7 @@ pub(super) struct EmojiImages {
 impl EmojiImages {
     /// Starts a frame in cells of `cell`; the images of another size leave
     /// the window's atlas.
-    pub(super) fn begin(&mut self, cell: Size<Pixels>, window: &Window, cx: &mut App) {
+    pub(crate) fn begin(&mut self, cell: Size<Pixels>, window: &Window, cx: &mut App) {
         let at = (cell, window.scale_factor());
         if self.drawn_at.replace(at) != Some(at) {
             self.clear(cx);
@@ -64,7 +65,7 @@ impl EmojiImages {
 
     /// The image of `grapheme`, `cells` wide, in `color`: `None` where the
     /// text system draws emoji, or when nothing drew, and it draws as text.
-    pub(super) fn image(
+    pub(crate) fn image(
         &mut self,
         grapheme: &str,
         cells: u8,
@@ -89,7 +90,7 @@ impl EmojiImages {
     }
 
     /// Ends the frame: the images it didn't ask for leave the atlas.
-    pub(super) fn finish(&mut self, cx: &mut App) {
+    pub(crate) fn finish(&mut self, cx: &mut App) {
         let gone = mem::replace(&mut self.shown, mem::take(&mut self.showing));
         for image in gone.into_values().flatten() {
             cx.drop_image(image, None);
@@ -97,12 +98,42 @@ impl EmojiImages {
     }
 
     /// Takes every image out of the atlas.
-    pub(super) fn clear(&mut self, cx: &mut App) {
+    pub(crate) fn clear(&mut self, cx: &mut App) {
         let shown = self.shown.drain().chain(self.showing.drain());
         for image in shown.filter_map(|(_, image)| image) {
             cx.drop_image(image, None);
         }
     }
+}
+
+/// An emoji's image and what it was drawn for: the emoji, its side and scale
+/// factor as bits, and its color.
+type Kept = HashMap<(String, u32, u32, u32), Option<Arc<RenderImage>>>;
+
+thread_local! {
+    /// The images [`image`] drew. They stay, as those of the few emoji that
+    /// are reacted with, at 1 rem and twice the scale, are 4 KiB each.
+    static KEPT: RefCell<Kept> = RefCell::default();
+}
+
+/// The image of `emoji`, `side` wide and high: `None` when no font has it.
+pub(crate) fn image(
+    emoji: &str,
+    side: Pixels,
+    color: Hsla,
+    window: &Window,
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
+    let color = u32::from(color.to_rgb());
+    let (side_bits, scale) = (f32::from(side).to_bits(), window.scale_factor().to_bits());
+    KEPT.with_borrow_mut(|kept| {
+        let drawn = kept.entry((emoji.to_owned(), side_bits, scale, color));
+        let image = drawn.or_insert_with(|| {
+            let key = (emoji.to_owned(), 1, color);
+            draw(&key, gpui_kit::size(side, side), window, cx)
+        });
+        image.clone()
+    })
 }
 
 /// Draws an emoji in the middle of its cells, as big as fits, a black and
@@ -147,7 +178,7 @@ fn draw(
 }
 
 /// Draws `image`, from [`EmojiImages::image`], over `bounds`.
-pub(super) fn paint(image: &Arc<RenderImage>, bounds: Bounds<Pixels>, window: &mut Window) {
+pub(crate) fn paint(image: &Arc<RenderImage>, bounds: Bounds<Pixels>, window: &mut Window) {
     let image = Arc::clone(image);
     let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
 }

@@ -27,10 +27,11 @@ use gpui_kit::{
     Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
-    presentation, Delay, Entry, Lead, RetryReason, Step, ToolKind, ToolStatus, TurnInstant,
+    presentation, BotFace, Delay, Entry, Lead, RetryReason, Step, ToolKind, ToolStatus, TurnInstant,
 };
 use web_time::Instant;
 
+use crate::bot_face::{self, face};
 use crate::design::{self, space, tabular};
 use crate::session_view::SessionView;
 use crate::transcript::Foot;
@@ -141,6 +142,8 @@ pub(crate) struct State {
     pub(crate) ended_above: bool,
     pub(crate) scrolled_up: bool,
     pub(crate) foot: Foot,
+    /// The bot's, in its own session.
+    pub(crate) face: Option<BotFace>,
 }
 
 /// What the pill says, in the sidebar's words. Never a time: it would tick
@@ -258,7 +261,7 @@ impl Live {
             }
             at
         };
-        over(live_line(now, state.since, cx), state.foot.clone(), place)
+        over(live_line(now, state, cx), state.foot.clone(), place)
     }
 
     /// The button that jumps to the latest message, as wide as what it says.
@@ -483,13 +486,23 @@ fn delay_text(delay: Delay) -> String {
     }
 }
 
-fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
+fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let waits = || still(Lucide::Hourglass, theme.muted_foreground);
     let (icon, text) = match now {
         Now::Working(doing) => (ring(theme.foreground), doing.text()),
         Now::Held(delay) => (waits(), delay_text(delay).into()),
         Now::Asking => (waits(), "Waiting for an answer".into()),
+    };
+    // Where the bot's next box comes, its face beside it. A face that moves
+    // goes here.
+    let (mark, gap, icon) = match (now, state.face) {
+        (_, None) => (MARK, space::PART, icon),
+        (Now::Working(_), Some(of)) => {
+            let still = face(of, LINE).into_any_element();
+            (bot_face::BESIDE, space::SIBLING, still)
+        }
+        (_, Some(_)) => (bot_face::BESIDE, space::SIBLING, icon),
     };
     // The same without a countdown, which would be read out, and fade in, as
     // it ticks.
@@ -503,7 +516,8 @@ fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
     };
     // A countdown is time enough.
     let counts = matches!(now, Now::Held(Delay::Retrying { until: Some(_), .. }));
-    let time = since
+    let time = state
+        .since
         .filter(|_| !counts)
         .map(|since| presentation::running(since.elapsed()));
     h_flex()
@@ -512,13 +526,13 @@ fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
         .aria_label(name.clone())
         .h(LINE)
         .w_full()
-        .gap(space::PART)
+        .gap(gap)
         .text_sm()
         .text_color(theme.foreground)
         .child(
             div()
                 .flex()
-                .w(MARK)
+                .w(mark)
                 .flex_shrink_0()
                 .justify_center()
                 .child(icon),

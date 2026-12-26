@@ -71,6 +71,8 @@ impl CutShort {
 pub(crate) struct TurnEnd {
     /// Why it was cut short, if it was.
     pub(crate) cut: Option<CutShort>,
+    /// Whether the model answered, if only with nothing; not a host command.
+    pub(crate) answered: bool,
     /// When, if this client saw it or the daemon says how long it ran. A
     /// turn may go on past its last output, as one that waits on its
     /// provider does.
@@ -82,6 +84,7 @@ pub(crate) struct TurnEnd {
 #[derive(Clone, Debug)]
 pub(super) struct ToldEnd {
     cut: Option<CutShort>,
+    answered: bool,
     when: When,
 }
 
@@ -111,6 +114,7 @@ impl ToldEnd {
             return None;
         };
         Some(Self {
+            answered: end == PastEnd::Answered,
             cut: CutShort::from_past(end, error),
             when: duration_ms.map_or(When::Unknown, |took| When::Ran {
                 took: Duration::from_millis(took),
@@ -138,7 +142,11 @@ impl ToldEnd {
                 .min(),
             When::Unknown => None,
         };
-        let end = TurnEnd { cut: self.cut, at };
+        let end = TurnEnd {
+            cut: self.cut,
+            answered: self.answered,
+            at,
+        };
         entries[opener].note_end(end);
         Some(opener)
     }
@@ -303,6 +311,7 @@ impl Session {
         let Some(opener) = last_opener(&self.entries) else {
             self.older_end = Some(ToldEnd {
                 cut: end.cut,
+                answered: end.answered,
                 when: end.at.map_or(When::Unknown, When::Seen),
             });
             return None;

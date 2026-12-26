@@ -52,7 +52,7 @@ use rho_ui_core::{
 };
 
 use super::rewind_dialog::{self, snippet, Asked};
-use super::{Loading, SessionView};
+use super::{turns::RailTree, Loading, SessionView};
 use crate::composer::Given;
 use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
@@ -379,7 +379,12 @@ impl SessionView {
     /// Whether a move may go now: the tree is as the daemon has it, nothing
     /// else is under way, and the session rests.
     fn can_move(&self) -> bool {
-        !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.rests()
+        self.tree_moves() && self.rests()
+    }
+
+    /// Whether the tree as read takes moves, once the session rests.
+    fn tree_moves(&self) -> bool {
+        !self.history.stale && matches!(self.history.phase, Phase::Idle)
     }
 
     fn moves(&self) -> Moves {
@@ -415,6 +420,25 @@ impl SessionView {
                 moves: self.moves(),
             },
         }
+    }
+
+    /// Whether the view reads the session's tree at all. A bot's chats go on
+    /// for months and are never moved back, so theirs isn't, nor is one that
+    /// may yet turn out to be one of those.
+    pub(super) fn has_tree(&self) -> bool {
+        !self.is_subagent() && !self.bot.unsaid && self.bot_session().is_none()
+    }
+
+    /// Lets go of a tree read before the session was known as a bot's.
+    pub(super) fn forget_tree(&mut self, cx: &mut Context<'_, Self>) {
+        if self.has_tree() {
+            return;
+        }
+        self.rail = RailTree::default();
+        self.history.tree = Tree::Unread;
+        self.history.phase = Phase::Idle;
+        self.history.stale = true;
+        self.show_marks(cx);
     }
 
     /// A turn began: what the last move said is behind it, and no move may
@@ -460,7 +484,7 @@ impl SessionView {
         }
         let idle = matches!(self.history.phase, Phase::Idle);
         let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
-        if self.is_subagent() || unserved {
+        if !self.has_tree() || unserved {
             return;
         }
         if !self.history.stale || !idle || !self.rests() {
@@ -512,7 +536,7 @@ impl SessionView {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let marks = (self.history.tree.read()).map_or_default(|tree| marks_of(tree, entries));
         self.history.marks = Rc::new(marks.clone());
-        let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
+        let read = if self.tree_moves() {
             TreeRead::Current
         } else {
             TreeRead::Stale
@@ -564,7 +588,7 @@ impl SessionView {
             Entry::User(message) if message.id() == action.prompt.as_ref() => Some(message),
             _ => None,
         })?;
-        let whole = || Prompt::new(message.text().to_owned(), message.attachments().to_vec());
+        let whole = || Prompt::new(message.words().to_owned(), message.attachments().to_vec());
         let (node, then) = match action.kind {
             // Its text would go out as the person's own.
             MoveKind::Edit if message.origin().is_some() => return None,
@@ -593,7 +617,7 @@ impl SessionView {
                     .filter(TreeRow::is_turn)
                     .find(|next| next.depth() > row.depth())?;
                 let then = Then::Continue {
-                    prompt: message.text().to_owned(),
+                    prompt: message.words().to_owned(),
                     undo: current,
                 };
                 (next.parent()?.id().clone(), then)

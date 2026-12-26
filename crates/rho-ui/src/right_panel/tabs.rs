@@ -11,10 +11,10 @@ use gpui_kit::{
 };
 
 use super::{
-    agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
-    diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
-    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, RightPanel,
-    Surface,
+    agents::AgentsSurface, browser::BrowserSurface, context::ContextSurface, diff::DiffSurface,
+    files::FilesSurface, history::HistorySurface, hooks::HooksSurface, note::NoteSurface,
+    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, Owner,
+    RightPanel, Surface,
 };
 use rho_ui_core::Kind;
 
@@ -58,7 +58,9 @@ pub(super) enum Tab {
     /// The session's agents, and a lead's PRs.
     Agents(Entity<AgentsSurface>),
     /// A lead's `BRIEF.md`.
-    Brief(Entity<BriefSurface>),
+    Brief(Entity<NoteSurface>),
+    /// What the machine's bot remembers.
+    Memory(Entity<NoteSurface>),
     /// The session's browser.
     Browser(Entity<BrowserSurface>),
     /// How full the session's context window is, and what fills it.
@@ -97,6 +99,7 @@ impl Tab {
             Tab::Files(_) => (Surface::Files, 1),
             Tab::Agents(_) => (Surface::Agents, 1),
             Tab::Brief(_) => (Surface::Brief, 1),
+            Tab::Memory(_) => (Surface::Memory, 1),
             Tab::Browser(_) => (Surface::Browser, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
@@ -127,6 +130,7 @@ impl Tab {
             | Tab::Diff(_)
             | Tab::Files(_)
             | Tab::Brief(_)
+            | Tab::Memory(_)
             | Tab::Browser(_)
             | Tab::Context(_)
             | Tab::Hooks(_)
@@ -257,10 +261,13 @@ impl TabSet {
         self.view.upgrade()?.read(cx).own_kind()
     }
 
-    /// The kind the panel lists surfaces for: the session's own once
-    /// decided, else a plain session's.
-    pub(super) fn panel_kind(&self) -> Kind {
-        self.kind.unwrap_or(Kind::Session)
+    /// Whose session the panel lists surfaces for: a plain one's until its
+    /// kind is decided.
+    pub(super) fn owner(&self, cx: &App) -> Owner {
+        let kind = self.kind.unwrap_or(Kind::Session);
+        self.view
+            .upgrade()
+            .map_or(Owner::Session(kind), |view| view.read(cx).owner(kind, cx))
     }
 
     /// The surfaces an empty panel lists, in [`Surface::ALL`]'s order: a
@@ -274,12 +281,18 @@ impl TabSet {
             .view
             .upgrade()
             .is_some_and(|view| view.read(cx).side_chat_refusal().is_none());
-        let kind = self.panel_kind();
+        let owner = self.owner(cx);
         Surface::ALL
             .into_iter()
-            .filter(move |surface| matches!(surface.home(kind), Some(Home::Lead | Home::Work)))
+            .filter(move |surface| matches!(surface.home(owner), Some(Home::Lead | Home::Work)))
             .filter(|surface| self.lacks(*surface, cx).is_none())
             .filter(move |surface| *surface != Surface::SideChat || side_chats)
+    }
+
+    /// Whether it is a session of the machine's bot, in which no surface
+    /// opens by itself.
+    pub(super) fn is_bots(&self, cx: &App) -> bool {
+        matches!(self.owner(cx), Owner::Bot { .. })
     }
 
     /// The surfaces an empty panel lists that the session can show right
@@ -365,6 +378,7 @@ impl TabSet {
             | Surface::Files
             | Surface::Agents
             | Surface::Brief
+            | Surface::Memory
             | Surface::Browser
             | Surface::Context
             | Surface::Hooks

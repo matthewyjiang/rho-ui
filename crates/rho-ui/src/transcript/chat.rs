@@ -1,0 +1,712 @@
+//! A bot's session as a chat: what the person and people on Discord wrote,
+//! and a box with the bot's face for each message it sent. What it did for
+//! that shows only with details; how a turn ended that sent nothing always
+//! does. Others' messages are drawn as they were typed, never as Markdown.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    avatar::Avatar,
+    bubble::{Bubble, BubbleReactions, BubbleVariant},
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    message::{Message, MessageAvatar, MessageContent, MessageHeader},
+    tag::Tag,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, img, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+};
+use rho_ui_core::{
+    Asked, BotFace, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, ToolCall,
+    ToolContent, ToolStatus,
+};
+
+use super::{
+    code_actions,
+    find::{CardPart, Field},
+    finished::Cut,
+    message_style, reason, small_text, Action, ActionHandler, Handlers, Place, Transcript,
+};
+use crate::{
+    bot::Details,
+    bot_face::{self, face},
+    decoded,
+    design::space,
+    emoji, link_menu,
+    rail::{Link, OpenHandler},
+    words::counted,
+};
+
+/// What of `entry` shows how work the bot asked for ended.
+pub(super) fn work_ended(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Notice(notice) if notice.ends_bot_approval() => Some(notice.title()),
+        _ => None,
+    }
+}
+
+/// How many of the messages a turn read show before the rest open.
+const SHOWN: usize = 4;
+
+/// The size of an emoji the bot reacted with.
+const REACTION: Rems = Rems(1.);
+
+/// How the transcript of a bot's session looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Chat {
+    pub(crate) face: BotFace,
+    /// The bot's person alone reads it: not a Discord channel's.
+    pub(crate) private: bool,
+    pub(crate) details: Details,
+}
+
+/// What a row of a chat is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatRow {
+    /// Said in it, by whomever, a surface to use, or how what the bot asked
+    /// for ended.
+    Said,
+    /// What the bot wrote last in a turn that sent nothing: it shows in
+    /// place of a message.
+    Unsent,
+    /// A message on its way or refused, which shows with details alone.
+    NotSent,
+    /// What was done for the messages: likewise, and under the boxes.
+    Detail,
+}
+
+/// How a turn ended that didn't end well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending<'a> {
+    Cut(&'a CutShort),
+    /// It sent nothing, not even a reaction. In a private chat, with the
+    /// entry of what it wrote last, if anything.
+    Silent(Option<usize>),
+}
+
+/// The messages of `entry`, if it came from Discord.
+pub(super) fn messages(entry: &Entry) -> &[DiscordMessage] {
+    match entry {
+        Entry::User(message) => message.asked().map_or(&[], |asked| &asked.messages),
+        _ => &[],
+    }
+}
+
+/// What `entry` sends as the bot, if it does.
+pub(super) fn post(entry: &Entry) -> Option<&Post> {
+    match entry {
+        Entry::Tool(tool) => tool.post(),
+        _ => None,
+    }
+}
+
+/// What `entry` sent as the bot, once it was taken.
+pub(super) fn sent(entry: &Entry) -> Option<&Post> {
+    match entry {
+        Entry::Tool(tool) if tool.status() == ToolStatus::Done => tool.post(),
+        _ => None,
+    }
+}
+
+fn reaction(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Tool(tool) => tool.reaction(),
+        _ => None,
+    }
+}
+
+/// How many of these `messages`, the oldest, fold.
+pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
+    messages.len().saturating_sub(SHOWN)
+}
+
+impl Transcript {
+    /// Shows the session as `chat`, or as any other.
+    pub(crate) fn set_chat(&mut self, chat: Option<Chat>, entries: &[Entry], cx: &mut App) {
+        if self.chat == chat {
+            return;
+        }
+        self.chat = chat;
+        self.remeasure(0..self.timeline.rows().len(), cx);
+        self.find_changed(0..entries.len(), entries, cx);
+    }
+
+    /// The machines' `bots`, by name, whose faces the tasks they gave show.
+    /// Says whether that changed.
+    pub(crate) fn set_bots(&mut self, bots: Vec<(SharedString, BotFace)>) -> bool {
+        let changed = self.bots != bots;
+        self.bots = bots;
+        changed
+    }
+
+    /// The connected machines, by their daemons, whose sessions open from
+    /// here. Says whether that changed.
+    pub(crate) fn set_reached(&mut self, reached: Vec<DaemonId>, cx: &mut App) -> bool {
+        if self.reached == reached {
+            return false;
+        }
+        self.reached = reached;
+        if self.chat.is_some() {
+            // What says that one isn't connected may take a line of its own.
+            self.remeasure(0..self.timeline.rows().len(), cx);
+        }
+        true
+    }
+
+    /// Whether only what was said shows, not what was done for it.
+    pub(super) fn is_plain_chat(&self) -> bool {
+        (self.chat.as_ref()).is_some_and(|chat| chat.details == Details::Hidden)
+    }
+
+    /// Whether `row` is there but doesn't show, as the details don't.
+    pub(super) fn is_hidden(&self, row: usize, entries: &[Entry]) -> bool {
+        self.is_plain_chat()
+            && matches!(
+                self.chat_row(row, entries),
+                ChatRow::NotSent | ChatRow::Detail
+            )
+    }
+
+    /// Whether `row` stands under a chat's boxes ([`aside`]).
+    pub(super) fn is_set_back(&self, row: usize, entries: &[Entry]) -> bool {
+        self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Detail
+    }
+
+    /// The turn whose working `row` folds with once that finished, if it
+    /// does: what a chat says stays.
+    pub(super) fn folds(&self, row: usize, entries: &[Entry]) -> Option<usize> {
+        let turn = self.timeline.turn_of(row)?;
+        let folds = self.timeline.folds_in_working(turn, row, entries)
+            && !self.is_plain_chat()
+            && !(self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Unsent);
+        folds.then_some(turn)
+    }
+
+    /// How the daemon's turn that `turn` is of ended may read otherwise now:
+    /// it did just then, or the history before it moved.
+    pub(super) fn ending_changed(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
+        if self.chat.is_none() || turn >= self.timeline.turns().len() {
+            return;
+        }
+        let joined = self.timeline.joined(turn, entries);
+        let first = self.timeline.turn_rows(joined.start).start;
+        let last = self.timeline.turn_rows(joined.end - 1).end;
+        self.remeasure(first..last, cx);
+        self.find_changed(self.timeline.entries_of(joined), entries, cx);
+    }
+
+    fn chat_row(&self, row: usize, entries: &[Entry]) -> ChatRow {
+        let Some(&Row::Message(ix)) = self.timeline.rows().get(row) else {
+            return ChatRow::Detail;
+        };
+        match &entries[ix] {
+            // Rho's own prompts are none of the chat.
+            Entry::User(message) if message.origin().is_some() && message.asked().is_none() => {
+                ChatRow::Detail
+            }
+            Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
+            Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
+            entry if sent(entry).is_some() => ChatRow::Said,
+            entry if post(entry).is_some() => ChatRow::NotSent,
+            Entry::Agent(_) => {
+                let turn = self.timeline.turn_of(row);
+                let ending = turn.and_then(|turn| self.ending(turn, entries));
+                if ending == Some(Ending::Silent(Some(ix))) {
+                    ChatRow::Unsent
+                } else {
+                    ChatRow::Detail
+                }
+            }
+            _ => ChatRow::Detail,
+        }
+    }
+
+    /// Whether the chat says how the session's latest turn was cut short,
+    /// which the box over the composer would say too. An older turn's end
+    /// may be the last here, as nothing tells of one that failed before it
+    /// began.
+    pub(crate) fn says_cut(&self, entries: &[Entry]) -> bool {
+        let last = self.timeline.turns().len().checked_sub(1);
+        let ending = last.and_then(|last| self.ending(last, entries));
+        matches!(ending, Some(Ending::Cut(cut)) if self.boxed.as_ref() == Some(cut))
+    }
+
+    /// How the daemon's turn that `turn` is of ended, if not well.
+    fn ending<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<Ending<'a>> {
+        let chat = self.chat.as_ref()?;
+        let joined = self.timeline.joined(turn, entries);
+        let last = joined.end.checked_sub(1)?;
+        if let Some(cut) = self.timeline.cut_short(last, entries) {
+            return Some(Ending::Cut(cut));
+        }
+        // It may have begun, and sent something, in older history.
+        let is_whole = joined.start > 0 || self.older == super::Older::None;
+        if !is_whole || !self.timeline.is_answered(last, entries) {
+            return None;
+        }
+        let mut ran = self.timeline.entries_of(joined);
+        let mut said = entries[ran.clone()].iter();
+        // A card is for the person alone.
+        let shown = |entry: &Entry| chat.private && matches!(entry, Entry::Surface(_));
+        if said.any(|entry| sent(entry).is_some() || reaction(entry).is_some() || shown(entry)) {
+            return None;
+        }
+        let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
+        Some(Ending::Silent(ran.rfind(wrote).filter(|_| chat.private)))
+    }
+
+    /// The face beside the bot's box at `row`, unless another follows, which
+    /// then has it.
+    fn face_beside(&self, row: usize, entries: &[Entry]) -> Option<BotFace> {
+        let below = row + 1..self.timeline.rows().len();
+        let next = below.into_iter().find(|&row| !self.is_hidden(row, entries));
+        let goes_on = next.is_some_and(|row| match self.timeline.rows()[row] {
+            Row::Message(ix) => {
+                sent(&entries[ix]).is_some() || self.chat_row(row, entries) == ChatRow::Unsent
+            }
+            Row::Work(_) => false,
+        });
+        self.chat.map(|chat| chat.face).filter(|_| !goes_on)
+    }
+
+    /// What the bot reacted with to entry `ix`, the message that began its
+    /// turn.
+    fn reaction_to<'a>(&self, ix: usize, entries: &'a [Entry]) -> Option<&'a str> {
+        let is_message = matches!(entries[ix], Entry::User(_));
+        self.chat.filter(|_| is_message)?;
+        let turn = self.timeline.turn_of(self.timeline.row_of(ix)?)?;
+        let joined = self.timeline.joined(turn, entries);
+        if joined.start != turn {
+            return None;
+        }
+        entries[self.timeline.entries_of(joined)]
+            .iter()
+            .find_map(reaction)
+    }
+
+    /// That reaction, on the edge of the message's bubble.
+    pub(super) fn render_reaction(
+        &self,
+        ix: usize,
+        entries: &[Entry],
+        window: &Window,
+        cx: &App,
+    ) -> Option<BubbleReactions> {
+        let emoji = self.reaction_to(ix, entries)?;
+        // As much as there is of one emoji: it may be any text.
+        let shown: String = emoji.chars().take(12).collect();
+        let mark = if emoji::AS_IMAGES && emoji::is_emoji(&shown) {
+            let side = REACTION.to_pixels(window.rem_size());
+            match emoji::image(&shown, side, cx.theme().foreground, window, cx) {
+                Some(image) => img(image).size(REACTION).into_any_element(),
+                // No font here has it.
+                None => Icon::new(Lucide::FaceSlightlySmiling)
+                    .small()
+                    .into_any_element(),
+            }
+        } else {
+            div()
+                .max_w(rems(4.))
+                .truncate()
+                .child(shown)
+                .into_any_element()
+        };
+        Some(
+            BubbleReactions::new().bottom(-space::GROUP).child(
+                div()
+                    .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
+                    .test_support()
+                    .aria_label(format!("Reacted with {emoji}"))
+                    .child(mark),
+            ),
+        )
+    }
+
+    /// What only a bot's session has at `place`, if it is that: messages from
+    /// Discord, and what the bot sent or didn't.
+    pub(super) fn render_said(
+        &self,
+        place: Place,
+        entries: &[Entry],
+        handlers: &Handlers,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let row = place.row;
+        let Row::Message(ix) = *self.timeline.rows().get(row)? else {
+            return None;
+        };
+        match &entries[ix] {
+            Entry::User(message) => message
+                .asked()
+                .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
+            Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, cx)),
+            Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
+                Some(if place.ends_row {
+                    self.render_unsent(row, ix, entries, cx)
+                } else {
+                    // Its last part has it whole, in one box.
+                    div().into_any_element()
+                })
+            }
+            Entry::Notice(notice) if notice.ends_bot_approval() => {
+                Some(self.render_work_ended(ix, notice, &handlers.open, cx))
+            }
+            _ => None,
+        }
+    }
+
+    /// Entry `ix`: how the work the bot asked to start ended, with what
+    /// opens its session.
+    fn render_work_ended(
+        &self,
+        ix: usize,
+        notice: &Notice,
+        open: &OpenHandler,
+        cx: &App,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("work-{}", self.ix(ix)));
+        let said = SharedString::from(notice.title().to_owned());
+        let marks = (self.find).marks(self.ix(ix), Field::Card(0, CardPart::Text), cx);
+        let started = notice.started_work();
+        let icon = match started {
+            Some(_) => Lucide::CircleCheck,
+            None => Lucide::CircleMinus,
+        };
+        let away = started
+            .as_ref()
+            .and_then(|(_, on)| *on)
+            .is_some_and(|on| !self.reached.contains(on));
+        let muted = cx.theme().muted_foreground;
+        let why = away.then(|| {
+            div()
+                .id(SharedString::from(format!("{id}-unusable")))
+                .test_support()
+                .aria_label("Not connected")
+                .flex_shrink_0()
+                .text_color(muted)
+                .child("Not connected")
+        });
+        let button = started.map(|(session, on)| {
+            let link = match on {
+                Some(on) => Link::SessionOn(on.clone(), session),
+                None => Link::Session(session),
+            };
+            let open = Rc::clone(open);
+            Button::new(SharedString::from(format!("{id}-open")))
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .icon(Lucide::ArrowRight)
+                .label("Open session")
+                .disabled(away)
+                .on_click(move |_, window, cx| open(&link, window, cx))
+        });
+        // The button goes under the words where both don't fit.
+        let line = h_flex()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .child(div().max_w_full().child(marks.text(said.clone(), cx)))
+            .children(button)
+            .children(why);
+        note_of(id, icon, said, line, muted).into_any_element()
+    }
+
+    /// Entry `ix`, of messages from Discord: those the turn read.
+    fn render_asked(
+        &self,
+        ix: usize,
+        asked: &Asked,
+        entries: &[Entry],
+        act: &ActionHandler,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let Asked {
+            messages,
+            older_left_out,
+            approved,
+            name,
+            ..
+        } = asked;
+        let at = self.ix(ix);
+        let key = SharedString::from(format!("asked-{at}"));
+        let opens = folded(messages);
+        let open = self.details.get(ix).is_some_and(|shows| shows.is_open());
+        let toggle = (opens > 0).then(|| {
+            let act = Rc::clone(act);
+            h_flex().child(
+                Button::new(SharedString::from(format!("{key}-earlier")))
+                    .ghost()
+                    .xsmall()
+                    .icon(if open {
+                        Lucide::ChevronDown
+                    } else {
+                        Lucide::ChevronRight
+                    })
+                    .label(counted(opens, "earlier message"))
+                    .on_click(move |_, window, cx| act(Action::Card { entry: ix }, window, cx)),
+            )
+        });
+        let left_out =
+            (*older_left_out && (open || opens == 0)).then(|| "Older messages left out".to_owned());
+        let whose = (*approved).then(|| format!("Asked for by {name} on Discord, approved by you"));
+        let mut reactions = self.render_reaction(ix, entries, window, cx);
+        let lines = (messages.iter().enumerate())
+            .skip(if open { 0 } else { opens })
+            .map(|(n, said)| {
+                let part = |part, text: &str| {
+                    let marks = self.find.marks(at, Field::Card(n, part), cx);
+                    marks.text(text.to_owned(), cx)
+                };
+                let bot = if said.bot { " (bot)" } else { "" };
+                let name = div().min_w_0().truncate();
+                let header = MessageHeader::new()
+                    .child(name.child(part(CardPart::Chip, &said.name)))
+                    // A webhook takes any name, the person's too.
+                    .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
+                let text = div()
+                    .id(SharedString::from(format!("{key}-message-{n}")))
+                    .test_support()
+                    .aria_label(format!("{}{bot}: {}", said.name, said.text))
+                    .child(part(CardPart::Text, &said.text));
+                // The last is the one that @ed the bot.
+                let reactions = reactions.take_if(|_| n + 1 == messages.len());
+                let bubble = Bubble::new()
+                    .with_variant(BubbleVariant::Outline)
+                    .child(text)
+                    .when_some(reactions, Bubble::reactions);
+                // The task of work is the bot's own, in a session not its own.
+                let bot = self.bots.iter().find(|(name, _)| **name == said.name);
+                let sender = match bot.filter(|_| *approved && said.bot) {
+                    Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
+                    None => Avatar::new()
+                        .name(said.name.clone())
+                        .small()
+                        .into_any_element(),
+                };
+                Message::new()
+                    .avatar_slot(beside(sender))
+                    .header(header)
+                    .content(MessageContent::new().bubble(bubble))
+                    .with_stack_style(gpui_kit::StyleRefinement::default().gap(space::PART))
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .id(key)
+            .gap(space::GROUP)
+            .children(toggle.map(aside))
+            .children(left_out.into_iter().chain(whose).map(|said| {
+                aside(
+                    div()
+                        .id(SharedString::from(said.clone()))
+                        .aria_label(said.clone())
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(said),
+                )
+            }))
+            .children(lines)
+            .into_any_element()
+    }
+
+    /// Entry `ix`, at `row`: the message `tool` sent as the bot. One on its
+    /// way or refused, which shows with details, doesn't look sent.
+    fn render_post(
+        &self,
+        row: usize,
+        ix: usize,
+        tool: &ToolCall,
+        entries: &[Entry],
+        cx: &App,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("post-{}", self.ix(ix)));
+        // The names are other people's text, so not part of the Markdown.
+        let mentions = tool.post().map_or("", |post| &post.mentions);
+        let mentions = (!mentions.is_empty()).then(|| {
+            let marks = (self.find).marks(self.ix(ix), Field::Card(0, CardPart::Chip), cx);
+            div()
+                .id(SharedString::from(format!("{id}-mentions")))
+                .test_support()
+                .aria_label(mentions.to_owned())
+                .truncate()
+                .child(marks.text(mentions.to_owned(), cx))
+        });
+        let body = v_flex().children(mentions).child(self.written(ix, cx));
+        let theme = cx.theme();
+        let (said, color) = match tool.status() {
+            ToolStatus::Done => {
+                return Self::bot_box(id, body, self.face_beside(row, entries));
+            }
+            ToolStatus::Pending | ToolStatus::Running => {
+                ("Sending".to_owned(), theme.muted_foreground)
+            }
+            ToolStatus::Failed | ToolStatus::Cancelled => {
+                let why = tool.content().iter().find_map(|content| match content {
+                    ToolContent::Text(why) => Some(format!("Couldn't send: {why}")),
+                    _ => None,
+                });
+                (
+                    why.unwrap_or_else(|| "Couldn't send".to_owned()),
+                    theme.danger,
+                )
+            }
+        };
+        v_flex()
+            .gap(space::PART)
+            .child(note(id, Lucide::Send, said, color))
+            .child(aside(body))
+            .into_any_element()
+    }
+
+    /// Entry `ix`, at `row`: what the bot wrote and sent to nobody. That it
+    /// wasn't sent is of no use to its reader, so only the details say it.
+    fn render_unsent(&self, row: usize, ix: usize, entries: &[Entry], cx: &App) -> AnyElement {
+        let id = SharedString::from(format!("unsent-{}", self.ix(ix)));
+        let written = self.written(ix, cx);
+        let muted = cx.theme().muted_foreground;
+        let note = (!self.is_plain_chat()).then(|| {
+            note(
+                format!("{id}-note").into(),
+                Lucide::CircleMinus,
+                "Not sent as a message".to_owned(),
+                muted,
+            )
+        });
+        v_flex()
+            .gap(space::PART)
+            .child(Self::bot_box(id, written, self.face_beside(row, entries)))
+            .children(note)
+            .into_any_element()
+    }
+
+    /// The Markdown of entry `ix`, whole.
+    fn written(&self, ix: usize, cx: &App) -> gpui_kit::Div {
+        let parts = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
+        v_flex()
+            .gap(space::SIBLING)
+            .children(parts.iter().map(|part| {
+                decoded::text_view(&part.text)
+                    .style(message_style(small_text(cx), cx))
+                    .code_block_actions(code_actions)
+                    .on_link_click(link_menu::on_url_click(&self.links))
+                    .selectable(true)
+            }))
+    }
+
+    fn bot_box(id: SharedString, body: impl IntoElement, of: Option<BotFace>) -> AnyElement {
+        let bubble = Bubble::new()
+            .with_variant(BubbleVariant::Outline)
+            .child(body);
+        let message = Message::new()
+            .avatar_slot(beside(
+                div().children(of.map(|of| face(of, bot_face::BESIDE))),
+            ))
+            .content(MessageContent::new().bubble(bubble));
+        div()
+            .id(id)
+            .test_support()
+            .child(message)
+            .into_any_element()
+    }
+
+    /// Under the last row of `turn`: that it failed, stopped or sent nothing.
+    pub(super) fn render_ending(
+        &self,
+        turn: usize,
+        entries: &[Entry],
+        cx: &App,
+    ) -> Option<AnyElement> {
+        // Under the last that joined it.
+        if self.timeline.joined(turn, entries).end != turn + 1 {
+            return None;
+        }
+        let theme = cx.theme();
+        let id = SharedString::from(format!("ending-{}", self.turn_ix(turn)));
+        let muted = theme.muted_foreground;
+        let (icon, said, color, whole) = match self.ending(turn, entries)? {
+            // What it wrote stands for an answer, unless a message came after.
+            Ending::Silent(Some(ix)) if self.timeline.entries_of(turn..turn + 1).contains(&ix) => {
+                return None
+            }
+            Ending::Silent(_) => {
+                let said = "Ended without an answer.".to_owned();
+                (Lucide::CircleMinus, said, muted, None)
+            }
+            Ending::Cut(CutShort::Failed { reason }) => {
+                let whole = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|why| !why.is_empty());
+                let said = whole.map_or_else(
+                    || "Couldn't answer.".to_owned(),
+                    |why| format!("Couldn't answer. {}", reason::in_short(why)),
+                );
+                (Lucide::CircleX, said, theme.danger, whole)
+            }
+            Ending::Cut(cut) => (
+                Lucide::CircleMinus,
+                Cut::new(cut, None).words(),
+                muted,
+                None,
+            ),
+        };
+        let whole = whole.map(|whole| SharedString::from(whole.to_owned()));
+        let line = note(id, icon, said, color)
+            .when_some(whole, |line, whole| line.tooltip(reason::tooltip(whole)));
+        Some(line.into_any_element())
+    }
+}
+
+/// `sender` in the column beside a message's box.
+fn beside(sender: impl IntoElement) -> MessageAvatar {
+    MessageAvatar::new()
+        .min_w(bot_face::BESIDE)
+        .rounded_none()
+        .bg(gpui_kit::transparent_black())
+        .child(sender)
+}
+
+/// `body` under the boxes, clear of the column beside them.
+pub(super) fn aside(body: impl IntoElement) -> gpui_kit::Div {
+    div().pl(bot_face::BESIDE + space::SIBLING).child(body)
+}
+
+/// A line of Rho's own words under the boxes.
+fn note(
+    id: SharedString,
+    icon: Lucide,
+    said: String,
+    color: Hsla,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    note_of(id, icon, said.clone().into(), said, color)
+}
+
+/// [`note`] of `words`, which assistive technology reads as `said`.
+fn note_of(
+    id: SharedString,
+    icon: Lucide,
+    said: SharedString,
+    words: impl IntoElement,
+    color: Hsla,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(said)
+        .items_start()
+        .pl(bot_face::BESIDE + space::SIBLING)
+        .gap(space::SIBLING)
+        .text_sm()
+        .text_color(color)
+        .child(Icon::new(icon).small().flex_shrink_0().mt(rems(0.25)))
+        .child(div().min_w_0().child(words))
+}

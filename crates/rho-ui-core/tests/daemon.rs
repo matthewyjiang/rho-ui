@@ -9,25 +9,25 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon,
-        MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, SessionLists,
-        Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
-        OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, AgentMethods, Answers, BotMethods, Delivered, DeviceMethods,
+        FakeDaemon, MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script,
+        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
+        LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
     surface::{Node, SurfaceStore},
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
-    BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
-    BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
-    Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide,
-    LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange, Origin,
-    PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment, PushError,
-    ReasoningLevel, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
-    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
-    SessionMark, SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults,
-    SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    BackgroundStatus, BackgroundWork, BotChannelChange, BrowserFrameParams, BrowserState,
+    BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
+    DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
+    JobActivity, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith,
+    OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId,
+    PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
+    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
+    SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -1324,6 +1324,29 @@ fn the_session_list_names_the_session_that_started_each() {
         }
     });
     assert_eq!(older.detailed_lists(), 1);
+}
+
+/// A daemon from before a bot could use linked machines' folders is asked
+/// for none: it would let the bot read its own folder at that path.
+#[test]
+fn no_linked_folder_is_asked_of_a_daemon_that_would_take_its_own() {
+    let there = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
+    let fake = FakeDaemon::start(Script {
+        bot: BotMethods::Alone,
+        ..Script::default()
+    });
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let change = BotChannelChange::CanRead {
+            machine: Some(there),
+            path: "/w/shop".into(),
+            allowed: true,
+        };
+        let answer = daemon.change_bot_channel("c-agents", change).await;
+        // Its own words: the daemon would say that there is no bot.
+        let why = "Rho there is too old for folders of linked machines.";
+        assert!(matches!(answer, Err(DaemonError::Refused(said)) if said == why));
+    });
 }
 
 /// A daemon of rho 3.16 names itself, and names a session another

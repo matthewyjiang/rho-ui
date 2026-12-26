@@ -33,7 +33,7 @@ impl Transcript {
                     is_open(ix) && matches!(run.places[row - run.start], rail::Place::Card(_))
                 } else {
                     match entries.get(ix) {
-                        Some(Entry::User(_) | Entry::Agent(_)) => true,
+                        Some(Entry::User(_) | Entry::Agent(_) | Entry::Tool(_)) => true,
                         Some(Entry::Handoff(_)) => is_open(ix),
                         _ => false,
                     }

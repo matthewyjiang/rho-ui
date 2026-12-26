@@ -329,7 +329,7 @@ impl Beside<Replaces> for TemplateForm {
 }
 
 /// A dialog's form, its labels over their fields where the window is narrow.
-pub(super) fn form(window: &Window) -> Form {
+pub(in crate::settings_view) fn form(window: &Window) -> Form {
     let rem = window.rem_size();
     if window.viewport_size().width < rem * STACKED_REMS {
         v_form()

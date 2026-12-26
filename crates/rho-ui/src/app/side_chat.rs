@@ -111,7 +111,7 @@ impl RhoApp {
         let view = cx.new(|cx| {
             SessionView::side(daemon, session, parent, prompt, window, cx)
                 .with_sign_in(auths, window, cx)
-                .with_session_list(sidebar, cx)
+                .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
         // The fork took a while: the user may have gone elsewhere, which the

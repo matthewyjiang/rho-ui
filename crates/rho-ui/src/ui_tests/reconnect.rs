@@ -181,6 +181,24 @@ fn a_moments_drop_changes_nothing_on_screen() {
     });
 }
 
+/// A machine whose link stays down keeps no bot from being added to another.
+#[test]
+fn a_bot_is_added_here_while_a_link_is_down() {
+    let keeper = super::bot_machines::keeper;
+    let (_dir, _remote, sshd, mut ui) = open_box_beside("reconnect-bot", keeper(), keeper());
+    ui.wait_until("box", |_, cx, app| {
+        let status = app.machine_status(&MachineId::remote("box"), cx);
+        matches!(status, Some(MachineStatus::Ready { .. }))
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    ui.cx.advance_clock(PAST_A_MOMENT);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.wait_until("one to add", |window, _, _| is_usable(window, "bot-add"));
+}
+
 /// So it is while a turn runs, read at its end or above it: the live line, the
 /// pill and the turn's steps stay.
 #[test]

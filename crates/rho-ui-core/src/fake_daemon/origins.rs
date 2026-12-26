@@ -5,13 +5,14 @@
 //! the sessions it started, to deliver beside them.
 
 use rho_protocol::{
-    display::{NotificationOutcome, NotificationTone, NotificationUrgency},
+    display::{NotificationOutcome, NotificationTone, NotificationUrgency, ToolFamily, ToolHeader},
     methods::{MessageId, SessionId},
-    ContentBlock, MessageOrigin, SessionEvent,
+    BotAsker, BotChannelName, ContentBlock, MessageOrigin, SessionEvent, ToolCallId,
+    ToolCallUpdate, ToolKind, ToolStatus,
 };
 
-use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, Turn};
-use crate::{Origin, RhoNotice, SessionId as UiSessionId};
+use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, State, Turn};
+use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 
 /// What one daemon turn delivers, in order: a notification card, or a user
 /// message that its origin wrote.
@@ -21,6 +22,13 @@ pub enum Delivered<'a> {
     Card(&'a FakeCard),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
+    /// A user message with this text, which the person wrote.
+    Prompt(&'a str),
+    /// What the bot sends, to an account it @s by name, or to none: posted,
+    /// or refused with why.
+    Post(&'a str, &'a str, Result<(), &'a str>),
+    /// The emoji the bot reacts with: taken, or refused with why.
+    React(&'a str, Result<(), &'a str>),
 }
 
 /// A lead's news of two sessions it started, "w1" and "w2": both turns
@@ -67,6 +75,18 @@ fn wire(origin: &Origin) -> MessageOrigin {
         Origin::Session { id, title } => {
             MessageOrigin::session(SessionId::new(id.as_str()), title.clone())
         }
+        Origin::Discord(asked) if asked.approved => {
+            let channel = BotChannelName::new("c-agents", &asked.channel);
+            let from = BotAsker::new(format!("id-{}", asked.name), &asked.name, channel);
+            MessageOrigin::approved_work(from, asked.messages[0].clone())
+        }
+        Origin::Discord(asked) => MessageOrigin::discord(
+            format!("id-{}", asked.name),
+            &asked.name,
+            &asked.channel,
+            asked.messages.clone(),
+            asked.older_left_out,
+        ),
         Origin::Rho(notice) => MessageOrigin::rho(match notice {
             RhoNotice::Restart => rho_protocol::RhoNotice::Restart,
             RhoNotice::Notification => rho_protocol::RhoNotice::Notification,
@@ -105,24 +125,85 @@ impl FakeDaemon {
     }
 }
 
+impl State {
+    /// Starts the work the bot was let start, for john in #agents: a session
+    /// whose first message is `task`, which gives it its title.
+    pub(super) fn start_work(&mut self, task: &str) {
+        let (date, turn) = (self.next_date(), self.next_turn());
+        let bot = self.bot.now().map_or_default(|bot| bot.name);
+        let title = task.lines().next();
+        let mut session = FakeSession::new("/home/matt/code/shop", title, date);
+        let asked = Origin::Discord(Asked {
+            name: "john".to_owned(),
+            channel: "agents".to_owned(),
+            messages: vec![DiscordMessage::new(bot, task, true)],
+            older_left_out: false,
+            approved: true,
+        });
+        let first = Delivered::Message(asked, "[Rho] for the model");
+        session.deliver_messages(turn, &[first], "I'll look into it.");
+        self.sessions.insert(cards::WORK.to_owned(), session);
+    }
+}
+
 impl FakeSession {
     fn deliver_messages(&mut self, turn: Turn, delivered: &[Delivered<'_>], reply: &str) {
         let id = self.begin_own_turn(turn);
         for (n, item) in delivered.iter().enumerate() {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
-                Delivered::Message(origin, text) => {
-                    let message = SessionEvent::UserMessage {
-                        message: MessageId::new(format!("u-{id}-{n}")),
-                        content: vec![ContentBlock::Text {
-                            text: (*text).to_owned(),
-                        }],
-                        steer: None,
+                Delivered::Post(to, text, posted) => {
+                    let input = if to.is_empty() {
+                        serde_json::json!({ "text": text })
+                    } else {
+                        serde_json::json!({ "text": text, "mention": [to] })
                     };
-                    self.publish_as(message, Stamp::Timed(None), Some(wire(origin)));
+                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, *posted);
+                }
+                Delivered::React(emoji, taken) => {
+                    let input = serde_json::json!({ "emoji": emoji });
+                    self.bot_call(&format!("t-{id}-{n}"), "react", input, *taken);
+                }
+                Delivered::Prompt(text) => {
+                    let id = MessageId::new(format!("u-{id}-{n}"));
+                    self.publish_as(typed(id, text), Stamp::Timed(None), None);
+                }
+                Delivered::Message(origin, text) => {
+                    let id = MessageId::new(format!("u-{id}-{n}"));
+                    self.publish_as(typed(id, text), Stamp::Timed(None), Some(wire(origin)));
                 }
             }
         }
         self.answer(&format!("m-{id}"), reply);
+    }
+
+    /// Call `id` of a tool that only a bot has.
+    fn bot_call(&mut self, id: &str, tool: &str, input: serde_json::Value, done: Result<(), &str>) {
+        let (status, said) = match done {
+            Ok(()) => (ToolStatus::Completed, "Done."),
+            Err(why) => (ToolStatus::Failed, why),
+        };
+        let card = super::card(status, ToolFamily::Default, ToolHeader::call(tool, None));
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: ToolCallId::new(id),
+            title: Some(tool.to_owned()),
+            kind: Some(ToolKind::Other),
+            status: Some(status),
+            raw_input: Some(input),
+            content: Some(vec![super::text(said)]),
+            locations: None,
+            display: Some(card.into()),
+        }));
+    }
+}
+
+/// User message `id`, of `text`.
+fn typed(id: MessageId, text: &str) -> SessionEvent {
+    SessionEvent::UserMessage {
+        message: id,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+        steer: None,
     }
 }

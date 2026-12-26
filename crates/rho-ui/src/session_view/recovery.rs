@@ -117,6 +117,14 @@ impl SessionView {
         let (RunState::Failed(why) | RunState::Unauthenticated(why)) = self.session.state() else {
             return None;
         };
+        // A bot's chat says so itself, where the answer would be.
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        if matches!(self.session.state(), RunState::Failed(_))
+            && !self.session.never_began()
+            && self.transcript.says_cut(entries)
+        {
+            return None;
+        }
         let agent = self.failed_agent(cx);
         let sign_in = matches!(agent, Some((_, SignIn::Needed))).then(|| {
             Button::new("turn-sign-in")

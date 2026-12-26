@@ -81,11 +81,12 @@ use rho_protocol::{
 use super::{
     auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
+    bot::BotMethods,
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
     hook_trust,
-    host::HostMethods,
+    host::{failed, HostMethods},
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity, RuntimeMethods},
@@ -221,14 +222,19 @@ struct SavedPage<'state> {
 
 impl State {
     /// The saved sessions that `rho/session/list` and `rho/session/search`
-    /// cover, newest first, leaving out forks, subagents' and those whose
-    /// folder is missing.
+    /// cover, newest first, leaving out forks, subagents', those a bot's
+    /// channels have now unless pinned, and those whose folder is missing.
     pub(super) fn saved(&self) -> Vec<(&str, &FakeSession)> {
         let mut saved: Vec<(&str, &FakeSession)> = self
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
             .filter(|(_, session)| !session.subagent)
+            .filter(|(id, session)| {
+                session.bot_channel.is_none()
+                    || matches!(session.mark, Some(rho_protocol::SessionMark::Pinned { .. }))
+                    || self.left_channel(id, session)
+            })
             .filter(|(id, _)| !self.unlisted.contains(*id) && !self.folderless.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
@@ -286,7 +292,8 @@ pub(super) fn detailed(
         session.mark.clone(),
     )
     .with_parent_address(session.parent_address.clone())
-    .with_started_by_machine(session.started_by_machine.clone());
+    .with_started_by_machine(session.started_by_machine.clone())
+    .with_bot_channel(session.bot_channel.clone());
     match runtimes {
         RuntimeMethods::Absent => row,
         RuntimeMethods::Listed | RuntimeMethods::ClaudeDelegates | RuntimeMethods::BeforeSwitch => {
@@ -1355,6 +1362,12 @@ impl Service for Fake {
         if state.triggers.served() {
             features.insert(DaemonFeature::Triggers);
         }
+        if state.bot.methods != BotMethods::Missing {
+            features.insert(DaemonFeature::Bot);
+        }
+        if !matches!(state.bot.methods, BotMethods::Missing | BotMethods::Alone) {
+            features.insert(DaemonFeature::LinkedBot);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
@@ -1710,13 +1723,25 @@ impl Service for Fake {
             }
         }
         let mut state = self.lock();
+        let work_fails = state.bot.work_fails;
         let session = state.session(&params.session)?;
-        let asked = session.turn.as_ref().and_then(|turn| turn.input.as_ref());
-        if let Some(refused) = asked
-            .filter(|request| request.id == params.request)
-            .and_then(|request| refusal(&request.ask, &params.answer))
-        {
+        let inputs = session.inputs();
+        let asked = inputs.iter().find(|request| request.id == params.request);
+        if let Some(refused) = asked.and_then(|request| refusal(&request.ask, &params.answer)) {
             return Err(RpcError::new(ErrorCode::InvalidParams, refused));
+        }
+        let mut bot_asks = session.bot_asks.iter();
+        if let Some((_, task)) = bot_asks.find(|(request, _)| request.id == params.request) {
+            let task = task.clone();
+            let starts = params.answer == InputAnswer::AllowOnce;
+            if let Some(why) = work_fails.filter(|_| starts) {
+                return Err(failed(why));
+            }
+            session.answer_bot(params.request, &params.answer);
+            if starts {
+                state.start_work(&task);
+            }
+            return Ok(SessionAnswerResponse {});
         }
         let open = session
             .turn
@@ -2167,7 +2192,17 @@ impl Service for Fake {
                 let sessions = page
                     .sessions
                     .iter()
-                    .map(|(id, session)| detailed(id, session, runtimes))
+                    .map(|(id, session)| {
+                        let mut row = detailed(id, session, runtimes);
+                        let pinned =
+                            matches!(row.mark, Some(rho_protocol::SessionMark::Pinned { .. }));
+                        if state.left_channel(id, session) && !pinned {
+                            row.mark = Some(rho_protocol::SessionMark::Done {
+                                at: session.updated_at,
+                            });
+                        }
+                        row
+                    })
                     .map(|row| {
                         if before {
                             row.with_started_by_machine(None)
@@ -2774,6 +2809,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         started_by_machine: (!state.mesh.before_machine_starters)
             .then(|| session.started_by_machine.clone())
             .flatten(),
+        bot_channel: session.bot_channel.clone(),
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id)),
@@ -2792,17 +2828,14 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         child: child(session),
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
+        waiting: None,
         // rho follows a subagent's run only while it is under way.
         live: (!session.jobs.is_run() || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
             usage: None,
-            inputs: session
-                .turn
-                .iter()
-                .filter_map(|turn| turn.input.clone())
-                .collect(),
+            inputs: session.inputs(),
         }),
     };
     let mut jobs = Vec::new();

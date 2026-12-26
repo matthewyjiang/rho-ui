@@ -41,11 +41,11 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, EntryId, JobState,
-    MessageOrigin, ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer,
-    SessionBackgroundEndedResponse, SessionCall, SessionEvent, SessionEventEnvelope,
-    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
-    TurnOutcome,
+    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
+    DiscordMessage, EntryId, JobState, MessageOrigin, ReplayStart, Resolution, Seq,
+    SessionActivity, SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall,
+    SessionEvent, SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests,
+    StreamId, ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
 
 use crate::{
@@ -394,6 +394,22 @@ pub enum ToolKind {
     Other,
 }
 
+impl ToolKind {
+    fn from_wire(kind: rho_protocol::ToolKind) -> Self {
+        use rho_protocol::ToolKind as Kind;
+
+        match kind {
+            Kind::Read => Self::Read,
+            Kind::Edit | Kind::Delete | Kind::Move => Self::Edit,
+            Kind::Search => Self::Search,
+            Kind::Execute => Self::Execute,
+            Kind::Think => Self::Think,
+            Kind::Fetch => Self::Fetch,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// One piece of a tool card's body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolContent {
@@ -431,6 +447,10 @@ pub struct ToolCall {
     /// What a call of one of rho's browser tools did, boxed: most calls
     /// aren't.
     browser: Option<Box<BrowserStep>>,
+    /// What a call of the bot's `message_channel` posts, boxed as the above.
+    post: Option<Box<Post>>,
+    /// The emoji a call of the bot's `react` names.
+    reaction: Option<Box<str>>,
     /// When the daemon last sent of it.
     updated: Option<DateTime<Utc>>,
     /// The content as the daemon sent it, while some of it is deferred and
@@ -539,11 +559,72 @@ impl ToolCall {
         }
     }
 
+    /// Takes what `update` says of the bot's `message_channel` or `react`
+    /// call, whose title is the bare tool name.
+    fn read_post(&mut self, update: &ToolCallUpdate) {
+        let title = update.title.as_deref().unwrap_or(&self.title);
+        // Another tool may have the name, but not the kind too.
+        let kind = update.kind.map_or(self.kind, ToolKind::from_wire);
+        let title = if kind == ToolKind::Other { title } else { "" };
+        if title == "react" {
+            let emoji = (update.raw_input.as_ref()).and_then(|input| input.get("emoji")?.as_str());
+            self.reaction = emoji.map(Box::from).or(self.reaction.take());
+        } else {
+            self.reaction = None;
+        }
+        if title != "message_channel" {
+            self.post = None;
+            return;
+        }
+        let post = self.post.get_or_insert_default();
+        let Some(input) = &update.raw_input else {
+            return;
+        };
+        let mentions = input.get("mention").and_then(serde_json::Value::as_array);
+        let mentions = mentions.into_iter().flatten();
+        let names = mentions.filter_map(serde_json::Value::as_str);
+        let names: Vec<_> = names
+            .map(|name| format!("@{}", name.trim_start_matches('@')))
+            .collect();
+        post.mentions = names.join(" ");
+        let text = input.get("text").and_then(serde_json::Value::as_str);
+        text.unwrap_or_default().clone_into(&mut post.text);
+    }
+
+    /// The emoji the bot reacted with to the message that started its turn,
+    /// if the call did that and it was taken.
+    pub fn reaction(&self) -> Option<&str> {
+        self.reaction
+            .as_deref()
+            .filter(|_| self.status == ToolStatus::Done)
+    }
+
+    /// What the call posts in the channel the session answers in as the
+    /// machine's bot; `None` for any other call.
+    pub fn post(&self) -> Option<&Post> {
+        self.post.as_deref()
+    }
+
+    /// When the daemon last sent of it.
+    pub fn updated(&self) -> Option<DateTime<Utc>> {
+        self.updated
+    }
+
     /// What a call of one of rho's browser tools did: one line, the tab it
     /// acted in, and where on the page; `None` for any other call.
     pub fn browser_step(&self) -> Option<&BrowserStep> {
         self.browser.as_deref()
     }
+}
+
+/// What a bot posts in its channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Post {
+    /// The accounts it @s, `@john @sam`, as the model named them: other
+    /// people's text.
+    pub mentions: String,
+    /// Markdown.
+    pub text: String,
 }
 
 /// A user message: Markdown text and what was attached to it, from the
@@ -570,11 +651,32 @@ pub enum Origin {
         /// Its title when it sent the message, if it had one.
         title: Option<String>,
     },
+    /// Someone wrote it on Discord, to the machine's bot. Its text is made
+    /// for the model; a person reads this.
+    Discord(Asked),
     /// Rho wrote it.
     Rho(RhoNotice),
     /// A sender a newer daemon names that this client doesn't know: not the
     /// person, but no one it can name.
     Other,
+}
+
+/// An @ of the machine's bot, with what was written before it, or the work
+/// that came of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The account's name as it was then, which another may share.
+    pub name: String,
+    /// The channel's name as it was then.
+    pub channel: String,
+    /// What was written there since the bot last read it, the oldest first
+    /// and the account's own message last.
+    pub messages: Vec<DiscordMessage>,
+    /// Whether the bot read only the newest, as there were too many.
+    pub older_left_out: bool,
+    /// Whether it starts work the account asked for and the person approved.
+    /// Its one message is then the task, which the bot wrote.
+    pub approved: bool,
 }
 
 impl Origin {
@@ -585,6 +687,20 @@ impl Origin {
                 id: id.into(),
                 title,
             },
+            MessageOrigin::Discord {
+                name,
+                channel,
+                messages,
+                older_left_out,
+                approved,
+                ..
+            } => Self::Discord(Asked {
+                name,
+                channel,
+                messages,
+                older_left_out,
+                approved,
+            }),
             MessageOrigin::Rho { notice, .. } => Self::Rho(RhoNotice::from_wire(notice)),
             _ => Self::Other,
         }
@@ -621,6 +737,23 @@ impl UserMessage {
     /// Its text, which may be empty when it is only attachments.
     pub fn text(&self) -> &str {
         self.prompt.text()
+    }
+
+    /// What was asked on Discord, if it came from there.
+    pub fn asked(&self) -> Option<&Asked> {
+        match &self.origin {
+            Some(Origin::Discord(asked)) => Some(asked),
+            _ => None,
+        }
+    }
+
+    /// What its writer said, for a person to read: its text, but the
+    /// account's own words of one from Discord.
+    pub fn words(&self) -> &str {
+        match self.asked() {
+            Some(asked) => asked.messages.last().map_or("", |last| &last.text),
+            None => self.text(),
+        }
     }
 
     /// Its images and files, in order.
@@ -845,6 +978,26 @@ impl Notice {
     /// nobody chose to trust them.
     pub fn says_hooks_are_off(&self) -> bool {
         matches!(self.subject(), Some(NotificationSubject::ProjectHooks))
+    }
+
+    /// Whether it says how something the bot asked its person ended, which
+    /// is part of what they said to each other.
+    pub fn ends_bot_approval(&self) -> bool {
+        matches!(
+            self.subject(),
+            Some(NotificationSubject::BotApproval { .. })
+        )
+    }
+
+    /// The session of the work it says was started, and the linked machine
+    /// that is on, unless it is on this one's.
+    pub fn started_work(&self) -> Option<(SessionId, Option<&DaemonId>)> {
+        match self.subject()? {
+            NotificationSubject::BotApproval { session, machine } => {
+                Some((session.clone()?.into(), machine.as_ref()))
+            }
+            _ => None,
+        }
     }
 
     /// Whether something else shows it instead: the card of the child it is
@@ -1235,6 +1388,8 @@ pub struct Session {
     state: RunState,
     /// See [`Self::cut_short`].
     cut: Option<CutShort>,
+    /// See [`Self::never_began`].
+    never_began: bool,
     /// What the session saw of how the turn under way opened, or the next.
     start: ending::Start,
     last_turn: ending::LastTurn,
@@ -1419,6 +1574,7 @@ impl Session {
             reply: StreamedReply::default(),
             state: RunState::Idle,
             cut: None,
+            never_began: false,
             start: ending::Start::Unseen,
             last_turn: ending::LastTurn::Unknown,
             older_end: None,
@@ -1757,7 +1913,14 @@ impl Session {
             reason: Some(error.clone()),
         });
         self.state = RunState::Failed(error);
+        self.never_began = true;
         self.prompt_returned();
+    }
+
+    /// Whether the failure the session rests on is of a prompt that no turn
+    /// began for, so that no entry tells of it.
+    pub fn never_began(&self) -> bool {
+        self.never_began
     }
 
     /// Turn to bind a prepared steer to, when the daemon has identified it.
@@ -2093,7 +2256,9 @@ impl Session {
         }
     }
 
-    /// What the session waits on a person for, oldest first.
+    /// What waits on a person in the session, oldest first, but what the
+    /// bot asks ([`InputRequest::from_bot`]) last: a turn waits on the
+    /// others, and some of them time out.
     pub fn inputs(&self) -> &[InputRequest] {
         &self.inputs
     }
@@ -2117,7 +2282,11 @@ impl Session {
     fn open_input(&mut self, request: InputRequest) {
         match self.input_mut(request.id()) {
             Some(open) => *open = request,
-            None => self.inputs.push(request),
+            None if request.from_bot() => self.inputs.push(request),
+            None => {
+                let at = self.inputs.iter().position(InputRequest::from_bot);
+                self.inputs.insert(at.unwrap_or(self.inputs.len()), request);
+            }
         }
     }
 
@@ -2886,6 +3055,7 @@ impl Session {
         let shown = self.answer(turn, missing, at);
         let end = ending::TurnEnd {
             cut: CutShort::from_outcome(&outcome),
+            answered: matches!(&outcome, TurnOutcome::Answered { stop, .. } if *stop != AnswerStop::Command),
             at,
         };
         self.cut.clone_from(&end.cut);
@@ -2900,6 +3070,7 @@ impl Session {
     /// Settles the session at rest, as a turn that ended with `outcome`
     /// leaves it.
     fn settle_outcome(&mut self, outcome: TurnOutcome) {
+        self.never_began = false;
         self.turn = LiveTurn::default();
         self.state = match outcome {
             TurnOutcome::Answered { stop, .. } => match stop {
@@ -3022,6 +3193,8 @@ impl Session {
                     file: None,
                     moved_to: None,
                     browser: None,
+                    post: None,
+                    reaction: None,
                     unfetched: None,
                     updated: None,
                 })
@@ -3036,7 +3209,7 @@ impl Session {
     }
 
     fn update_tool(&mut self, update: ToolCallUpdate, arrived: Option<DateTime<Utc>>) -> usize {
-        use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
+        use rho_protocol::ToolStatus as Status;
 
         let moved_to = moved_to(&update, self.workspace.as_deref());
         if update.title.is_none() {
@@ -3048,19 +3221,12 @@ impl Session {
             tool.moved_to = moved_to;
         }
         tool.read_browser_update(&update);
+        tool.read_post(&update);
         if let Some(title) = update.title {
             tool.title = title;
         }
         if let Some(kind) = update.kind {
-            tool.kind = match kind {
-                Kind::Read => ToolKind::Read,
-                Kind::Edit | Kind::Delete | Kind::Move => ToolKind::Edit,
-                Kind::Search => ToolKind::Search,
-                Kind::Execute => ToolKind::Execute,
-                Kind::Think => ToolKind::Think,
-                Kind::Fetch => ToolKind::Fetch,
-                _ => ToolKind::Other,
-            };
+            tool.kind = ToolKind::from_wire(kind);
         }
         if let Some(status) = update.status {
             tool.status = match status {

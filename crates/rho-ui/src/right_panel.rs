@@ -15,7 +15,8 @@
 //! place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
-//! lead's alone ([`rho_ui_core::Kind`]): its `BRIEF.md`. Context shows how full the session's
+//! lead's alone ([`rho_ui_core::Kind`]): its `BRIEF.md`, and Memory a bot's:
+//! its `MEMORY.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
@@ -39,7 +40,6 @@
 //! opens ([`Tab`]) for the session the tab belongs to.
 
 mod agents;
-mod brief;
 mod browser;
 mod context;
 mod diff;
@@ -48,6 +48,7 @@ mod follow;
 mod history;
 mod hooks;
 mod links;
+mod note;
 mod pull_request;
 mod report_read;
 mod tab_mark;
@@ -80,7 +81,6 @@ use gpui_kit::{
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, SessionId};
 
 use self::agents::AgentsSurface;
-use self::brief::BriefSurface;
 #[cfg(test)]
 pub(crate) use self::browser::BrowserSurface;
 #[cfg(not(test))]
@@ -95,6 +95,7 @@ use self::history::HistorySurface;
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
 use self::links::TabLinks;
+use self::note::{Note, NoteSurface};
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -105,6 +106,7 @@ pub(crate) use self::terminal::{Direction, PaneCommand};
 #[cfg(test)]
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
+    bot::Seat,
     confirm::{Confirmation, Stakes},
     design::{space, Touch as _, CHROME, PANE_INSET, TOOL},
     failure,
@@ -171,6 +173,8 @@ pub(crate) enum Surface {
     Agents,
     /// A lead's `BRIEF.md`, which it keeps current and rereads after compaction.
     Brief,
+    /// The `MEMORY.md` the machine's bot keeps for all its chats.
+    Memory,
     /// How full the session's context window is, and what fills it.
     Context,
     /// The hooks the session runs, and their latest runs.
@@ -183,9 +187,10 @@ pub(crate) enum Surface {
 impl Surface {
     /// Every surface, in the order the panel and the ⋯ menu list them: a
     /// lead's own, then the work surfaces, then the rest.
-    const ALL: [Surface; 12] = [
+    const ALL: [Surface; 13] = [
         Surface::Agents,
         Surface::Brief,
+        Surface::Memory,
         Surface::Files,
         Surface::Browser,
         Surface::Diff,
@@ -198,33 +203,38 @@ impl Surface {
         Surface::Hooks,
     ];
 
-    /// Where a session of `kind` offers the surface: `None` where neither
-    /// the panel nor the ⋯ menu does, as Brief for any session but a lead,
-    /// and Context, which the composer's context ring opens.
-    fn home(self, kind: Kind) -> Option<Home> {
-        let lead = kind == Kind::Lead;
-        match self {
-            Surface::Agents if lead => Some(Home::Lead),
-            Surface::Brief => lead.then_some(Home::Lead),
-            Surface::Context => None,
-            Surface::Files
-            | Surface::Browser
-            | Surface::Diff
-            | Surface::PullRequest
-            | Surface::Terminal
-            | Surface::SideChat => Some(Home::Work),
-            Surface::Agents | Surface::Background | Surface::History | Surface::Hooks => {
+    /// Where a session of `owner`'s offers the surface: `None` where
+    /// neither the panel nor the ⋯ menu does, as Brief for any session but
+    /// a lead, and Context, which the composer's context ring opens. A bot's
+    /// session has few surfaces, and lists that one too.
+    fn home(self, owner: Owner) -> Option<Home> {
+        match (self, owner) {
+            (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead)) => Some(Home::Lead),
+            (Surface::Memory | Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
+            (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
+            | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
+            | (Surface::Brief | Surface::Memory | Surface::Context, _) => None,
+            (
+                Surface::Files
+                | Surface::Browser
+                | Surface::Diff
+                | Surface::PullRequest
+                | Surface::Terminal
+                | Surface::SideChat,
+                _,
+            ) => Some(Home::Work),
+            (Surface::Agents | Surface::Background | Surface::History | Surface::Hooks, _) => {
                 Some(Home::Menu)
             }
         }
     }
 
     /// The surfaces the title bar's ⋯ menu may open for a session of
-    /// `kind` ([`Home::Menu`]), as far as the session has them.
-    pub(crate) fn in_menu(kind: Kind) -> impl Iterator<Item = Surface> {
+    /// `owner`'s ([`Home::Menu`]), as far as the session has them.
+    pub(crate) fn in_menu(owner: Owner) -> impl Iterator<Item = Surface> {
         Self::ALL
             .into_iter()
-            .filter(move |surface| surface.home(kind) == Some(Home::Menu))
+            .filter(move |surface| surface.home(owner) == Some(Home::Menu))
     }
 
     /// The surface's part of its elements' IDs.
@@ -239,6 +249,7 @@ impl Surface {
             Surface::SideChat => "side-chat",
             Surface::Agents => "agents",
             Surface::Brief => "brief",
+            Surface::Memory => "memory",
             Surface::Context => "context",
             Surface::Hooks => "hooks",
             Surface::History => "history",
@@ -256,6 +267,7 @@ impl Surface {
             Surface::SideChat => "Side chat",
             Surface::Agents => "Agents",
             Surface::Brief => "Brief",
+            Surface::Memory => "Memory",
             Surface::Context => "Context",
             Surface::Hooks => "Hooks",
             Surface::History => "History",
@@ -273,6 +285,7 @@ impl Surface {
             Surface::SideChat => Lucide::MessagesSquare,
             Surface::Agents => Lucide::Bot,
             Surface::Brief => Lucide::NotebookText,
+            Surface::Memory => Lucide::Brain,
             Surface::Context => Lucide::Gauge,
             Surface::Hooks => Lucide::Webhook,
             Surface::History => Lucide::ListTree,
@@ -303,9 +316,20 @@ impl Surface {
             | Surface::Terminal
             | Surface::Agents
             | Surface::Browser
-            | Surface::Brief => None,
+            | Surface::Brief
+            | Surface::Memory => None,
         }
     }
+}
+
+/// Whose session it is, for what it offers ([`Surface::home`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// The person's own, of this kind.
+    Session(Kind),
+    /// The machine's bot's: whether its folder is of a repository. No
+    /// surface opens there by itself.
+    Bot { versioned: bool },
 }
 
 /// Where a session offers a surface ([`Surface::home`]).
@@ -806,10 +830,10 @@ impl RightPanel {
         self.sets.get_mut(&self.session.as_ref()?.0)
     }
 
-    /// Tells each Pull request and Browser surface, and each session of a
-    /// Background surface, whether it is on screen: its tab shown, for the
-    /// session on screen, in a panel that shows. A PR, followed process
-    /// output, or a browser tab is read only then.
+    /// Tells each Pull request, Browser, Brief and Memory surface, and each
+    /// session of a Background surface, whether it is on screen: its tab
+    /// shown, for the session on screen, in a panel that shows. A PR,
+    /// followed process output, or a browser tab is read only then.
     fn sync_shown(&self, cx: &mut Context<'_, Self>) {
         let panel = PanelLayout::get(cx);
         for (key, set) in &self.sets {
@@ -833,6 +857,9 @@ impl RightPanel {
                     }
                     Tab::Browser(browser) => {
                         browser.update(cx, |browser, cx| browser.set_visibility(visibility, cx));
+                    }
+                    Tab::Brief(note) | Tab::Memory(note) => {
+                        note.update(cx, |note, cx| note.set_visibility(visibility, cx));
                     }
                     _ => {}
                 }
@@ -921,7 +948,9 @@ impl RightPanel {
         if kind == Kind::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
             let (workspaces, place) = (self.workspaces.clone(), set.place.clone());
             let links = TabLinks::new(cx.weak_entity(), session.clone());
-            let brief = Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)));
+            let brief = Tab::Brief(
+                cx.new(|cx| NoteSurface::new(Note::Brief, workspaces, place, links, cx)),
+            );
             set.active = set.active.or(Some(brief.key()));
             set.push(brief);
             self.sync_shown(cx);
@@ -942,6 +971,7 @@ impl RightPanel {
             .filter(|(_, set)| !set.agents_offered)
             .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
             .filter(|(key, kind)| *kind == Kind::Lead || sidebar.list().has_children(key))
+            .filter(|(key, _)| !self.sets[key].is_bots(cx))
             .map(|(key, kind)| (key.clone(), kind))
             .collect();
         if due.is_empty() {
@@ -970,7 +1000,7 @@ impl RightPanel {
                 .browser()
                 .is_some_and(|browser| browser.state == BrowserState::Running)
         });
-        if set.browser_offered || !runs {
+        if set.browser_offered || !runs || set.is_bots(cx) {
             return;
         }
         let tab = browser_tab(&set.view, cx);
@@ -1029,7 +1059,7 @@ impl RightPanel {
         })
     }
 
-    /// Reads what `session`'s Diff, Files, Brief, Context and Hooks show again,
+    /// Reads what `session`'s Diff, Files, Brief, Memory, Context and Hooks show again,
     /// and when its turn ended, its PR on screen (which is asked for again
     /// as it comes back).
     fn reload(&self, session: &SessionKey, why: Reload, cx: &mut Context<'_, Self>) {
@@ -1040,7 +1070,7 @@ impl RightPanel {
             match tab {
                 Tab::Diff(diff) => diff.update(cx, DiffSurface::reload),
                 Tab::Files(files) => files.update(cx, FilesSurface::reload),
-                Tab::Brief(brief) => brief.update(cx, BriefSurface::reload),
+                Tab::Brief(note) | Tab::Memory(note) => note.update(cx, NoteSurface::reload),
                 Tab::Context(context) => read_context(&set.view, context, cx),
                 Tab::Hooks(hooks) => read_hooks(&set.view, hooks, Why::Again, cx),
                 Tab::PullRequest { view, .. } if why == Reload::TurnEnded => {
@@ -1340,8 +1370,30 @@ impl RightPanel {
                 self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
             }
             Surface::Brief => {
-                Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)))
+                Tab::Brief(cx.new(|cx| NoteSurface::new(Note::Brief, workspaces, place, links, cx)))
             }
+            Surface::Memory => {
+                let bots = self.bots_folder(session, place, cx);
+                let new = |cx: &mut Context<'_, _>| {
+                    NoteSurface::new(Note::Memory, workspaces, bots, links, cx)
+                };
+                Tab::Memory(cx.new(new))
+            }
+        }
+    }
+
+    /// The folder of the machine's bot, `session`, one of its chats, being in
+    /// `place`: a channel's has a folder of its own in it.
+    fn bots_folder(&self, session: &SessionKey, place: Place, cx: &App) -> Place {
+        let view = self.sets.get(session).and_then(|set| set.view.upgrade());
+        let bot = view.as_ref().and_then(|view| view.read(cx).bot_session());
+        if !bot.is_some_and(|bot| matches!(bot.seat, Seat::Channel { .. })) {
+            return place;
+        }
+        let style = self.workspaces.read(cx).path_style(&place.machine);
+        match style.parent(&place.path) {
+            Some(folder) => Place::new(place.machine, folder),
+            None => place,
         }
     }
 
@@ -1700,11 +1752,11 @@ impl RightPanel {
         })
     }
 
-    /// The text the Brief surface shows, for UI tests.
+    /// The text the Brief or Memory surface shows, for UI tests.
     #[cfg(test)]
-    pub(crate) fn brief_text(&self, cx: &App) -> Option<String> {
+    pub(crate) fn note_text(&self, cx: &App) -> Option<String> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
-            Tab::Brief(brief) => brief.read(cx).text(),
+            Tab::Brief(note) | Tab::Memory(note) => note.read(cx).text(),
             _ => None,
         })
     }
@@ -1794,10 +1846,10 @@ impl RightPanel {
         mut menu: PopupMenu,
         view: &WeakEntity<Self>,
         openable: &[(Surface, Option<SharedString>)],
-        kind: Kind,
+        owner: Owner,
     ) -> PopupMenu {
         for (ix, (surface, refused)) in openable.iter().enumerate() {
-            if starts_work(openable, ix, kind) {
+            if starts_work(openable, ix, owner) {
                 menu = menu.separator();
             }
             let (surface, view) = (*surface, view.clone());
@@ -1951,7 +2003,7 @@ impl RightPanel {
         }
         let cx = &*cx;
         let openable = set.map_or_default(|set| set.openable(self.workspaces.read(cx), cx));
-        let kind = set.map_or(Kind::Session, TabSet::panel_kind);
+        let owner = set.map_or(Owner::Session(Kind::Session), |set| set.owner(cx));
         let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
         // Greyed when it offers nothing it can open, as at the terminals'
         // limit with every other surface open, saying why.
@@ -1990,7 +2042,7 @@ impl RightPanel {
                             .disabled(refused.is_some())
                             .tooltip(refused.unwrap_or_else(|| "Open a surface".into()))
                             .dropdown_menu(move |menu, _, _| {
-                                Self::surface_menu(menu, &menu_view, &openable, kind)
+                                Self::surface_menu(menu, &menu_view, &openable, owner)
                             })
                     }))
                     .child(
@@ -2015,7 +2067,7 @@ impl RightPanel {
         let openable = set.openable(self.workspaces.read(cx), cx);
         let mut rows = Vec::new();
         for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
-            if starts_work(&openable, ix, set.panel_kind()) {
+            if starts_work(&openable, ix, set.owner(cx)) {
                 rows.push(Separator::horizontal().my_1().into_any_element());
             }
             let label = surface.label();
@@ -2079,7 +2131,7 @@ impl RightPanel {
             Tab::Diff(diff) => diff.clone().into_any_element(),
             Tab::Files(files) => files.clone().into_any_element(),
             Tab::Agents(agents) => agents.clone().into_any_element(),
-            Tab::Brief(brief) => brief.clone().into_any_element(),
+            Tab::Brief(note) | Tab::Memory(note) => note.clone().into_any_element(),
             Tab::Browser(browser) => browser.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),
@@ -2094,9 +2146,9 @@ impl RightPanel {
 }
 
 /// Whether the work surfaces start at `ix` of `openable`, a session of
-/// `kind`'s, after a lead's own, where a line parts the two.
-fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, kind: Kind) -> bool {
-    let lead = |ix: usize| openable[ix].0.home(kind) == Some(Home::Lead);
+/// `owner`'s, after a lead's own, where a line parts the two.
+fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, owner: Owner) -> bool {
+    let lead = |ix: usize| openable[ix].0.home(owner) == Some(Home::Lead);
     ix > 0 && lead(ix - 1) && !lead(ix)
 }
 

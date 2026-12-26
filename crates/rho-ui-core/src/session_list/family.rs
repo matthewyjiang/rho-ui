@@ -59,7 +59,12 @@ impl FamilyMarks {
     /// Whether the family is Done, as its section's header counts it: a
     /// lead by its own turn, a session by its family's.
     pub(super) fn done(&self) -> bool {
-        self.rank.attention == Attention::Done
+        self.attention() == Attention::Done
+    }
+
+    /// What the family wants of the person.
+    pub(super) fn attention(&self) -> Attention {
+        self.rank.attention
     }
 }
 
@@ -511,6 +516,10 @@ impl SessionList {
             return None;
         }
         let grouped = self.is_grouped();
+        // It works in no project to filter by, and its bot always shows.
+        if row.is_channels() && self.query.is_empty() {
+            return None;
+        }
         match row.family {
             Family::Hidden => None,
             Family::Started { .. } if grouped => None,

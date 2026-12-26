@@ -40,6 +40,9 @@ pub struct Jobs {
     /// How each session's last turn stands, as the latest job of its turns
     /// says, at work or at rest.
     pub last_turns: HashMap<SessionId, LastTurn>,
+    /// The Discord channel each session of the machine's bot answers in, by
+    /// id, at work or at rest.
+    pub bot_channels: HashMap<SessionId, String>,
     /// The runs each session started.
     pub runs: Runs,
 }
@@ -59,6 +62,9 @@ impl Jobs {
             active,
             children,
             last_turns: last_turns(&jobs),
+            bot_channels: (jobs.iter())
+                .filter_map(|job| Some((job.session.clone()?.into(), job.bot_channel.clone()?)))
+                .collect(),
             runs: Runs::from_list(jobs),
         }
     }

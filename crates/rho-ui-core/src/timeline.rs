@@ -25,11 +25,12 @@ pub enum Step<'a> {
 }
 
 impl Entry {
-    /// The entry as a work step, if it is one.
+    /// The entry as a work step, if it is one. A call that posts in a
+    /// bot's channel is none: what it says there shows by itself.
     pub fn as_step(&self) -> Option<Step<'_>> {
         match self {
             Entry::Thought(thought) => Some(Step::Thought(thought)),
-            Entry::Tool(tool) => Some(Step::Tool(tool)),
+            Entry::Tool(tool) => tool.post().is_none().then_some(Step::Tool(tool)),
             Entry::User(_)
             | Entry::Agent(_)
             | Entry::Notice(_)
@@ -236,12 +237,43 @@ impl Timeline {
         self.opener(turn, entries)?.end()?.cut.as_ref()
     }
 
+    /// Whether the model ended `turn` with its answer, if only an empty one.
+    #[must_use]
+    pub fn is_answered(&self, turn: usize, entries: &[Entry]) -> bool {
+        let end = self.opener(turn, entries).and_then(Entry::end);
+        end.is_some_and(|end| end.answered && end.cut.is_none())
+    }
+
+    /// The turns here that are one turn of the daemon's with `turn`: a
+    /// steer opens its own here, but joins the one that runs. Only the last
+    /// has the end ([`Self::cut_short`], [`Self::is_answered`]), if this
+    /// client knows of it.
+    #[must_use]
+    pub fn joined(&self, turn: usize, entries: &[Entry]) -> Range<usize> {
+        let ended = |turn: &usize| {
+            self.opener(*turn, entries)
+                .is_some_and(|opener| opener.end().is_some())
+        };
+        let start = (0..turn).rev().find(ended).map_or(0, |before| before + 1);
+        let last = (turn..self.turns.len()).find(ended);
+        start..last.map_or(self.turns.len(), |last| last + 1)
+    }
+
+    /// The entries of `turns`, from what opens the first to the end of the
+    /// last.
+    #[must_use]
+    pub fn entries_of(&self, turns: Range<usize>) -> Range<usize> {
+        let opens = |turn: usize| Some(self.rows.get(*self.turns.get(turn)?)?.start());
+        let end = opens(turns.end).unwrap_or(self.seen);
+        opens(turns.start).unwrap_or(end)..end
+    }
+
     /// Whether `row` of `turn` folds behind the turn's line once the
     /// turn ends: it lies in the turn's [`Self::working`]. A
     /// compaction or a handoff stays out, as the model sees what came
     /// before it only as a summary, which matters after the turn too; so
-    /// does a child's card, as the child goes on after the turn, and a
-    /// surface, which stays usable.
+    /// does a child's card, as the child goes on after the turn, a
+    /// surface, which stays usable, and what a bot said in its channel.
     #[must_use]
     pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let stays = matches!(
@@ -254,6 +286,7 @@ impl Timeline {
                             | Entry::Handoff(_)
                             | Entry::Child(_)
                             | Entry::Surface(_)
+                            | Entry::Tool(_)
                     )
                 )
         );
@@ -274,7 +307,7 @@ impl Timeline {
 }
 
 fn is_work(entry: &Entry) -> bool {
-    matches!(entry, Entry::Thought(_) | Entry::Tool(_))
+    entry.as_step().is_some()
 }
 
 /// Whether a tool call reads as thinking rather than an action.
@@ -497,7 +530,8 @@ mod tests {
     /// path)` for a read whose location is `path`,
     /// `("session", id)` for a finished call that names session `id`,
     /// `("thought", text)`, `("agent", text)`, `("notice", text)`,
-    /// `("card", title)` or `("user", text)`.
+    /// `("card", title)`, `("user", text)`, or `("runs", "")` and
+    /// `("answered", text)` for the daemon's turn beginning and ending.
     fn entries(script: &[(&str, &str)]) -> Vec<Entry> {
         let timed: Vec<_> = script
             .iter()
@@ -524,6 +558,10 @@ mod tests {
                     "content": [{"type": "subagent", "run": text}]}),
                 "thought" => serde_json::json!({"type": "thought_chunk",
                     "message": format!("m{n}"), "text": text}),
+                "runs" => serde_json::json!({"type": "state", "state": "running",
+                    "turn": "t"}),
+                "answered" => serde_json::json!({"type": "turn_ended", "turn": "t",
+                    "outcome": {"type": "answered", "text": text, "stop": "end_turn"}}),
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
                 "card" => serde_json::json!({"type": "card", "title": text,
                     "markdown": "", "plain": "", "tone": "neutral"}),
@@ -727,6 +765,30 @@ mod tests {
             summary_text(&subagents),
             "Started 2 subagents and made 1 edit"
         );
+    }
+
+    /// A steer opens a turn here, but it is the daemon's one that ran on.
+    #[test]
+    fn a_steer_joins_the_turn_that_ran() {
+        let entries = entries(&[
+            ("runs", ""),
+            ("user", "one"),
+            ("agent", "looking"),
+            ("user", "a steer"),
+            ("answered", "done"),
+            ("runs", ""),
+            ("user", "two"),
+            ("agent", "still at it"),
+            ("user", "another steer"),
+        ]);
+        let mut timeline = Timeline::default();
+        let _ = timeline.sync(&entries);
+        assert_eq!(timeline.joined(0, &entries), 0..2);
+        assert_eq!(timeline.joined(1, &entries), 0..2);
+        assert_eq!(timeline.joined(2, &entries), 2..4, "it runs");
+        let of_two = &entries[timeline.entries_of(2..4)];
+        assert_eq!(of_two.len(), 3);
+        assert!(matches!(&of_two[0], Entry::User(message) if message.text() == "two"));
     }
 
     #[test]

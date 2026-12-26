@@ -4,12 +4,13 @@
 use std::{path::Path, time::Duration};
 
 use rho_protocol::{
-    JobState, ListedTrigger, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime,
-    WorktreeVerdict,
+    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer, JobState,
+    ListedTrigger, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
 };
 
 use super::{
-    export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script, SharedSettings,
+    export::Exports, git::git, BotMethods, FakeDaemon, McpConfigSeed, MeshMethods, Pose, Script,
+    SharedSettings,
 };
 
 impl FakeDaemon {
@@ -40,6 +41,7 @@ impl FakeDaemon {
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,
+            bot: BotMethods::Served,
             // Its server "github" needs a sign-in.
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
@@ -62,6 +64,36 @@ impl FakeDaemon {
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
         fake.put_trigger(tally_trigger());
         fake
+    }
+
+    /// Has the machine of [`Self::start_with_tally`] in `folder` keep a bot,
+    /// as another client would: on Discord with one channel, and with a
+    /// memory beside `folder`. Its private chat asks to start work.
+    ///
+    /// # Panics
+    ///
+    /// If the machine has one already, or its memory can't be written.
+    pub fn keep_bot(&self, folder: &Path) {
+        let rho_home = folder.with_file_name("bot-home");
+        std::fs::create_dir_all(rho_home.join("bot")).expect("create the bot's folder");
+        std::fs::write(rho_home.join("bot/MEMORY.md"), "- Short answers.\n")
+            .expect("write its memory");
+        self.set_rho_home(&rho_home);
+        let server = BotServer::new("s-lab", "Lunar Lab");
+        let folder = rho_home.join("bot/agents");
+        let mut channel = BotChannel::new("c-agents", "agents", server.clone(), folder);
+        channel.accounts = vec![BotAccount::new("u-john", "john", BotLevel::Ask)];
+        let mut discord = BotDiscord::new("app-1", "matt", "https://discord.com/x");
+        discord.connection = BotConnection::Connected;
+        discord.servers = vec![server];
+        discord.channels = vec![channel];
+        let bot = Bot::new("helper", BotFace::Cat, None, Some(discord));
+        self.edit_bot(|now| assert!(now.replace(bot).is_none(), "it has a bot"));
+        let opened = self.service.lock().open_bot_chat().expect("it has a bot");
+        self.pose(
+            opened.session.as_str(),
+            Pose::Work("Count the letters too."),
+        );
     }
 }
 

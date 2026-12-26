@@ -86,6 +86,8 @@ mod approvals;
 mod ask_first;
 mod back;
 mod bedrock;
+mod bot;
+mod bot_machines;
 mod bridge;
 mod bridge_keys;
 mod browser;
@@ -3406,7 +3408,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     let app = ui.app.clone();
     ui.act(|_, cx| {
         assert_eq!(
-            app.read(cx).brief_text(cx),
+            app.read(cx).note_text(cx),
             None,
             "no brief before the lead writes one"
         );
@@ -3486,7 +3488,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
 
     ui.click("panel-tab-brief");
     ui.wait_until("the lead's brief", |window, cx, app| {
-        is_visible(window, "brief-text") && app.brief_text(cx).as_deref() == Some(brief)
+        is_visible(window, "brief-text") && app.note_text(cx).as_deref() == Some(brief)
     });
     ui.shot("brief");
 

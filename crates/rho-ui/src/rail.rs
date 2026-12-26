@@ -55,8 +55,8 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use rho_ui_core::{
-    Entry, Notice, NoticeTone, NotificationItem, NotificationOutcome, NotificationSubject, Origin,
-    PullRequestId, RhoNotice, SessionId, Urgency, UserMessage,
+    DaemonId, Entry, Notice, NoticeTone, NotificationItem, NotificationOutcome,
+    NotificationSubject, Origin, PullRequestId, RhoNotice, SessionId, Urgency, UserMessage,
 };
 
 use crate::{
@@ -128,18 +128,22 @@ pub(crate) enum Railed<'a> {
 impl<'a> Railed<'a> {
     /// `entry` on the rail, if it sits there: a card, or a message with an
     /// origin, whose first words `lead` reads. The person's own message is
-    /// a bubble.
+    /// a bubble; one from Discord, and how work the bot asked for ended, are
+    /// blocks of their own.
     pub(crate) fn of(
         entry: &'a Entry,
         lead: impl FnOnce(&UserMessage) -> SharedString,
     ) -> Option<Self> {
         match entry {
-            Entry::Notice(notice) => Some(Self::Card(notice)),
-            Entry::User(message) => message.origin().map(|origin| Self::Message {
-                message,
-                origin,
-                lead: lead(message),
-            }),
+            Entry::Notice(notice) if !notice.ends_bot_approval() => Some(Self::Card(notice)),
+            Entry::User(message) => message
+                .origin()
+                .filter(|origin| !matches!(origin, Origin::Discord(_)))
+                .map(|origin| Self::Message {
+                    message,
+                    origin,
+                    lead: lead(message),
+                }),
             _ => None,
         }
     }
@@ -279,6 +283,8 @@ pub(crate) enum Link {
     PullRequest { id: PullRequestId, url: String },
     /// Another session, such as one this one started.
     Session(SessionId),
+    /// A session on a linked machine.
+    SessionOn(DaemonId, SessionId),
     /// A tab of the session's browser, to show in the panel.
     BrowserTab(String),
     /// A subagent's session, with the line that names it, its title until
@@ -389,7 +395,7 @@ impl<'a> Line<'a> {
             }
             Origin::Rho(RhoNotice::Notification) => rho("Rho told the session what happened"),
             Origin::Rho(RhoNotice::Other) => rho("A message from Rho"),
-            Origin::Other => words(Speaker::Unnamed),
+            Origin::Other | Origin::Discord(_) => words(Speaker::Unnamed),
         }
     }
 

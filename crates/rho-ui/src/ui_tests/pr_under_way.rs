@@ -270,7 +270,7 @@ fn a_briefs_pr_link_opens_in_the_panel() {
     ui.toggle_panel_key();
     ui.click("panel-tab-brief");
     ui.wait_until("the brief", |window, cx, app| {
-        is_visible(window, "brief-text") && app.brief_text(cx).as_deref() == Some(brief)
+        is_visible(window, "brief-text") && app.note_text(cx).as_deref() == Some(brief)
     });
 
     // Kit's `TextView` names no link, so each is found where it is drawn:

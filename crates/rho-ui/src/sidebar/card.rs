@@ -248,8 +248,8 @@ impl SidebarView {
             card.fact(Lucide::Pin, muted, "Pinned");
         }
         let workspaces = self.workspaces.read(cx);
-        let projects = self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-        let branch = workspaces.get(row.workspace).branch.as_ref();
+        let projects = self.row_projects(row, cx);
+        let branch = (row.own_project()).and_then(|ix| workspaces.get(ix).branch.as_ref());
         card.place(&projects, branch, muted);
         if let Some(mark) = self.prs.read(cx).mark(&row.id) {
             let (state, icon, color) = state_shown(mark.pr.state, theme);

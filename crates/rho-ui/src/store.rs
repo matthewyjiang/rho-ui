@@ -203,6 +203,8 @@ pub(crate) enum Key {
     /// The daemon each machine's hello last named, a line per machine; see
     /// [`crate::machines::KnownDaemons`].
     MachineDaemons,
+    /// Each machine's bot, a line per bot; see [`crate::bot::KnownBots`].
+    KnownBots,
     /// The agent each machine's onboarding ended with, a line per machine;
     /// see [`crate::onboarding::SetupAgents`].
     SetupAgents,
@@ -244,6 +246,7 @@ impl Key {
             Key::FoldedModelRuntimes => "folded-model-runtimes",
             Key::MachinesView => "machines-view",
             Key::MachineDaemons => "machine-daemons",
+            Key::KnownBots => "known-bots",
             Key::SetupAgents => "setup-agents",
             #[cfg(not(target_family = "wasm"))]
             Key::ClientId => "client-id",

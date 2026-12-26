@@ -21,6 +21,7 @@
 mod about;
 mod agents;
 mod appearance;
+mod bot;
 mod configured;
 mod controls;
 mod custom_themes;
@@ -45,6 +46,8 @@ mod source_control;
 mod theme_picker;
 mod triggers;
 mod worktrees;
+
+pub(crate) use bot::rename_bot;
 
 use std::rc::Rc;
 
@@ -76,6 +79,7 @@ use crate::design::space;
 use crate::keys::main_modifier;
 use crate::{
     auths::Auths,
+    bot::Bots,
     configured::Configured,
     confirm::holding,
     forge::Forges,
@@ -97,6 +101,7 @@ use crate::{
     worktrees::Worktrees,
 };
 use agents::AgentsFields;
+use bot::BotFields;
 pub(crate) use configured::ask_to_trust_hooks;
 use configured::ConfiguredFields;
 #[cfg(test)]
@@ -147,6 +152,8 @@ pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
+    /// The bot, on whichever machine it lives.
+    Bot,
     /// The page to add a machine, on Machines.
     AddMachine,
     /// Add forge… on Source control, over the page.
@@ -163,14 +170,19 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         return;
     }
     app.installs.update(cx, Installs::check_bridges);
-    if let Start::AddForge(asked) = &start {
-        app.machine = Some(asked.machine.clone());
+    match &start {
+        Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
+        Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
         match start {
             Start::HookTrust => view.reveal_hook_trust(cx),
             Start::AddMachine => view.start_add_machine(cx),
+            Start::Bot => {
+                view.bot.list();
+                view.start_on(BOT_PAGE, cx);
+            }
             Start::FirstPage | Start::AddForge(_) => {}
         }
         view
@@ -225,6 +237,8 @@ pub(crate) struct AppState {
     pub(crate) worktrees: Entity<Worktrees>,
     /// Each machine's triggers.
     pub(crate) triggers: Entity<Triggers>,
+    /// Each machine's bot.
+    pub(crate) bots: Entity<Bots>,
     /// The MCP servers and hooks each machine's rho configures.
     pub(crate) configured: Entity<Configured>,
     /// The machine of the session or draft on screen, which shows first.
@@ -252,6 +266,9 @@ pub(crate) struct AppState {
     pub(crate) new_session: agents::NewSession,
     /// Opens a listed session, as a trigger's row does.
     pub(crate) open_session: triggers::OpenSession,
+    /// Opens a session of a machine's bot: its private chat, or the one that
+    /// answers in a channel.
+    pub(crate) open_bot: bot::OpenBot,
 }
 
 /// One choice in a font Select.
@@ -334,6 +351,7 @@ struct SettingsView {
     providers: ProvidersFields,
     worktrees: WorktreesFields,
     triggers: TriggersFields,
+    bot: BotFields,
     configured: ConfiguredFields,
     agents: AgentsFields,
     skills: SkillsFields,
@@ -354,6 +372,7 @@ impl SettingsView {
             auths,
             worktrees,
             triggers,
+            bots,
             configured,
             machine,
             project,
@@ -366,6 +385,7 @@ impl SettingsView {
             updates,
             new_session,
             open_session,
+            open_bot,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
@@ -398,6 +418,15 @@ impl SettingsView {
                 &sidebar,
                 &workspaces,
                 window,
+                cx,
+            ),
+            bot: BotFields::new(
+                bots,
+                &sidebar,
+                &projects,
+                &workspaces,
+                &machines,
+                open_bot,
                 cx,
             ),
             configured: ConfiguredFields::new(
@@ -667,6 +696,13 @@ impl MachineDropdown {
             self.icon = Icon::new(Lucide::Server);
         }
         self.all = Some(all);
+        self
+    }
+
+    /// Offers only `machines`.
+    fn among(mut self, machines: &[MachineId]) -> Self {
+        self.choices
+            .retain(|(machine, _, _)| machines.contains(machine));
         self
     }
 
@@ -1192,6 +1228,9 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
 
 /// How many pages the App group has, before those of By machine.
 const APP_PAGES: usize = 5;
+const MACHINE_PAGES: usize = 4;
+/// Without Bot's.
+const EXTENSION_PAGES: usize = 6;
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
 const MACHINES_PAGE: usize = 2;
@@ -1199,6 +1238,8 @@ const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
 const RHO_PAGE: usize = APP_PAGES;
 const PROVIDERS_PAGE: usize = APP_PAGES + 1;
 const WORKTREES_PAGE: usize = APP_PAGES + 3;
+/// Last, after those that are always there.
+const BOT_PAGE: usize = APP_PAGES + MACHINE_PAGES + EXTENSION_PAGES;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1216,6 +1257,7 @@ impl Render for SettingsView {
         let skills = self.skills_page(cx);
         let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
+        let bot = self.bot_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let experimental = self.experimental_page(front, cx);
         let app: [_; APP_PAGES] = [
@@ -1225,8 +1267,9 @@ impl Render for SettingsView {
             about.finish(front, &self.panel, None),
             experimental,
         ];
-        let by_machine = vec![rho, providers, source_control, worktrees];
-        let extensions = vec![configured, triggers, plugins, skills, prompts, agents];
+        let by_machine: [_; MACHINE_PAGES] = [rho, providers, source_control, worktrees];
+        let extensions: [_; EXTENSION_PAGES] =
+            [configured, triggers, plugins, skills, prompts, agents];
         let first_extension = app.len() + by_machine.len();
         self.keep_hook_trust_revealed(first_extension, cx);
         let panel = self.panel.read(cx);
@@ -1240,7 +1283,10 @@ impl Render for SettingsView {
                 })
                 .collect()
         };
-        let by_machine = finish(app.len(), by_machine);
+        let by_machine = finish(app.len(), by_machine.into());
+        // Last, as it comes with the first machine that can keep a bot,
+        // which would move the pages after it.
+        let extensions = extensions.into_iter().chain(bot).collect();
         let extensions = finish(first_extension, extensions);
         let theme = cx.theme();
         // The page list is tinted, and rounded where it meets the dialog's

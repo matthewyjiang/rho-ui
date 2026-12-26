@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rho_protocol::{
-    ApprovalAsk, ApprovalSource, Ask, InputAsker, InputRequest, InputRequestId, JobState,
-    Operation, PromptedBy, QuestionAsk, SessionEvent, SessionId,
+    ApprovalAsk, ApprovalSource, Ask, BotAction, BotApproval, BotAsker, BotChannelName, BotWork,
+    DaemonId, DaemonIdentity, InputAnswer, InputAsker, InputRequest, InputRequestId, JobState,
+    Operation, PermissionMode, PromptedBy, QuestionAsk, Resolution, SessionEvent, SessionId,
 };
 
-use super::FakeDaemon;
+use super::{cards, FakeDaemon, FakeSession, WORK_STARTED};
 
 /// What [`FakeDaemon::pose`] puts a session in.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +26,31 @@ pub enum Pose<'a> {
     AsksStarter(&'a str),
     /// Its turn asks the person to approve running this command.
     Approval(&'a str),
+    /// The bot, whose private chat it is, asks whether it may start this
+    /// task, for john in #agents.
+    Work(&'a str),
+    /// The same with the folder on the linked machine named first.
+    WorkOn(&'a str, &'a str),
+}
+
+/// What the bot asks to start `task`, on linked machine `on` if one is
+/// named, its reason as Rho words it.
+fn work(task: &str, on: Option<&str>) -> Ask {
+    let folder = "~/code/shop";
+    let channel = BotChannelName::new("c-agents", "agents");
+    let mut work = BotWork::new(folder, task, PermissionMode::Auto);
+    if let Some(name) = on {
+        let id = DaemonId::new("00000000-0000-4000-8000-0000000000aa").expect("a UUID");
+        work = work.on_machine(DaemonIdentity::new(id, name));
+    }
+    Ask::Approval(ApprovalAsk {
+        source: ApprovalSource::Rho,
+        operation: Operation::Bot(BotApproval::new(
+            BotAction::StartWork(work),
+            Some(BotAsker::new("u-john", "john", channel)),
+        )),
+        reason: format!("john (account u-john) asks for work in #agents.\nFolder: {folder}\nRuns in Auto\nTask:\n    {task}"),
+    })
 }
 
 impl FakeDaemon {
@@ -51,7 +77,8 @@ impl FakeDaemon {
         session.prompted_by = Some(by);
     }
 
-    /// Puts session `id` in `pose`, in a turn of its own.
+    /// Puts session `id` in `pose`, in a turn of its own, but for
+    /// [`Pose::Work`].
     ///
     /// # Panics
     ///
@@ -91,6 +118,8 @@ impl FakeDaemon {
                 }),
                 None,
             ),
+            Pose::Work(task) => (work(task, None), None),
+            Pose::WorkOn(machine, task) => (work(task, Some(machine)), None),
         };
         let mut request = InputRequest {
             id: InputRequestId(turn.number),
@@ -102,6 +131,15 @@ impl FakeDaemon {
             told_starter: false,
             held_by: None,
         };
+        if let Pose::Work(task) | Pose::WorkOn(_, task) = pose {
+            // rho asks this beside whatever turn runs, if one does.
+            request.asker = InputAsker::Session;
+            session.bot_asks.push((request.clone(), task.to_owned()));
+            session.publish(SessionEvent::InputRequested {
+                request: Box::new(request),
+            });
+            return;
+        }
         request.set_held_by(held_by);
         session.turn = Some(super::Turn {
             input: Some(request.clone()),
@@ -157,5 +195,20 @@ impl FakeDaemon {
         assert!(session.turn.is_some(), "{id} runs no turn to finish");
         session.updated_at = date;
         session.answer(&format!("{id}-m{date}"), "Done.");
+    }
+}
+
+impl FakeSession {
+    /// Closes request `id` of the bot with `answer`. Of work that starts, a
+    /// line stays. No turn runs for it.
+    pub(super) fn answer_bot(&mut self, id: InputRequestId, answer: &InputAnswer) {
+        self.bot_asks.retain(|(request, _)| request.id != id);
+        self.publish(SessionEvent::InputResolved {
+            id,
+            resolution: Resolution::Answered,
+        });
+        if *answer == InputAnswer::AllowOnce {
+            self.notify(&WORK_STARTED, cards::Sender::Typed);
+        }
     }
 }

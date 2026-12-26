@@ -37,7 +37,7 @@ use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
-use super::{Ix, Transcript};
+use super::{chat, Ix, Transcript};
 use crate::{
     rail::{self, Card},
     themes::MatchColors,
@@ -57,7 +57,8 @@ pub(crate) enum CardPart {
 /// Where in an entry a match lies, in the order the transcript draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Field {
-    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words.
+    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words;
+    /// or message `n` from Discord, its writer or its text.
     Card(usize, CardPart),
     /// Part `n` of the entry's Markdown: a reply's part, a prompt's text,
     /// or a notice's detail. Its ranges index the text Kit renders.
@@ -815,7 +816,8 @@ impl Transcript {
         let (Some(matcher), Some(shown)) = (&self.find.matcher, entries.get(entry)) else {
             return (Vec::new(), false);
         };
-        if self.timeline.row_of(entry).is_none() {
+        let row = self.timeline.row_of(entry);
+        if row.is_none_or(|row| self.is_hidden(row, entries)) {
             return (Vec::new(), false);
         }
         let mut hits = Vec::new();
@@ -830,6 +832,16 @@ impl Transcript {
                 }
                 found(Field::Card(n, CardPart::Text), &line.text);
             }
+        }
+        if let Some(ended) = chat::work_ended(shown) {
+            found(Field::Card(0, CardPart::Text), ended);
+        }
+        for (n, message) in chat::messages(shown).iter().enumerate() {
+            found(Field::Card(n, CardPart::Chip), &message.name);
+            found(Field::Card(n, CardPart::Text), &message.text);
+        }
+        if let Some(post) = chat::post(shown) {
+            found(Field::Card(0, CardPart::Chip), &post.mentions);
         }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
         for (n, markdown) in parts.iter().enumerate() {
@@ -961,13 +973,11 @@ impl Transcript {
         };
         self.let_scroll();
         let mut opened = row..row + 1;
-        if let Some(turn) = self.timeline.turn_of(row) {
-            let folds =
-                self.clock.is_finished(turn) && self.timeline.folds_in_working(turn, row, entries);
-            if folds && !self.worked[turn].is_open() {
-                self.open_working(turn);
-                opened = self.timeline.turn_rows(turn);
-            }
+        let folds = self.folds(row, entries);
+        let folded = |turn: &usize| self.clock.is_finished(*turn) && !self.worked[*turn].is_open();
+        if let Some(turn) = folds.filter(folded) {
+            self.open_working(turn);
+            opened = self.timeline.turn_rows(turn);
         }
         let open = |shows: Option<&mut Disclosure>| {
             if let Some(shows) = shows {
@@ -1003,6 +1013,13 @@ impl Transcript {
             Some(Row::Message(_))
                 if matches!(field, Field::Part(_))
                     && matches!(entries.get(at.entry), Some(Entry::Handoff(_))) =>
+            {
+                open(self.details.get_mut(at.entry));
+            }
+            // Messages from Discord: the folded ones open for a match there.
+            Some(Row::Message(_))
+                if matches!(field, Field::Card(line, _)
+                    if line < chat::folded(chat::messages(&entries[at.entry]))) =>
             {
                 open(self.details.get_mut(at.entry));
             }
