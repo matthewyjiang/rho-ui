@@ -60,6 +60,7 @@ struct AddForm {
     asks: Asks,
     bots: Entity<Bots>,
     key: BotKey,
+    revision: std::rc::Weak<()>,
     /// Where a new one can be kept, with several machines.
     among: Option<Among>,
     name: Entity<InputState>,
@@ -122,6 +123,7 @@ fn ask(
         asks,
         bots: bots.clone(),
         key: machine.clone(),
+        revision: bots.read(cx).revision(machine),
         among,
         name: name.clone(),
         face: BotFace::default(),
@@ -168,7 +170,7 @@ impl AddForm {
             return;
         };
         let client = bots.client(&self.key);
-        if self.asks == Asks::Rename && client.is_none() {
+        if self.asks == Asks::Rename && (client.is_none() || self.revision.upgrade().is_none()) {
             self.problem = Some("This bot is no longer available.".to_owned());
             return;
         }

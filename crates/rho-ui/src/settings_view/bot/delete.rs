@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{App, Entity, SharedString, Window};
-use rho_ui_core::{BotChannelChange, BotClient, BotPart, BotRemoval};
+use rho_ui_core::{BotChannelChange, BotPart, BotRemoval};
 
 use crate::{
     bot::{BotKey, Bots},
@@ -56,6 +56,7 @@ pub(super) fn ask(
         failure::tell(failed, not_connected(&machine.machine), window, cx);
         return;
     };
+    let revision = bots.read(cx).revision(machine);
     let title = SharedString::from(format!("{verb} {name}?"));
     let (bots, machine) = (bots.clone(), machine.clone());
     window
@@ -70,7 +71,7 @@ pub(super) fn ask(
                     confirm: verb.into(),
                 }
                 .ask(window, cx, move |window, cx| {
-                    delete(&bots, &machine, part, &daemon, failed, window, cx);
+                    delete(&bots, &machine, part, &revision, failed, window, cx);
                 }),
                 Err(error) => failure::tell(failed, error.to_string(), window, cx),
             });
@@ -84,18 +85,22 @@ fn delete(
     bots: &Entity<Bots>,
     machine: &BotKey,
     part: Part,
-    asked: &BotClient,
+    revision: &std::rc::Weak<()>,
     failed: String,
     window: &mut Window,
     cx: &mut App,
 ) {
     let state = bots.read(cx);
-    let Some(daemon) = state.client(machine).filter(|_| {
-        state
-            .daemon(&machine.machine)
-            .is_some_and(|now| asked.is_current(&now))
-    }) else {
-        failure::tell(failed, not_connected(&machine.machine), window, cx);
+    let Some(daemon) = state
+        .client(machine)
+        .filter(|_| revision.upgrade().is_some())
+    else {
+        failure::tell(
+            failed,
+            "This bot changed. Check what will be deleted again.",
+            window,
+            cx,
+        );
         return;
     };
     if let Part::Channel(id) = part {

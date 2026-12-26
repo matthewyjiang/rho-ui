@@ -244,7 +244,8 @@ impl SettingsView {
                         .item(row.item())
                         .items(channels.map(|channel| {
                             let view = cx.entity().downgrade();
-                            ChannelRow::new(&self.bot, key, channel, view).item()
+                            ChannelRow::new(&self.bot, key, channel, view, bots.revision(key))
+                                .item()
                         }))
                         .items((bot.discord.iter()).map(|_| self.add_channel(key))),
                 );

@@ -61,6 +61,7 @@ struct Picker {
     state: Entity<CommandState>,
     bots: Entity<Bots>,
     key: BotKey,
+    revision: std::rc::Weak<()>,
     offers: Offers,
     placeholder: &'static str,
     /// What it says with nothing to offer.
@@ -98,6 +99,7 @@ pub(super) fn open(
             state: cx.new(|cx| CommandState::new(window, cx)),
             bots: bots.clone(),
             key: machine.clone(),
+            revision: bots.read(cx).revision(machine),
             offers: Offers::Reading,
             placeholder,
             nothing,
@@ -124,6 +126,11 @@ impl Picker {
         let Some(choice) = choices.get(row) else {
             return;
         };
+        if self.revision.upgrade().is_none() {
+            window.close_dialog(cx);
+            failure::explain("This bot changed. Try again.", window, cx);
+            return;
+        }
         self.bots.update(cx, |bots, cx| {
             bots.change(
                 &self.key,

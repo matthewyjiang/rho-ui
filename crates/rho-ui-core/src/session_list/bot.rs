@@ -162,7 +162,13 @@ fn row_of<'a>(rows: &'a mut Vec<Row>, id: &SessionKey, seat: BotSeat) -> &'a mut
 /// until its machine answers.
 fn is_chat_folder(cwd: &Path) -> bool {
     let cwd = cwd.to_string_lossy();
-    cwd.ends_with("/.rho/bot") || cwd.ends_with(r"\.rho\bot")
+    let mut parts = cwd.rsplit(['/', '\\']);
+    let leaf = parts.next();
+    match (leaf, parts.next()) {
+        (Some("bot"), Some(".rho")) => true,
+        (Some(_), Some("bots")) => parts.next() == Some(".rho"),
+        _ => false,
+    }
 }
 
 fn element_id(session: &SessionKey) -> Arc<str> {
@@ -245,6 +251,9 @@ mod tests {
         for (cwd, waits) in [
             ("/home/me/.rho/bot", true),
             (r"C:\Users\me\.rho\bot", true),
+            ("/home/me/.rho/bots/abc", true),
+            (r"C:\Users\me\.rho\bots\abc", true),
+            ("/home/me/.rho/bots/abc/123", false),
             ("/home/me/code/bot", false),
         ] {
             list.set_saved(&here(), vec![saved("a", Some("a"), 30), chat(cwd)]);

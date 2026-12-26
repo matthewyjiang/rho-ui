@@ -51,6 +51,7 @@ struct TokenForm {
     adds: bool,
     bots: Entity<Bots>,
     key: BotKey,
+    revision: std::rc::Weak<()>,
     input: Entity<InputState>,
     /// Why the last token wasn't taken.
     problem: Option<String>,
@@ -77,6 +78,7 @@ pub(super) fn open(
         adds: matches!(of, Token::PutsOnDiscord(_)),
         bots: bots.clone(),
         key: machine.clone(),
+        revision: bots.read(cx).revision(machine),
         input: token.clone(),
         problem: None,
         checking: false,
@@ -118,6 +120,11 @@ impl TokenForm {
         }
         self.input
             .update(cx, |token, cx| token.set_value("", window, cx));
+        if self.revision.upgrade().is_none() {
+            self.problem = Some("This bot changed. Open its settings again.".to_owned());
+            cx.notify();
+            return;
+        }
         let Some(daemon) = self.bots.read(cx).client(&self.key) else {
             self.problem = Some(not_connected(&self.key.machine).to_string());
             cx.notify();

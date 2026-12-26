@@ -5,7 +5,10 @@
 //! The bot's names are other people's text: drawn as one line, never as
 //! Markdown, and told apart by their ids.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::{Rc, Weak},
+};
 
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{
@@ -48,6 +51,8 @@ pub(crate) fn ending(id: &str, ids: &[&str]) -> String {
 }
 
 pub(crate) struct Entry {
+    /// Expires on any change to this bot, even if the machine later reports the same snapshot.
+    revision: Rc<()>,
     pub(crate) bot: Option<Bot>,
     pub(crate) removal_waits: Option<String>,
 }
@@ -63,6 +68,7 @@ fn roster(state: BotState, multiple: bool) -> Roster {
                 (
                     Some(entry.id),
                     Entry {
+                        revision: Rc::new(()),
                         bot: entry.bot,
                         removal_waits: entry.removal_waits,
                     },
@@ -73,6 +79,7 @@ fn roster(state: BotState, multiple: bool) -> Roster {
         BTreeMap::from([(
             None,
             Entry {
+                revision: Rc::new(()),
                 bot: state.bot,
                 removal_waits: state.removal_waits,
             },
@@ -80,6 +87,40 @@ fn roster(state: BotState, multiple: bool) -> Roster {
     } else {
         BTreeMap::new()
     }
+}
+
+/// Do not let a duplicate session acquire one bot's parent and another's open action.
+fn remove_disputed_sessions(roster: &mut Roster) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut disputed = BTreeSet::new();
+    for bot in roster.values().filter_map(|entry| entry.bot.as_ref()) {
+        let channels = bot.discord.iter().flat_map(|on| &on.channels);
+        for id in bot
+            .chat
+            .iter()
+            .chain(channels.filter_map(|channel| channel.session.as_ref()))
+        {
+            if !seen.insert(id.as_str()) {
+                disputed.insert(id.as_str().to_owned());
+            }
+        }
+    }
+    if !disputed.is_empty() {
+        for bot in roster.values_mut().filter_map(|entry| entry.bot.as_mut()) {
+            let channels = bot.discord.iter_mut().flat_map(|on| &mut on.channels);
+            for seat in
+                std::iter::once(&mut bot.chat).chain(channels.map(|channel| &mut channel.session))
+            {
+                if seat
+                    .as_ref()
+                    .is_some_and(|id| disputed.contains(id.as_str()))
+                {
+                    *seat = None;
+                }
+            }
+        }
+    }
+    disputed
 }
 
 /// What is known of one connected machine's bot.
@@ -98,6 +139,7 @@ struct MachineBot {
     id: MachineId,
     daemon: Daemon,
     listing: Listing,
+    ambiguous: BTreeSet<String>,
     /// The changes with no answer yet, each with its channel's id.
     asked: Vec<(Option<BotId>, String, BotChannelChange)>,
 }
@@ -305,10 +347,11 @@ impl Bots {
             });
         }
         let prior = was.and_then(|was| was.owner.as_ref());
-        let owner = self
-            .owner(session)
-            .filter(|key| prior.is_none_or(|before| before == key));
-        let bot = owner.as_ref().and_then(|key| self.bot(key));
+        let current = self.owner(session);
+        let owner = current
+            .as_ref()
+            .filter(|key| prior.is_none_or(|before| before.id.is_none() || before == *key));
+        let bot = owner.and_then(|key| self.bot(key));
         let chat = bot.and_then(|bot| bot.chat.as_ref());
         let is_chat = chat.is_some_and(|chat| chat.as_str() == session.id.as_str());
         let now = bot.and_then(|bot| bot.discord.as_ref()).and_then(|on| {
@@ -320,12 +363,21 @@ impl Bots {
         });
         let id = channel.or_else(|| now.map(|channel| channel.id.as_str()));
         let seat = if let Some(id) = id.or(previous.filter(|_| !is_chat)) {
-            let destination = now.filter(|active| active.id == id);
+            let active = now.filter(|active| active.id == id);
+            let disputed = self
+                .entry(&session.machine)
+                .is_some_and(|on| on.ambiguous.contains(session.id.as_str()));
+            let destination = active.or_else(|| {
+                let prior = prior.filter(|key| {
+                    key.id.is_some() && previous == Some(id) && current.is_none() && !disputed
+                })?;
+                self.channel(prior, id)
+            });
             Seat::Channel {
                 id: id.to_owned().into(),
                 name: destination.map(|channel| format!("#{}", channel.name).into()),
                 url: destination.and_then(channel_url),
-                over: known && destination.is_none(),
+                over: known && active.is_none(),
             }
         } else if is_chat {
             Seat::Private
@@ -334,7 +386,7 @@ impl Bots {
         };
         Some(BotSession {
             name: bot.map(|bot| bot.name.clone().into()),
-            owner: owner.or_else(|| prior.cloned()),
+            owner: owner.or(prior).cloned(),
             face: bot.map_or_default(|bot| bot.face),
             seat,
             details: self.details,
@@ -402,6 +454,15 @@ impl Bots {
             return None;
         };
         roster.get(&key.id)?.bot.as_ref()
+    }
+
+    pub(crate) fn revision(&self, key: &BotKey) -> Weak<()> {
+        let Some(Listing::Read(roster)) = self.listing(&key.machine) else {
+            return Weak::new();
+        };
+        roster
+            .get(&key.id)
+            .map_or_default(|entry| Rc::downgrade(&entry.revision))
     }
 
     pub(crate) fn client(&self, key: &BotKey) -> Option<BotClient> {
@@ -520,6 +581,7 @@ impl Bots {
         self.machines.push(MachineBot {
             id: machine.clone(),
             daemon: daemon.clone(),
+            ambiguous: BTreeSet::new(),
             listing: if keeps {
                 Listing::Reading
             } else {
@@ -570,7 +632,15 @@ impl Bots {
     ) {
         let mut machines = self.machines.iter_mut();
         if let Some(entry) = machines.find(|entry| entry.id == *machine) {
-            let roster = roster(state, entry.daemon.info().multiple_bots());
+            let mut roster = roster(state, entry.daemon.info().multiple_bots());
+            entry.ambiguous = remove_disputed_sessions(&mut roster);
+            if let Listing::Read(old) = &entry.listing {
+                for (id, new) in &mut roster {
+                    if let Some(old) = old.get(id).filter(|old| old.bot == new.bot) {
+                        new.revision = Rc::clone(&old.revision);
+                    }
+                }
+            }
             self.known.set(machine, &roster);
             entry.listing = Listing::Read(roster);
             cx.notify();

@@ -105,6 +105,12 @@ fn a_pending_level_never_moves_to_the_surviving_bot() {
     ui.wait_until("both levels", |window, _, _| {
         is_usable(window, one) && is_usable(window, two)
     });
+    ui.click("bot-channel-add-folder-c-agents-local-fake-2");
+    bot::pick(&mut ui, "/w/shop");
+    ui.wait_until("only the second bot can read it", |window, _, _| {
+        is_visible(window, "bot-folder-/w/shop-local-fake-2")
+            && window.try_find("bot-folder-/w/shop-local-fake-1").is_none()
+    });
     let before = ui.label(one);
     local.hold(Answers::BotCalls);
     ui.click(two);
@@ -144,6 +150,25 @@ fn a_channel_needs_one_matching_session_owner() {
         channel.session.as_ref().unwrap().as_str(),
         ui.session().id().as_str()
     );
+    let id = ui.session().id().clone();
+    ui.click("session-local-s1");
+    ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
+    local.pose(
+        id.as_str(),
+        rho_ui_core::fake_daemon::Pose::Approval("cargo test"),
+    );
+    ui.wait_for_label("bot-local:fake-2-status", "1 needs you");
+    assert_ne!(
+        ui.label("bot-local:fake-1-status").as_deref(),
+        Some("1 needs you")
+    );
+    ui.click("bot-local:fake-2-status");
+    ui.wait_for_session("the matching approval", |session| *session.id() == id);
+    ui.wait_until("the request", |window, _, _| {
+        is_usable(window, "approval-deny")
+    });
+    ui.click("approval-deny");
+    ui.wait_for_session("denied", |session| !session.state().is_busy());
     let claim = |owner, session| {
         local.edit_bot_by_id(owner, |bot| {
             bot.as_mut().unwrap().discord.as_mut().unwrap().channels[0].session = session;
@@ -173,4 +198,24 @@ fn a_channel_needs_one_matching_session_owner() {
                 && !is_usable(window, "open-in-discord")
         )
     });
+}
+
+/// A legacy daemon cannot take a selector. Never reuse a dialog opened
+/// for its former bot when a replacement arrives on the same connection.
+#[test]
+fn a_legacy_rename_expires_when_the_bot_changes() {
+    let local = bot_machines::keeper();
+    local.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let mut ui = open_bots("bot-replaced", &local, &[], StateDb::in_memory());
+    ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-menu"));
+    ui.click("bot-menu");
+    click_menu_item(&mut ui, "Rename…");
+    ui.settle();
+    ui.act(|window, cx| window.input("Finch", cx));
+    local.edit_bot(|bot| *bot = Some(on_discord("Robin")));
+    ui.wait_for_label("bot-row", "Robin");
+    ui.click("bot-add-ok");
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "bot-name-line")));
+    assert_eq!(local.bot(), Some(on_discord("Robin")));
 }

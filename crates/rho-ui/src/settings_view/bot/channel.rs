@@ -78,6 +78,7 @@ pub(super) struct ChannelRow {
     open: OpenBot,
     view: View,
     key: BotKey,
+    revision: std::rc::Weak<()>,
     channel: BotChannel,
     /// `#agents`.
     name: SharedString,
@@ -93,6 +94,7 @@ impl ChannelRow {
         machine: &BotKey,
         channel: &BotChannel,
         view: View,
+        revision: std::rc::Weak<()>,
     ) -> Self {
         let who = if channel.missing {
             // Discord doesn't tell the two apart.
@@ -118,6 +120,7 @@ impl ChannelRow {
             open: Rc::clone(&fields.open),
             view,
             key: machine.clone(),
+            revision,
             name: format!("#{}", channel.name).into(),
             who: who.into(),
             can_answer: !channel.missing && channel.lacks.is_none(),
@@ -247,7 +250,12 @@ impl ChannelRow {
         failed: String,
     ) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
         let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
+        let revision = self.revision.clone();
         move |window, cx| {
+            if revision.upgrade().is_none() {
+                crate::failure::explain("This bot changed. Try again.", window, cx);
+                return;
+            }
             bots.update(cx, |bots, cx| {
                 bots.change(&machine, &id, change.clone(), failed.clone(), window, cx);
             });
