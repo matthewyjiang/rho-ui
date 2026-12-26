@@ -163,7 +163,7 @@ impl FakeSession {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
                 Delivered::Started(child) => {
-                    self.start_through_sessions(&format!("t-{id}-{n}"), child, "session")
+                    self.start_through_sessions(&format!("t-{id}-{n}"), child, "session");
                 }
                 Delivered::Post(to, text, posted) => {
                     let input = if to.is_empty() {
