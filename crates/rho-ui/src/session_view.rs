@@ -2676,7 +2676,14 @@ impl SessionView {
     /// change waits does; one the daemon refused goes back in the composer.
     fn send_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.in_channel() {
+            let why = if message.unanswered {
+                "Couldn't confirm whether the message was sent. Check Discord before trying again."
+            } else {
+                "Message not sent. Write in Discord instead."
+            };
+            self.error = Some(why.to_owned());
             self.give_back_unsent(message, window, cx);
+            self.after_change(window, cx);
             return;
         }
         // No connection follows the session now, or the one that did
@@ -4104,7 +4111,14 @@ impl SessionView {
             return h_flex()
                 .justify_center()
                 .gap(space::SIBLING)
-                .when(*over, |row| row.child("This session is over"))
+                .when(*over, |row| {
+                    row.child(
+                        div()
+                            .id("channel-over")
+                            .test_support()
+                            .child("This session is over"),
+                    )
+                })
                 .when_some(url.clone(), |row, url| {
                     row.child(
                         Button::new("open-in-discord")

@@ -298,7 +298,7 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
 
     edit(ui.fake(), |bot| bot.channels[0].session = None);
     ui.wait_until("it is over", |window, _, _| {
-        window.try_find("composer-attach").is_none() && is_visible(window, "toggle-settled")
+        is_visible(window, "channel-over") && is_visible(window, "toggle-settled")
     });
     ui.click("toggle-settled");
     ui.wait_until("the old session", |window, _, _| {
@@ -429,15 +429,11 @@ fn a_late_channel_never_sends_the_draft() {
         window.press("enter", cx);
     });
     ui.fake().release(Answers::Configures);
-    ui.poll(
-        WAIT,
-        "the unsent message back",
-        |ui| {
-            ui.frame();
-            ui.composer_text().contains("waiting")
-        },
-        Harness::labels_seen,
+    ui.wait_for_label(
+        "session-error",
+        "Message not sent. Write in Discord instead.",
     );
+    assert_eq!(ui.composer_text(), "waiting\n\ntest");
     assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
