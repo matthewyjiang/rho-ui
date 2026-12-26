@@ -304,16 +304,15 @@ impl Families {
         let under_way = members().any(|row| {
             !row.activity.is_idle() || (row.watching && row.apart_from(rest, now).is_none())
         });
-        let (attention, ranked) = match starter.kind {
-            Kind::Session => (pressing.fold(starter.attention(), Ord::min), updated),
-            Kind::Lead => {
-                let asks = pressing.any(|pressed| pressed == Attention::Asks);
-                let own = match starter.attention() {
-                    Attention::Runs => Attention::Rests,
-                    own => own,
-                };
-                (if asks { Attention::Asks } else { own }, starter.updated)
-            }
+        let (attention, ranked) = if starter.is_leading() {
+            let asks = pressing.any(|pressed| pressed == Attention::Asks);
+            let own = match starter.attention() {
+                Attention::Runs => Attention::Rests,
+                own => own,
+            };
+            (if asks { Attention::Asks } else { own }, starter.updated)
+        } else {
+            (pressing.fold(starter.attention(), Ord::min), updated)
         };
         FamilyMarks {
             rank: Rank {
@@ -523,9 +522,7 @@ impl SessionList {
         match row.family {
             Family::Hidden => None,
             Family::Started { .. } if grouped => None,
-            Family::Top(marks)
-                if grouped || row.kind == Kind::Lead && row.shelf == Shelf::Active =>
-            {
+            Family::Top(marks) if grouped || row.is_leading() && row.shelf == Shelf::Active => {
                 Some(marks.rank)
             }
             Family::Top(_) | Family::Started { .. } => Some(Rank {

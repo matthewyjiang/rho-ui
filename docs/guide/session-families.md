@@ -6,6 +6,8 @@ A session and the sessions under it form a family, which moves as one in the sid
 
 A [lead](./leads) heads a family of its own, even when another session started it. It has its own row under **Leads**, and settles, snoozes, pins and is deleted apart from the session that started it.
 
+A session that leads a routine has its row under **Routines**, above the leads. That is one with a [trigger](https://matthewyjiang.github.io/rho/tools-workspace/triggers), paused or not, that it added or that runs in it, and with an agent of a plugin or your own. With Rho's own `lead` or default agent, or under another session, a session with a trigger stays where it is.
+
 - **Mark the starter, not the children.** Pin, snooze and settle the starter. It offers none of these, nor Delete, while any session in the family is busy.
 - **A child can only be settled on its own**, while the family is active and the child isn't busy.
 - **A child settled separately stays in Agents.** **Filter sessions** still finds it, including when Rho settled it after its last pull request merged or a week of inactivity. Restore, new activity or the end of a snooze brings it back.

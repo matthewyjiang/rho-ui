@@ -2,8 +2,8 @@
 //! Triggers: live as the daemon pushes them, and what is asked of one.
 
 use rho_ui_core::{
-    fake_daemon::TriggerMethods, JobState, ListedTrigger, Trigger, TriggerRun, TriggerTarget,
-    TriggerTime,
+    fake_daemon::{Pose, TriggerMethods},
+    JobState, ListedTrigger, Trigger, TriggerRun, TriggerTarget, TriggerTime,
 };
 
 use super::*;
@@ -172,4 +172,74 @@ fn an_older_rho_shows_no_triggers() {
         },
     );
     open_page(&mut ui, "triggers-too-old");
+}
+
+/// The lead of a routine gets a section of its own once it adds a trigger,
+/// be it paused and its sessions elsewhere. The section folds, across runs
+/// too, and stays when the connection ends.
+#[test]
+fn a_routines_lead_gets_a_section_with_its_trigger() {
+    const HEADER: &str = "routines-header";
+    const LEAD: &str = "session-local-issues";
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script::default());
+    let folder = |name: &str| {
+        let folder = home.path().join(name);
+        std::fs::create_dir_all(&folder).expect("its folder");
+        folder
+    };
+    daemon.save_lead("lead", &folder("leads"), "Ship the picker", &[]);
+    daemon.save_session("issues", &folder("issues"), "New issues");
+    daemon.set_agent("issues", "issues-lead");
+    for (id, title) in [("i-12", "Crash on resize"), ("i-14", "Slow first paint")] {
+        daemon.start_session("issues", id, title, Started::Idle);
+        daemon.set_agent(id, "issue-agent");
+    }
+    keep(&daemon, &["s1"]);
+    let elsewhere = TriggerTarget::Workspace {
+        path: home.path().to_path_buf(),
+    };
+    let mut trigger = Trigger::new("issues", "Look into it", elsewhere);
+    trigger.when = Some(TriggerTime::Every { seconds: 60 });
+    trigger.paused = true;
+    let lead = SessionId::from("issues").into();
+    let trigger = ListedTrigger::new(trigger, None, None, None).added_by(Some(lead));
+    let machines = Machines {
+        rho_home: Some(home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let target = daemon.target();
+    let mut ui = Harness::open_with("routines", target, Some(daemon), machines);
+    ui.wait_until("the list", |window, _, _| {
+        is_visible(window, "leads-header") && is_visible(window, LEAD)
+    });
+    ui.act(|window, _| assert!(window.try_find(HEADER).is_none(), "no trigger"));
+
+    ui.fake().put_trigger(trigger);
+    ui.wait_until("the section", |window, _, _| is_visible(window, HEADER));
+    ui.fake().pose("i-12", Pose::Working);
+    ui.wait_until("an item at work", |window, _, _| {
+        label_of(window, "session-local-issues-status").as_deref() == Some("Working")
+    });
+    let section = ui.bounds_of(HEADER);
+    let leads = ui.bounds_of("leads-header");
+    let row = ui.bounds_of(LEAD);
+    assert!(section.top() < row.top() && row.top() < leads.top());
+    ui.shot("section");
+
+    ui.click(HEADER);
+    ui.wait_until("it folds", |window, _, _| !is_visible(window, LEAD));
+    let mut ui = ui.reopen("routines-reopened");
+    ui.wait_until("folded still", |window, _, _| {
+        is_visible(window, HEADER) && !is_visible(window, LEAD)
+    });
+    ui.click(HEADER);
+    ui.wait_until("it opens", |window, _, _| is_visible(window, LEAD));
+
+    ui.fake().stop();
+    ui.wait_until("its connection gone", |_, cx, app| {
+        let status = app.machine_status(&MachineId::local(), cx);
+        !matches!(status, Some(MachineStatus::Ready { .. }))
+    });
+    assert!(ui.label(HEADER).is_some(), "its machine is gone");
 }

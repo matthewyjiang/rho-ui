@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Kind, SessionKey, TurnInstant};
+use crate::{SessionKey, TurnInstant};
 
 use super::{
     family::{Families, Rank},
@@ -121,8 +121,7 @@ impl SessionList {
             if shelved || !row.saved {
                 continue;
             }
-            let runs =
-                marks.busy && marks.rank.attention >= Attention::Rests && row.kind != Kind::Lead;
+            let runs = marks.busy && marks.rank.attention >= Attention::Rests && !row.is_leading();
             let used = self.stays_shown(families, ix);
             let held = runs || used || gone;
             let mut spot = was.copied().filter(|_| held).unwrap_or(Spot {
@@ -176,7 +175,7 @@ mod tests {
     use super::*;
     use crate::{
         session_list::{JobSession, SavedSession},
-        Child, JobActivity, SessionMark,
+        Child, JobActivity, Kind, SessionMark,
     };
 
     /// "a", "b" and "c", last active in that order, "a" latest, at rest.

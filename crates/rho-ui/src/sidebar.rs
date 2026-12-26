@@ -99,6 +99,7 @@ use crate::{
     store::{Key, StateDb},
     time,
     title_bar::top_row_height,
+    triggers::Triggers,
     unsaved_files::UnsavedFiles,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
@@ -465,6 +466,7 @@ impl SectionFolds {
 
     fn key(section: Section) -> Key {
         match section {
+            Section::Routines => Key::RoutinesFold,
             Section::Leads => Key::LeadsFold,
             Section::Sessions => Key::SessionsFold,
         }
@@ -544,7 +546,7 @@ pub(crate) struct SidebarView {
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
     viewport: Pixels,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 9],
     _tick: Task<()>,
     /// Rebuilds once the next turn has run long enough to move its row.
     moves: Option<Task<()>>,
@@ -577,6 +579,8 @@ pub(crate) struct SidebarModels {
     pub(crate) prs: Entity<PullRequests>,
     /// Each machine's bot, which heads the list.
     pub(crate) bots: Entity<Bots>,
+    /// Which sessions have a trigger, as a routine's lead does.
+    pub(crate) triggers: Entity<Triggers>,
     /// What a session's delete leaves in its folder.
     pub(crate) unsaved_files: Entity<UnsavedFiles>,
 }
@@ -614,6 +618,7 @@ impl SidebarView {
             projects,
             prs,
             bots,
+            triggers,
             unsaved_files,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
@@ -643,6 +648,9 @@ impl SidebarView {
             // rows whose agents took up a watch or ended one move.
             cx.observe(&prs, |this, _, cx| this.rebuild(cx)),
             cx.observe(&bots, |this, bots, cx| this.sync_bots(&bots, cx)),
+            cx.observe(&triggers, |this, triggers, cx| {
+                this.sync_triggers(&triggers, cx);
+            }),
         ];
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
@@ -863,6 +871,16 @@ impl SidebarView {
                 })
                 .collect();
             changed |= self.list.set_bots(machine, roster);
+        }
+        if changed {
+            self.rebuild(cx);
+        }
+    }
+
+    fn sync_triggers(&mut self, triggers: &Entity<Triggers>, cx: &mut Context<'_, Self>) {
+        let mut changed = false;
+        for (machine, sessions) in triggers.read(cx).sessions() {
+            changed |= self.list.set_triggered(machine, sessions);
         }
         if changed {
             self.rebuild(cx);
@@ -2259,6 +2277,7 @@ impl SidebarView {
         let theme = cx.theme();
         let section = line.section;
         let id = match section {
+            Section::Routines => "routines-header",
             Section::Leads => "leads-header",
             Section::Sessions => "sessions-header",
         };
