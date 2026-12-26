@@ -760,7 +760,7 @@ impl InputCard {
     }
 
     /// Whether only the header shows.
-    fn minimized(&self) -> bool {
+    pub(crate) fn minimized(&self) -> bool {
         match (self.shape, &self.body) {
             (Shape::Folded, _) => true,
             (Shape::Whole, Body::Questions { minimized, .. }) => *minimized,
