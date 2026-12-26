@@ -9,7 +9,7 @@ Hooks run programs at points in a session, such as before a tool runs. Each mach
 - **Tools and variables are lists.** A hook's **Tools** are names or prefixes such as `mcp/github/*`, separated by commas. Left empty, the hook runs for every tool. Its **Variables** are names, separated by commas, whose values it gets from Rho's environment.
 - **A hook keeps its name and its file.** To rename or move one, add it again and remove the old one.
 - **A hook that runs before a tool can stop it.** Rho waits for these hooks before the tool runs, and one that fails or runs out of time denies the tool call.
-- **A hook with a mistake doesn't run**, and the other hooks do. A file that doesn't parse runs none of its hooks. While one that can stop a tool is missing this way, its session says so above the message box until it's fixed and the hooks are reloaded. A session that isn't on screen when Rho restarts waits for you to open it, and its interrupted turn waits with it.
+- **A hook with a mistake doesn't run**, and the other hooks do. A file that doesn't parse runs none of its hooks. While one that can stop a tool is missing this way, its session says so above the message box until it's fixed and reloaded. On a low phone page, a waiting request hides that. A session that isn't on screen when Rho restarts waits for you to open it, as does its interrupted turn.
 - **A file that doesn't parse can't be edited hook by hook.** Fix your own with **Edit file…**, which saves only text Rho would load, and a project's in the project.
 
 ## When a change applies
