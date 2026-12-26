@@ -127,6 +127,10 @@ impl Doing {
 /// the composer has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Now {
+    Bot {
+        face: BotFace,
+        typing: bool,
+    },
     Working(Doing),
     /// Something holds the turn up.
     Held(Delay),
@@ -142,8 +146,6 @@ pub(crate) struct State {
     pub(crate) ended_above: bool,
     pub(crate) scrolled_up: bool,
     pub(crate) foot: Foot,
-    /// The bot's, in its own session.
-    pub(crate) face: Option<BotFace>,
 }
 
 /// What the pill says, in the sidebar's words. Never a time: it would tick
@@ -486,23 +488,69 @@ fn delay_text(delay: Delay) -> String {
     }
 }
 
+fn bot_line(of: BotFace, typing: bool, cx: &App) -> AnyElement {
+    let color = cx.theme().muted_foreground;
+    let line = h_flex()
+        .id("live-line")
+        .test_support()
+        .aria_label(if typing { "Typing" } else { "Working" })
+        .h(LINE)
+        .w_full()
+        .gap(space::SIBLING);
+    let draw = move |line: gpui_kit::Div, phase: f32| {
+        let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
+        line.child(
+            div()
+                .relative()
+                .top(rems(-0.1875 * pulse(0.)))
+                .child(face(of, bot_face::BESIDE)),
+        )
+        .when(typing, |line| {
+            line.child(
+                h_flex()
+                    .id("bot-typing")
+                    .test_support()
+                    .gap(space::PART)
+                    .children([0., 0.15, 0.3].map(|offset| {
+                        let lit = if phase < 0. {
+                            1.
+                        } else {
+                            0.35 + 0.65 * pulse(offset)
+                        };
+                        div()
+                            .size(rems(0.375))
+                            .rounded_full()
+                            .bg(color)
+                            .opacity(lit)
+                    })),
+            )
+        })
+    };
+    if cx.reduce_motion() {
+        return line
+            .child(draw(h_flex().gap(space::SIBLING), -1.))
+            .into_any_element();
+    }
+    line.child(
+        h_flex().gap(space::SIBLING).with_animation(
+            "bot-working",
+            Animation::new(Duration::from_millis(1200))
+                .repeat()
+                .with_max_fps(30.),
+            draw,
+        ),
+    )
+    .into_any_element()
+}
+
 fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let waits = || still(Lucide::Hourglass, theme.muted_foreground);
     let (icon, text) = match now {
+        Now::Bot { face, typing } => return bot_line(face, typing, cx),
         Now::Working(doing) => (ring(theme.foreground), doing.text()),
         Now::Held(delay) => (waits(), delay_text(delay).into()),
         Now::Asking => (waits(), "Waiting for an answer".into()),
-    };
-    // Where the bot's next box comes, its face beside it. A face that moves
-    // goes here.
-    let (mark, gap, icon) = match (now, state.face) {
-        (_, None) => (MARK, space::PART, icon),
-        (Now::Working(_), Some(of)) => {
-            let still = face(of, LINE).into_any_element();
-            (bot_face::BESIDE, space::SIBLING, still)
-        }
-        (_, Some(_)) => (bot_face::BESIDE, space::SIBLING, icon),
     };
     // The same without a countdown, which would be read out, and fade in, as
     // it ticks.
@@ -526,13 +574,13 @@ fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
         .aria_label(name.clone())
         .h(LINE)
         .w_full()
-        .gap(gap)
+        .gap(space::PART)
         .text_sm()
         .text_color(theme.foreground)
         .child(
             div()
                 .flex()
-                .w(mark)
+                .w(MARK)
                 .flex_shrink_0()
                 .justify_center()
                 .child(icon),

@@ -1794,6 +1794,10 @@ impl SessionView {
         // The session names the entry it changed; only its row is remeasured.
         // A new entry gets its row in `after_change`.
         if building {
+            if let Some(ix) = changed.filter(|_| !replay) {
+                self.transcript
+                    .post_changed(&self.session.entries()[ix], cx);
+            }
             let mode = if !replay && self.session.state().is_busy() {
                 cx.global::<Settings>().streaming()
             } else {

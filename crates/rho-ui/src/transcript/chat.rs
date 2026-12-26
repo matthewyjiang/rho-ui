@@ -126,6 +126,40 @@ pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
 }
 
 impl Transcript {
+    pub(crate) fn typing(&self, entries: &[Entry]) -> bool {
+        self.typing.iter().any(|id| self.running(entries).iter().any(|entry| {
+            matches!(entry, Entry::Tool(tool) if tool.id() == id && matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running))
+        }))
+    }
+
+    /// Only live updates can start motion. A provider that sent no text
+    /// preview goes straight to running, without a typing indication.
+    pub(crate) fn post_changed(&mut self, entry: &Entry, cx: &App) {
+        let Entry::Tool(tool) = entry else { return };
+        if self.chat.is_none() || tool.post().is_none() {
+            return;
+        }
+        match tool.status() {
+            ToolStatus::Pending => {
+                if !self.typing.iter().any(|id| id == tool.id()) {
+                    self.typing.push(tool.id().to_owned());
+                }
+            }
+            ToolStatus::Running => {}
+            ToolStatus::Done | ToolStatus::Failed | ToolStatus::Cancelled => {
+                self.typing.retain(|id| id != tool.id());
+                if tool.status() == ToolStatus::Done && !cx.reduce_motion() {
+                    let now = cx.background_executor().now();
+                    self.arrivals.retain(|(_, at)| {
+                        now.saturating_duration_since(*at)
+                            < cx.theme().motion_tokens().duration_normal
+                    });
+                    self.arrivals.push((tool.id().to_owned(), now));
+                }
+            }
+        }
+    }
+
     /// Shows the session as `chat`, or as any other.
     pub(crate) fn set_chat(&mut self, chat: Option<Chat>, entries: &[Entry], cx: &mut App) {
         if self.chat == chat {
@@ -345,7 +379,7 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, cx)),
+            Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, window, cx)),
             Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
                     self.render_unsent(row, ix, entries, cx)
@@ -526,6 +560,7 @@ impl Transcript {
         ix: usize,
         tool: &ToolCall,
         entries: &[Entry],
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
@@ -544,7 +579,30 @@ impl Transcript {
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                return Self::bot_box(id, body, self.face_beside(row, entries));
+                let bubble = Self::bot_box(id, body, self.face_beside(row, entries));
+                let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
+                    return bubble;
+                };
+                let tokens = theme.motion_tokens();
+                let elapsed = cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(*at);
+                if cx.reduce_motion() || elapsed >= tokens.duration_normal {
+                    return bubble;
+                }
+                let progress = elapsed.as_secs_f32() / tokens.duration_normal.as_secs_f32();
+                let shown = tokens.easing_enter.sample(progress).clamp(0., 1.);
+                let offset = tokens.distance_short * (1. - shown);
+                window.request_animation_frame();
+                return div()
+                    .w_full()
+                    .child(bubble)
+                    .relative()
+                    .top(offset)
+                    .left(-offset * 0.5)
+                    .opacity(0.2 + 0.8 * shown)
+                    .into_any_element();
             }
             ToolStatus::Pending | ToolStatus::Running => {
                 ("Sending".to_owned(), theme.muted_foreground)
