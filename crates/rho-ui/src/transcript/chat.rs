@@ -1,5 +1,5 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
-//! and a box with the bot's face for each message it sent. What it did for
+//! and a box for each message it sent. What it did for
 //! that shows only with details; how a turn ended that sent nothing always
 //! does. Others' messages are drawn as they were typed, never as Markdown.
 
@@ -59,7 +59,6 @@ const REACTION: Rems = Rems(1.);
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Chat {
-    pub(crate) face: BotFace,
     /// The bot's person alone reads it: not a Discord channel's.
     pub(crate) private: bool,
     pub(crate) details: Details,
@@ -296,20 +295,6 @@ impl Transcript {
         Some(Ending::Silent(ran.rfind(wrote).filter(|_| chat.private)))
     }
 
-    /// The face beside the bot's box at `row`, unless another follows, which
-    /// then has it.
-    fn face_beside(&self, row: usize, entries: &[Entry]) -> Option<BotFace> {
-        let below = row + 1..self.timeline.rows().len();
-        let next = below.into_iter().find(|&row| !self.is_hidden(row, entries));
-        let goes_on = next.is_some_and(|row| match self.timeline.rows()[row] {
-            Row::Message(ix) => {
-                sent(&entries[ix]).is_some() || self.chat_row(row, entries) == ChatRow::Unsent
-            }
-            Row::Work(_) => false,
-        });
-        self.chat.map(|chat| chat.face).filter(|_| !goes_on)
-    }
-
     /// What the bot reacted with to entry `ix`, the message that began its
     /// turn.
     fn reaction_to<'a>(&self, ix: usize, entries: &'a [Entry]) -> Option<&'a str> {
@@ -381,10 +366,10 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, window, cx)),
+            Entry::Tool(tool) => Some(self.render_post(ix, tool, window, cx)),
             Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
-                    self.render_unsent(row, ix, entries, cx)
+                    self.render_unsent(ix, cx)
                 } else {
                     // Its last part has it whole, in one box.
                     div().into_any_element()
@@ -556,15 +541,7 @@ impl Transcript {
 
     /// Entry `ix`, at `row`: the message `tool` sent as the bot. One on its
     /// way or refused, which shows with details, doesn't look sent.
-    fn render_post(
-        &self,
-        row: usize,
-        ix: usize,
-        tool: &ToolCall,
-        entries: &[Entry],
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
+    fn render_post(&self, ix: usize, tool: &ToolCall, window: &Window, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
         // The names are other people's text, so not part of the Markdown.
         let mentions = tool.post().map_or("", |post| &post.mentions);
@@ -581,7 +558,7 @@ impl Transcript {
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                let bubble = Self::bot_box(id, body, self.face_beside(row, entries));
+                let bubble = Self::bot_box(id, body);
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };
@@ -629,7 +606,7 @@ impl Transcript {
 
     /// Entry `ix`, at `row`: what the bot wrote and sent to nobody. That it
     /// wasn't sent is of no use to its reader, so only the details say it.
-    fn render_unsent(&self, row: usize, ix: usize, entries: &[Entry], cx: &App) -> AnyElement {
+    fn render_unsent(&self, ix: usize, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("unsent-{}", self.ix(ix)));
         let written = self.written(ix, cx);
         let muted = cx.theme().muted_foreground;
@@ -643,7 +620,7 @@ impl Transcript {
         });
         v_flex()
             .gap(space::PART)
-            .child(Self::bot_box(id, written, self.face_beside(row, entries)))
+            .child(Self::bot_box(id, written))
             .children(note)
             .into_any_element()
     }
@@ -662,15 +639,11 @@ impl Transcript {
             }))
     }
 
-    fn bot_box(id: SharedString, body: impl IntoElement, of: Option<BotFace>) -> AnyElement {
+    fn bot_box(id: SharedString, body: impl IntoElement) -> AnyElement {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
             .child(body);
-        let message = Message::new()
-            .avatar_slot(beside(
-                div().children(of.map(|of| face(of, bot_face::BESIDE))),
-            ))
-            .content(MessageContent::new().bubble(bubble));
+        let message = Message::new().content(MessageContent::new().bubble(bubble));
         div()
             .id(id)
             .test_support()

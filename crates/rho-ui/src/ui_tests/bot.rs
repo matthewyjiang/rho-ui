@@ -690,6 +690,48 @@ fn the_private_chat_shows_only_what_was_said() {
     });
 }
 
+/// Reading older posts keeps both the activity and the page in place.
+#[test]
+fn bot_activity_above_the_end() {
+    use rho_ui_core::ToolStatus as Status;
+    let (mut ui, id) = open_chat("bot-page");
+    for _ in 0..12 {
+        ui.fake().deliver_messages(
+            &id,
+            &[
+                Delivered::Prompt("Ready?"),
+                Delivered::Post("", "Yes.", Ok(())),
+            ],
+            "",
+        );
+    }
+    ui.wait_for_session("history", |s| {
+        s.entries().len() >= 24 && !s.state().is_busy()
+    });
+    ui.send("stream");
+    ui.wait_for_session("turn", |s| s.running_turn().is_some());
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Pending, None));
+    ui.wait_for_label("live-line", "Typing");
+    ui.settle();
+    let anchor = ui.bounds_of("live-line").origin;
+    super::live_line::wheel(&mut ui, 600.);
+    ui.shot("reading");
+    assert!(super::live_line::is_seen(&mut ui, "jump-to-latest"));
+    assert_eq!(ui.bounds_of("live-line").origin, anchor);
+    let post = ui.bounds_of("post-16");
+    assert!(post.bottom() <= anchor.y);
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Done, Some("Done.")));
+    ui.wait_for_label("live-line", "Working");
+    assert_eq!(ui.bounds_of("live-line").origin, anchor);
+    ui.fake().stream(&id, StreamPart::Done(""));
+    ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
+    ui.settle();
+    ui.shot("idle");
+    assert_eq!(ui.bounds_of("post-16"), post);
+}
+
 /// Dots end with the post, not the turn. Only a new live delivery moves,
 /// never an update to an old reply or one restored from history.
 #[test]

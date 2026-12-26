@@ -753,6 +753,7 @@ const FOOT: Rems = Rems(2.25);
 /// Where that room is.
 #[derive(Clone)]
 pub(crate) struct Foot {
+    pinned: bool,
     scroll: Scroll,
     items: Rc<RefCell<Items>>,
 }
@@ -760,6 +761,16 @@ pub(crate) struct Foot {
 impl Foot {
     /// Where it was last drawn, if its item was on screen.
     pub(crate) fn at(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        if self.pinned {
+            let view = self.scroll.view();
+            let rem = window.rem_size();
+            let wide = (view.size.width - rem * 2.).min(CONTENT_WIDTH.to_pixels(rem));
+            let left = view.left() + (view.size.width - wide) / 2.;
+            return Some(Bounds::new(
+                point(left, view.bottom()),
+                size(wide, FOOT.to_pixels(rem)),
+            ));
+        }
         let last = self.items.borrow().len().checked_sub(1)?;
         let row = *self.scroll.drawn().get(&last)?;
         let rem = window.rem_size();
@@ -772,6 +783,14 @@ impl Foot {
         ))
     }
 
+    pub(crate) fn mask(&self, window: &Window) -> Bounds<Pixels> {
+        let mut view = self.view();
+        if self.pinned {
+            view.size.height += FOOT.to_pixels(window.rem_size());
+        }
+        view
+    }
+
     /// Where the transcript shows.
     pub(crate) fn view(&self) -> Bounds<Pixels> {
         self.scroll.view()
@@ -781,6 +800,7 @@ impl Foot {
 impl Transcript {
     pub(crate) fn foot(&self) -> Foot {
         Foot {
+            pinned: self.chat.is_some(),
             scroll: self.scroll.clone(),
             items: Rc::clone(&self.items),
         }
@@ -864,6 +884,8 @@ impl Transcript {
         self.keys.redraws();
 
         let items = Rc::clone(&self.items);
+        // In a bot chat the same space belongs to the viewport, not a message.
+        let pinned = self.chat.is_some();
         // The space at the list's ends is in its first and last items, so
         // that their heights add up to where the list puts them.
         let build: BuildItem = Rc::new(move |item, window, cx| {
@@ -871,7 +893,7 @@ impl Transcript {
             div()
                 .w_full()
                 .when(item == 0, Styled::pt_2)
-                .when(last, |this| this.pb(FOOT))
+                .when(last && !pinned, |this| this.pb(FOOT))
                 .child(build(item, window, cx))
                 .into_any_element()
         });
@@ -897,13 +919,18 @@ impl Transcript {
         // [`crate::live::Live`] draws it, over the view.
         .jump_button(false)
         .size_full();
-        div()
+        let list = div()
             .relative()
             .size_full()
             .child(under)
             .child(holder.hold(held, scroller))
             .child(ahead)
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(&self.scroll);
+        if pinned {
+            div().size_full().pb(FOOT).child(list).into_any_element()
+        } else {
+            list.into_any_element()
+        }
     }
 
     /// What goes under the scroller, and before it: it keeps what is read in

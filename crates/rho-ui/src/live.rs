@@ -178,6 +178,7 @@ struct Word {
 
 /// The live line and the pill, over the transcript.
 pub(crate) struct Live {
+    mascot: Option<Mascot>,
     view: WeakEntity<SessionView>,
     word: Option<Word>,
     /// Whether the line was on screen as last drawn: the pill then would say
@@ -199,6 +200,7 @@ impl Live {
     fn new(view: WeakEntity<SessionView>) -> Self {
         Self {
             view,
+            mascot: None,
             word: None,
             in_sight: Rc::default(),
             said: None,
@@ -247,17 +249,21 @@ impl Live {
     }
 
     /// The line, where the transcript's last row left it room.
-    fn line(&self, now: Now, state: &State, cx: &Context<'_, Self>) -> AnyElement {
+    fn line(&self, element: AnyElement, state: &State, cx: &Context<'_, Self>) -> AnyElement {
         let foot = state.foot.clone();
+        let pinned = self.mascot.is_some();
         let in_sight = Rc::clone(&self.in_sight);
         let this = cx.weak_entity();
         let place = move |window: &Window, cx: &mut App| {
             let rem = window.rem_size();
             let at = foot.at(window).map(|at| Bounds {
                 origin: at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem)),
-                size: size(at.size.width, LINE.to_pixels(rem)),
+                size: size(
+                    at.size.width,
+                    if pinned { bot_face::BESIDE } else { LINE }.to_pixels(rem),
+                ),
             });
-            let sees = at.is_some_and(|at| at.bottom() <= foot.view().bottom());
+            let sees = at.is_some_and(|at| at.bottom() <= foot.mask(window).bottom());
             if in_sight.replace(sees) != sees {
                 // A notify while the window is drawn schedules no frame.
                 cx.defer(move |cx| {
@@ -266,7 +272,7 @@ impl Live {
             }
             at
         };
-        over(live_line(now, state, cx), state.foot.clone(), place)
+        over(element, state.foot.clone(), place)
     }
 
     /// The button that jumps to the latest message, as wide as what it says.
@@ -401,7 +407,7 @@ fn over(
         move |_, window, cx| {
             let at = place(window, cx)?;
             let mask = ContentMask {
-                bounds: foot.view(),
+                bounds: foot.mask(window),
             };
             let mut element = div()
                 .relative()
@@ -491,73 +497,108 @@ fn delay_text(delay: Delay) -> String {
     }
 }
 
-fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
-    /// One rise and fall of the face and each dot's pulse.
-    const CYCLE: Duration = Duration::from_millis(1200);
-    /// Dot diameter in rems. The face rises by one radius.
-    const DOT: f32 = 0.375;
-    /// Fractions of the cycle behind the face, left to right.
-    const PHASES: [f32; 3] = [0., 0.15, 0.3];
-    /// Keep all three dots visible even at the bottom of the pulse.
-    const DIM: f32 = 0.35;
+struct Mascot {
+    animator: bot_mascot_core::Animator,
+    began: Instant,
+    last: (BotFace, Look, f32),
+    idle: Option<Instant>,
+}
 
-    let color = cx.theme().muted_foreground;
-    let line = h_flex()
-        .id("live-line")
-        .test_support()
-        .aria_label(if bot.typing { "Typing" } else { "Working" })
-        .h(LINE)
-        .w_full()
-        .gap(space::SIBLING);
-    let still = cx.reduce_motion();
-    let draw = move |line: gpui_kit::Div, phase: f32| {
-        let look = if bot.typing {
-            Look::TYPING
+impl Mascot {
+    fn sample(&mut self, now: Instant, bot: BotActivity, still: bool) -> AnyElement {
+        self.idle = None;
+        let time = now.saturating_duration_since(self.began).as_secs_f64();
+        let look = Look::sample(&mut self.animator, time, bot.typing, still);
+        let phase = if still {
+            0.
         } else {
-            Look::working(phase)
+            (time / 1.2).fract() as f32
         };
-        let pulse = |offset: f32| (1. - ((phase * 3. - offset) * std::f32::consts::TAU).cos()) / 2.;
-        line.child(
-            div()
-                .relative()
-                .top(rems(-DOT / 2. * pulse(0.)))
-                .child(bot_face::active(bot.face, look)),
-        )
-        .when(bot.typing, |line| {
-            line.child(
-                h_flex()
-                    .id("bot-typing")
-                    .test_support()
-                    .gap(space::PART)
-                    .children(PHASES.map(|offset| {
-                        let lit = if still {
-                            1.
-                        } else {
-                            DIM + (1. - DIM) * pulse(offset)
-                        };
-                        div().size(rems(DOT)).rounded_full().bg(color).opacity(lit)
-                    })),
-            )
-        })
-    };
-    if still {
-        return line
-            .child(draw(h_flex().gap(space::SIBLING), 0.))
-            .into_any_element();
+        let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
+        self.last = (bot.face, look, pulse(0.));
+        Self::face(self.last)
     }
-    line.child(h_flex().gap(space::SIBLING).with_animation(
-        "bot-working",
-        Animation::new(CYCLE * 3).repeat().with_max_fps(30.),
-        draw,
-    ))
-    .into_any_element()
+
+    fn face((face, look, rise): (BotFace, Look, f32)) -> AnyElement {
+        div()
+            .relative()
+            .top(rems(-0.1875 * rise))
+            .child(bot_face::active(face, look))
+            .into_any_element()
+    }
+}
+
+impl Live {
+    fn mascot_line(&mut self, bot: Option<BotActivity>, cx: &App) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let still = cx.reduce_motion();
+        if let Some(bot) = bot {
+            let mascot = self.mascot.get_or_insert_with(|| {
+                let mut animator = bot_mascot_core::Animator::new();
+                let look = Look::sample(&mut animator, 0., bot.typing, still);
+                Mascot {
+                    animator,
+                    began: now,
+                    last: (bot.face, look, 0.),
+                    idle: None,
+                }
+            });
+            let face = mascot.sample(now, bot, still);
+            let phase =
+                (now.saturating_duration_since(mascot.began).as_secs_f64() / 1.2).fract() as f32;
+            let color = cx.theme().muted_foreground;
+            return Some(
+                h_flex()
+                    .id("live-line")
+                    .test_support()
+                    .aria_label(if bot.typing { "Typing" } else { "Working" })
+                    .h(bot_face::BESIDE)
+                    .gap(space::SIBLING)
+                    .child(face)
+                    .when(bot.typing, |line| {
+                        line.child(
+                            h_flex()
+                                .id("bot-typing")
+                                .test_support()
+                                .gap(space::PART)
+                                .children([0., 0.15, 0.3].map(|offset| {
+                                    let pulse = (1.
+                                        - ((phase - offset) * std::f32::consts::TAU).cos())
+                                        / 2.;
+                                    let lit = if still { 1. } else { 0.35 + 0.65 * pulse };
+                                    div()
+                                        .size(rems(0.375))
+                                        .rounded_full()
+                                        .bg(color)
+                                        .opacity(lit)
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let mascot = self.mascot.as_mut()?;
+        let elapsed = now.saturating_duration_since(*mascot.idle.get_or_insert(now));
+        let fade = cx.theme().motion_tokens().duration_slow;
+        if still || elapsed >= fade {
+            self.mascot = None;
+            return None;
+        }
+        let opacity = 1. - elapsed.as_secs_f32() / fade.as_secs_f32();
+        Some(
+            div()
+                .opacity(opacity)
+                .child(Mascot::face(mascot.last))
+                .into_any_element(),
+        )
+    }
 }
 
 fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let waits = || still(Lucide::Hourglass, theme.muted_foreground);
     let (icon, text) = match now {
-        Now::Bot(bot) => return bot_line(bot, cx),
+        Now::Bot(_) => unreachable!("bot activity is drawn separately"),
         Now::Working(doing) => (ring(theme.foreground), doing.text()),
         Now::Held(delay) => (waits(), delay_text(delay).into()),
         Now::Asking => (waits(), "Waiting for an answer".into()),
@@ -631,21 +672,31 @@ impl Render for Live {
                 (now, None)
             }
         };
-        if now.is_none() {
-            self.in_sight.set(false);
-        }
         // The next whole second of the turn, while someone sees it.
         let second = state.since.filter(|_| self.in_sight.get()).map(|since| {
             Duration::from_secs(1)
                 .saturating_sub(Duration::from_nanos(since.elapsed().subsec_nanos().into()))
         });
-        if let Some(wait) = word.into_iter().chain(second).min() {
+        let element = match now {
+            Some(Now::Bot(bot)) => self.mascot_line(Some(bot), cx),
+            None => self.mascot_line(None, cx),
+            Some(other) => {
+                self.mascot = None;
+                Some(live_line(other, &state, cx))
+            }
+        };
+        if element.is_none() {
+            self.in_sight.set(false);
+        }
+        let tick = (self.mascot.is_some() && !cx.reduce_motion())
+            .then_some(Duration::from_secs_f64(1. / 30.));
+        if let Some(wait) = word.into_iter().chain(second).chain(tick).min() {
             self.wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             }));
         }
-        let line = now.map(|now| self.line(now, &state, cx));
+        let line = element.map(|element| self.line(element, &state, cx));
         let says = match now {
             _ if !state.scrolled_up || self.in_sight.get() => None,
             Some(Now::Asking) => None,

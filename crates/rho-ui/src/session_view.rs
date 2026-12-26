@@ -1165,7 +1165,6 @@ impl SessionView {
             return;
         }
         let chat = session.as_ref().map(|session| Chat {
-            face: session.face,
             private: session.seat == Seat::Private,
             details: session.details,
         });
@@ -4534,7 +4533,7 @@ impl SessionView {
                     name.clone().unwrap_or_else(|| self.title().into())
                 };
                 match seat {
-                    Seat::Private => TitleBar::new(&[], named(name), machine).bot(*face, None),
+                    Seat::Private => TitleBar::new(&[], named(name), machine),
                     Seat::Channel { name: channel, .. } => {
                         TitleBar::new(&[], named(channel), machine).bot(*face, name.clone())
                     }

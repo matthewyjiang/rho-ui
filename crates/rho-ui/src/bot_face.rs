@@ -100,25 +100,47 @@ pub(crate) struct Look {
 }
 
 impl Look {
-    /// One glance and blink over three bobs. Hold the low, intent gaze
-    /// longer than the glance up so the eyes don't dart on every beat.
-    pub(crate) fn working(phase: f32) -> Self {
-        let ramp = |start: f32, end: f32| ((phase - start) / (end - start)).clamp(0., 1.);
-        let glance = ramp(0.14, 0.18) - ramp(0.43, 0.47);
-        let blink = ramp(0.45, 0.47) - ramp(0.49, 0.51);
+    pub(crate) fn sample(
+        animator: &mut bot_mascot_core::Animator,
+        time: f64,
+        typing: bool,
+        still: bool,
+    ) -> Self {
+        use bot_mascot_core::{
+            compute_pose, hash_string, AnimatorInput, AvatarState, PoseInput, StateInput,
+        };
+        let state = Some(StateInput::BuiltIn(if typing {
+            AvatarState::Idle
+        } else {
+            AvatarState::Working
+        }));
+        let step = animator.step(&AnimatorInput {
+            now: 1000. * time,
+            state: state.clone(),
+            mood: None,
+            motion: None,
+            target: typing.then_some([1., 0.1]),
+            hold: false,
+            reduced_motion: still,
+        });
+        let pose = compute_pose(&PoseInput {
+            seed: hash_string("cat"),
+            time,
+            state,
+            mood: None,
+            motion: None,
+            state_age: Some(step.state_age),
+            gaze: step.gaze,
+            reduced_motion: still,
+            view: None,
+            blend: step.motion_blend,
+        });
+        let open = (1. - pose.blink) * (1. - 0.2 * (pose.squint_l + pose.squint_r));
         Self {
-            dx: 10. * glance,
-            dy: 4. - 7. * glance,
-            width: 9. + 4. * blink,
-            height: (12. + 8. * glance) * (1. - blink) + 4. * blink,
+            dx: (6. + 10. * pose.gaze_x) as f32,
+            dy: (1. + 6. * pose.gaze_y) as f32,
+            width: (9. + 3. * pose.blink) as f32,
+            height: (21. * open).max(4.) as f32,
         }
     }
-
-    /// Bright, wide eyes facing the dots.
-    pub(crate) const TYPING: Self = Self {
-        dx: 12.,
-        dy: 1.,
-        width: 10.,
-        height: 21.,
-    };
 }
