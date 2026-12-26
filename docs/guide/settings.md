@@ -19,7 +19,9 @@ A model setting lists the models that machine's Rho can run with its sign-ins, a
 
 ## Work requests in Discord
 
-By default, Rho asks before starting a session or messaging the designated lead. Turning off **Require approval for work requests** skips only that first question for people who **Can start work** with that bot in that channel. The same project restrictions and operation approvals apply. New sessions run in Supervised mode. An existing lead keeps its own mode.
+Rho asks by default. Turning off **Require approval for work requests** skips initial approval only for local projects and messages to the designated lead. Work on a linked machine always requires the owner’s approval.
+
+Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in Supervised mode. The lead keeps its own mode.
 
 ## Experimental
 
