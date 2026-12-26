@@ -234,15 +234,17 @@ impl State {
     }
 
     fn bot_folder(&self, id: Option<&BotId>) -> Result<std::path::PathBuf, RpcError> {
-        let root = self.host.rho_home.join("bot");
-        let Some(id) = id else { return Ok(root) };
+        let root = &self.host.rho_home;
+        let Some(id) = id else {
+            return Ok(root.join("bot"));
+        };
         let state = self.bot.state.borrow();
         let entry = state
             .bots
             .iter()
             .find(|entry| &entry.id == id)
             .ok_or_else(|| failed("There is no bot."))?;
-        Ok(root.join(entry.id.as_str()))
+        Ok(root.join("bots").join(entry.id.as_str()))
     }
 
     fn open_chat(&mut self, target: Option<&BotId>) -> Result<BotOpenResponse, RpcError> {
