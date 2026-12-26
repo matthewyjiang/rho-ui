@@ -109,6 +109,104 @@ fn a_worker_on_another_machine_counts_once() {
     ui.wait_for_session("its starter", |session| session.id().as_str() == "s1");
 }
 
+/// A card names the child as its starter's machine knows it, even if the
+/// app calls another machine that. The sender chip takes the reverse trip.
+#[test]
+fn session_links_cross_machines() {
+    use rho_ui_core::{fake_daemon::Delivered, Entry, Origin};
+
+    let local = FakeDaemon::start(Script::default());
+    local.set_identity(DaemonIdentity::new(workstation(), "mac"));
+    let child = DaemonIdentity::new(mac(), "lab:mac");
+    local.hear_of(&child, ("worker", "s1"), "Old title", ago(0), None);
+    local.set_links(vec![(
+        child,
+        LinkState::Online {
+            since: ago(60),
+            rtt_ms: None,
+        },
+    )]);
+    local.deliver_messages(
+        &"s1".into(),
+        &[
+            Delivered::Prompt("Build"),
+            Delivered::Started("lab:mac:worker"),
+        ],
+        "Started.",
+    );
+    let remote = FakeDaemon::start(Script::default());
+    remote.set_identity(DaemonIdentity::new(mac(), "mac"));
+    remote.start_from(
+        (&workstation(), "s1"),
+        "worker",
+        "Swift build",
+        Started::Idle,
+    );
+    let parent = Origin::Session {
+        id: "s1".into(),
+        on: Some(workstation()),
+        title: None,
+    };
+    remote.deliver_messages(
+        &"worker".into(),
+        &[Delivered::Message(parent, "Build it")],
+        "Built.",
+    );
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("laptop")];
+    let mut ui = Harness::open_with(
+        "session-links",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("laptop".to_owned(), socket)],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the starter", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("the call", |s| {
+        s.entries().iter().any(|e| matches!(e, Entry::Child(_)))
+    });
+    let session = ui.session();
+    let title = session.title().expect("starter title");
+    let ix = session
+        .entries()
+        .iter()
+        .position(|e| matches!(e, Entry::Child(_)))
+        .expect("a child card");
+    ui.wait_for_label(format!("child-{ix}").leak(), "Swift build");
+    ui.wait_for_label(format!("child-{ix}-status").leak(), "Done");
+    ui.click(format!("child-{ix}-open").leak());
+    ui.wait_for_session("the worker", |s| {
+        s.id().as_str() == "worker" && !s.is_replaying()
+    });
+    let worker = ui.session();
+    let message = worker
+        .entries()
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::User(m) if m.origin().is_some() => Some(m.id()),
+            _ => None,
+        })
+        .expect("the starter's message");
+    ui.wait_for_label(
+        format!("message-{message}-line-0").leak(),
+        &format!("{title} · Build it"),
+    );
+    ui.click(format!("message-{message}-chip-0").leak());
+    ui.wait_until("the starter on this machine", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|v| v.read(cx).key() == SessionKey::local("s1"))
+    });
+}
+
 /// The mac's link, asleep since `since`, in Unix seconds.
 fn asleep(since: u64) -> LinkState {
     LinkState::Asleep {

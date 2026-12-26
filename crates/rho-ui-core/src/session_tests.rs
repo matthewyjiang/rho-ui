@@ -2147,6 +2147,7 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     assert_eq!(
         paged.origin(),
         Some(&Origin::Session {
+            on: None,
             id: SessionId::from("w1"),
             title: None
         })

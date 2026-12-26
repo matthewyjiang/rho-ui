@@ -81,7 +81,7 @@ mod waiting;
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -653,6 +653,7 @@ impl EventEmitter<SessionEvent> for SessionView {}
 
 impl SessionView {
     fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_sessions(cx);
         let remote = self.machines.read(cx).upload_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
@@ -1235,6 +1236,47 @@ impl SessionView {
         }
     }
 
+    /// Resolve a batch of links in the sending machine's namespace. Its
+    /// records of the children identify them even after it reuses a name.
+    pub(crate) fn session_targets<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Fn(&SessionId) -> Option<SessionKey> + 'a {
+        let from = &self.cwd.machine;
+        let remote = std::cell::LazyCell::new(move || {
+            let list = self.session_list.as_ref()?.0.read(cx).list();
+            let mut heard = HashMap::new();
+            for row in list.rows() {
+                let Some(child) = &row.heard else { continue };
+                if row
+                    .parent_id()
+                    .is_some_and(|parent| parent.machine == *from)
+                {
+                    heard
+                        .entry((child.machine.as_ref(), row.id.id.as_str()))
+                        .and_modify(|target| *target = None)
+                        .or_insert(Some(&row.id));
+                }
+            }
+            Some((list, heard, self.machines.read(cx).live_links(from)))
+        });
+        move |id| {
+            let Some((name, session)) = id.as_str().rsplit_once(':') else {
+                return Some(SessionKey::new(from.clone(), id.clone()));
+            };
+            let (list, heard, links) = remote.as_ref()?;
+            if let Some(target) = heard.get(&(name, session)) {
+                return target.cloned();
+            }
+            let mut named = links.iter().filter(|link| link.name == name);
+            let link = named.next()?;
+            named
+                .next()
+                .is_none()
+                .then(|| SessionKey::new(list.machine_of(&link.machine), session.into()))
+        }
+    }
+
     /// Tells the transcript what the sessions its steps and children's
     /// cards link to are and do, as their rows say, redrawing only when
     /// that changed: the sidebar changes far more often than any one
@@ -1246,6 +1288,7 @@ impl SessionView {
         let sidebar = sidebar.read(cx);
         let prs = self.prs.as_ref().map(|(prs, _)| prs.read(cx));
         // Each once: a lead prompts and waits on the same worker many times.
+        let mut senders = HashMap::new();
         let named: HashSet<&SessionId> = self
             .session
             .entries()
@@ -1253,38 +1296,55 @@ impl SessionView {
             .filter_map(|entry| match entry {
                 Entry::Tool(tool) => tool.session(),
                 Entry::Child(child) => child.link().session(),
+                Entry::User(message) => {
+                    if let Some(rho_ui_core::Origin::Session {
+                        id,
+                        on: Some(on),
+                        title: None,
+                    }) = message.origin()
+                    {
+                        let key = SessionKey::new(sidebar.list().machine_of(on), id.clone());
+                        if let Some(title) = sidebar.row(&key).and_then(|row| row.title.as_ref()) {
+                            senders.insert(message.id().to_owned(), SharedString::from(title));
+                        }
+                    }
+                    None
+                }
                 _ => None,
             })
             .collect();
         let here = self.key();
-        let sessions = named
-            .into_iter()
-            .filter_map(|id| {
-                let key = SessionKey::new(self.cwd.machine.clone(), id.clone());
-                let row = sidebar.row(&key)?;
-                let child = row
-                    .parent
-                    .as_ref()
-                    .filter(|parent| parent.id == here)
-                    .map(|parent| parent.child.clone());
-                let pr = prs
-                    .and_then(|prs| prs.mark(&key))
-                    .as_ref()
-                    .map(LinkedPr::of);
-                let linked = Linked {
-                    title: row.title.as_ref().map(SharedString::from),
-                    status: row.status(),
-                    listed: true,
-                    runtime: row.runtime,
-                    child,
-                    pr,
-                };
-                Some((id.clone(), linked))
-            })
-            .collect();
+        let sessions = {
+            let resolve = self.session_targets(cx);
+            named
+                .into_iter()
+                .filter_map(|id| {
+                    let key = resolve(id)?;
+                    let row = sidebar.row(&key)?;
+                    let child = row
+                        .parent
+                        .as_ref()
+                        .filter(|parent| parent.id == here)
+                        .map(|parent| parent.child.clone());
+                    let pr = prs
+                        .and_then(|prs| prs.mark(&key))
+                        .as_ref()
+                        .map(LinkedPr::of);
+                    let linked = Linked {
+                        title: row.title.as_ref().map(SharedString::from),
+                        status: row.status(),
+                        listed: true,
+                        runtime: row.runtime,
+                        child,
+                        pr,
+                    };
+                    Some((id.clone(), linked))
+                })
+                .collect()
+        };
         if self
             .transcript
-            .set_sessions(sessions, self.session.entries(), cx)
+            .set_sessions(sessions, senders, self.session.entries(), cx)
         {
             cx.notify();
         }

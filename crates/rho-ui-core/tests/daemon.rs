@@ -1237,6 +1237,7 @@ fn a_message_the_person_did_not_write_keeps_its_origin_live_and_replayed() {
         let (daemon, mut events) = connect(&fake).await;
         let mut session = new_session(&daemon).await;
         let worker = Origin::Session {
+            on: None,
             id: SessionId::from("w1"),
             title: Some("ARCTIC loader".to_owned()),
         };

@@ -1959,7 +1959,7 @@ impl RhoApp {
             open_session: {
                 let this = cx.entity().downgrade();
                 Rc::new(move |id, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.go_to_session(id, window, cx));
+                    let _ = this.update(cx, |this, cx| this.go_to_session(Some(id), window, cx));
                 })
             },
             open_bot: {
@@ -4711,11 +4711,27 @@ impl RhoApp {
     }
 
     /// Opens session `id` as its row in the sidebar does, or says why not.
-    fn go_to_session(&self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) {
-            let why = "It isn't in the session list: it may have been deleted.";
-            failure::tell("Couldn't open the session", why, window, cx);
-        }
+    fn go_to_session(
+        &self,
+        id: Option<&SessionKey>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let why = match id {
+            Some(id) if self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) => return,
+            Some(id)
+                if id.machine.linked_daemon().is_none()
+                    && !self
+                        .sidebar
+                        .read(cx)
+                        .row(id)
+                        .is_some_and(rho_ui_core::session_list::Row::only_heard) =>
+            {
+                "It isn't in the session list: it may have been deleted."
+            }
+            _ => "Not connected",
+        };
+        failure::tell("Couldn't open the session", why, window, cx);
     }
 
     fn update_live_row(&mut self, view: &Entity<SessionView>, cx: &mut Context<'_, Self>) {
@@ -4784,12 +4800,12 @@ impl RhoApp {
                 }
                 SessionEvent::Back => this.go_back(window, cx),
                 SessionEvent::GoToSession(id) => {
-                    let id = SessionKey::new(view.read(cx).key().machine, id.clone());
-                    this.go_to_session(&id, window, cx);
+                    let id = view.read(cx).session_targets(cx)(id);
+                    this.go_to_session(id.as_ref(), window, cx);
                 }
                 SessionEvent::GoToSessionOn(on, id) => {
                     let machine = this.sidebar.read(cx).list().machine_of(on);
-                    this.go_to_session(&SessionKey::new(machine, id.clone()), window, cx);
+                    this.go_to_session(Some(&SessionKey::new(machine, id.clone())), window, cx);
                 }
                 SessionEvent::Show(target) => {
                     // A side chat shows in the panel, beside its session.
