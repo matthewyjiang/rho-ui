@@ -59,7 +59,10 @@ impl RhoApp {
             .connections
             .iter()
             .filter(|connection| {
-                connection.sessions_read == SessionsRead::Idle && connection.saving == 0
+                matches!(
+                    connection.sessions_read,
+                    SessionsRead::Idle | SessionsRead::Rests
+                ) && connection.saving == 0
             })
             .map(|connection| connection.machine.clone())
             .collect();
@@ -83,5 +86,12 @@ impl RhoApp {
         self.connections.iter().any(|connection| {
             connection.sessions_read != SessionsRead::Idle || connection.jobs.is_none()
         })
+    }
+
+    /// Whether a read of some machine's sessions waits for its rest to end,
+    /// for UI tests.
+    #[cfg(test)]
+    pub(crate) fn rests(&self) -> bool {
+        (self.connections.iter()).any(|connection| connection.sessions_read == SessionsRead::Rests)
     }
 }

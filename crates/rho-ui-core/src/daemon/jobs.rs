@@ -289,6 +289,13 @@ impl JobFeed {
         Ok(())
     }
 
+    /// Whether a person may wait on what the next [`Self::refresh`] shows, as
+    /// [`Self::gather`] has it. A daemon that pushes no changes may always
+    /// have one.
+    pub fn calls(&self) -> bool {
+        self.calls || !self.is_pushed()
+    }
+
     /// Whether the next [`Self::refresh`] reads something.
     pub fn is_due(&self) -> bool {
         self.stale

@@ -18,6 +18,14 @@ use crate::machines::MachineId;
 /// wait on doesn't ([`JobFeed::gather`]).
 pub(crate) const GATHER: Duration = Duration::from_secs(2);
 
+/// Whether a person may wait on a change of a daemon's work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkChange {
+    /// One may ([`JobFeed::calls`]).
+    Calls,
+    Other,
+}
+
 impl RhoApp {
     /// Follows `daemon`'s jobs for `machine`'s sidebar until the connection
     /// ends or the task is dropped.
@@ -33,17 +41,22 @@ impl RhoApp {
             };
             let mut asked_upgrade: Option<Instant> = None;
             let mut read_at = cx.background_executor().now();
+            let mut change = WorkChange::Other;
             loop {
                 let (reads, began) = (feed.is_due(), cx.background_executor().now());
+                if feed.calls() {
+                    change = WorkChange::Calls;
+                }
                 let read = feed.refresh().await;
                 let changed = match read {
                     Ok(()) => {
                         let jobs = feed.jobs();
                         let set = this.update(cx, |this, cx| {
-                            let changed = this.set_jobs(&machine, &jobs, cx);
+                            let changed = this.set_jobs(&machine, &jobs, change, cx);
                             this.prime_attention(&machine, cx);
                             changed
                         });
+                        change = WorkChange::Other;
                         match set {
                             Ok(changed) => changed,
                             Err(_) => return,

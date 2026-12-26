@@ -1062,18 +1062,19 @@ impl SessionList {
         (self.rows.iter()).any(|row| row.saved && row.id.machine == *machine)
     }
 
-    /// Whether `machine`'s jobs have a session at work that its saved list
-    /// lacks. That list never has a subagent's, whatever runs in it, nor the
+    /// The sessions at work by `machine`'s jobs that its saved list lacks.
+    /// That list never has a subagent's, whatever runs in it, nor the
     /// session a channel of a bot has.
-    pub fn lacks_job(&self, machine: &MachineId) -> bool {
-        self.rows.iter().any(|row| {
+    pub fn lacking<'a>(&'a self, machine: &'a MachineId) -> impl Iterator<Item = &'a SessionKey> {
+        let lacking = self.rows.iter().filter(move |row| {
             row.id.machine == *machine
                 && !row.saved
                 && !row.is_delegated()
                 && !self.runs_own_turn(&row.id)
                 && !row.in_channel
                 && self.jobs.contains_key(&row.id)
-        })
+        });
+        lacking.map(|row| &row.id)
     }
 
     /// Whether session `id` is a subagent's with a turn of its own under
@@ -3070,7 +3071,7 @@ mod tests {
         let working = job("bot", JobActivity::Working, None);
         list.set_jobs(&here(), vec![working], TurnInstant::now(), 0);
         rebuild(&mut list, 0);
-        assert!(!list.lacks_job(&here()), "no list has it");
+        assert_eq!(list.lacking(&here()).next(), None, "no list has it");
         assert_eq!(list.row(&id("bot")).expect("its row").ended, Ended::Nothing);
 
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 0);
@@ -3568,7 +3569,7 @@ mod tests {
             list.set_jobs(&here(), vec![asks], TurnInstant::now(), 10);
             rebuild(&mut list, 10);
             assert_eq!(shown(&list).first().map_or("", |row| row), first, "{case}");
-            assert!(!list.lacks_job(&here()), "{case}");
+            assert_eq!(list.lacking(&here()).next(), None, "{case}");
             let row = list.row(&id("sub")).expect(&case);
             assert_eq!(row.is_delegated(), known, "{case}");
             assert_eq!(row.subagent_of(), under.map(id).as_ref(), "{case}");

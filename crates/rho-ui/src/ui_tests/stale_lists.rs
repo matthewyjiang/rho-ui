@@ -3,7 +3,7 @@
 //! one slow to list them while its jobs change. And lists another client
 //! changed.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
@@ -358,6 +358,132 @@ fn changes_close_together_are_read_once() {
     ui.wait_until("the person's turn's end", |_, cx, app| {
         !app.listed_busy(&oldest, cx)
     });
+}
+
+/// A list that took long to read isn't read back to back: a change of other
+/// agents' work, whether it comes during the read or after it, has it read
+/// again only once as much time has passed as the read took. What a person
+/// may wait on, and the person coming back, have it read at once.
+#[test]
+fn a_slow_list_rests_as_long_as_it_took() {
+    let mut ui = at_rest("list-rests");
+    for id in ["oldest", "older"] {
+        ui.fake().set_prompted_by(id, PromptedBy::Agent);
+    }
+
+    read_slowly(&mut ui, &|ui| {
+        ui.fake().pose("oldest", Pose::Working);
+        wait_for_work(ui, "oldest");
+    });
+    ui.wait_until("the list landed", |_, _, app| app.rests());
+    let asked = ui.fake().detailed_lists();
+    ui.cx.advance_clock(TOOK / 2);
+    ui.frame();
+    ui.fake().pose("older", Pose::Working);
+    wait_for_work(&mut ui, "older");
+    let app = ui.app.clone();
+    assert!(
+        ui.cx.update(|cx| app.read(cx).rests()),
+        "it goes on resting"
+    );
+    assert_eq!(ui.fake().detailed_lists(), asked);
+    ui.cx.advance_clock(TOOK / 2);
+    ui.wait_until("the list read again", |_, _, app| !app.reads_sessions());
+    let read = ui.fake().detailed_lists() - asked;
+
+    read_slowly(&mut ui, &|_| ());
+    ui.wait_until("the list read", |_, _, app| !app.reads_sessions());
+    let asked = ui.fake().detailed_lists();
+    ui.fake().finish("older");
+    ui.wait_until("a rest", |_, _, app| app.rests());
+    assert_eq!(ui.fake().detailed_lists(), asked, "after a read too");
+    ui.fake().pose("newest", Pose::Approval("cargo test"));
+    ui.wait_until("a read for who asks", |_, _, app| !app.reads_sessions());
+    assert_eq!(ui.fake().detailed_lists(), asked + read);
+
+    read_slowly(&mut ui, &|ui| {
+        ui.fake().finish("oldest");
+        wait_for_end(ui, "oldest");
+    });
+    ui.wait_until("another rest", |_, _, app| app.rests());
+    come_back(&mut ui);
+    ui.wait_until("a read for who came back", |_, _, app| {
+        !app.reads_sessions()
+    });
+}
+
+/// A session at work that rho leaves out of its lists, as one whose folder
+/// is gone, doesn't have a slow list read back to back, nor do its further
+/// turns. One begun while the list was read has it read again at once.
+#[test]
+fn a_session_no_list_has_leaves_a_slow_list_its_rest() {
+    let mut ui = at_rest("never-listed");
+    // In one page, so a session begun once it was asked for isn't on it.
+    ui.fake().page_sessions_by(1000);
+    ui.fake().set_prompted_by("oldest", PromptedBy::Agent);
+    ui.fake().take_folder("oldest");
+    come_back(&mut ui);
+    ui.wait_until("a list without it", |window, _, app| {
+        !app.reads_sessions() && !is_visible(window, "session-local-oldest")
+    });
+    ui.fake().pose("oldest", Pose::Working);
+    let_work(&mut ui, "oldest");
+    ui.wait_until("the list read for it", |_, _, app| !app.reads_sessions());
+
+    read_slowly(&mut ui, &|ui| {
+        ui.fake().finish("oldest");
+        let_end(ui, "oldest");
+        ui.fake().pose("oldest", Pose::Working);
+        let_work(ui, "oldest");
+    });
+    ui.wait_until("a rest", |_, _, app| app.rests());
+
+    read_slowly(&mut ui, &|ui| {
+        ui.fake()
+            .save_session("begun", Path::new("/w/plain"), "Begun");
+        ui.fake().pose("begun", Pose::Working);
+        let_work(ui, "begun");
+    });
+    // The clock stands still, so a rest would never end.
+    ui.wait_until("the list read again", |_, _, app| !app.reads_sessions());
+}
+
+/// [`wait_for_work`], for a change that may wait [`GATHER`] behind another.
+fn let_work(ui: &mut Harness, id: &str) {
+    let (app, key) = (ui.app.clone(), SessionKey::local(id));
+    advance_until(ui, GATHER, "the session's work", |ui| {
+        ui.cx.update(|cx| app.read(cx).listed_busy(&key, cx))
+    });
+}
+
+/// [`wait_for_end`], for a change that may wait [`GATHER`] behind another.
+fn let_end(ui: &mut Harness, id: &str) {
+    let (app, key) = (ui.app.clone(), SessionKey::local(id));
+    advance_until(ui, GATHER, "the turn's end", |ui| {
+        !ui.cx.update(|cx| app.read(cx).listed_busy(&key, cx))
+    });
+}
+
+/// How long [`read_slowly`] has a list take.
+const TOOK: Duration = Duration::from_secs(10);
+
+/// Has the sessions read, which takes [`TOOK`], and does `during` before
+/// the list lands.
+fn read_slowly(ui: &mut Harness, during: &dyn Fn(&mut Harness)) {
+    ui.fake().hold(Answers::SessionLists);
+    come_back(ui);
+    ui.wait_for_daemon("the list asked for", |fake| {
+        fake.waiting(Answers::SessionLists) > 0
+    });
+    ui.cx.advance_clock(TOOK);
+    during(ui);
+    ui.fake().release(Answers::SessionLists);
+}
+
+/// Waits for the app to hear that session `id`'s turn is over.
+fn wait_for_end(ui: &mut Harness, id: &str) {
+    let key = SessionKey::local(id);
+    ui.wait_until("the turn's end", |_, cx, app| !app.listed_busy(&key, cx));
 }
 
 /// Has the daemon answer a list, by when the app has the change it pushed
