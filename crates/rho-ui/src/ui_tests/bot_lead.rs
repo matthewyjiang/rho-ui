@@ -43,6 +43,8 @@ fn open_channel(name: &'static str, local: &FakeDaemon, remote: &FakeDaemon) -> 
 fn shots_of(ui: &mut Harness, name: &str) {
     for (size, page) in [((390., 1100.), "390"), ((1200., 1000.), "wide")] {
         scale_window(ui, 100, size);
+        // A palette or a notice has faded in by then.
+        ui.cx.advance_clock(Duration::from_secs(1));
         assert!(is_whole(ui, CHOOSE), "{name} at {page}");
         shots(ui, &format!("{name}-{page}"));
     }
@@ -78,7 +80,7 @@ fn a_channels_lead_is_apart_from_the_notes_it_reads() {
         assert!(window.try_find("bot-pick-away").is_none());
         assert!(window.try_find("bot-pick-plain").is_none());
     });
-    shots(&mut ui, "picker");
+    shots_of(&mut ui, "picker");
     bot::pick(&mut ui, "bots");
     ui.wait_until("the lead picked", |window, _, _| {
         is_usable(window, REMOVE) && label_of(window, LEAD).as_deref() == Some("Rho Bots")
@@ -129,7 +131,7 @@ fn a_refused_lead_leaves_the_one_before() {
             local.channel_lead(&bot, "c-agents").as_deref(),
             Some("bots")
         );
-        shots(&mut ui, why);
+        shots_of(&mut ui, why);
         ui.act(Window::clear_notifications);
         ui.cx.advance_clock(Duration::from_secs(1));
         ui.wait_until("the notice gone", |window, _, _| {
