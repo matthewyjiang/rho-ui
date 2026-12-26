@@ -4,7 +4,7 @@
 
 use std::{path::Path, time::Duration};
 
-use futures::FutureExt;
+use futures::{future, FutureExt};
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
@@ -20,14 +20,14 @@ use rho_ui_core::{
     BackgroundStatus, BackgroundWork, BotChannelChange, BrowserFrameParams, BrowserState,
     BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
     DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
-    DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
-    JobActivity, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith,
-    OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId,
-    PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
-    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
-    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    DevicePushRegisterParams, Entry, FeedWait, Form, Grant, GrantChange, HandoffState, Image,
+    ImageFormat, JobActivity, JobFeed, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark,
+    OpenWith, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
+    PullRequestId, PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost,
+    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
+    SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode,
+    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
+    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -1493,6 +1493,63 @@ fn a_daemon_from_before_background_lists_lists_its_jobs() {
         let jobs = daemon.jobs().await.unwrap().active;
         let activities: Vec<_> = jobs.iter().map(rho_ui_core::Job::activity).collect();
         assert_eq!(activities, [JobActivity::Working]);
+    });
+}
+
+/// Changes gathered for one read lose nothing: a session that asks isn't
+/// held back, a change that comes while the work is read is due after it,
+/// and a read that fails is made up for.
+#[test]
+fn a_job_feed_gathers_changes_into_one_read() {
+    let fake = FakeDaemon::start(Script::default());
+    for id in ["a", "b"] {
+        fake.save_session(id, Path::new("/w/plain"), id);
+    }
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let pump = async { while events.recv().await.is_some() {} };
+        let test = async {
+            let mut feed = daemon.follow_jobs().await.unwrap();
+            feed.refresh().await.unwrap();
+            let read = fake.background_lists();
+
+            fake.pose("a", Pose::Working);
+            within(WAIT, "a's turn", feed.changed()).await.unwrap();
+            assert!(
+                feed.gather(future::pending()).now_or_never().is_none(),
+                "a turn alone waits for the timer"
+            );
+            fake.pose("b", Pose::Approval("cargo test"));
+            within(WAIT, "b's request", feed.gather(future::pending()))
+                .await
+                .unwrap();
+            feed.refresh().await.unwrap();
+            assert_eq!(fake.background_lists(), read + 1, "one read of both");
+            let jobs = feed.jobs().active;
+            let doing = |id: &str| {
+                let job = jobs.iter().find(|job| job.session().as_str() == id);
+                job.map(rho_ui_core::Job::activity)
+            };
+            assert_eq!(doing("a"), Some(JobActivity::Working));
+            assert_eq!(doing("b"), Some(JobActivity::Waiting));
+
+            // The feed hears of the turn's end only after the read.
+            fake.finish("a");
+            feed.refresh().await.unwrap();
+            within(WAIT, "a's end", feed.changed()).await.unwrap();
+            assert!(feed.is_due(), "another read follows");
+
+            fake.fail_job_reads(1);
+            feed.gather(future::ready(())).await.unwrap();
+            let refused = feed.refresh().await;
+            assert!(refused.is_err());
+            assert_eq!(feed.next_wait(&refused), FeedWait::Timer(JobFeed::POLL));
+            assert!(feed.is_due(), "still due");
+            feed.refresh().await.unwrap();
+            assert!(!feed.is_due());
+        };
+        futures::pin_mut!(pump, test);
+        future::select(test, pump).await;
     });
 }
 

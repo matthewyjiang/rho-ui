@@ -73,7 +73,7 @@ fn works(ui: &mut Harness, id: &str) -> bool {
 /// How many sessions the title counts, and each notification so far: its
 /// title and the row a click on it opens. Once a burst's wait is over.
 pub(super) fn told(ui: &mut Harness) -> (usize, Vec<(String, String)>) {
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     ui.frame();
     let count = ui.cx.update(|cx| ui.app.read(cx).attention_count());
     let posted = ui.notifications.borrow();
@@ -158,9 +158,7 @@ fn a_turn_calls_who_waits_on_it() {
     });
     ui.fake().set_prompted_by("lead", PromptedBy::Agent);
     ui.fake().pose("lead", Pose::Working);
-    ui.wait_until("a report's turn", |window, _, _| {
-        says(window, "session-local-lead", "Working")
-    });
+    wait_for_row_working(&mut ui, "lead");
     calls.push(call("Ship the parser", "lead"));
     assert_eq!(told(&mut ui), (1, calls), "the user prompted the lead");
 }

@@ -11,14 +11,21 @@
 //! waits on such work.
 
 use std::{
+    future::Future,
+    pin::pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
-use futures::{channel::mpsc, StreamExt};
+use futures::{
+    channel::mpsc,
+    future::{self, Either},
+    StreamExt,
+};
 use rho_protocol::{
-    methods, ErrorCode, FinishedJobs, JobChangedParams, JobListParams, JobListQuery,
-    JobListResponse, ListedSessionBackground, SessionBackgroundListParams,
+    methods, ErrorCode, FinishedJobs, InputRequest, JobChangedParams, JobKind, JobListParams,
+    JobListQuery, JobListResponse, JobState, JobSummary, ListedSessionBackground, PromptedBy,
+    SessionBackgroundListParams,
 };
 
 use super::{Daemon, DaemonError};
@@ -96,6 +103,7 @@ impl Daemon {
             source,
             background: Vec::new(),
             stale: true,
+            calls: false,
         })
     }
 
@@ -104,7 +112,7 @@ impl Daemon {
     async fn list_jobs(
         &self,
     ) -> Result<(JobListResponse, Vec<ListedSessionBackground>), DaemonError> {
-        let (list, background) = futures::future::join(
+        let (list, background) = future::join(
             self.client.request::<methods::JobList>(&JobListParams {}),
             self.background(),
         )
@@ -141,6 +149,9 @@ pub struct JobFeed {
     /// Whether the next [`Self::refresh`] has something to read: the
     /// background work, and from a daemon that pushes nothing the list too.
     stale: bool,
+    /// Whether a person may wait on a change since the last read, which
+    /// [`Self::gather`] doesn't hold back.
+    calls: bool,
 }
 
 /// How a [`JobFeed`] keeps its list current.
@@ -246,16 +257,41 @@ impl JobFeed {
     /// [`DaemonError::Closed`] once the connection has ended.
     pub async fn changed(&mut self) -> Result<(), DaemonError> {
         let Source::Pushed { list, changes } = &mut self.source else {
-            return futures::future::pending().await;
+            return future::pending().await;
         };
         let first = changes.next().await.ok_or(DaemonError::Closed)?;
         // A connection that ended after these says so at the next wait.
         let queued = std::iter::from_fn(|| changes.try_recv().ok());
         for changed in std::iter::once(first).chain(queued) {
             self.stale |= moves_states(list, &changed);
+            self.calls |= calls_person(list, &changed);
             list.apply(changed);
         }
         Ok(())
+    }
+
+    /// After [`Self::changed`]: takes in what else changes until `timer`
+    /// ends, so that changes close together take one [`Self::refresh`], or
+    /// until one a person may wait on: a job asks for something, or a turn
+    /// ended that isn't known to be another's than a person's.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::Closed`] once the connection has ended.
+    pub async fn gather(&mut self, timer: impl Future<Output = ()>) -> Result<(), DaemonError> {
+        let mut timer = pin!(timer);
+        while !self.calls {
+            match future::select(pin!(self.changed()), timer.as_mut()).await {
+                Either::Left((changed, _)) => changed?,
+                Either::Right(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the next [`Self::refresh`] reads something.
+    pub fn is_due(&self) -> bool {
+        self.stale
     }
 
     /// The caller's timer ran out with no change: from a daemon that
@@ -274,6 +310,7 @@ impl JobFeed {
     /// Fails if the daemon rejects a request or the connection is gone; what
     /// was due stays due.
     pub async fn refresh(&mut self) -> Result<(), DaemonError> {
+        self.calls = false;
         if !self.stale {
             return Ok(());
         }
@@ -296,10 +333,30 @@ impl JobFeed {
 /// another state.
 fn moves_states(list: &JobListResponse, changed: &JobChangedParams) -> bool {
     !changed.removed.is_empty()
-        || changed.jobs.iter().any(|job| {
-            list.jobs
-                .iter()
-                .find(|listed| listed.id == job.id)
-                .is_none_or(|listed| listed.state != job.state)
-        })
+        || (changed.jobs.iter())
+            .any(|job| listed(list, job).is_none_or(|listed| listed.state != job.state))
+}
+
+/// Whether a job in `changed` asks for something, or ended a turn a person
+/// may wait on, that it hadn't in `list`.
+fn calls_person(list: &JobListResponse, changed: &JobChangedParams) -> bool {
+    changed.jobs.iter().any(|job| {
+        let asks = job.state == JobState::WaitingForInput || !inputs(job).is_empty();
+        let ended = job.kind == JobKind::Session
+            && job.state.ended()
+            && !matches!(job.prompted_by, Some(PromptedBy::Agent | PromptedBy::Rho));
+        (asks || ended)
+            && listed(list, job)
+                .is_none_or(|listed| listed.state != job.state || inputs(listed) != inputs(job))
+    })
+}
+
+/// The requests open on `job`, its subagents' too.
+fn inputs(job: &JobSummary) -> &[InputRequest] {
+    job.live.as_ref().map_or(&[], |live| &live.inputs)
+}
+
+/// `job` as `list` has it.
+fn listed<'a>(list: &'a JobListResponse, job: &JobSummary) -> Option<&'a JobSummary> {
+    list.jobs.iter().find(|listed| listed.id == job.id)
 }
