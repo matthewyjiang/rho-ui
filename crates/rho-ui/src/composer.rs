@@ -1424,16 +1424,28 @@ impl Composer {
     }
 
     /// The parts of a returned message that still apply without a text box.
-    pub(crate) fn read_only(&self, actions: Div, cx: &App) -> AnyElement {
+    pub(crate) fn read_only(&self, actions: Div, window: &Window, cx: &App) -> AnyElement {
+        let actions = actions
+            .flex_shrink_0()
+            .when(self.mode.stops(), |row| row.child(self.render_action(cx)));
+        if window_fit::is_low(window) && self.page_share < PAGE_SHARE {
+            return actions.into_any_element();
+        }
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
         let draft = SharedString::from(with_quotes(
             state.quotes.iter().map(|quote| quote.text.as_str()),
             &text,
         ));
-        v_flex()
+        let most =
+            window.viewport_size().height * self.page_share - touch_size(FOOTER_HEIGHT, window);
+        let recovered = v_flex()
+            .id("channel-recovery")
+            .min_h_0()
+            .max_h(most.max(Pixels::ZERO))
+            .overflow_y_scroll()
             .gap(space::PART)
-            .children(self.render_refusal(cx))
+            .children(self.render_refusal(false, cx))
             .when(!draft.is_empty(), |bar| {
                 bar.child(
                     v_flex()
@@ -1441,8 +1453,7 @@ impl Composer {
                         .test_support()
                         .aria_label(draft.clone())
                         .text_sm()
-                        .max_h(rems(8.))
-                        .overflow_y_scroll()
+                        .flex_shrink_0()
                         .child(draft.clone()),
                 )
             })
@@ -1453,7 +1464,10 @@ impl Composer {
                         .child("Add these attachments separately in Discord."),
                 )
                 .child(files)
-            })
+            });
+        v_flex()
+            .min_h_0()
+            .child(recovered)
             .child(
                 actions
                     .when(!state.quotes.is_empty(), |row| {
@@ -1476,8 +1490,7 @@ impl Composer {
                                 .label("Copy text")
                                 .value(draft),
                         )
-                    })
-                    .when(self.mode.stops(), |row| row.child(self.render_action(cx))),
+                    }),
             )
             .into_any_element()
     }
@@ -1665,13 +1678,14 @@ impl Composer {
 
     /// Why the last attachment or send was refused, with a button to
     /// dismiss it, unless it goes by itself.
-    fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
+    fn render_refusal(&self, editable: bool, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
         let warning = composer.delivery.map(|known| known.warning().into());
-        let outdated = match warning {
-            Some(_) => None,
-            None => composer.update_warning(),
+        let outdated = if editable && warning.is_none() {
+            composer.update_warning()
+        } else {
+            None
         };
         let update = (self.machine.as_ref())
             .filter(|_| outdated.is_some())
@@ -1682,7 +1696,9 @@ impl Composer {
             return Some(div().id("composer-refusal").test_support().child(why));
         }
         // Closing it leaves a refusal beside a warning up.
-        let refusal = (self.refused.clone()).or_else(|| composer.refusal.clone());
+        let refusal = editable
+            .then(|| self.refused.clone().or_else(|| composer.refusal.clone()))
+            .flatten();
         let why = match (delivery, refusal) {
             (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
             (warning, refusal) => warning.or(refusal)?,
@@ -1937,7 +1953,7 @@ impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fits, fit) = self.fit(window, cx);
         let added = self.render_added(fit, cx);
-        let refusal = self.render_refusal(cx);
+        let refusal = self.render_refusal(true, cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
         let attach = self.render_attach(fit, cx).touch_area(window);

@@ -4119,7 +4119,8 @@ impl SessionView {
                 let _ = send_view.update(cx, |this, cx| this.send(window, cx));
             },
             stop,
-        );
+        )
+        .when(self.shows_request(cx), Composer::under_request);
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let actions = h_flex()
                 .flex_wrap()
@@ -4147,7 +4148,7 @@ impl SessionView {
                             }),
                     )
                 });
-            return composer.read_only(actions, cx);
+            return composer.read_only(actions, window, cx);
         }
         let settings = self.settings.clone();
         composer
@@ -4164,7 +4165,6 @@ impl SessionView {
             .leading(move |fit, window, cx| {
                 SessionSettings::render_mode(&settings, fit, window, cx)
             })
-            .when(self.shows_request(cx), Composer::under_request)
             .into_any_element()
     }
 
