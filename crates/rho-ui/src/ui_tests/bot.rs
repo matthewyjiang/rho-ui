@@ -1189,3 +1189,104 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
         assert!(window.find_all_by_label("Bot settings").is_empty());
     });
 }
+
+/// Server pictures that don't decode or fail to load fall back to global
+/// pictures. A resize reuses them, and reopening finds them in history.
+#[test]
+fn discord_avatars_follow_the_writer() {
+    use crate::transcript::AVATAR_RETRY;
+    const RECOVERED: [u8; 4] = [0, 255, 255, 255];
+    let mut ui = open_bot("discord-avatars", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    let read = [
+        ("Emma", "How did the tests go?", false),
+        ("Remy", "@Rho can you check?", false),
+        ("Andy", "Including the last change?", false),
+        ("Kai", "Thanks!", false),
+    ];
+    let Origin::Discord(mut asked) = from_discord("Kai", &read) else {
+        unreachable!()
+    };
+    let cdn = "https://cdn.discordapp.com";
+    let hash = "0123456789abcdef0123456789abcdef";
+    let server = |id| format!("{cdn}/guilds/50/users/{id}/avatars/a_{hash}.png");
+    let user = |id| format!("{cdn}/avatars/{id}/{hash}.png");
+    for (message, author) in asked.messages.iter_mut().zip([1, 2, 3]) {
+        message.member_avatar_url = Some(server(author));
+        message.avatar_url = Some(user(author));
+    }
+    ui.fake()
+        .serve_avatar(&server(1), crate::attachments::png(64, 64, GREEN));
+    ui.fake().serve_avatar(&server(2), b"not an image".to_vec());
+    ui.fake()
+        .serve_avatar(&user(2), crate::attachments::png(64, 64, BLUE));
+    ui.fake()
+        .serve_avatar(&user(3), crate::attachments::png(64, 64, RED));
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Message(Origin::Discord(asked), "[Rho] Account 1 wrote:"),
+            Delivered::Post("Remy", "All tests passed.", Ok(())),
+        ],
+        "Told Remy.",
+    );
+    let pictures = |window: &Window, _: &App, _: &RhoApp| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let initial = |name: &str| texts.iter().any(|t| t.visible() && t.text() == name);
+        initial("KA") && !initial("EM") && !initial("RE") && !initial("AN")
+    };
+    for (size, step) in [((1200., 800.), "wide"), ((390., 844.), "phone")] {
+        scale_window(&mut ui, 100, size);
+        ui.wait_until("three pictures and Kai's initials", pictures);
+        ui.settle();
+        ui.shot(step);
+    }
+    let mut got = ui.fake().avatar_requests();
+    got.sort();
+    assert_eq!(got, [user(2), user(3), server(1), server(2), server(3)]);
+    ui.cx.advance_clock(AVATAR_RETRY);
+    ui.wait_for_daemon("the missing server picture retried", |fake| {
+        fake.avatar_requests().len() > got.len()
+    });
+    ui.settle();
+    ui.cx.advance_clock(2 * AVATAR_RETRY);
+    ui.settle();
+    assert_eq!(ui.fake().avatar_requests().len(), got.len() + 1);
+    let mut ui = ui.reopen("discord-avatars-history");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel again", |session| {
+        session.id() == &id && !session.is_replaying()
+    });
+    ui.wait_until("pictures from history", pictures);
+    ui.settle();
+    ui.shot("reopened");
+    let before = ui.fake().avatar_requests();
+    ui.fake()
+        .serve_avatar(&server(3), crate::attachments::png(64, 64, RECOVERED));
+    ui.cx.advance_clock(AVATAR_RETRY);
+    ui.settle();
+    ui.poll(
+        WAIT,
+        "the recovered server picture",
+        |ui| {
+            ui.frame();
+            ui.cx
+                .capture_screenshot(ui.window)
+                .expect("offscreen channel")
+                .pixels()
+                .any(|pixel| pixel.0 == RECOVERED)
+        },
+        Harness::labels_seen,
+    );
+    let mut expected = before;
+    expected.push(server(3));
+    assert_eq!(ui.fake().avatar_requests(), expected);
+    ui.settle();
+    ui.shot("recovered");
+}
