@@ -101,6 +101,7 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
         (402., 731.),
         (402., 432.),
         (320., 420.),
+        (390., 340.),
         (667., 310.),
     ] {
         let daemon = FakeDaemon::start(Script::default());
@@ -127,38 +128,27 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
         ui.wait_until("the approval, with more below", |window, _, _| {
             is_visible(window, "approval-text-more") && focused(window, "input-card")
         });
-        let in_place = |ui: &mut Harness| {
-            ui.act(|window, _| {
-                for id in [
-                    "input-header",
-                    "approval-session",
-                    "approval-folder",
-                    "approval-detail-scroll",
-                    "approval-text-scroll",
-                    "approval-allow-once",
-                    "approval-allow-session",
-                    "approval-deny",
-                    "input-text",
-                ] {
-                    assert!(
-                        whole(window, id),
-                        "{id} at {size:?}: {:?}",
-                        bounds(window, id)
-                    );
-                }
-                let order = [
-                    "approval-detail-scroll",
-                    "approval-text-scroll",
-                    "approval-deny",
-                ]
-                .map(|id| window.find(id).bounds());
-                assert!(order[0].bottom() < order[1].top(), "{size:?}");
-                assert!(order[1].bottom() < order[2].top(), "{size:?}");
-                assert!(order[1].size.height >= px(20.), "no line of it at {size:?}");
-            });
-        };
-        in_place(&mut ui);
         ui.act(|window, _| {
+            for id in [
+                "input-header",
+                "approval-session",
+                "approval-folder",
+                "approval-detail-scroll",
+            ] {
+                assert!(whole(window, id), "{id} at {size:?}");
+            }
+            let body = window.find("input-card-body").bounds();
+            let reason = window.find("approval-detail-scroll").bounds();
+            let words = window.find("approval-text-scroll").bounds();
+            assert!(reason.bottom() < words.top(), "{size:?}");
+            assert!(
+                body.intersect(&words).size.height >= px(20.),
+                "no line of it at {size:?}"
+            );
+            assert!(
+                words.bottom() < window.find("approval-allow-once").bounds().top(),
+                "{size:?}"
+            );
             let card = window.find("input-card").label().map(str::to_owned);
             let card = card.expect("a name");
             assert!(
@@ -169,9 +159,12 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
             assert_eq!(rho.matches(RHO).count(), 1);
             assert_eq!(agent.trim_start(), prompt);
         });
-        let start = ui.bounds_of("approval-text").top();
+        let offset = |ui: &mut Harness| {
+            ui.bounds_of("approval-text-scroll").top() - ui.bounds_of("approval-text").top()
+        };
+        let start = offset(&mut ui);
         ui.act(|window, cx| window.press("pagedown", cx));
-        let moved = start - ui.bounds_of("approval-text").top();
+        let moved = offset(&mut ui) - start;
         let shown = ui.bounds_of("approval-text-scroll").size.height;
         assert!(
             moved <= shown,
@@ -188,7 +181,32 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
             ui.bounds_of("approval-text-scroll"),
         );
         assert!(text.bottom() <= shown.bottom() + px(1.), "{size:?}");
-        in_place(&mut ui);
+        ui.act(|window, _| answers_after_prompt(window, shown));
+    }
+}
+
+/// The answers have scrolled into view, or stayed pinned below the prompt.
+fn answers_after_prompt(window: &Window, shown: Bounds<Pixels>) {
+    let size = window.viewport_size();
+    let body = window.find("input-card-body").bounds();
+    assert_eq!(body.intersect(&shown), shown, "{size:?}");
+    for id in [
+        "approval-allow-once",
+        "approval-allow-session",
+        "approval-deny",
+        "input-text",
+    ] {
+        let answer = window.find(id).bounds();
+        assert!(
+            whole(window, id) && answer.top() > shown.bottom(),
+            "{id} at {size:?}"
+        );
+        if answer.top() < body.bottom() {
+            assert!(
+                answer.bottom() <= body.bottom() + px(1.),
+                "{id} at {size:?}"
+            );
+        }
     }
 }
 

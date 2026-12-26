@@ -1669,7 +1669,14 @@ impl Render for InputCard {
             self.render_asked(questions, window, cx)
         };
         if self.answers_scroll(window) {
-            parts.extend(timeout.take().into_iter().chain(actions.take()));
+            parts.extend(timeout.take());
+            if let Some(answer) = actions.take() {
+                parts.push(if self.request.control().is_some() {
+                    div().flex_shrink_0().child(answer).into_any_element()
+                } else {
+                    answer
+                });
+            }
         }
         // The header, and the answers under the middle with the countdown
         // to the agent going on without them, stay put while the middle

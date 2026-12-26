@@ -3,12 +3,10 @@
 //!
 //! The box alone gives way to the card's room, down to [`TEXT_LEAST_REMS`];
 //! then rho's line does, down to one line. Each scrolls, and says so while
-//! there is more under what shows. A window too low for that and the message
-//! has the card alone ([`Shape::Alone`]), its answers still in place; only one
-//! under [`PINNED_LEAST`] scrolls the answers too, after the box, so nobody
-//! answers without passing it.
+//! there is more under what shows. On a short page the answers scroll after
+//! the box, so they cannot cover the words being approved.
 
-use gpui_kit::{Rems, ScrollHandle};
+use gpui_kit::ScrollHandle;
 use rho_ui_core::SessionControl;
 
 use super::*;
@@ -20,18 +18,6 @@ const TEXT_LEAST_REMS: f32 = 3.5;
 /// rems. It can name every repository of a folder.
 const REASON_LINES: f32 = 3.;
 const REASON_LINE_REMS: f32 = 1.;
-
-/// Under this a window has no room for the message beside the card at its
-/// least, with its answers in the three rows of a phone 320 px wide: 427 px.
-const WITH_MESSAGE_LEAST: Rems = Rems(27.);
-
-/// Under this a window has no room for such a card's answers in place, even
-/// without the message: 297 px.
-const PINNED_LEAST: Rems = Rems(19.);
-
-fn is_under(window: &Window, height: Rems) -> bool {
-    window.viewport_size().height < height.to_pixels(window.rem_size())
-}
 
 /// Room for [`more_below`]'s words and icon, 90 px (measured).
 const MORE_BELOW_REMS: f32 = 6.;
@@ -89,15 +75,6 @@ impl InputCard {
         }
     }
 
-    /// Whether `window` is too low for the card and the message under it.
-    pub(crate) fn is_low(&self, window: &Window) -> bool {
-        if self.sends() {
-            is_under(window, WITH_MESSAGE_LEAST)
-        } else {
-            window_fit::is_low(window)
-        }
-    }
-
     /// Whether the card shows what an agent sends.
     fn sends(&self) -> bool {
         (self.request.control()).is_some_and(|control| control.text.is_some())
@@ -105,7 +82,7 @@ impl InputCard {
 
     /// Whether the answers scroll with what the card asks.
     pub(super) fn answers_scroll(&self, window: &Window) -> bool {
-        matches!(self.shape, Shape::Alone) && (!self.sends() || is_under(window, PINNED_LEAST))
+        matches!(self.shape, Shape::Alone) || (self.sends() && window_fit::is_short(window))
     }
 
     /// The most of the session view's height the card takes, as a share. In a

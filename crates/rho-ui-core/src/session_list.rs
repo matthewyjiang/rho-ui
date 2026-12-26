@@ -29,9 +29,10 @@ use std::{
 };
 
 use crate::{
-    session_control::Whereabouts, visible::visible_line, Bot, BotFace, Child, DaemonId, InputRequest,
-    JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace, RunEnd, Runtime,
-    SessionAddress, SessionControl, SessionId, SessionKey, SessionMark, TurnInstant,
+    session_control::Whereabouts, visible::visible_line, Bot, BotFace, Child, DaemonId,
+    InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace,
+    RunEnd, Runtime, SessionAddress, SessionControl, SessionId, SessionKey, SessionMark,
+    TurnInstant,
 };
 
 mod bot;
