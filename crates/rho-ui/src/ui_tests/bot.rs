@@ -11,7 +11,8 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::{main_sessions::told, *};
+use super::{history::tap, main_sessions::told, *};
+use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
 
@@ -1023,6 +1024,92 @@ fn a_task_that_doesnt_fit_is_read_before_it_starts() {
             window.try_find("input-card").is_none()
         });
     }
+}
+
+/// Where a phone's keyboard leaves little room, what the bot asks in a chat
+/// with nothing in it shows over the message, and opens to be answered.
+#[test]
+fn work_asked_in_an_empty_chat_shows_over_a_phones_keyboard() {
+    for page in [(667., 149.), (320., 228.)] {
+        let (mut ui, id) = open_chat("bot-low-work");
+        ui.cx.update(|cx| cx.set_global(AsPage));
+        ui.act(|window, _| window.activate_window());
+        scale_window(&mut ui, 100, (402., 731.));
+        ui.type_in("half a message");
+        scale_window(&mut ui, 100, page);
+        ui.fake().pose(id.as_str(), Pose::Work("Fix it."));
+        ui.wait_for_session("the request", |session| !session.inputs().is_empty());
+        ui.settle();
+        shots(&mut ui, &format!("{}-writing", page.0));
+        let (header, composer) = (ui.bounds_of("input-header"), ui.bounds_of("composer"));
+        assert!(
+            header.bottom() <= composer.top(),
+            "{composer:?} covers {header:?} at {page:?}"
+        );
+        for part in ["input-header", "composer", "composer-send"] {
+            assert!(is_whole(&mut ui, part), "{part} at {page:?}");
+        }
+
+        tap(&mut ui, &"input-header".into());
+        ui.settle();
+        shots(&mut ui, &format!("{}-asks", page.0));
+        let middle = ui.bounds_of("input-card-body").size.height;
+        assert!(middle >= px(24.), "{middle:?} is under a line at {page:?}");
+        ui.act(|window, _| assert!(!is_visible(window, "composer"), "at {page:?}"));
+    }
+}
+
+/// On a phone held on its side, its keyboard away, what the bot asks in a chat
+/// with nothing in it can be read to its end and answered. The bot's face is
+/// there until it asks.
+#[test]
+fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
+    let (mut ui, id) = open_chat("bot-side-work");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.type_in("half a message");
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "empty-chat-face")));
+
+    let task = format!("{}Then stop.", "Look at one more page.\n".repeat(20));
+    ui.fake().pose(id.as_str(), Pose::Work(&task));
+    ui.wait_until("that there is more", |window, _, _| {
+        is_usable(window, "work-more")
+    });
+    ui.settle();
+    shots(&mut ui, "asks");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "empty-chat-face"));
+        assert!(!is_usable(window, "approval-allow-once"));
+    });
+    let (line, middle) = (ui.bounds_of("work-asker"), ui.bounds_of("input-card-body"));
+    let shown = middle.intersect(&line).size.height;
+    assert!(
+        shown >= line.size.height - px(1.),
+        "{shown:?} of {line:?} shows in {middle:?}"
+    );
+    let composer = ui.bounds_of("composer");
+    for part in ["work-more", "approval-allow-once", "approval-deny"] {
+        let at = ui.bounds_of(part);
+        assert!(
+            is_whole(&mut ui, part) && at.bottom() <= composer.top(),
+            "{part} at {at:?} over {composer:?}"
+        );
+    }
+
+    let mut pages = 0;
+    while ui.label("work-more").is_some() && pages < 60 {
+        ui.click("work-more");
+        ui.settle();
+        pages += 1;
+    }
+    shots(&mut ui, "read");
+    ui.act(|window, _| {
+        assert!(
+            is_usable(window, "approval-allow-once"),
+            "after {pages} pages"
+        );
+    });
 }
 
 /// The bot keeps one memory, which the person opens from any of its chats,
