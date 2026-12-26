@@ -1883,6 +1883,7 @@ impl Transcript {
                         fetches: Fetches {
                             outputs: &self.outputs,
                             retry: &handlers.retry_outputs,
+                            changing: &self.scroll.changed,
                         },
                         whole: &handlers.whole,
                         lines: Lines::new(&self.keys, row),

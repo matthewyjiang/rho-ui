@@ -3,6 +3,7 @@
 //! own frame, with its size, while it comes; and what went wrong if it
 //! can't.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -49,6 +50,7 @@ pub(crate) type OutputRetry = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) struct Fetches<'a> {
     pub(crate) outputs: &'a Outputs,
     pub(crate) retry: &'a OutputRetry,
+    pub(crate) changing: &'a Cell<bool>,
 }
 
 /// The placeholders of step `ix`'s deferred items, in their frames: a line
@@ -67,6 +69,9 @@ pub(crate) fn placeholders(
                 .get(deferred.item())
                 .copied()
                 .unwrap_or(OutputFetch::Loading);
+            if fetch == OutputFetch::Loading {
+                fetches.changing.set(true);
+            }
             let id = SharedString::from(format!("deferred-{ix}-{n}"));
             placeholder(deferred, fetch, id, fetches.retry, cx)
         })

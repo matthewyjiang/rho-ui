@@ -157,8 +157,8 @@ pub(super) struct Scroll {
     /// Until when the view stays where it is, if it does.
     held: Rc<Cell<Option<Hold>>>,
     /// Whether items came, went or may be another height since the list was
-    /// last laid out, as while one folds.
-    changed: Rc<Cell<bool>>,
+    /// last laid out, as while one folds or waits for its output.
+    pub(super) changed: Rc<Cell<bool>>,
     /// How tall the list was last laid out.
     height: Rc<Cell<Pixels>>,
     /// The texts being parsed in the background, empty until then.

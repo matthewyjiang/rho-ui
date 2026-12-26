@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use rho_ui_core::{
-    fake_daemon::{OldOutputs, ToolOutputs},
+    fake_daemon::{OldOutputs, StreamPart, ToolOutputs},
     Session, ToolContent,
 };
 
@@ -85,6 +85,31 @@ fn a_steps_line_stays_as_its_output_comes() {
     assert!(!follows(&mut ui), "the diff takes the end out of view");
     let moved = ui.bounds_of(line).top() - was;
     assert!(moved.abs() <= px(1.), "it moved by {moved}");
+}
+
+/// A fetch that outlives its open step no longer holds the transcript still.
+#[test]
+fn closing_while_the_output_comes_follows_the_reply_again() {
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs-closed", big_outputs());
+    ui.send("stream");
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    scale_window(&mut ui, 100, (1200., 1600.));
+    remote.hold(Answers::ToolOutputs);
+    open_steps(&mut ui);
+    ui.wait_until("both fetches", |_, _, _| {
+        remote.waiting(Answers::ToolOutputs) == 2
+    });
+    ui.toggle_turn("worked-0");
+    ui.settle();
+    assert!(follows(&mut ui));
+    let reply = "Another line.\n\n".repeat(100);
+    remote.stream(&SessionId::from("old"), StreamPart::Reply(&reply));
+    ui.wait_for_session("the reply", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(text)) if text.text().contains(&reply))
+    });
+    ui.settle();
+    assert!(follows(&mut ui));
+    remote.release(Answers::ToolOutputs);
 }
 
 /// Items on their way when the link stalls are asked for again over the

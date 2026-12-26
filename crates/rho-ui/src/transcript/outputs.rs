@@ -35,13 +35,6 @@ impl Transcript {
         wanted
     }
 
-    /// Whether an open step still waits for its output.
-    pub(super) fn fetches_outputs(&self) -> bool {
-        self.outputs
-            .values()
-            .any(|fetch| *fetch == OutputFetch::Loading)
-    }
-
     /// `item` came, and is in its steps now: it stands nowhere.
     pub(crate) fn output_fetched(&mut self, item: &OutputRef) {
         self.outputs.remove(item);
