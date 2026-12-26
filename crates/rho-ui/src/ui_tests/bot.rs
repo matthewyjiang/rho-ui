@@ -521,16 +521,6 @@ fn a_channels_model_changes_without_a_message_box() {
     ui.settle();
     assert_eq!(ui.fake().prompts(id.as_str()), 0);
 
-    let mut ui = ui.reopen_on(
-        "bot-channel-model-reopened",
-        Machines {
-            dir: Some(LaunchDir::Default(None)),
-            ..Machines::default()
-        },
-    );
-    ui.wait_until("its model, after a restart", |window, _, _| {
-        is_visible(window, "title-bot") && is_usable(window, "config-panel")
-    });
     edit(ui.fake(), |bot| bot.channels[0].server.id.clear());
     ui.wait_until("no link, and its model", |window, _, _| {
         window.try_find("open-in-discord").is_none() && is_usable(window, "config-panel")

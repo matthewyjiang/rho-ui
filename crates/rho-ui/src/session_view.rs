@@ -1205,9 +1205,6 @@ impl SessionView {
         self.transcript.set_chat(chat, entries, cx);
         self.sync_kind(window, cx);
         self.sync_settings(window, cx);
-        if matches!(self.loading, Loading::Ready) {
-            self.follow_model(cx);
-        }
         self.forget_tree(cx);
         cx.notify();
     }
