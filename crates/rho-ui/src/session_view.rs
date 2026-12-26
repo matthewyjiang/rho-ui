@@ -4048,7 +4048,11 @@ impl SessionView {
             .min_h_0()
             .max_w(CONTENT_WIDTH)
             .mx_auto()
-            .gap(space::SIBLING)
+            .gap(if alone && self.in_channel() {
+                space::PART
+            } else {
+                space::SIBLING
+            })
             // Each alert is wrapped so UI tests can find it: Kit's Alert
             // does not register its ID with them.
             .children(self.render_link(cx))

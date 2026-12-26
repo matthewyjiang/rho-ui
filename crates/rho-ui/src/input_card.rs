@@ -352,13 +352,12 @@ impl InputCard {
             }
             Form::Unsupported => Body::Unsupported,
         };
-        let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
         let mut card = Self {
             folder: folder(&request, home),
+            prose: prose(&request).map(|text| cx.new(|cx| TextViewState::markdown(text, cx))),
             request,
             queue,
             body,
-            prose,
             links,
             machine,
             middle: InView::default(),
