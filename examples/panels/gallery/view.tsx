@@ -4,7 +4,7 @@ import {
   saved, Search, Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
 } from "rho-ui";
 
-type Build = { id: number; title: string; state: "passed" | "failed" | "waiting"; took: string };
+type Build = { id: number; title: string; state: "passed" | "failed" | "waiting"; took: string; note?: string };
 type Setup = { name: string; notes: string; branch: string; deploy: boolean };
 
 const program = data<{ builds: Build[]; settings: Setup }>();
@@ -18,6 +18,9 @@ const title = signal("");
 const added = signal("");
 /** The build that the user is asked about. */
 const deleting = signal<Build | null>(null);
+/** The notes as typed, by build: a long list uses a row again for another item. */
+const typed = signal<Record<number, string>>({});
+const note = (build: Build) => typed()[build.id] ?? build.note ?? "";
 
 const builds = computed(() => {
   const found = program().builds.filter(
@@ -77,6 +80,13 @@ const Builds = () => (
           }
         >
           <Text tone="muted">{build().state === "passed" ? "All tests passed." : build().state === "failed" ? "One test failed." : "Nothing ran yet."}</Text>
+          <Field
+            label="Note"
+            lines={2}
+            value={note(build())}
+            onChange={(text) => typed.set({ ...typed(), [build().id]: text })}
+            onSubmit={() => act("note", { id: build().id, text: note(build()) })}
+          />
         </Row>
       )}
     </List>

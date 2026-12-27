@@ -188,6 +188,13 @@ export function Field(props: {
   placeholder?: string;
   /** How many lines it shows, for longer text. */
   lines?: number;
+  /**
+   * What Enter does unless the field is empty; in a field of several lines, Shift+Enter
+   * starts a line. While it is busy the text can't be changed. A button that does the
+   * same is an action of its own, which this doesn't make busy. Without it, Enter starts
+   * a line, or in a field of one line confirms the dialog around it.
+   */
+  onSubmit?: Press;
   /** What is wrong with the value. */
   error?: string;
   disabled?: boolean;

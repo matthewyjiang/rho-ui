@@ -30,6 +30,10 @@ def act(state, name, args):
         for build in builds:
             if build["id"] == args["id"]:
                 build.update(state="passed", took="2 s")
+    elif name == "note":
+        for build in builds:
+            if build["id"] == args["id"]:
+                build["note"] = args["text"]
     elif name == "publish":
         raise ValueError("The registry didn't take the build: it wants a version number.")
     elif name == "delete":
