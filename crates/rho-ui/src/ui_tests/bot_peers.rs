@@ -207,6 +207,43 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
     });
 }
 
+/// Disconnecting takes one bot off Discord, after it said what goes. The bot
+/// stays, so it can be added there again, and so does its peer.
+#[test]
+fn disconnecting_discord_keeps_the_bot() {
+    let local = keeper();
+    let first = local.add_bot(on_discord("Robin"));
+    let second = local.add_bot(on_discord("Robin"));
+    let mut ui = open_bots("bot-disconnect", &local, &[], StateDb::in_memory());
+    let menu = "bot-menu-local-fake-1";
+    ui.wait_until("the menu", |window, _, _| is_usable(window, menu));
+    ui.click(menu);
+    ui.settle();
+    shots(&mut ui, "menu-wide");
+    click_menu_item(&mut ui, "Disconnect Discord…");
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "confirm-kept")
+    });
+    ui.settle();
+    let seen = ui.labels_seen();
+    assert!(
+        seen.contains("Its Discord token") && !seen.contains("Its chat"),
+        "what goes: {seen}"
+    );
+    for (size, name) in [((390., 844.), "ask-390"), ((1200., 800.), "ask-wide")] {
+        scale_window(&mut ui, 100, size);
+        shots(&mut ui, name);
+    }
+    ui.click("confirm-ok");
+    ui.wait_until("off Discord", |window, _, _| {
+        is_usable(window, "bot-add-discord-local-fake-1")
+    });
+    let mut left = on_discord("Robin");
+    left.discord = None;
+    assert_eq!(local.bot_by_id(&first), Some(left));
+    assert_eq!(local.bot_by_id(&second), Some(on_discord("Robin")));
+}
+
 /// Permission changes in the same Discord channel remain local to one
 /// bot even while Rho is slow and that bot disappears before answering.
 #[test]

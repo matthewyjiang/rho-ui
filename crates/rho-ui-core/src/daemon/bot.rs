@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use rho_protocol::{
     methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
     BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
-    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams,
-    BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams,
-    BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
+    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotDiscordRemoveParams,
+    BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
+    BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
+    SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -172,6 +173,21 @@ impl BotClient {
         Ok(())
     }
 
+    /// Takes the bot off Discord, and deletes its token and what Rho holds of
+    /// its channels. The bot stays, with its private chat and memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it isn't on Discord, or the connection is gone.
+    pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
+        let params = target!(self, BotDiscordRemoveParams::default());
+        self.daemon
+            .client
+            .request::<methods::BotDiscordRemove>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// The session of the bot's private chat, which the daemon starts if
     /// there is none yet, and the folder it works in.
     ///
@@ -188,7 +204,9 @@ impl BotClient {
     }
 
     /// What deleting `part` of the bot would delete: all of it by
-    /// [`Self::remove_bot`], or a channel's by [`BotChannelChange::Remove`].
+    /// [`Self::remove_bot`], what it has on Discord by
+    /// [`Self::remove_bot_from_discord`], or a channel's by
+    /// [`BotChannelChange::Remove`].
     ///
     /// # Errors
     ///
