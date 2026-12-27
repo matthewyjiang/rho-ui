@@ -186,7 +186,7 @@ impl FakeBot {
     /// client read it.
     fn set_approval(
         &self,
-        params: BotChannelWorkApprovalParams,
+        params: &BotChannelWorkApprovalParams,
         of: impl FnOnce(&mut BotChannel) -> Option<&mut BotWorkApproval>,
     ) -> Result<BotChangeResponse, RpcError> {
         self.change(Some(&params.bot_id), &params.channel, |channel| {
@@ -565,7 +565,7 @@ impl BotService for Fake {
         self.bot_call().await?;
         self.lock()
             .bot
-            .set_approval(params, |channel| channel.work_approval.as_mut())
+            .set_approval(&params, |channel| channel.work_approval.as_mut())
     }
 
     async fn set_post_approval(
@@ -575,7 +575,7 @@ impl BotService for Fake {
         self.bot_call().await?;
         self.lock()
             .bot
-            .set_approval(params, |channel| channel.post_approval.as_mut())
+            .set_approval(&params, |channel| channel.post_approval.as_mut())
     }
 
     async fn set_web_access(
