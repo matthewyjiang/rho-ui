@@ -80,7 +80,10 @@ fn since<'a>(
 pub(super) fn names(listed: &QueuedMessage, prompt: &Prompt) -> bool {
     let start = listed.text.trim_end_matches('…');
     let words: Vec<_> = prompt.text().split_whitespace().collect();
-    listed.from.is_none() && words.join(" ").starts_with(start)
+    // One of attachments alone has no start, which would name any.
+    listed.from.is_none()
+        && start.is_empty() == words.is_empty()
+        && words.join(" ").starts_with(start)
 }
 
 fn from(origin: &Origin) -> String {
