@@ -1014,7 +1014,7 @@ fn hovered(cx: &App) -> Hsla {
 
 /// A [`time_label`] at the end of its row, shown only while the pointer is on
 /// its `group`.
-pub(crate) fn clock(
+fn clock(
     id: impl Into<SharedString>,
     at: Option<DateTime<Utc>>,
     group: &'static str,

@@ -719,8 +719,8 @@ impl Transcript {
 
     /// Takes what the session's tree lets each prompt's message do, by
     /// the message's ID, and whether that is the tree as it is: marks of a
-    /// tree that may have changed stay drawn, but take no clicks. A message
-    /// whose switcher or Continue shows or goes is measured again.
+    /// tree that may have changed wait. A message whose switcher shows or
+    /// goes is measured again.
     pub(crate) fn set_marks(
         &mut self,
         marks: HashMap<String, Marks>,
@@ -746,14 +746,14 @@ impl Transcript {
         self.refused = refused;
     }
 
-    /// The rows the marks give a line of their own: a prompt's switcher,
-    /// or a reply's Continue.
+    /// The rows the marks give a line of their own: a prompt's switcher.
     fn marked_rows(&self, entries: &[Entry]) -> HashSet<usize> {
         (0..entries.len())
             .filter(|&ix| {
-                self.offered(ix, entries).is_some_and(|(marks, _)| {
-                    matches!(entries[ix], Entry::Agent(_)) || marks.version.is_some()
-                })
+                matches!(entries[ix], Entry::User(_))
+                    && self
+                        .offered(ix, entries)
+                        .is_some_and(|(marks, _)| marks.version.is_some())
             })
             .filter_map(|ix| self.timeline.row_of(ix))
             .collect()
@@ -799,19 +799,23 @@ impl Transcript {
         entries: &[Entry],
         on_move: &'a MoveHandler,
     ) -> Option<Offer<'a>> {
-        let moves = match &self.refused {
+        self.offered(ix, entries).map(|(marks, prompt)| Offer {
+            marks,
+            prompt,
+            moves: self.moves(),
+            on_move,
+        })
+    }
+
+    /// Whether the messages' moves can be chosen now.
+    fn moves(&self) -> Moves<'_> {
+        match &self.refused {
             Some(why) => Moves::Refused(why),
             None if self.read == TreeRead::Current && self.clock.running_turn().is_none() => {
                 Moves::Live
             }
             None => Moves::Waiting,
-        };
-        self.offered(ix, entries).map(|(marks, prompt)| Offer {
-            marks,
-            prompt,
-            moves,
-            on_move,
-        })
+        }
     }
 
     /// How `turn` stands to the rows of the session's tree, by what opens
@@ -1702,15 +1706,13 @@ impl Transcript {
     /// Whether the messages' menus show their moves greyed out.
     #[cfg(test)]
     pub(crate) fn refuses_moves(&self) -> bool {
-        self.refused.is_some()
+        matches!(self.moves(), Moves::Refused(_))
     }
 
     /// Whether the messages' menus offer their moves now.
     #[cfg(test)]
     pub(crate) fn takes_moves(&self) -> bool {
-        self.read == TreeRead::Current
-            && !self.marks.is_empty()
-            && self.clock.running_turn().is_none()
+        !self.marks.is_empty() && self.moves() == Moves::Live
     }
 
     #[cfg(test)]
@@ -2438,9 +2440,9 @@ fn first_line(cx: &App) -> Pixels {
 const TIME_LANE_REMS: f32 = 4.25;
 
 /// Part `shown.part` of reply `ix`, which arrived at `arrived`: its text,
-/// and a lane at its end holding Copy and the time on the first part, centered on
-/// the first line and ending on the rail's column of times. Every part
-/// keeps the lane, time or not, so a reply's text and code blocks end on
+/// and a lane at its end holding its ⋯ button and the time on the first part,
+/// centered on the first line and ending on the rail's column of times. Every
+/// part keeps the lane, time or not, so a reply's text and code blocks end on
 /// one edge while the time fits it, and the time never covers them. On a
 /// phone's page there is no lane: the last part has a [`reach_line`].
 fn reply_part(
@@ -2483,8 +2485,8 @@ fn reply_part(
         .test_support()
         .min_w_0()
         .children(text.map(|text| div().w(relative(prose_share(room))).child(text)));
-    // The part they are on: the first, beside its first line and under that,
-    // or on a phone's page the last, under its text.
+    // The part they are on: the first, beside its first line, or on a phone's
+    // page the last, under its text.
     let holds = match room {
         Room::Sides => part == 0,
         Room::Page => ends_message,
@@ -2568,10 +2570,10 @@ fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyE
 }
 
 /// User message `ix`'s `bubble`, with what shows once it is reached for: its
-/// ⋯ menu and its time ([`more`]). They sit left of the bubble, where the row is empty: a
-/// bubble is at most 80% of it wide. (`MessageContent::bubble` only marks a
-/// ghost bubble; this one is muted.) On a phone's page, where that leaves
-/// them no room, they are on a [`reach_line`], under the `switcher`.
+/// ⋯ menu and its time ([`more`]). They sit left of the bubble, where the row
+/// is empty: a bubble is at most 80% of it wide. (`MessageContent::bubble` only
+/// marks a ghost bubble; this one is muted.) On a phone's page, where that
+/// leaves them no room, they are on a [`reach_line`], under the `switcher`.
 fn user_bubble(
     ix: Ix,
     message: &UserMessage,

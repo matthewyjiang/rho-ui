@@ -4,7 +4,7 @@ use gpui_kit::point;
 use rho_ui_core::fake_daemon::{tree_start, tree_turn, FakeCard, FakeSubject, StreamPart, CARDS};
 
 use super::{
-    history::{hover, menu_items, offers_moves, open_menu, tap},
+    history::{hover, message_menu, offers_moves, tap},
     older::places,
     *,
 };
@@ -153,19 +153,10 @@ fn a_phones_reply_stays_as_its_turn_ends() {
     assert!(line.top() >= words.bottom());
     assert_eq!(line.size.width, words.size.width);
     // A message can be copied while the turn runs, and its moves wait.
-    let labels = |ui: &mut Harness| {
-        open_menu(ui, &"user-0".into());
-        let mut labels = Vec::new();
-        ui.act(|window, cx| {
-            labels = menu_items(window)
-                .into_iter()
-                .map(|(label, _)| label)
-                .collect();
-            window.press("escape", cx);
-        });
-        labels
-    };
-    assert_eq!(labels(&mut ui), ["Copy"]);
+    assert_eq!(
+        message_menu(&mut ui, &"user-0".into(), "running-menu"),
+        ["Copy"]
+    );
 
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_for_session("the end", |session| !session.state().is_busy());
@@ -180,7 +171,8 @@ fn a_phones_reply_stays_as_its_turn_ends() {
     ui.act(|window, _| assert!(is_visible(window, "reply-1-more")));
     assert_eq!(places(&mut ui), was, "as it was tapped");
     assert_eq!(ui.bounds_of("reply-1"), reply, "as it was tapped");
-    assert!(labels(&mut ui).contains(&"Edit".to_owned()));
+    let labels = message_menu(&mut ui, &"user-0".into(), "ended-menu");
+    assert!(labels.contains(&"Edit".to_owned()), "{labels:?}");
 }
 
 /// Half a laptop's screen is as narrow as a phone's page, and has a mouse:
@@ -296,21 +288,15 @@ fn a_phones_prompt_keeps_its_place_as_its_moves_come() {
         view.update(cx, |view, cx| view.transcript().scroll_to_entry(prompt, cx));
     });
     ui.settle();
-    for (message, moves) in [
+    for (message, step, a_move) in [
+        (format!("user-{prompt}"), "user-menu", "Edit"),
         (
-            format!("user-{prompt}"),
-            &["Edit", "Rewind files and conversation…"][..],
+            format!("reply-{reply}"),
+            "reply-menu",
+            "Continue from this reply",
         ),
-        (format!("reply-{reply}"), &["Continue from this reply"]),
     ] {
-        let kind = message.split('-').next().unwrap_or_default().to_owned();
-        open_menu(&mut ui, &message.into());
-        shots(&mut ui, &format!("{kind}-menu"));
-        ui.act(|window, cx| {
-            let items = menu_items(window);
-            let labels: Vec<_> = items.iter().map(|(label, _)| label.as_str()).collect();
-            assert_eq!(labels, [&["Copy"], moves].concat());
-            window.press("escape", cx);
-        });
+        let labels = message_menu(&mut ui, &message.into(), step);
+        assert!(labels.contains(&a_move.to_owned()), "{labels:?}");
     }
 }

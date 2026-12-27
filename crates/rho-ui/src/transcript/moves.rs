@@ -85,8 +85,7 @@ pub(crate) struct Marks {
 pub(crate) enum TreeRead {
     /// Read since it last may have changed: the moves take clicks.
     Current,
-    /// It may have changed since: the moves stay drawn, but take no
-    /// clicks until it is read again.
+    /// It may have changed since: the moves wait until it is read again.
     Stale,
 }
 

@@ -16,8 +16,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    bounds, click_menu_item, composer_attachments, is_usable, is_visible, message_enter,
-    open_from_menu, pasted_png, Harness, Send, RED,
+    bounds, click_menu_item, composer_attachments, is_usable, is_visible, menu_labels,
+    message_enter, open_from_menu, pasted_png, Harness, Send, RED,
 };
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
@@ -138,6 +138,19 @@ pub(super) fn menu_items(window: &Window) -> Vec<(String, bool)> {
         (label, item.disabled() == Some(true))
     };
     items.iter().map(item).collect()
+}
+
+/// The labels in the ⋯ menu of `message`, which it opens, takes pictures of as
+/// `step`, and closes again.
+pub(super) fn message_menu(ui: &mut Harness, message: &SharedString, step: &str) -> Vec<String> {
+    open_menu(ui, message);
+    super::shots(ui, step);
+    let mut labels = Vec::new();
+    ui.act(|window, cx| {
+        labels = menu_labels(window);
+        window.press("escape", cx);
+    });
+    labels
 }
 
 /// Chooses `label` in the ⋯ menu of `message`, once it offers its moves.
@@ -285,22 +298,9 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
         window.try_find(id("version", at.u1)).is_some()
     });
     offers_moves(&mut ui);
-    let items = |ui: &mut Harness, message: SharedString, step: &str| {
-        open_menu(ui, &message);
-        super::shots(ui, step);
-        let mut items = Vec::new();
-        ui.act(|window, cx| {
-            items = menu_items(window);
-            window.press("escape", cx);
-        });
-        items
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect::<Vec<_>>()
-    };
-    let user = items(&mut ui, id("user", at.u0), "actions");
+    let user = message_menu(&mut ui, &id("user", at.u0), "actions");
     assert_eq!(user, ["Copy", EDIT, REWIND]);
-    let reply = items(&mut ui, id("reply", at.reply), "continue");
+    let reply = message_menu(&mut ui, &id("reply", at.reply), "continue");
     assert_eq!(reply, ["Copy", CONTINUE]);
     choose(&mut ui, &id("reply", at.reply), CONTINUE);
     wait_for_changes(&mut ui, &[select("u0")]);
