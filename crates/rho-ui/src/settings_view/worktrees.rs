@@ -443,19 +443,18 @@ impl Action {
 
     fn remove(&self) -> Button {
         let (worktrees, machine) = (self.worktrees.clone(), self.machine.clone());
+        let merged = self.merged;
         Button::new("worktrees-remove")
             .outline()
             .with_size(TOOL)
-            .label(format!("Remove {} merged", self.merged))
+            .label(format!("Remove {merged} merged…"))
             .loading(self.running == Some(Pass::Prune))
             .disabled(self.running.is_some())
-            .on_click(move |click, _, cx| {
-                // The second click of a double-click on Clear, which lay
-                // here: nobody asked to remove anything.
-                if click.click_count() > 1 {
-                    return;
-                }
-                worktrees.update(cx, |worktrees, cx| worktrees.prune(&machine, cx));
+            .on_click(move |_, window, cx| {
+                let (worktrees, machine) = (worktrees.clone(), machine.clone());
+                words::prune(merged).ask(window, cx, move |_, cx| {
+                    worktrees.update(cx, |worktrees, cx| worktrees.prune(&machine, cx));
+                });
             })
     }
 }

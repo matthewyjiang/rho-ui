@@ -396,16 +396,17 @@ fn a_double_click_on_delete_only_asks() {
     assert_eq!(ui.fake().worktree_deletes(), Vec::<Vec<_>>::new());
 }
 
-/// Clear unticks the rows, and Remove, which doesn't ask, takes its place:
-/// the second click of a double-click on Clear removes nothing.
+/// Clear unticks the rows, and Remove… takes its place: another click there
+/// only asks.
 #[test]
-fn a_double_click_on_clear_removes_nothing() {
-    let mut ui = open("worktree-double-clear", vec![on_branch(3, 4), merged()]);
+fn a_click_after_clear_only_asks() {
+    let mut ui = open("worktree-clear", vec![on_branch(3, 4), merged()]);
     ui.click("worktree-tick-a-1");
     ui.click("worktrees-clear");
-    let remove = ui.bounds_of("worktrees-remove").center();
-    second_click(&mut ui, remove);
-    ui.act(|window, _| assert!(is_usable(window, "worktrees-remove"), "no pass runs"));
+    ask(&mut ui, "worktrees-remove");
+    shots(&mut ui, "asks");
+    ui.click("confirm-cancel");
+    ui.settle();
     assert_eq!(ui.fake().worktree_folders(), ["a-1", "a-5"]);
 }
 
@@ -415,7 +416,8 @@ fn a_double_click_on_clear_removes_nothing() {
 fn a_failed_prune_says_why() {
     let mut ui = open("worktree-prune-failed", vec![merged()]);
     ui.fake().fail_worktree_delete("a-5", "permission denied");
-    ui.click("worktrees-remove");
+    ask(&mut ui, "worktrees-remove");
+    confirm(&mut ui);
     ui.wait_until("why it stayed", |window, _, _| {
         is_visible(window, "worktrees-kept")
     });
@@ -428,7 +430,8 @@ fn a_failed_prune_says_why() {
 fn a_prune_that_finds_a_process_says_so() {
     let mut ui = open("worktree-prune-occupied", vec![merged()]);
     ui.fake().occupy_worktree("a-5");
-    ui.click("worktrees-remove");
+    ask(&mut ui, "worktrees-remove");
+    confirm(&mut ui);
     ui.wait_until("why it stayed", |window, _, _| {
         is_visible(window, "worktrees-kept")
     });
@@ -443,7 +446,8 @@ fn a_prune_blames_no_folder_it_leaves_alone() {
         "worktree-prune-leftover",
         vec![merged(), leftover("a-1", 2)],
     );
-    ui.click("worktrees-remove");
+    ask(&mut ui, "worktrees-remove");
+    confirm(&mut ui);
     ui.wait_for_daemon("the merged one gone", |fake| {
         fake.worktree_folders() == ["a-1"]
     });
@@ -859,7 +863,8 @@ fn worktrees_prune_the_merged_ones() {
     });
     ui.shot("listed");
 
-    ui.click("worktrees-remove");
+    ask(&mut ui, "worktrees-remove");
+    confirm(&mut ui);
     ui.wait_until("the prune done", |window, _, _| {
         !is_visible(window, "worktrees-remove")
             && window.find("worktrees-refresh").disabled() != Some(true)

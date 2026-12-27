@@ -4,11 +4,12 @@
 
 use std::path::Path;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::SharedString;
 use rho_ui_core::WorktreeRefusal;
 
 use crate::{
-    confirm::{ListedLoss, ListedLosses},
+    confirm::{Confirmation, ListedLoss, ListedLosses, Stakes},
     time,
     words::{counted, listed, size},
     worktrees::{Deletable, Files, Kept, Loss, WhyKept},
@@ -17,6 +18,19 @@ use crate::{
 /// What a delete can't avoid taking, or give back.
 const NOTE: &str = "Files git ignores, such as build output and .env files, are deleted too. \
     Reopening a session makes its worktree again from its branch, without what was lost.";
+
+/// The question whether to remove the `merged` worktrees that are merged.
+pub(super) fn prune(merged: usize) -> Confirmation {
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Remove {}?", counted(merged, "merged worktree")).into(),
+        consequence: "Files git ignores, such as build output and .env files, are deleted too. \
+            Branches stay."
+            .into(),
+        confirm: "Remove".into(),
+    }
+}
 
 /// Why the dialog asks.
 #[derive(Clone, Copy)]
