@@ -13,6 +13,8 @@ title: Find and search
 
 The bar says "hidden output not searched" when either applies.
 
+Where a phone's keyboard leaves too little room, the message box and Stop are hidden while you use Find. Close Find to get them back.
+
 ## Search conversations
 
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> finds the saved sessions on every connected machine whose messages or tool output hold all the words you type. It opens the one you pick at its match. A machine that isn't connected isn't searched.

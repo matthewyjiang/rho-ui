@@ -4216,17 +4216,17 @@ impl SessionView {
             .label(label)
     }
 
-    /// Gives the request that waits its shape. In a low page the message has the
-    /// room while the user writes it, else the request. Any other focus may be a
-    /// control or a menu of the one that shows, which keeps the room for it.
-    fn shape_card(&self, window: &Window, cx: &mut Context<'_, Self>) -> Shape {
-        let Some((card, _)) = &self.card else {
-            return Shape::Whole;
-        };
+    /// Shares a low page between the message and what else is open, a request
+    /// or find: [`Shape::Folded`] while the user writes the message, which hides
+    /// find, else [`Shape::Alone`], which hides the composer. Any other focus may
+    /// be a control or a menu of the one that shows, which keeps the room for it.
+    fn share_page(&mut self, window: &Window, cx: &mut Context<'_, Self>) -> Shape {
+        let card = self.card.as_ref().map(|(card, _)| card.clone());
+        let find = self.find.as_ref();
         let opens = self.focus.is_idle(window, cx)
-            || card.read(cx).contains_focus(window, cx)
-            || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
-        let shape = if !window_fit::is_low(window) {
+            || (card.as_ref()).is_some_and(|card| card.read(cx).contains_focus(window, cx))
+            || find.is_some_and(|bar| bar.is_focused(window, cx));
+        let shape = if !window_fit::is_low(window) || (card.is_none() && find.is_none()) {
             Shape::Whole
         } else if self.in_channel() {
             Shape::Alone
@@ -4235,18 +4235,25 @@ impl SessionView {
         } else if opens {
             Shape::Alone
         } else {
-            match card.read(cx).shape() {
-                Shape::Whole => Shape::Folded,
-                kept @ (Shape::Folded | Shape::Alone) => kept,
-            }
+            // A request that takes the keyboard opens before it is drawn, so
+            // its shape goes first.
+            let card = card.as_ref().map(|card| card.read(cx).shape());
+            (card.into_iter().chain(find.map(|bar| bar.shape)))
+                .find(|shape| !matches!(shape, Shape::Whole))
+                .unwrap_or(Shape::Folded)
         };
-        let mode = self.settings.read(cx).shown_mode();
-        let composition = if self.in_channel() {
-            composer::Composition::ReadOnly
-        } else {
-            composer::Composition::Editable
-        };
-        card.update(cx, |card, _| card.show_as(shape, mode, composition));
+        if let Some(bar) = &mut self.find {
+            bar.shape = shape;
+        }
+        if let Some(card) = card {
+            let mode = self.settings.read(cx).shown_mode();
+            let composition = if self.in_channel() {
+                composer::Composition::ReadOnly
+            } else {
+                composer::Composition::Editable
+            };
+            card.update(cx, |card, _| card.show_as(shape, mode, composition));
+        }
         shape
     }
 
@@ -4258,8 +4265,12 @@ impl SessionView {
     /// Errors, approvals and the composer, under the transcript. A
     /// subagent's session shows only how its run failed, its own running
     /// work and the hooks it lacks.
-    fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        let shape = self.shape_card(window, cx);
+    fn render_footer(
+        &self,
+        shape: Shape,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let alone = matches!(shape, Shape::Alone);
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
@@ -4349,9 +4360,11 @@ impl SessionView {
                 .children(self.render_queue(window, cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
-                .when(!alone || self.in_channel(), |this| {
-                    this.child(self.render_message_bar(shape, window, cx))
-                }),
+                // The bar a channel has instead stays under a request, not under find.
+                .when(
+                    !alone || (self.in_channel() && self.card.is_some()),
+                    |this| this.child(self.render_message_bar(shape, window, cx)),
+                ),
         )
     }
 
@@ -5191,6 +5204,8 @@ impl Render for SessionView {
         self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
         self.settle_hooks_notice(Conversation::Stays, window, cx);
+        let shape = self.share_page(window, cx);
+        let find = (self.find.as_ref()).filter(|_| !matches!(shape, Shape::Folded));
         v_flex()
             .id("session-view")
             .test_support()
@@ -5201,7 +5216,7 @@ impl Render for SessionView {
             .when(!self.is_side(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
-            .children(self.find.as_ref().map(|bar| {
+            .children(find.map(|bar| {
                 let progress = self.find_progress(cx);
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
@@ -5217,7 +5232,7 @@ impl Render for SessionView {
             // What was said with a session takes its room, unless a request
             // waits there.
             .when(self.messages.is_none() || self.card.is_some(), |this| {
-                this.child(self.render_footer(window, cx))
+                this.child(self.render_footer(shape, window, cx))
             })
             .child(self.focus.first_letter())
             .on_prepaint({

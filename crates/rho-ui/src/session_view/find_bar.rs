@@ -22,6 +22,7 @@ use gpui_kit::{
 use super::older::Progress;
 use super::SessionView;
 use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD};
+use crate::input_card::Shape;
 use crate::transcript::find::{Count, Direction, Found};
 
 /// The field keeps this much in a narrow pane, such as a side chat: its
@@ -31,6 +32,8 @@ const LEAST_FIELD: Rems = Rems(8.);
 /// The find bar of a session view, while open.
 pub(super) struct FindBar {
     input: Entity<InputState>,
+    /// How it last shared a low page with the message.
+    pub(super) shape: Shape,
     _events: Subscription,
 }
 
@@ -56,6 +59,7 @@ impl FindBar {
             );
         Self {
             input,
+            shape: Shape::default(),
             _events: events,
         }
     }

@@ -27,6 +27,8 @@ fn open_page(name: &'static str) -> Harness {
         bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
         mesh: MeshMethods::Served,
+        // Something for find to find in "old".
+        replay_turns: 8,
         ..Script::default()
     };
     let mut ui = Harness::start(name, script);
@@ -540,6 +542,37 @@ fn a_channels_model_changes_without_a_message_box() {
         is_visible(window, "channel-over") && !is_usable(window, "config-panel")
     });
     shots(&mut ui, "over");
+}
+
+/// In a low page the way to Discord gives find its room, and is back after it.
+#[test]
+fn a_channels_bar_gives_find_its_room_in_a_low_page() {
+    let mut ui = open_bot("bot-low-find", &["c-agents"]);
+    close_dialogs(&mut ui);
+    ui.open_old_session();
+    edit(ui.fake(), |bot| {
+        bot.channels[0].session = Some(SessionId::from("old").into());
+    });
+    ui.wait_until("the channel", |window, _, _| {
+        is_visible(window, "open-in-discord")
+    });
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    scale_window(&mut ui, 100, (667., 149.));
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("what does this do", cx);
+    });
+    ui.settle();
+    ui.shot("found");
+    assert!(is_whole(&mut ui, "find-close"));
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "open-in-discord"), "beside find");
+        window.press("escape", cx);
+    });
+    ui.settle();
+    for control in ["open-in-discord", "config-panel"] {
+        assert!(is_whole(&mut ui, control), "{control} after find");
+    }
 }
 
 /// Rho can identify the channel after someone started a message, even

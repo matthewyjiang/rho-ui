@@ -31,7 +31,7 @@ use gpui_kit::base::{text::RangeHighlight, SelectableText};
 use gpui_kit::component::{text::TextViewState, ActiveTheme as _};
 use gpui_kit::{
     combine_highlights, AnyElement, App, Bounds, Div, ElementId, Entity, HighlightStyle, Hsla,
-    IntoElement, Rems, SharedString,
+    IntoElement, Pixels, Rems, SharedString,
 };
 use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
@@ -430,12 +430,15 @@ pub(crate) struct Found {
 pub(super) const CLEAR: Rems = Rems(3.);
 
 /// `row`, one of the transcript's, which asks for [`CLEAR`] around a line in
-/// it that is to be scrolled into view. Kit's texts ask for the line alone,
-/// which the list then puts right at its edge.
+/// it that is to be scrolled into view, or for as much as leaves the line in
+/// a low view. Kit's texts ask for the line alone, which the list then puts
+/// right at its edge.
 pub(super) fn keeps_clear(row: Div) -> Div {
     row.on_children_prepainted(|_, window, _| {
         if let Some(line) = window.take_autoscroll() {
+            let left = window.content_mask().bounds.size.height - line.size.height;
             let clear = CLEAR.to_pixels(window.rem_size());
+            let clear = clear.min(left / 2.).max(Pixels::ZERO);
             window.request_autoscroll(Bounds::from_corners(
                 gpui_kit::point(line.left(), line.top() - clear),
                 gpui_kit::point(line.right(), line.bottom() + clear),

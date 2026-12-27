@@ -687,6 +687,132 @@ fn a_composers_menu_opens_beside_a_waiting_request() {
     }
 }
 
+/// Find and the message take turns where a page has no room for both and the
+/// transcript: each match shows while the user finds, the message and what waits
+/// while they write, and a control keeps the turn it was used in.
+#[test]
+fn find_and_the_message_take_turns_in_a_low_page() {
+    for page in [STRIP, (320., 228.)] {
+        let script = Script {
+            replay_turns: 8,
+            ..Script::default()
+        };
+        let mut ui = Harness::start("phone-low-find", script);
+        ui.open_old_session();
+        ui.cx.update(|cx| cx.set_global(AsPage));
+        ui.type_in("half a message");
+        scale_window(&mut ui, 100, page);
+        ui.act(|window, cx| {
+            window.press("secondary-f", cx);
+            window.input("what does this do", cx);
+        });
+        assert_match_shows(&mut ui, page);
+        for key in ["enter", "enter", "shift-enter"] {
+            ui.act(|window, cx| window.press(key, cx));
+            assert_match_shows(&mut ui, page);
+        }
+        // To the bar's first button, then a menu of neither.
+        ui.act(|window, cx| window.press("tab", cx));
+        assert_match_shows(&mut ui, page);
+        ui.click("session-menu");
+        assert_match_shows(&mut ui, page);
+        ui.act(|window, cx| {
+            assert!(is_visible(window, "popup-menu"));
+            window.press("escape", cx);
+        });
+
+        // A taller page has both, and one that gets low has what is in use.
+        scale_window(&mut ui, 100, PAGE);
+        assert_whole(&mut ui, &["find-field", "find-close", "composer"]);
+        assert_eq!(ui.composer_text(), "half a message");
+        ui.type_in(", and more");
+        scale_window(&mut ui, 100, page);
+        ui.fake().pose("old", Pose::Approval("cargo test"));
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "input-header")
+        });
+        for control in [None, Some("config-mode")] {
+            if let Some(control) = control {
+                ui.click(control);
+            }
+            ui.settle();
+            assert_whole(&mut ui, &["input-header", "composer", "composer-stop"]);
+            ui.act(|window, _| {
+                assert_eq!(is_visible(window, "popup-menu"), control.is_some());
+                assert!(!is_visible(window, "find-bar"), "{control:?} at {page:?}");
+            });
+        }
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.settle();
+        ui.act(|window, cx| window.press("secondary-f", cx));
+        ui.settle();
+        assert_whole(&mut ui, &["find-field", "find-close"]);
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.settle();
+        assert_whole(&mut ui, &["composer"]);
+        assert_eq!(ui.composer_text(), "half a message, and more");
+    }
+}
+
+/// A message sent while find is open in a low page goes to the conversation's
+/// end, as in a tall one, and find then goes on to its matches.
+#[test]
+fn a_message_sent_beside_find_goes_to_the_end_in_a_low_page() {
+    let script = Script {
+        replay_turns: 8,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("phone-low-find-send", script);
+    ui.open_old_session();
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    scale_window(&mut ui, 100, STRIP);
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("what does this do", cx);
+        for _ in 0..3 {
+            window.press("shift-enter", cx);
+        }
+    });
+    assert_match_shows(&mut ui, STRIP);
+    let at_the_end = |ui: &mut Harness| {
+        let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
+        ui.cx.update(|cx| scroller.read(cx).is_following_tail())
+    };
+    assert!(!at_the_end(&mut ui), "at an earlier match");
+    ui.send("report");
+    ui.settle();
+    ui.shot("sent");
+    assert!(at_the_end(&mut ui), "sent");
+    assert_whole(&mut ui, &["composer"]);
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "find-bar"));
+        window.press("secondary-f", cx);
+        window.press("shift-enter", cx);
+    });
+    assert_match_shows(&mut ui, STRIP);
+}
+
+/// The current match, in a question, is in sight under the find bar.
+#[track_caller]
+fn assert_match_shows(ui: &mut Harness, page: (f32, f32)) {
+    ui.settle();
+    ui.shot(&format!("{}x{}", page.0, page.1));
+    let current = ui.on_transcript(crate::transcript::Transcript::find_current);
+    let (entry, _) = current.expect("a match");
+    let question = ui.entry_id("user", entry);
+    let (at, view) = (
+        ui.bounds_of(question).center(),
+        ui.on_transcript(|it| it.foot().view()),
+    );
+    let half_line = point(px(0.), px(11.));
+    assert!(
+        view.contains(&(at - half_line)) && view.contains(&(at + half_line)),
+        "a line at {at:?} is cut by {view:?} at {page:?}"
+    );
+    assert_whole(ui, &["find-field", "find-close"]);
+    ui.act(|window, _| assert!(!is_visible(window, "composer"), "at {page:?}"));
+}
+
 /// The card's middle scrolls to show `id` whole, or nothing but `id`.
 #[track_caller]
 fn assert_reached_in_card(ui: &mut Harness, id: &'static str) {
