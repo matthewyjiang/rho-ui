@@ -6,7 +6,7 @@ Every pull request follows [CONTRIBUTING.md](CONTRIBUTING.md). Read its "What we
 
 In prose (the docs site and README) write "Rho UI" and "Rho". Keep `rho-ui` and `rho` lowercase in code and for commands, crates, repos and paths.
 
-`docs/` is also the docs site, built with Astro and Starlight and published to GitHub Pages from main (`npm run docs:dev` to preview). `docs/old-urls.txt` lists every URL the site has served: keep each one working, with a page or a redirect, and add to the list rather than remove from it. A page takes its title from its `title:` frontmatter, not a `#` heading. The homepage is `docs/src/pages/index.astro`, the top bar `docs/src/site.ts` and the sidebar `docs/src/nav.ts`. `docs/src/theme/` is a copy of rho's docs theme, shared by both sites: don't edit it here; change it in rho, then run `docs/sync-theme.sh`. `docs/guide/` is the user guide. It covers what a user can't learn by using the app: setup, requirements, concepts, limits, and behavior that would surprise them. Don't narrate the UI (what a button does, what a row shows); the app shows that itself. Each guide page is one concept, named for the concept rather than where it sits in the window, and stays within 500 words (`docs/check-guide.mjs`); a Rho version a feature needs goes in `guide/versions.md`, not inline. When a change alters any of those, update the guide. Its screenshots come from the headless UI tests through `uv run docs/shots.py`.
+[docs/AGENTS.md](docs/AGENTS.md) has the rules for work in `docs/`. When a change makes the user guide (`docs/guide/`) wrong or incomplete, update it, following them.
 
 In chat, keep Markdown link labels short. Write `Merged [#451](url)` rather than `[Merged PR #451](url)`. Use a short hash for a commit and the repo name for a repository.
 
@@ -18,6 +18,7 @@ Repo skills live in `.agents/skills`:
 - `rust-review`: use it to review Rust changes before you hand them back.
 - `rust-port`: for porting code from another language to Rust.
 - `rho-ui-test-selection`: load it before adding, growing, reviewing, or deleting tests. Every test needs a failure mode, one owner layer, and a gap. Ported from rho's `rho-test-selection`; edit it here.
+- `file-pr`: load it before opening or updating a pull request, or writing its title or body. Ported from rho's `file-pr`; edit it here.
 
 The three Rust skills come from [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (MIT, commit `edd3e86`). Update them by copying the skill folders again; don't edit them in place.
 
@@ -49,8 +50,8 @@ Use GPUI Kit's components (`gpui_kit::component`, `gpui_kit::base`); don't build
 
 ```bash
 cargo fmt --all
-cargo clippy -j 12 --all-targets -- -D warnings
-cargo test -j 12
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
 Send build and test output to a temp file and read only the parts you need.

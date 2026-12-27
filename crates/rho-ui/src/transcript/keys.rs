@@ -8,13 +8,11 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
-    time::Duration,
 };
 
 use gpui_kit::component::ElementExt as _;
 use gpui_kit::{App, Context, ParentElement, StatefulInteractiveElement, Styled, Window};
 use rho_ui_core::{Entry, Row};
-use web_time::Instant;
 
 use super::{scroll::Scroll, Action, Transcript};
 use crate::{
@@ -23,23 +21,12 @@ use crate::{
     work::{self, Fold, Step},
 };
 
-/// How long a line the keyboard opened is kept in view: past the spring a
-/// turn's working opens with ([`crate::fold`]), which pushes the line up
-/// while the transcript follows its end.
-const KEEP_FOR: Duration = Duration::from_secs(1);
-
-/// Whether the highlighted line is to be scrolled into view as it is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reveal {
-    No,
-    Once,
-    Until(Instant),
-}
-
 /// Which line the keyboard is at.
 pub(crate) struct Keys {
     cursor: RowCursor<Action>,
-    reveal: Rc<Cell<Reveal>>,
+    /// Whether the highlighted line is to be scrolled into view as it is
+    /// drawn.
+    reveal: Rc<Cell<bool>>,
     /// The lines on screen as last drawn, and whether each is all in view, so
     /// that showing it scrolls nothing.
     seen: Rc<RefCell<Vec<(Action, bool)>>>,
@@ -50,7 +37,7 @@ impl Keys {
     pub(super) fn new(scroll: Scroll, cx: &App) -> Self {
         Self {
             cursor: RowCursor::new(cx),
-            reveal: Rc::new(Cell::new(Reveal::No)),
+            reveal: Rc::default(),
             seen: Rc::default(),
             scroll,
         }
@@ -71,21 +58,9 @@ impl Keys {
                 seen.borrow_mut()
                     .push((action, scroll.is_clear(bounds, window)));
             }
-            if !is_at {
-                return;
+            if is_at && reveal.take() {
+                window.defer(cx, move |window, cx| scroll.show(bounds, window, cx));
             }
-            let stays = match reveal.get() {
-                Reveal::No => return,
-                Reveal::Once => false,
-                // Ended by `Transcript::follow_opening`.
-                Reveal::Until(_) => true,
-            };
-            window.defer(cx, move |window, cx| {
-                scroll.show(bounds, window, cx);
-                if !stays {
-                    reveal.set(Reveal::No);
-                }
-            });
         })
     }
 
@@ -96,7 +71,7 @@ impl Keys {
 
     /// Whether `line` is on screen, or about to be.
     fn is_seen(&self, line: Action) -> bool {
-        let coming = self.reveal.get() != Reveal::No && self.cursor.at() == Some(&line);
+        let coming = self.reveal.get() && self.cursor.at() == Some(&line);
         coming || self.seen.borrow().iter().any(|&(seen, _)| seen == line)
     }
 
@@ -228,7 +203,7 @@ impl Transcript {
     pub(crate) fn follow_keyboard(&mut self, entries: &[Entry], window: &Window, cx: &mut App) {
         let arrived = self.keys.cursor.follow_keyboard(None, window);
         if !self.keys.cursor.has_keyboard() {
-            self.keys.reveal.set(Reveal::No);
+            self.keys.reveal.set(false);
             return;
         }
         if let Some(&at) = self.keys.cursor.at() {
@@ -241,26 +216,6 @@ impl Transcript {
         }
         if arrived {
             self.stay_on_screen(entries, cx);
-        }
-        self.follow_opening(entries, window, cx);
-    }
-
-    /// Checks each frame, while the line the keyboard opened is kept in
-    /// view, that it is drawn: what it opened at once, with reduced motion,
-    /// can push it out in one frame.
-    fn follow_opening(&self, entries: &[Entry], window: &Window, cx: &mut App) {
-        let Reveal::Until(end) = self.keys.reveal.get() else {
-            return;
-        };
-        if cx.background_executor().now() >= end {
-            self.keys.reveal.set(Reveal::No);
-            return;
-        }
-        window.request_animation_frame();
-        // With nothing on screen to go by, as before the first draw, the next
-        // frame checks.
-        if self.scroll.last().is_some() {
-            self.bring_item(entries, cx);
         }
     }
 
@@ -289,7 +244,7 @@ impl Transcript {
             })
             .unwrap_or(0);
         self.keys.cursor.go_to(ix, &lines);
-        self.reveal_line(Reveal::Once, entries, cx);
+        self.reveal_line(entries, cx);
         true
     }
 
@@ -310,7 +265,7 @@ impl Transcript {
             // The lines have no menu, and the session view leaves the list.
             RowKey::Menu | RowKey::Leave => return None,
         }
-        self.reveal_line(Reveal::Once, entries, cx);
+        self.reveal_line(entries, cx);
         None
     }
 
@@ -329,33 +284,22 @@ impl Transcript {
         }
     }
 
-    /// Keeps the line the keyboard opened in view while it opens.
-    pub(crate) fn keep_line_in_view(&self, entries: &[Entry], cx: &mut App) {
-        let end = cx.background_executor().now() + KEEP_FOR;
-        self.reveal_line(Reveal::Until(end), entries, cx);
-    }
-
     /// The user scrolls: nothing scrolls back, or on to a turn.
     pub(crate) fn let_scroll(&self) {
-        self.keys.reveal.set(Reveal::No);
+        self.keys.reveal.set(false);
         self.videos.stay();
         self.forget_jump();
     }
 
     /// Scrolls the highlighted line into view: to its item first, if that
     /// isn't drawn.
-    fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
-        if self.keys.cursor.at().is_some() {
-            self.let_scroll();
-            self.keys.reveal.set(reveal);
-            self.bring_item(entries, cx);
-        }
-    }
-
-    /// Scrolls to the highlighted line's item, if that isn't drawn.
-    fn bring_item(&self, entries: &[Entry], cx: &mut App) {
-        let at = self.keys.cursor.at();
-        let item = at.and_then(|&line| self.line_item(line, entries));
+    fn reveal_line(&self, entries: &[Entry], cx: &mut App) {
+        let Some(&line) = self.keys.cursor.at() else {
+            return;
+        };
+        self.let_scroll();
+        self.keys.reveal.set(true);
+        let item = self.line_item(line, entries);
         if let Some(item) = item.filter(|&item| !self.scroll.on_screen(item)) {
             self.scroll.to_item(item, cx);
         }

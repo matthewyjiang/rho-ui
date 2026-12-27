@@ -131,7 +131,7 @@ impl Does {
     fn words(&self) -> SharedString {
         match self {
             Self::RemoveOverride(_) => "Remove override".into(),
-            Self::Use(_, value) => use_words(value).into(),
+            Self::Use(_, value) => use_verb(value).into(),
             Self::KeepSeparate(_) => "Keep separate".into(),
             Self::Review(_) => "Review".into(),
             Self::TryAgain(_) | Self::PassOn(_) => "Retry".into(),
@@ -151,12 +151,22 @@ pub(super) enum Settles {
     Same(String),
 }
 
-/// What a button says that uses a value which reads `value`.
+/// That a value which reads `value` is used, as a question's title has it.
 pub(super) fn use_words(value: &str) -> String {
-    // What else the group has may follow.
-    match value.strip_prefix(NOT_SET) {
-        Some(rest) if rest.is_empty() || rest.starts_with(", ") => format!("Unset{rest}"),
-        _ => format!("Use {value}"),
+    if value == NOT_SET {
+        "Unset".to_owned()
+    } else {
+        format!("Use {value}")
+    }
+}
+
+/// What a button says that uses a value which reads `value`. A value can be
+/// longer than a button has room for, so the text beside the button says it.
+pub(super) fn use_verb(value: &str) -> &'static str {
+    if value == NOT_SET {
+        "Unset"
+    } else {
+        "Use"
     }
 }
 

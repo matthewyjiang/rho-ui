@@ -58,6 +58,7 @@ mod history;
 mod hooks_notice;
 mod leaving;
 mod live;
+mod needs_you;
 mod older;
 mod outputs;
 mod paging;
@@ -68,6 +69,7 @@ pub(crate) use hooks_notice::ClosedHooksNotices;
 use hooks_notice::Conversation;
 pub(crate) use leaving::LeftAt;
 pub(crate) use live::under_live;
+pub(crate) use needs_you::{By, Needs};
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -144,7 +146,7 @@ use crate::{
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
-    input_card::{InputCard, InputCardEvent, Queue, Shape, CARD_MAX_SHARE},
+    input_card::{InputCard, InputCardEvent, Queue, Shape},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
@@ -619,6 +621,7 @@ pub(crate) struct SessionView {
     hooks_notice: Option<hooks_notice::HooksNotice>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
+    needs_you: needs_you::NeedsYou,
     /// A turn ended well out of the person's sight, below what they read, and
     /// they have not gone there since.
     ended_above: bool,
@@ -776,6 +779,7 @@ impl SessionView {
             mcp: None,
             hooks_notice: None,
             live: Live::of(cx),
+            needs_you: needs_you::NeedsYou::default(),
             ended_above: false,
             _tick: Self::tick(cx),
             model: None,
@@ -1174,7 +1178,11 @@ impl SessionView {
         let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
         let new_faces = self.transcript.set_bots(bots.faces());
         let reached = bots.reached();
-        if self.transcript.set_reached(reached, cx) || new_faces {
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        // While its bots aren't known, the names found before stay.
+        let new_names = (bots.discord_names(&key.machine))
+            .is_some_and(|names| self.transcript.name_discord(names, entries, cx));
+        if self.transcript.set_reached(reached, cx) || new_faces || new_names {
             cx.notify();
         }
         self.name_asker(cx);
@@ -1200,6 +1208,7 @@ impl SessionView {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_chat(chat, entries, cx);
         self.sync_kind(window, cx);
+        self.sync_settings(window, cx);
         self.forget_tree(cx);
         cx.notify();
     }
@@ -1222,6 +1231,7 @@ impl SessionView {
             return;
         };
         self.sync_started_source(cx);
+        self.name_acted_on(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -1711,11 +1721,20 @@ impl SessionView {
         }
     }
 
-    /// Whether the session is in no project, as a lead and a session in a
-    /// scratch folder are ([`no_project::in_no_project`]): its folder is no
-    /// project to start a new session in.
+    /// Whether the session is in no project, as a lead, a session in a
+    /// scratch folder ([`no_project::in_no_project`]) and a bot's are: its
+    /// folder is no project to start a new session in.
     pub(crate) fn in_no_project(&self, cx: &App) -> bool {
-        no_project::in_no_project(self.kind(cx), self.workspace.read(cx))
+        self.in_bots_folder(cx) || no_project::in_no_project(self.kind(cx), self.workspace.read(cx))
+    }
+
+    /// Whether it or a view above it is a bot's: a bot's subagent works in
+    /// the bot's folder, where rho opens no other session.
+    fn in_bots_folder(&self, cx: &App) -> bool {
+        self.bot_session().is_some()
+            || self
+                .parent()
+                .is_some_and(|parent| parent.read(cx).in_bots_folder(cx))
     }
 
     /// rho's title, or until it sends one (rho names a session after its
@@ -2696,7 +2715,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        self.transcript.moves_on();
+        self.transcript.jump_to_end(cx);
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -3238,6 +3257,7 @@ impl SessionView {
             (card, subscription)
         });
         self.name_asker(cx);
+        self.name_acted_on(cx);
         if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
@@ -3249,6 +3269,18 @@ impl SessionView {
         } else if focused {
             window.focus(&self.focus_target(window, cx), cx);
         }
+    }
+
+    /// Has the card name the session its request acts on, as the sidebar does.
+    fn name_acted_on(&self, cx: &mut Context<'_, Self>) {
+        let (Some((card, _)), Some((sidebar, _))) = (&self.card, &self.session_list) else {
+            return;
+        };
+        let title = card.read(cx).request().control().and_then(|control| {
+            let list = sidebar.read(cx).list();
+            list.title_acted_on(&self.cwd.machine, control)
+        });
+        card.update(cx, |card, cx| card.name_session(title, cx));
     }
 
     /// Moves the keyboard from the card to the composer, leaving the card
@@ -3497,7 +3529,11 @@ impl SessionView {
     /// Whether the session's settings may change: once it is loaded, and a
     /// subagent's once the view holds it.
     fn settings_allowed(&self) -> Availability {
-        if matches!(self.loading, Loading::Ready) && self.holds() {
+        // Nothing runs again on the model of a channel's session that is over.
+        let over = self
+            .bot_session()
+            .is_some_and(|bot| matches!(bot.seat, Seat::Channel { over: true, .. }));
+        if matches!(self.loading, Loading::Ready) && self.holds() && !over {
             Availability::Enabled
         } else {
             Availability::Disabled
@@ -3527,11 +3563,14 @@ impl SessionView {
         } else {
             Turn::Idle
         };
+        // A channel's session starts none.
+        let started = self.session.started_session_defaults();
+        let started = started.filter(|_| !self.in_channel());
         self.settings.update(cx, |settings, cx| {
             settings.sync(self.session.options(), window, cx);
             settings.set_engine(self.session.engine(), window, cx);
             settings.set_agent(self.session.agent(), window, cx);
-            settings.sync_started(self.session.started_session_defaults(), window, cx);
+            settings.sync_started(started, window, cx);
             settings.sync_runtime_options(self.session.runtime_options(), window, cx);
             settings.set_allowed(allowed, window, cx);
             settings.set_turn(turn, window, cx);
@@ -3960,11 +3999,15 @@ impl SessionView {
             });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
-        self.transcript.step_jump(
+        let landed = self.transcript.step_jump(
             self.loading.drawn(&self.session).unwrap_or_default(),
+            &self.surfaces,
             window,
             cx,
         );
+        if let Some(part) = landed {
+            self.focus_landed(part, window, cx);
+        }
         let list = self
             .transcript
             .render_list(id, build, holder, on_wheel, near_top, cx);
@@ -4195,9 +4238,9 @@ impl SessionView {
                 .children(self.render_history_notice(cx))
                 .children(self.sign_in_card(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
-                    // At most a share of the view, so the transcript keeps a
+                    // Usually a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
-                    let most = self.height * CARD_MAX_SHARE;
+                    let most = self.height * card.read(cx).most(window);
                     this.child(
                         v_flex()
                             .min_h_0()
@@ -4208,16 +4251,19 @@ impl SessionView {
                             .child(card.clone()),
                     )
                 })
-                .children(self.render_background(cx))
-                .children(PlanList::new(self.session.plan(), self.plan, {
-                    let view = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.plan.toggle();
-                            cx.notify();
-                        });
-                    }
-                }))
+                .children(self.work_beside_request(window, cx))
+                .children(
+                    PlanList::new(self.session.plan(), self.plan, {
+                        let view = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.plan.toggle();
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .filter(|_| !self.is_crowded(window)),
+                )
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
@@ -4248,7 +4294,13 @@ impl SessionView {
             },
             stop,
         )
-        .when(self.shows_request(cx), Composer::under_request);
+        .when(self.shows_request(cx), Composer::under_request)
+        .trailing(SessionSettings::render_panel_button(
+            &self.settings,
+            window,
+            cx,
+        ))
+        .usage(Some(self.usage_ring(cx)));
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let actions = h_flex()
                 .flex_wrap()
@@ -4276,17 +4328,13 @@ impl SessionView {
                             }),
                     )
                 });
+            // It has no MCP servers, and may do less than any permission mode
+            // allows.
             return composer.read_only(actions, shape, window, cx);
         }
         let settings = self.settings.clone();
         composer
-            .trailing(SessionSettings::render_panel_button(
-                &self.settings,
-                window,
-                cx,
-            ))
             .status(self.mcp.clone())
-            .usage(Some(self.usage_ring(cx)))
             .refused(self.send_refusal(cx))
             .suggestion(self.suggestion())
             .on_machine(&self.cwd.machine)
@@ -4405,10 +4453,15 @@ impl SessionView {
     }
 
     /// The running background work; a subagent's session can't stop its
-    /// own.
+    /// own. A bot's shows in the right panel alone, but its children that
+    /// wait for the person stay here.
     fn render_background(&self, cx: &mut Context<'_, Self>) -> Option<BackgroundList> {
+        let running: &[BackgroundWork] = match self.bot_session() {
+            Some(_) => &[],
+            None => self.session.background(),
+        };
         let list = BackgroundList::new(
-            self.session.background(),
+            running,
             &self.listed.put_off,
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
@@ -4417,6 +4470,26 @@ impl SessionView {
             return Some(list);
         }
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
+    }
+
+    /// Whether a request is open on a phone's short page, which has no room for
+    /// all that stands between it and the message: what is there would lie over
+    /// the request, a Stop on what opens it.
+    fn is_crowded(&self, window: &Window) -> bool {
+        self.card.is_some() && window_fit::is_short(window)
+    }
+
+    /// [`Self::render_background`] in what room an open request leaves it.
+    fn work_beside_request(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<BackgroundList> {
+        let list = self.render_background(cx)?;
+        if !self.is_crowded(window) {
+            return Some(list);
+        }
+        (!window_fit::is_strip(window)).then(|| list.one_row())
     }
 
     /// What the rows of the session's background work read besides the
@@ -4464,7 +4537,7 @@ impl SessionView {
     /// The work of `work` that Background work lists, in the ⋯ menu and the
     /// panel: processes, workflows, and the ended subagents Agents doesn't
     /// show, as rho stops listing a run some time after it ended. One that
-    /// runs shows above the composer.
+    /// runs shows above the composer, or here in a bot's session.
     fn listed_background<'a>(
         &'a self,
         work: &'a [BackgroundWork],
@@ -4477,7 +4550,10 @@ impl SessionView {
                 self.listed.children.get(&key)
             };
             work.kind() != BackgroundKind::Subagent
-                || work.status() != BackgroundStatus::Running && in_agents().is_none()
+                || match work.status() {
+                    BackgroundStatus::Running => self.bot_session().is_some(),
+                    _ => in_agents().is_none(),
+                }
         })
     }
 

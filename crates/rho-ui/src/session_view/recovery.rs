@@ -253,7 +253,7 @@ impl SessionView {
             Some(Recovery::Continue) => Prompt::from(CONTINUE),
             None => return,
         };
-        self.transcript.moves_on();
+        self.transcript.jump_to_end(cx);
         self.submit(prompt, window, cx);
     }
 }

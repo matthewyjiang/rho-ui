@@ -40,6 +40,8 @@ impl Transcript {
         canvas(
             move |_, window, cx| {
                 scroll.laid_out(cx);
+                scroll.settles(cx);
+                scroll.draw_found(&build, window, cx);
                 // This one laid out more than others, or a panel slides and
                 // the next lays out all anew.
                 if scroll.is_busy() {

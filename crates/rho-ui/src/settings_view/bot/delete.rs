@@ -3,10 +3,13 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{App, Entity, SharedString, Window};
-use rho_ui_core::{BotChannelChange, BotPart, BotRemoval, Daemon};
+use rho_ui_core::{BotChannelChange, BotPart, BotRemoval};
 
 use crate::{
-    bot::Bots, confirm::ListedParts, failure, machines::MachineId, pull_requests::not_connected,
+    bot::{BotKey, Bots},
+    confirm::ListedParts,
+    failure,
+    pull_requests::not_connected,
     words::counted,
 };
 
@@ -18,6 +21,8 @@ const NAMED: usize = 3;
 pub(super) enum Part {
     /// The bot and all of it.
     Bot,
+    /// Its place on Discord, with all its channels.
+    Discord,
     /// What it has of the channel with this id.
     Channel(String),
 }
@@ -26,22 +31,32 @@ pub(super) enum Part {
 /// asks before it does.
 pub(super) fn ask(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     part: Part,
     name: &str,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (verb, does, kept, asked) = match &part {
+    let on_discord = format!("{name} from Discord");
+    let (verb, does, name, kept, asked) = match &part {
         Part::Bot => (
             "Delete",
             "delete",
+            name,
             "Sessions it started, and everything on Discord",
             BotPart::Whole,
+        ),
+        Part::Discord => (
+            "Disconnect",
+            "disconnect",
+            on_discord.as_str(),
+            "The bot, its private chat and memory, sessions it started, and everything on Discord",
+            BotPart::Discord,
         ),
         Part::Channel(id) => (
             "Remove",
             "remove",
+            name,
             "The bot's private chat and memory, sessions it started, and everything on Discord",
             BotPart::Channel {
                 channel: id.clone(),
@@ -49,10 +64,11 @@ pub(super) fn ask(
         ),
     };
     let failed = format!("Couldn't {does} {name}");
-    let Some(daemon) = bots.read(cx).daemon(machine) else {
-        failure::tell(failed, not_connected(machine), window, cx);
+    let Some(daemon) = bots.read(cx).client(machine) else {
+        failure::tell(failed, not_connected(&machine.machine), window, cx);
         return;
     };
+    let revision = bots.read(cx).revision(machine);
     let title = SharedString::from(format!("{verb} {name}?"));
     let (bots, machine) = (bots.clone(), machine.clone());
     window
@@ -67,7 +83,7 @@ pub(super) fn ask(
                     confirm: verb.into(),
                 }
                 .ask(window, cx, move |window, cx| {
-                    delete(&bots, &machine, part, &daemon, failed, window, cx);
+                    delete(&bots, &machine, part, &revision, failed, window, cx);
                 }),
                 Err(error) => failure::tell(failed, error.to_string(), window, cx),
             });
@@ -75,34 +91,44 @@ pub(super) fn ask(
         .detach();
 }
 
-/// Deletes `part` of `machine`'s bot, of which `asked` said what goes. It may
-/// have connected again since, but not to another daemon.
+/// Deletes `part` of `machine`'s bot, of which `asked` said what goes. A reconnect
+/// invalidates the preview.
 fn delete(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     part: Part,
-    asked: &Daemon,
+    revision: &std::rc::Weak<()>,
     failed: String,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let is_asked = |daemon: &Daemon| {
-        let id = |daemon: &Daemon| Some(daemon.info().identity()?.id.clone());
-        daemon.is_same_connection(asked) || id(daemon).is_some_and(|now| id(asked) == Some(now))
-    };
-    let Some(daemon) = bots.read(cx).daemon(machine).filter(is_asked) else {
-        failure::tell(failed, not_connected(machine), window, cx);
+    let state = bots.read(cx);
+    let Some(daemon) = state
+        .client(machine)
+        .filter(|_| revision.upgrade().is_some())
+    else {
+        failure::tell(
+            failed,
+            "This bot changed. Check what will be deleted again.",
+            window,
+            cx,
+        );
         return;
     };
-    if let Part::Channel(id) = part {
+    if let Part::Channel(id) = &part {
         bots.update(cx, |bots, cx| {
-            bots.change(machine, &id, BotChannelChange::Remove, failed, window, cx);
+            bots.change(machine, id, BotChannelChange::Remove, failed, window, cx);
         });
         return;
     }
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = daemon.remove_bot().await {
+            let removed = if matches!(part, Part::Discord) {
+                daemon.remove_bot_from_discord().await
+            } else {
+                daemon.remove_bot().await
+            };
+            if let Err(error) = removed {
                 let _ = cx.update(|window, cx| {
                     failure::tell(failed, error.to_string(), window, cx);
                 });
@@ -133,7 +159,11 @@ fn deleted(part: &Part, removal: &BotRemoval) -> Vec<(Lucide, SharedString)> {
     });
     let memory = removal.memory.then(|| "Its memory".to_owned());
     // Rho doesn't list it, as the bot has none of its own.
-    let access = matches!(part, Part::Channel(_)).then(|| "Who has access".to_owned());
+    let access = match part {
+        Part::Bot => None,
+        Part::Discord => Some("Its channels, and who has access".to_owned()),
+        Part::Channel(_) => Some("Who has access".to_owned()),
+    };
     let token = removal.token.then(|| "Its Discord token".to_owned());
     [
         (Lucide::MessageSquare, chats),

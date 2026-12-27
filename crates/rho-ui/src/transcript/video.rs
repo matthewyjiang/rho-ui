@@ -588,8 +588,8 @@ impl Render for Viewer {
             .child(
                 v_flex()
                     .when(held, |body| body.track_focus(&self.toggle))
-                    .w_full()
-                    .max_w(bar::SIDE)
+                    .w(bar::SIDE)
+                    .max_w_full()
                     .child(body),
             )
             .into_any_element()

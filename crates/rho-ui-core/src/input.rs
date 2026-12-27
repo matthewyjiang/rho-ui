@@ -28,7 +28,12 @@ use rho_protocol::{
     SessionSecretAsk,
 };
 
-use crate::{daemon::SessionId, options::mode_label};
+use crate::{
+    daemon::SessionId,
+    options::mode_label,
+    session_control::SessionControl,
+    visible::{visible, visible_line, visible_path},
+};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -440,7 +445,9 @@ impl Timeout {
 pub struct Subject {
     /// The question, such as "Run this command?".
     pub question: &'static str,
-    /// The command line, the call as its agent describes it, or the URL.
+    /// The command line, the call as its agent describes it, or the URL, with
+    /// each character that would hide or reorder others written as its code:
+    /// to show, not to run.
     pub text: String,
     /// The folder a command runs in, on the session's machine.
     pub folder: Option<PathBuf>,
@@ -482,6 +489,7 @@ pub struct InputRequest {
     subject: Option<Subject>,
     work: Option<Work>,
     from_bot: bool,
+    control: Option<SessionControl>,
     description: Option<String>,
     form: Form,
     asker: InputAsker,
@@ -526,6 +534,12 @@ impl InputRequest {
     /// the [`Self::description`], which says all of it too.
     pub fn work(&self) -> Option<&Work> {
         self.work.as_ref()
+    }
+
+    /// What an approval does to another session, for a card that shows it in
+    /// place of the title.
+    pub fn control(&self) -> Option<&SessionControl> {
+        self.control.as_ref()
     }
 
     /// More detail, when there is any: why rho asks, or the plan.
@@ -603,6 +617,7 @@ impl InputRequest {
         let mut subject = None;
         let mut work = None;
         let mut from_bot = false;
+        let mut control = None;
         let (title, description, form) = match request.ask {
             Ask::Approval(ApprovalAsk {
                 operation: Operation::Bot(asked),
@@ -615,35 +630,18 @@ impl InputRequest {
                 (title.to_owned(), Some(reason), form)
             }
             Ask::Approval(ask) => {
-                let title;
-                (title, subject) = approval(ask.operation);
-                let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
-                let choices = vec![
-                    InputChoice::new(
-                        "allow-once",
-                        "Allow once",
-                        ChoiceKind::Accept,
-                        Reply::Fixed(InputAnswer::AllowOnce),
-                    ),
-                    InputChoice::new(
-                        "allow-session",
-                        "Allow for this session",
-                        ChoiceKind::Other,
-                        Reply::Fixed(InputAnswer::AllowForSession),
-                    ),
-                    deny.clone(),
-                ];
-                let text = TextBox {
-                    hint: "Reason to deny (optional)",
-                    enter: Some(deny),
+                control = SessionControl::of(&ask.operation);
+                let (title, reason) = if let Some(control) = &control {
+                    (control.title(None), visible_line(&ask.reason))
+                } else {
+                    let (title, asked) = approval(ask.operation);
+                    subject = asked;
+                    (title, visible(&ask.reason))
                 };
                 (
                     title,
-                    Some(ask.reason).filter(|reason| !reason.is_empty()),
-                    Form::Choices {
-                        choices,
-                        text: Some(text),
-                    },
+                    Some(reason).filter(|reason| !reason.is_empty()),
+                    approval_form(),
                 )
             }
             Ask::PlanApproval(ask) => {
@@ -691,11 +689,40 @@ impl InputRequest {
             subject,
             work,
             from_bot,
+            control,
             description,
             form,
             asker: request.asker,
             holder,
         }
+    }
+}
+
+/// The answers to an ordinary approval, with an optional reason to deny.
+fn approval_form() -> Form {
+    let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
+    let choices = vec![
+        InputChoice::new(
+            "allow-once",
+            "Allow once",
+            ChoiceKind::Accept,
+            Reply::Fixed(InputAnswer::AllowOnce),
+        ),
+        InputChoice::new(
+            "allow-session",
+            "Allow for this session",
+            ChoiceKind::Other,
+            Reply::Fixed(InputAnswer::AllowForSession),
+        ),
+        deny.clone(),
+    ];
+    let text = TextBox {
+        hint: "Reason to deny (optional)",
+        enter: Some(deny),
+    };
+    Form::Choices {
+        choices,
+        text: Some(text),
     }
 }
 
@@ -855,18 +882,30 @@ fn approval(operation: Operation) -> (String, Option<Subject>) {
                     .collect::<Vec<_>>()
                     .join(" ")
             });
+            let command = visible(&command);
             let title = format!("Run `{command}`?");
-            (title, "Run this command?", command, Some(cwd))
+            (
+                title,
+                "Run this command?",
+                command,
+                Some(visible_path(&cwd)),
+            )
         }
         // What an agent on another runtime describes one of its own calls
         // as, such as a command line.
-        Operation::AgentTool { title } => (format!("Allow `{title}`?"), "Allow this?", title, None),
-        Operation::Network { url: Some(url) } => (
-            format!("Connect to {url}?"),
-            "Connect to this address?",
-            url,
-            None,
-        ),
+        Operation::AgentTool { title } => {
+            let title = visible(&title);
+            (format!("Allow `{title}`?"), "Allow this?", title, None)
+        }
+        Operation::Network { url: Some(url) } => {
+            let url = visible(&url);
+            (
+                format!("Connect to {url}?"),
+                "Connect to this address?",
+                url,
+                None,
+            )
+        }
         other => return (short_title(&other), None),
     };
     let subject = Subject {
@@ -880,20 +919,13 @@ fn approval(operation: Operation) -> (String, Option<Subject>) {
 /// The title of an approval with no [`Subject`].
 fn short_title(operation: &Operation) -> String {
     match operation {
-        Operation::ReadPath { path, .. } => format!("Read {}?", path.display()),
-        Operation::WritePath { path, .. } => format!("Write {}?", path.display()),
+        Operation::ReadPath { path, .. } => format!("Read {}?", visible_path(path).display()),
+        Operation::WritePath { path, .. } => format!("Write {}?", visible_path(path).display()),
         Operation::DiscoverInstructions { path, .. } => {
-            format!("Read instructions in {}?", path.display())
+            format!("Read instructions in {}?", visible_path(path).display())
         }
         Operation::Network { url: None } => "Use the network?".to_owned(),
-        Operation::LoadSkill { name, .. } => format!("Load the skill {name}?"),
-        Operation::ControlSession {
-            action, workspace, ..
-        } => format!(
-            "Let the agent {} a session in {}?",
-            action.as_str(),
-            workspace.display()
-        ),
+        Operation::LoadSkill { name, .. } => format!("Load the skill {}?", visible_line(name)),
         _ => "Allow this?".to_owned(),
     }
 }
@@ -1101,21 +1133,58 @@ mod tests {
                 long("Run this command?", "a\nb", Some("/w")),
             ),
             (
-                json!({"kind": "agent_tool", "title": "make all"}),
-                "Allow `make all`?",
-                long("Allow this?", "make all", None),
+                json!({"kind": "agent_tool", "title": "make \u{202e}all"}),
+                r"Allow `make \u{202e}all`?",
+                long("Allow this?", r"make \u{202e}all", None),
             ),
             (
-                json!({"kind": "network", "url": "https://rho.dev"}),
-                "Connect to https://rho.dev?",
-                long("Connect to this address?", "https://rho.dev", None),
+                json!({"kind": "network", "url": "https://rho\u{200b}.dev"}),
+                r"Connect to https://rho\u{200b}.dev?",
+                long("Connect to this address?", r"https://rho\u{200b}.dev", None),
+            ),
+            // Line breaks, tabs, letters of any script and emoji are as sent.
+            (
+                json!({"kind": "agent_tool", "title": "a\r\n\tשלום 👩\u{200d}👧 é \\u{202e}"}),
+                "Allow `a\r\n\tשלום 👩\u{200d}👧 é \\u{202e}`?",
+                long("Allow this?", "a\r\n\tשלום 👩\u{200d}👧 é \\u{202e}", None),
+            ),
+            (
+                json!({"kind": "run_process", "program": "sh", "args": [],
+                    "shell_command": "ls \u{202e}fr\u{200b} \u{1b}[8m\rx", "cwd": "/w\u{2066}\n"}),
+                r"Run `ls \u{202e}fr\u{200b} \u{1b}[8m\u{d}x`?",
+                long(
+                    "Run this command?",
+                    r"ls \u{202e}fr\u{200b} \u{1b}[8m\u{d}x",
+                    Some(r"/w\u{2066}\n"),
+                ),
             ),
             (json!({"kind": "network"}), "Use the network?", None),
+            (
+                json!({"kind": "read_path", "path": "/w/a\u{202e}b\n", "scope": {"kind": "workspace"}}),
+                r"Read /w/a\u{202e}b\n?",
+                None,
+            ),
+            (
+                json!({"kind": "write_path", "path": "/w/a\u{202e}b", "scope": {"kind": "workspace"}}),
+                r"Write /w/a\u{202e}b?",
+                None,
+            ),
+            (
+                json!({"kind": "discover_instructions", "path": "/w/\u{200b}", "scope": {"kind": "workspace"}}),
+                r"Read instructions in /w/\u{200b}?",
+                None,
+            ),
+            (
+                json!({"kind": "load_skill", "name": "a\u{202e}b\n"}),
+                r"Load the skill a\u{202e}b\n?",
+                None,
+            ),
         ] {
             let request = ask(&json!({"kind": "approval", "operation": operation,
-                "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "asks"}));
+                "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "as\nks\u{202e}"}));
             assert_eq!(request.title(), title);
             assert_eq!(request.subject().cloned(), subject, "{title}");
+            assert_eq!(request.description(), Some("as\nks\\u{202e}"));
         }
     }
 
@@ -1163,6 +1232,90 @@ mod tests {
                 offered(&unknown),
                 [("allow-once", "Allow once"), ("deny", "Deny")]
             );
+        }
+    }
+
+    /// What is done to another session is said in words for every action, and
+    /// what the agent sends is whole, with nothing in it hidden.
+    #[test]
+    fn an_approval_says_what_it_does_to_a_session_and_shows_what_it_sends() {
+        let named = Some("Port the importer");
+        for (action, name, title, sends, shows) in [
+            (
+                "new",
+                None,
+                "Start a new session in /w?",
+                Some("a\r\n\tb"),
+                Some("a\r\n\tb"),
+            ),
+            (
+                "prompt",
+                named,
+                "Prompt “Port the importer” in /w?",
+                Some("<!-- c --> [d](https://e)"),
+                Some("<!-- c --> [d](https://e)"),
+            ),
+            (
+                "steer",
+                named,
+                "Steer “Port the importer” in /w?",
+                Some("\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+                Some(r"\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+            ),
+            (
+                "answer",
+                None,
+                "Answer the question of a session in /w?",
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+            ),
+            (
+                "cancel",
+                named,
+                "Stop the turn of “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "archive",
+                None,
+                "Act on a session in /w?",
+                Some("b"),
+                Some("b"),
+            ),
+            // Sent, though it is empty.
+            ("steer", None, "Steer a session in /w?", Some(""), Some("")),
+            // One that sends nothing does what rho's line says instead, such
+            // as pausing a trigger.
+            ("new", None, "Allow this in /w?", None, None),
+            (
+                "prompt",
+                named,
+                "Allow this for “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "answer",
+                None,
+                "Allow this for a session in /w?",
+                None,
+                None,
+            ),
+        ] {
+            let session = (action != "new").then_some("s");
+            let request = ask(
+                &json!({"kind": "approval", "reason": "as agent \u{202e}x\ny",
+                "source": {"kind": "built_in_tool", "name": "sessions"},
+                "operation": {"kind": "control_session", "action": action, "session": session,
+                    "workspace": "/w", "text": sends}}),
+            );
+            let control = request.control().expect("it acts on a session");
+            assert_eq!(control.title(name), title);
+            let neutral = control.question() == "Allow this?";
+            assert_eq!(neutral, title.starts_with("Allow this"), "{title}");
+            assert_eq!(control.text.as_deref(), shows, "{title}");
+            assert_eq!(request.description(), Some(r"as agent \u{202e}x\ny"));
         }
     }
 

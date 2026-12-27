@@ -8,6 +8,7 @@ use rho_ui_core::{
 };
 
 use super::*;
+use crate::window_fit::on_phone::OnPhone;
 
 const NOTICE: &str = "hooks-notice";
 
@@ -158,14 +159,6 @@ fn the_hooks_notice_never_moves_the_conversation() {
     assert!(!stands(&mut ui), "it would move what is read");
     live_line::wheel(&mut ui, 300.);
     run_turn(&mut ui);
-    assert!(
-        !stands(&mut ui),
-        "a message scrolls nothing read further up"
-    );
-    ui.click("jump-to-latest");
-    ui.settle();
-
-    run_turn(&mut ui);
     assert!(stands(&mut ui), "it comes with the next message");
     let read = older::places(&mut ui);
     ui.click("hooks-notice-close");
@@ -189,7 +182,7 @@ fn the_hooks_notice_never_moves_the_conversation() {
 const MISSING: &str = "missing-hooks";
 
 /// One entry that would block tools, without its `timeout`.
-const GUARD: &str = "[[hook]]\nid = \"guard\"\non = \"before_tool_use\"\n\
+pub(super) const GUARD: &str = "[[hook]]\nid = \"guard\"\non = \"before_tool_use\"\n\
                      command = [\"./guard.sh\"]\n\n";
 /// One that only observes, wrong too.
 const NOTIFY: &str = "[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
@@ -223,7 +216,7 @@ fn wait_missing(ui: &mut Harness) {
 }
 
 /// Opens "old" with `hooks` in the user's file.
-fn open_with(name: &'static str, hooks: &[&str]) -> Harness {
+pub(super) fn open_with(name: &'static str, hooks: &[&str]) -> Harness {
     let mut ui = Harness::start(name, Script::default());
     ui.fake().edit_hooks_file(Some(&hooks_file(hooks)));
     open_old(&mut ui);
@@ -442,7 +435,52 @@ fn focus_offers_to_reload_a_repaired_guard_in_the_visible_side_chat() {
 /// and the panel hidden.
 #[test]
 fn a_hidden_side_chat_waits_for_its_panel() {
-    let mut ui = Harness::start("missing-side", Script::default());
+    let (mut ui, before) = side_chat_waits("missing-side");
+    shots_of(&mut ui, "hidden-");
+    ui.click("background-put-off-0");
+    ui.wait_until("the side warning", |_, cx, app| {
+        app.side_chat(cx).is_some_and(|view| {
+            view.read(cx).session().id().as_str() == "fork-1"
+                && !view.read(cx).session().missing_hooks().is_empty()
+        })
+    });
+    assert_eq!(ui.fake().attaches("fork-1"), before + 1);
+}
+
+/// A chat that waits for the person counts among the rows beside a request on
+/// a phone's short page, with work running and with none.
+#[test]
+fn a_waiting_chat_counts_beside_a_request_on_a_short_page() {
+    let (mut ui, _) = side_chat_waits("missing-side-short");
+    let _phone = OnPhone::new();
+    let beside_request = |ui: &mut Harness, more: Option<&str>| {
+        ui.send("list the files");
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "input-card-body")
+        });
+        scale_window(ui, 100, (750., 320.));
+        ui.shot(if more.is_some() { "with-work" } else { "alone" });
+        ui.act(|window, _| {
+            assert!(is_visible(window, "background-put-off-0"), "{more:?}");
+            let count = window.try_find("background-more");
+            assert_eq!(count.as_ref().and_then(|it| it.label()), more);
+        });
+        scale_window(ui, 100, (750., 731.));
+        ui.click("approval-allow-once");
+        ui.wait_for_session("the answer", |session| session.state() == &RunState::Idle);
+    };
+    beside_request(&mut ui, None);
+    ui.send("background");
+    ui.wait_for_session("the work", |session| {
+        session.state() == &RunState::Idle && session.background().len() == 1
+    });
+    beside_request(&mut ui, Some("1 more"));
+}
+
+/// "old", whose side chat, hidden, waits for the person as rho restarted
+/// without its blocking hook, and how often the chat was attached before.
+fn side_chat_waits(name: &'static str) -> (Harness, usize) {
+    let mut ui = Harness::start(name, Script::default());
     open_old(&mut ui);
     ui.send("/side stream");
     ui.wait_for_panel();
@@ -461,15 +499,7 @@ fn a_hidden_side_chat_waits_for_its_panel() {
     ui.wait_until("the waiting chat", |window, _, _| {
         is_visible(window, "background-put-off-0")
     });
-    shots_of(&mut ui, "hidden-");
-    ui.click("background-put-off-0");
-    ui.wait_until("the side warning", |_, cx, app| {
-        app.side_chat(cx).is_some_and(|view| {
-            view.read(cx).session().id().as_str() == "fork-1"
-                && !view.read(cx).session().missing_hooks().is_empty()
-        })
-    });
-    assert_eq!(ui.fake().attaches("fork-1"), before + 1);
+    (ui, before)
 }
 
 /// A session at work off screen as rho restarts isn't opened again without

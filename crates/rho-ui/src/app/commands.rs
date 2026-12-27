@@ -15,8 +15,9 @@ use super::{Pane, RhoApp};
 use crate::right_panel::{OpenSurface, Surface};
 use crate::title_bar::ProjectCard;
 use crate::{
-    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextTurn,
-    OpenSettings, PreviousTurn, SearchSessions, ShowProject, ToggleRightPanel, ToggleSidebar,
+    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextNeedsYou,
+    NextTurn, OpenSettings, PreviousTurn, SearchSessions, ShowProject, ToggleRightPanel,
+    ToggleSidebar,
 };
 
 impl RhoApp {
@@ -79,6 +80,7 @@ impl RhoApp {
             commands.push(("Find in transcript", Box::new(FindInTranscript)));
             commands.push(("Previous turn", Box::new(PreviousTurn)));
             commands.push(("Next turn", Box::new(NextTurn)));
+            commands.push(("Next that needs you", Box::new(NextNeedsYou)));
         }
         if ProjectCard::on_screen(cx).is_some() {
             commands.push(("Show project", Box::new(ShowProject)));

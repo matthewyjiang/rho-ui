@@ -384,7 +384,7 @@
 //! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
 //!   ([`FakeDaemon::put_trigger`]), as the list shows them.
 //! - `rho/bot/*` keep a bot that signs in nowhere (`fake_daemon/bot.rs`),
-//!   if [`Script::bot`] is [`BotMethods::Served`].
+//!   for [`BotMethods::Served`], or a roster for [`BotMethods::Multiple`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -545,7 +545,7 @@ pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
-pub use poses::Pose;
+pub use poses::{FakeControl, Pose};
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
@@ -1057,6 +1057,7 @@ impl FakeDaemon {
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
             crashed: tokio::sync::watch::Sender::new(()),
+            sessions_changed: tokio::sync::watch::Sender::new(()),
         });
         let serving = Arc::clone(&service);
         runtime.spawn(async move {
@@ -1485,6 +1486,12 @@ impl FakeDaemon {
     /// page and each refusal one.
     pub fn detailed_lists(&self) -> usize {
         self.service.lock().detailed_lists
+    }
+
+    /// Tells the clients that follow the jobs that the saved sessions
+    /// changed (`rho/session/remote_changed`).
+    pub fn say_sessions_changed(&self) {
+        self.service.sessions_changed.send_replace(());
     }
 
     /// Lists `count` saved sessions a page from now on, for a test of what
@@ -3172,6 +3179,8 @@ struct FakeSession {
     /// The machine that started it for an outside agent there
     /// ([`FakeDaemon::start_for`]).
     started_by_machine: Option<rho_protocol::MachineStarter>,
+    /// The owner of a multi-bot conversation, even after a channel rotates.
+    bot_id: Option<rho_protocol::BotId>,
     /// The channel it answers in as the bot, by its id.
     bot_channel: Option<String>,
     /// The actions clients sent on its surfaces.
@@ -3284,6 +3293,7 @@ impl FakeSession {
             parent: None,
             parent_address: None,
             started_by_machine: None,
+            bot_id: None,
             bot_channel: None,
             surface_actions: Vec::new(),
             model_handoffs: model_handoff::ModelHandoffs::default(),

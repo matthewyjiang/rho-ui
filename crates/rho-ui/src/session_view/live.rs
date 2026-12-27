@@ -11,13 +11,13 @@ use gpui_kit::{
 };
 use rho_ui_core::session_list::Activity;
 
-use super::SessionView;
+use super::{needs_you::By, SessionView};
 use crate::live::{BotActivity, Doing, Now, State};
 use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
 use crate::transcript::Beside;
-use crate::{CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn};
+use crate::{CycleStreaming, FindInTranscript, NextNeedsYou, NextTurn, PreviousTurn, StopTurn};
 
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
@@ -75,6 +75,11 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
             }),
         )
         .on_action(
+            window.listener_for(session, |this, _: &NextNeedsYou, window, cx| {
+                this.go_to_waiting(By::Pointer, window, cx);
+            }),
+        )
+        .on_action(
             window.listener_for(session, |this, key: &ScrollKey, window, cx| {
                 this.scroll_key(*key, window, cx);
             }),
@@ -128,7 +133,7 @@ impl SessionView {
             // A subagent's asks where its starter or the person answers.
             Activity::Waiting(_) | Activity::Asking if self.card.is_none() => Some(Now::Asking),
             // Its card stands over the composer, where what runs in the
-            // background is listed too.
+            // background is listed too, except a bot's.
             _ => None,
         };
         State {

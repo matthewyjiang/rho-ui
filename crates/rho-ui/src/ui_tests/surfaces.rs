@@ -39,7 +39,7 @@ pub(super) fn is_enabled(window: &Window, id: &SharedString) -> bool {
 }
 
 /// Presses Tab until `title`, a section's, has the keyboard.
-fn tab_to(ui: &mut Harness, title: &SharedString) {
+pub(super) fn tab_to(ui: &mut Harness, title: &SharedString) {
     ui.act(|window, cx| {
         for _ in 0..200 {
             if window.find(title.clone()).focused() == Some(true) {

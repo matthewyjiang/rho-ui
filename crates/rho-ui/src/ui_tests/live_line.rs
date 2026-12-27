@@ -154,12 +154,16 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     let mut ui = working("live-line-output");
     ui.click("work-summary");
     ui.settle();
+    ui.click("jump-to-latest");
+    ui.settle();
     let command =
         |entry: &Entry| matches!(entry, Entry::Tool(tool) if tool.label().contains("walk("));
     let command = ui.session().entries().iter().rposition(command);
     let command = command.expect("a command");
     let step = ui.entry_id("step", command);
     ui.act(|window, cx| window.within(step).click("step-line", cx));
+    ui.settle();
+    ui.click("jump-to-latest");
     ui.settle();
     wheel(&mut ui, 60.);
     let output = ui.entry_id("output", command);
@@ -173,6 +177,30 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     assert!(was[1] < was[0], "scrolled: {was:?}");
     end(&mut ui, StreamPart::Done(""));
     assert_eq!(place(&mut ui), was);
+}
+
+/// A message the person sends takes them to the end, which then stays in view
+/// as the answer comes.
+#[test]
+fn a_sent_message_goes_to_the_end_and_follows_it() {
+    let mut ui = working("send-to-end");
+    let id = SessionId::from(SESSION);
+    end(&mut ui, StreamPart::Done(""));
+    wheel(&mut ui, 600.);
+    assert!(is_seen(&mut ui, "jump-to-latest"), "scrolled up");
+    ui.send("stream");
+    ui.wait_for_session("the third turn", |session| session.state().is_busy());
+    ui.settle();
+    assert!(!is_seen(&mut ui, "jump-to-latest"), "sent");
+    ui.fake().stream(&id, StreamPart::Reply(&long("Third")));
+    ui.wait_for_session("the answer", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().contains("Third"))
+    });
+    ui.settle();
+    assert!(
+        !is_seen(&mut ui, "jump-to-latest"),
+        "the answer is followed"
+    );
 }
 
 /// Read above its end, a turn at work says so on the button that goes there,

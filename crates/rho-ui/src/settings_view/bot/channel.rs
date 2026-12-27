@@ -1,8 +1,11 @@
 //! A channel's row on the Bot page: its name, which opens its session, and
-//! who may do something there; unfolded, what each account may do and what
-//! the bot may read, each with what changes it.
+//! who may do something there; unfolded, what each account may do, the mode
+//! its work runs in, the lead that gets it and what the bot may read, each
+//! with what changes it.
 
 mod folders;
+mod lead;
+mod mode;
 
 use std::rc::Rc;
 
@@ -13,6 +16,7 @@ use gpui_kit::component::{
     h_flex,
     menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
+    switch::Switch,
     tag::Tag,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _,
@@ -27,7 +31,7 @@ use rho_ui_core::{BotAccount, BotChannel, BotChannelChange, BotLevel};
 
 use super::{super::controls::more_button, delete, head, pick, BotFields, Choice, OpenBot, View};
 use crate::{
-    bot::Bots,
+    bot::{ending, BotKey, Bots},
     design::{space, LIST_ROW, TOOL},
     machines::{MachineId, MachineTag, Machines},
     menus::DropdownMenu as _,
@@ -37,10 +41,11 @@ use crate::{
     workspaces::Workspaces,
 };
 
-/// How wide the level's column is: "Can start work" and its caret.
+/// How wide the level's column is, and the default mode's button: "Can start
+/// work" and its caret.
 const LEVEL_WIDTH: Rems = rems(9.);
 
-/// How wide the names of the two parts are beside them.
+/// How wide the names of the parts are beside them.
 const PART_WIDTH: Rems = rems(5.5);
 
 /// The levels an account can be given, with what each lets it do.
@@ -77,7 +82,8 @@ pub(super) struct ChannelRow {
     machines: Entity<Machines>,
     open: OpenBot,
     view: View,
-    machine: MachineId,
+    key: BotKey,
+    revision: std::rc::Weak<()>,
     channel: BotChannel,
     /// `#agents`.
     name: SharedString,
@@ -87,12 +93,27 @@ pub(super) struct ChannelRow {
     unfolded: bool,
 }
 
+/// A setting of the channel that is on or off.
+struct Toggle {
+    /// Its part of the switch's id.
+    id: &'static str,
+    label: &'static str,
+    /// What to know before changing it.
+    help: &'static str,
+    /// What a refusal says couldn't be changed.
+    what: &'static str,
+    on: bool,
+    /// What a click asks for.
+    change: BotChannelChange,
+}
+
 impl ChannelRow {
     pub(super) fn new(
         fields: &BotFields,
-        machine: &MachineId,
+        machine: &BotKey,
         channel: &BotChannel,
         view: View,
+        revision: std::rc::Weak<()>,
     ) -> Self {
         let who = if channel.missing {
             // Discord doesn't tell the two apart.
@@ -117,7 +138,8 @@ impl ChannelRow {
             machines: fields.machines.clone(),
             open: Rc::clone(&fields.open),
             view,
-            machine: machine.clone(),
+            key: machine.clone(),
+            revision,
             name: format!("#{}", channel.name).into(),
             who: who.into(),
             can_answer: !channel.missing && channel.lacks.is_none(),
@@ -127,7 +149,8 @@ impl ChannelRow {
     }
 
     fn id(&self, part: &str) -> SharedString {
-        format!("bot-channel-{part}-{}", self.channel.id).into()
+        self.key
+            .element(&format!("bot-channel-{part}-{}", self.channel.id))
     }
 
     pub(super) fn item(self) -> SettingItem {
@@ -148,6 +171,12 @@ impl ChannelRow {
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
                 .child(part("Access", self.access(options, cx), options, cx))
+                .children(
+                    self.switches()
+                        .map(|toggle| self.switch(toggle, options, cx)),
+                )
+                .children(self.default_mode(options, cx))
+                .children(self.lead(options, cx))
                 .child(part("Folders", self.can_read(options, cx), options, cx))
         });
         ruled(cx)
@@ -161,12 +190,78 @@ impl ChannelRow {
             .into_any_element()
     }
 
+    /// What the owner switches on or off here, but for what this Rho is too
+    /// old to change.
+    fn switches(&self) -> impl Iterator<Item = Toggle> + '_ {
+        let work = self.channel.work_approval.as_ref().map(|approval| Toggle {
+            id: "work-approval",
+            label: "Require approval for work requests",
+            help:
+                "Ask me before starting a new session or sending a message to the designated lead.",
+            what: "work approval",
+            on: approval.required,
+            change: BotChannelChange::WorkApproval {
+                revision: approval.revision.clone(),
+                required: !approval.required,
+            },
+        });
+        let posts = self.channel.post_approval.as_ref().map(|approval| Toggle {
+            id: "post-approval",
+            label: "Require approval for posts",
+            help: "Ask me before the bot sends a post I asked for in its private chat.",
+            what: "post approval",
+            on: approval.required,
+            change: BotChannelChange::PostApproval {
+                revision: approval.revision.clone(),
+                required: !approval.required,
+            },
+        });
+        let web = self.channel.web_access.map(|allowed| Toggle {
+            id: "web-access",
+            label: "Web access",
+            help: "Anyone who can ask here can have the bot search the web at your cost. \
+                   What it reads here could end up in a search.",
+            what: "web access",
+            on: allowed,
+            change: BotChannelChange::WebAccess(!allowed),
+        });
+        let shell = self.channel.shell_access.map(|allowed| Toggle {
+            id: "shell-access",
+            label: "Shell access",
+            help: "Let the bot run commands in an offline sandbox. Anyone who can ask here can \
+                   then read the shared projects' whole Git history: also deleted files, \
+                   stashes and anything ever staged.",
+            what: "shell access",
+            on: allowed,
+            change: BotChannelChange::ShellAccess(!allowed),
+        });
+        let switches = [work, posts, web, shell].into_iter().flatten();
+        switches.filter(|_| self.key.id.is_some())
+    }
+
+    fn switch(&self, toggle: Toggle, options: &RenderOptions, cx: &App) -> Div {
+        let Toggle {
+            id,
+            label,
+            help,
+            what,
+            on,
+            change,
+        } = toggle;
+        let bots = self.bots.read(cx);
+        let pending = bots.pending(&self.key, &self.channel.id, &change);
+        let submit = self.changes(change, format!("Couldn't change {what} for {}", self.name));
+        let switch = Switch::new(self.id(id))
+            .accessibility_label(format!("{label} in {}", self.name))
+            .checked(on)
+            .disabled(pending)
+            .with_size(options.size())
+            .on_click(move |_, window, cx| submit(window, cx));
+        setting(label, help, switch, options, cx)
+    }
+
     fn chevron(&self) -> Button {
-        let (view, machine, id) = (
-            self.view.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (view, machine, id) = (self.view.clone(), self.key.clone(), self.channel.id.clone());
         let (icon, does) = if self.unfolded {
             (Lucide::ChevronDown, "Hide")
         } else {
@@ -186,7 +281,7 @@ impl ChannelRow {
     /// session.
     fn heading(&self, cx: &App) -> Button {
         let theme = cx.theme();
-        let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
+        let (open, machine) = (Rc::clone(&self.open), self.key.clone());
         let id = self.channel.id.clone();
         let who = if self.can_answer {
             theme.muted_foreground
@@ -249,12 +344,12 @@ impl ChannelRow {
         change: BotChannelChange,
         failed: String,
     ) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
-        let (bots, machine, id) = (
-            self.bots.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
+        let revision = std::rc::Weak::clone(&self.revision);
         move |window, cx| {
+            if !super::current(&revision, window, cx) {
+                return;
+            }
             bots.update(cx, |bots, cx| {
                 bots.change(&machine, &id, change.clone(), failed.clone(), window, cx);
             });
@@ -262,15 +357,20 @@ impl ChannelRow {
     }
 
     fn menu(&self) -> impl IntoElement {
-        let (bots, machine) = (self.bots.clone(), self.machine.clone());
+        let (bots, machine) = (self.bots.clone(), self.key.clone());
         let (id, name) = (self.channel.id.clone(), self.name.clone());
+        let revision = std::rc::Weak::clone(&self.revision);
         more_button(self.id("menu"), &self.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let (bots, machine) = (bots.clone(), machine.clone());
                 let (id, name) = (id.clone(), name.clone());
+                let revision = std::rc::Weak::clone(&revision);
                 menu.item(
                     PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
+                        if !super::current(&revision, window, cx) {
+                            return;
+                        }
                         let part = delete::Part::Channel(id.clone());
                         delete::ask(&bots, &machine, part, &name, window, cx);
                     }),
@@ -291,7 +391,10 @@ impl ChannelRow {
             let ids: Vec<_> = same.map(|other| other.id.as_str()).collect();
             let id = (ids.len() > 1).then_some(account.id.as_str());
             Line {
-                id: format!("bot-account-{}-{}", self.channel.id, account.id),
+                id: self
+                    .key
+                    .element(&format!("bot-account-{}-{}", self.channel.id, account.id))
+                    .to_string(),
                 icon: account_icon(account),
                 name: account.name.clone(),
                 told_by: id.map(|id| (ending(id, &ids), id.to_owned())),
@@ -301,11 +404,7 @@ impl ChannelRow {
             }
             .render(self.level(account, id, cx), options, cx)
         });
-        let (bots, machine, id) = (
-            self.bots.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
         v_flex()
             .items_start()
             .gap(space::SIBLING)
@@ -322,7 +421,7 @@ impl ChannelRow {
     /// has its name.
     fn level(&self, account: &BotAccount, id: Option<&str>, cx: &App) -> AnyElement {
         let state = self.bots.read(cx);
-        let asked = state.asked_level(&self.machine, &self.channel.id, &account.id);
+        let asked = state.asked_level(&self.key, &self.channel.id, &account.id);
         let level = asked.unwrap_or(account.level);
         let column = div().w(LEVEL_WIDTH).flex_shrink_0();
         if account.owner {
@@ -342,6 +441,12 @@ impl ChannelRow {
         let set: Vec<_> = LEVELS
             .into_iter()
             .map(|(level, means)| {
+                let means = match (level, &self.channel.work_approval) {
+                    (BotLevel::Work, Some(approval)) if !approval.required => {
+                        "Answers and work requests"
+                    }
+                    _ => means,
+                };
                 let account = account.id.clone();
                 let change = BotChannelChange::Level { account, level };
                 (
@@ -351,10 +456,10 @@ impl ChannelRow {
                 )
             })
             .collect();
-        let button = Button::new(SharedString::from(format!(
-            "bot-level-{}-{}",
-            self.channel.id, account.id
-        )))
+        let button = Button::new(
+            self.key
+                .element(&format!("bot-level-{}-{}", self.channel.id, account.id)),
+        )
         .outline()
         .with_size(TOOL)
         .w_full()
@@ -388,7 +493,7 @@ impl ChannelRow {
 /// give them one: at first, to ask.
 fn add_account(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     channel: &str,
     window: &mut Window,
     cx: &mut App,
@@ -436,6 +541,14 @@ pub(super) fn ruled(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+/// What to know before changing a setting, under it.
+fn hint(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
 /// `content`, named `name` on the line of its first row, or over it where
 /// that is narrow.
 fn part(name: &'static str, content: Div, options: &RenderOptions, cx: &App) -> Div {
@@ -457,6 +570,29 @@ fn part(name: &'static str, content: Div, options: &RenderOptions, cx: &App) -> 
     }
 }
 
+/// The setting `label` with `control` at the end of its line and `help`
+/// under both, in line with what the parts hold.
+fn setting(
+    label: &'static str,
+    help: &'static str,
+    control: impl IntoElement,
+    options: &RenderOptions,
+    cx: &App,
+) -> Div {
+    let line = h_flex()
+        .items_start()
+        .gap(space::GROUP)
+        .child(div().flex_1().min_w_0().child(label))
+        .child(control);
+    v_flex()
+        .gap(space::PART)
+        .when(!options.layout().is_vertical(), |setting| {
+            setting.pl(PART_WIDTH + space::GROUP)
+        })
+        .child(line)
+        .child(hint(help, cx))
+}
+
 /// `rows` in a border, a line between each two, which is no part of a row's
 /// height.
 fn table(rows: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
@@ -471,18 +607,6 @@ fn table(rows: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
             let between = (ix > 0).then(|| between.into_any_element());
             between.into_iter().chain([row])
         }))
-}
-
-/// The end of `id` that no other of `ids` has, of at least four letters.
-fn ending(id: &str, ids: &[&str]) -> String {
-    let mut ends = id.char_indices().rev().skip(3).map(|(at, _)| &id[at..]);
-    let one = |end: &&str| ids.iter().filter(|id| id.ends_with(*end)).count() == 1;
-    let end = ends.find(one).unwrap_or(id);
-    if end == id {
-        id.to_owned()
-    } else {
-        format!("…{end}")
-    }
 }
 
 /// A row of a table, which names what it is. All are one line and as tall,

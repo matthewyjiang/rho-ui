@@ -59,6 +59,7 @@ export const sidebar = [
       { label: 'Questions with a timeout', slug: 'guide/questions' },
       { label: 'Secrets the agent asks for', slug: 'guide/secrets' },
       { label: 'Background work', slug: 'guide/background-work' },
+      { label: 'Triggers', slug: 'guide/triggers' },
       { label: 'Images, diagrams and forms', slug: 'guide/replies' },
       { label: 'Find and search', slug: 'guide/find' },
       { label: 'Long sessions', slug: 'guide/long-sessions' },

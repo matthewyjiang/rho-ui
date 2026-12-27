@@ -192,3 +192,5 @@
 /rho-ui/guide/suggested-message.html
 /rho-ui/guide/session-links
 /rho-ui/guide/session-links.html
+/rho-ui/guide/triggers
+/rho-ui/guide/triggers.html

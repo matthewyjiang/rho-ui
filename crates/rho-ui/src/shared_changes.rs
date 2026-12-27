@@ -134,6 +134,15 @@ struct Outcome {
     refused: Vec<MachineId>,
 }
 
+/// Whether the value isn't on this machine: it refused, or only lacks what
+/// one that didn't answer was to pass on.
+fn lacks_it(settled: &Settled) -> bool {
+    matches!(
+        settled.left,
+        Some(Left::Refused(_) | Left::Pending(Pending::NotThere))
+    )
+}
+
 /// The machines of `settled` that refused.
 fn refused(settled: &[Settled]) -> Vec<MachineId> {
     let refused = settled
@@ -1004,7 +1013,7 @@ impl SharedChanges {
                 waiting.push_back(work);
                 continue;
             }
-            let send = work.send(self.setup.read(cx).daemons());
+            let send = work.send(self.setup.read(cx).daemons_in_time(cx));
             let why = work.why_not();
             let item = work.item.clone();
             let run = cx.spawn(async move |this, cx| {
@@ -1480,7 +1489,7 @@ impl Outcome {
     /// that waits for approval.
     fn of_pick(settled: Vec<Settled>, seen: &Overview, wanted: &Wanted) -> Self {
         let refused = refused(&settled);
-        if refused.len() == settled.len() {
+        if settled.iter().all(lacks_it) {
             // Nobody has it, so also none that keeps a value of its own.
             return Self::of_all(settled, None);
         }
@@ -1525,18 +1534,22 @@ impl Outcome {
     /// don't yet. One made for the machine `asked` is made once that has it.
     fn of_all(settled: Vec<Settled>, asked: Option<&MachineId>) -> Self {
         let all_refused = refused(&settled);
-        let counts = settled
+        let counts: Vec<_> = settled
             .iter()
-            .filter(|settled| asked.is_none_or(|asked| settled.machine == *asked));
-        let refused = counts.map(|settled| match &settled.left {
+            .filter(|settled| asked.is_none_or(|asked| settled.machine == *asked))
+            .collect();
+        if counts.is_empty() {
+            return Self::failed(&plain(&DaemonError::Closed.to_string()));
+        }
+        // The one asked for may only lack what another was to pass on.
+        let mut each = counts.iter().copied().chain(&settled);
+        let why = each.find_map(|settled| match &settled.left {
             Some(Left::Refused(why)) => Some(why),
             _ => None,
         });
-        let failed = match refused.collect::<Option<Vec<_>>>().as_deref() {
-            None => None,
-            Some([]) => return Self::failed(&plain(&DaemonError::Closed.to_string())),
-            Some([why, ..]) => Some(not_saved(&refusal_words(why))),
-        };
+        let failed = why
+            .filter(|_| counts.iter().all(|settled| lacks_it(settled)))
+            .map(|why| not_saved(&refusal_words(why)));
         let items = settled
             .into_iter()
             .filter_map(|settled| Some((settled.machine, settled.item?)))

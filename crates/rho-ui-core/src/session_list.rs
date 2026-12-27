@@ -29,13 +29,14 @@ use std::{
 };
 
 use crate::{
-    Bot, BotFace, Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId,
-    MachineStarter, Place, QueuePlace, RunEnd, Runtime, SessionAddress, SessionId, SessionKey,
-    SessionMark, TurnInstant,
+    session_control::Whereabouts, visible::visible_line, Bot, BotFace, BotId, Child, DaemonId,
+    InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace,
+    RunEnd, Runtime, SessionAddress, SessionControl, SessionId, SessionKey, SessionMark,
+    TurnInstant,
 };
 
 mod bot;
-pub use bot::BotSeat;
+pub use bot::{is_in_bot_folder, BotSeat};
 mod family;
 mod headline;
 mod lead_tree;
@@ -400,6 +401,8 @@ pub struct Row {
     /// The face of the machine's bot, on the row of its private chat, which
     /// heads the list. As of the last rebuild.
     pub bot: Option<BotFace>,
+    /// The private chat’s owner on a multi-bot machine.
+    pub bot_id: Option<BotId>,
     source: Source,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
@@ -516,6 +519,7 @@ impl Row {
             kind: Kind::Session,
             in_channel: false,
             bot: None,
+            bot_id: None,
             source: Source::Session,
             runtime: None,
         }
@@ -923,9 +927,9 @@ pub struct SessionList {
     lead_trees: HashMap<usize, LeadTree>,
     /// Started jobs missing from the session catalog, by their starter.
     unlisted_workers: HashMap<SessionKey, Vec<SessionKey>>,
-    /// The machine of each daemon rho-ui reaches, by the id its hello
-    /// named ([`Self::set_daemon`]).
-    daemons: HashMap<DaemonId, MachineId>,
+    /// The daemon each machine rho-ui reaches is, by the id its hello named
+    /// ([`Self::set_daemon`]), the latest named last: two may be one daemon.
+    daemons: Vec<(MachineId, DaemonId)>,
     /// The sessions each machine's sessions started on other machines, as
     /// its daemon last listed them ([`Self::set_remote`]).
     remote: HashMap<MachineId, Vec<RemoteSession>>,
@@ -934,15 +938,26 @@ pub struct SessionList {
     names: HashMap<DaemonId, Arc<str>>,
     /// Logical groups for moves, never part of the session rows.
     holders: HashMap<SessionKey, Row>,
-    /// Each machine's bot, as its daemon last said ([`Self::set_bot`]).
-    bots: BTreeMap<MachineId, Bot>,
+    /// Each machine's live bots ([`Self::set_bots`]).
+    bots: BTreeMap<MachineId, BTreeMap<Option<BotId>, Bot>>,
     /// The machines that haven't said yet what bot they have
     /// ([`Self::await_bots`]).
     bots_awaited: HashSet<MachineId>,
-    /// The machines whose daemons listed their saved sessions, or refused
-    /// to ([`Self::list_refused`]): until then, a session only its job
-    /// names may wait for its starter ([`Self::waiting_for_starters`]).
-    listed: HashSet<MachineId>,
+    /// What each machine's daemon answered, asked for its saved sessions:
+    /// until it did, a session only its job names may wait for its starter
+    /// ([`Self::waiting_for_starters`]).
+    listed: HashMap<MachineId, Listed>,
+}
+
+/// See [`SessionList::listed`]. A machine keeps its answer while its
+/// connection is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    /// It listed them all ([`SessionList::set_saved`]), at least once: one
+    /// that only its starter's daemon names is gone.
+    Whole,
+    /// It only ever refused to ([`SessionList::list_refused`]).
+    Refused,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -998,7 +1013,7 @@ impl SessionList {
             row.id.machine != *machine || !row.saved && (is_open(&row.id) || has_job(&row.id))
         });
         self.add_saved(saved);
-        self.listed.insert(machine.clone());
+        self.listed.insert(machine.clone(), Listed::Whole);
     }
 
     /// Adds `saved`, part of the list a daemon is still answering, or puts
@@ -1104,7 +1119,11 @@ impl SessionList {
     /// starters. Returns whether it hadn't listed them yet; the list needs
     /// a rebuild after.
     pub fn list_refused(&mut self, machine: &MachineId) -> bool {
-        self.listed.insert(machine.clone())
+        let unanswered = !self.listed.contains_key(machine);
+        if unanswered {
+            self.listed.insert(machine.clone(), Listed::Refused);
+        }
+        unanswered
     }
 
     /// Records an open session's title and activity; `workspace` is its
@@ -1569,7 +1588,7 @@ impl SessionList {
     pub fn remove_machine(&mut self, machine: &MachineId) {
         self.clear_live(machine);
         self.remote.remove(machine);
-        self.daemons.retain(|_, known| known != machine);
+        self.daemons.retain(|(known, _)| known != machine);
         self.seen.remove_machine(machine);
         self.bot_channels.retain(|id, _| id.machine != *machine);
         self.bots.remove(machine);
@@ -1689,10 +1708,15 @@ impl SessionList {
         let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
         // In the order of `bots`, as `merge_bots` found or made them.
-        let bots = self.bots.keys().filter_map(|machine| {
-            let of = |row: &Row| row.bot.is_some() && row.id.machine == *machine;
-            self.rows.iter().position(of)
-        });
+        let bots = self
+            .bots
+            .iter()
+            .flat_map(|(machine, roster)| {
+                roster
+                    .iter()
+                    .map(move |(id, bot)| bot::chat_key(machine, id.as_ref(), bot))
+            })
+            .filter_map(|chat| self.rows.iter().position(|row| row.id == chat));
         items.extend(
             bots.filter(|&ix| self.sift(&self.sifted(&self.rows[ix]), &named))
                 .map(Item::Session),
@@ -1829,7 +1853,7 @@ impl SessionList {
             };
             !row.saved
                 && row.heard.is_none()
-                && !self.listed.contains(&row.id.machine)
+                && !self.listed.contains_key(&row.id.machine)
                 && !ids.contains(starter)
                 && !self.is_live(&row.id)
                 && !asks(ix)
@@ -2075,6 +2099,25 @@ impl SessionList {
     /// Session `id`'s row, if it is listed.
     pub fn row(&self, id: &SessionKey) -> Option<&Row> {
         self.rows.iter().find(|row| row.id == *id)
+    }
+
+    /// The title of the session that `control`, asked on `machine`, acts on,
+    /// if one is listed with a title. One on another machine, whose name there
+    /// needn't be this app's, is found by its ID alone, and only if no two
+    /// other machines list it: a copied rho home has the same sessions, and
+    /// the same daemon ID, so nothing tells which copy is meant.
+    pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
+        let (session, whereabouts) = control.acts_on()?;
+        let mut found = self.rows.iter().filter(|row| {
+            let here = row.id.machine == *machine;
+            row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
+        });
+        let row = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let title: &str = row.title.as_ref()?;
+        Some(visible_line(&plain_title(title.to_owned())))
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -2457,6 +2500,49 @@ mod tests {
             &watching,
             named(|_| ("atlas", Path::new("/w"))),
         );
+    }
+
+    /// A request names the session it acts on where that is, on the asking
+    /// machine or, with an `@` folder, on another.
+    #[test]
+    fn a_request_names_the_session_it_acts_on() {
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![saved("near", Some("# Near"), 1), saved("new", None, 1)],
+        );
+        // Both have the session "copied", as after copying a rho home.
+        for (name, ids) in [("box", &["far", "copied"][..]), ("attic", &["copied"])] {
+            let far = MachineId::from(name);
+            let there = ids.iter().map(|id| {
+                let mut row = saved(id, Some("Far"), 1);
+                row.id = SessionKey::new(far.clone(), (*id).into());
+                row
+            });
+            list.set_saved(&far, there.collect());
+        }
+        rebuild(&mut list, 2);
+        for (session, folder, title) in [
+            ("near", "/w", Some("Near")),
+            ("box:near", "@box:/w", None),
+            ("box:far", "@box:/w", Some("Far")),
+            ("box:copied", "@box:/w", None),
+            ("far", "/w", None),
+            ("new", "/w", None),
+        ] {
+            let operation = rho_protocol::Operation::ControlSession {
+                action: rho_protocol::SessionControlAction::Prompt,
+                session: Some(rho_protocol::SessionId::new(session)),
+                workspace: folder.into(),
+                text: None,
+            };
+            let control = SessionControl::of(&operation).expect("it acts on a session");
+            assert_eq!(
+                list.title_acted_on(&here(), &control).as_deref(),
+                title,
+                "{session} in {folder}"
+            );
+        }
     }
 
     pub(super) fn mark(list: &mut SessionList, text: &str, mark: SessionMark) {

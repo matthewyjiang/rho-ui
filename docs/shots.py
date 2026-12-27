@@ -9,7 +9,7 @@ use the few SHOTS names, each as the WebP it names in docs/public/shots/.
 The README's and the Machines guide's are of a real session, recorded from
 a real rho (see docs/testing.md). Run it after a UI change the docs show:
 
-    RHO_UI_SHOTS=1 cargo test -j 8 -p rho-ui ui_tests && uv run docs/shots.py
+    RHO_UI_SHOTS=1 cargo test -p rho-ui ui_tests && uv run docs/shots.py
 """
 
 from pathlib import Path

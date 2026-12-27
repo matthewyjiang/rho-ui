@@ -8,6 +8,8 @@
 //! out normally and only remembers the height; the reveal clips to that
 //! height only while the spring moves.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::base::spring;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{
@@ -29,6 +31,7 @@ pub(crate) struct Folding {
     id: ElementId,
     shows: Disclosure,
     at_once: bool,
+    moving: Option<Rc<Cell<bool>>>,
     content: Content,
 }
 
@@ -42,6 +45,7 @@ impl Folding {
             id: id.into(),
             shows,
             at_once: false,
+            moving: None,
             content: Box::new(content),
         }
     }
@@ -51,6 +55,13 @@ impl Folding {
     /// that once.
     pub(crate) fn at_once(mut self) -> Self {
         self.at_once = true;
+        self
+    }
+
+    /// Sets `moving` as it is drawn part of the way: the next frame draws it
+    /// another height.
+    pub(crate) fn tells(mut self, moving: Rc<Cell<bool>>) -> Self {
+        self.moving = Some(moving);
         self
     }
 }
@@ -65,6 +76,9 @@ impl RenderOnce for Folding {
         let shown = if self.at_once {
             target
         } else {
+            if let Some(moving) = self.moving.filter(|_| (shown - target).abs() > 0.) {
+                moving.set(true);
+            }
             shown.clamp(0., 1.)
         };
         // Faded faster than it folds: clipped mid-line, text at full

@@ -3,15 +3,15 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, MeshMethods, Pose, StreamPart, CARDS, REFUSED_BOT_TOKEN,
-        WORK_STARTED,
+        BotMethods, Delivered, MeshMethods, NextHandoff, Pose, StreamPart, CARDS,
+        REFUSED_BOT_TOKEN, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
-    DiscordMessage, Origin,
+    DiscordMessage, HandoffState, Origin,
 };
 use serde_json::json;
 
-use super::{history::tap, main_sessions::told, *};
+use super::{handoff, history::tap, main_sessions::told, *};
 use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
@@ -81,7 +81,11 @@ pub(super) fn pick(ui: &mut Harness, id: &str) {
 
 /// Its private chat, opened from Settings.
 fn open_chat(name: &'static str) -> (Harness, SessionId) {
-    let mut ui = open_page(name);
+    open_chat_from(open_page(name))
+}
+
+/// Its private chat, opened from `ui`, Settings on the Bot page.
+fn open_chat_from(mut ui: Harness) -> (Harness, SessionId) {
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-open"));
     ui.click("bot-open");
@@ -89,6 +93,39 @@ fn open_chat(name: &'static str) -> (Harness, SessionId) {
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
     (ui, id)
+}
+
+/// At this width the reply used to reserve three lines and draw four.
+#[test]
+fn the_private_chat_keeps_the_last_line_inside_the_reply() {
+    let (mut ui, id) = open_chat("bot-wrap");
+    let reply = "Check the [guide](https://example.org) before running `cargo test`. \
+                 You can choose a single test by name or run all the tests in a package. \
+                 Use `--release` to run them with optimizations enabled. The output will \
+                 include a summary of the results.";
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("How?"),
+            Delivered::Post("", reply, Ok(())),
+        ],
+        "Done",
+    );
+    ui.wait_until("delivery", |w, _, _| is_visible(w, "post-1"));
+    scale_window(&mut ui, 100, (966., 960.));
+    let row = ui.bounds_of("post-1");
+    ui.act(|window, _| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let last = texts
+            .iter()
+            .find(|t| t.text().ends_with("results."))
+            .expect("last line");
+        assert!(
+            last.visible() && last.bounds().bottom() <= row.bottom(),
+            "{:?} in {row:?}",
+            last.bounds()
+        );
+    });
 }
 
 fn show_details(ui: &mut Harness) {
@@ -402,6 +439,101 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
         fake.prompts(chat.as_str()) == 1
     });
     assert_eq!(ui.fake().prompts(channel.as_str()), 0);
+}
+
+/// The owner moves a channel off a model that can't answer: the session's
+/// own controls are there without the message box, and the handoff shows,
+/// also with details hidden, until it is done or offers Retry. Nothing
+/// typed there is sent. One that is over has no model to pick.
+#[test]
+fn a_channels_model_changes_without_a_message_box() {
+    let mut ui = open_bot("bot-channel-model", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the bot's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    let id = ui.session().id().clone();
+    let asked = [Delivered::Message(
+        from_discord("alex", &[("alex", "is it merged?", false)]),
+        "[Rho] Account 1 wrote:",
+    )];
+    ui.fake().deliver_messages(&id, &asked, "Yes.");
+    ui.wait_for_session("the reply", |session| {
+        !session.state().is_busy() && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    for (page, name) in [((390., 844.), "phone"), ((1200., 800.), "desktop")] {
+        scale_window(&mut ui, 100, page);
+        shots(&mut ui, name);
+        for control in ["open-in-discord", "composer-usage", "config-panel"] {
+            assert!(is_whole(&mut ui, control), "{control} on {name}");
+        }
+        ui.act(|window, _| {
+            for gone in ["composer", "composer-send", "config-mode"] {
+                assert!(window.try_find(gone).is_none(), "{gone} on {name}");
+            }
+        });
+    }
+
+    ui.fake().hand_off_model_changes(&id);
+    ui.fake().script_handoff(&id, NextHandoff::Holds);
+    handoff::pick(&mut ui, "large");
+    ui.wait_for_session("the handoff to run", |session| {
+        matches!(handoff::handoffs(session)[..], [(_, HandoffState::Running)])
+    });
+    let notice = |ui: &mut Harness| {
+        let (ix, _) = *handoff::handoffs(&ui.session()).last().expect("a handoff");
+        SharedString::from(format!("handoff-{ix}"))
+    };
+    let running = notice(&mut ui);
+    ui.wait_until("that it hands off", |window, _, _| {
+        is_visible(window, running.clone())
+    });
+    shots(&mut ui, "handing-off");
+    let ended = ui.bounds_of("ending-0");
+    ui.act(|window, _| {
+        let handoff = window.find(running.clone()).bounds();
+        assert!(ended.bottom() <= handoff.top(), "the turn ended before it");
+    });
+    ui.fake().finish_handoff(&id);
+    ui.wait_for_session("the new model", |session| {
+        handoff::runs_on(session, "large")
+    });
+
+    ui.fake().deliver_messages(&id, &asked, "Still yes.");
+    ui.wait_for_session("another reply", |session| {
+        !session.state().is_busy() && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    let fails = NextHandoff::Fails("out of quota".to_owned());
+    ui.fake().script_handoff(&id, fails);
+    handoff::pick(&mut ui, "huge");
+    ui.wait_for_session("the handoff to fail", |session| {
+        matches!(
+            handoff::handoffs(session).last(),
+            Some((_, HandoffState::Failed(_)))
+        )
+    });
+    let retry = SharedString::from(format!("{}-retry", notice(&mut ui)));
+    ui.wait_until("Retry", |window, _, _| is_usable(window, retry.clone()));
+    shots(&mut ui, "failed");
+    ui.act(|window, cx| window.click(retry.clone(), cx));
+    ui.wait_for_session("the retried handoff", |session| {
+        handoff::runs_on(session, "huge")
+    });
+
+    ui.send("test");
+    ui.settle();
+    assert_eq!(ui.fake().prompts(id.as_str()), 0);
+
+    edit(ui.fake(), |bot| bot.channels[0].server.id.clear());
+    ui.wait_until("no link, and its model", |window, _, _| {
+        window.try_find("open-in-discord").is_none() && is_usable(window, "config-panel")
+    });
+    edit(ui.fake(), |bot| bot.channels[0].session = None);
+    ui.wait_until("it is over", |window, _, _| {
+        is_visible(window, "channel-over") && !is_usable(window, "config-panel")
+    });
+    shots(&mut ui, "over");
 }
 
 /// Rho can identify the channel after someone started a message, even
@@ -731,6 +863,54 @@ fn the_bots_row_opens_its_chat_and_renames_it() {
     });
 }
 
+/// What the bot runs is listed in the panel alone, with or without details.
+/// A subagent has to be there too, as nothing else on the page stops it.
+#[test]
+fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
+    let mut ui = open_bot("bot-background", &["c-agents"]);
+    let mut last = None;
+    for (open, step) in [
+        ("bot-channel-open-c-agents", "channel"),
+        ("title-back", "chat"),
+    ] {
+        ui.click(open);
+        // Settings fades out.
+        ui.settle();
+        ui.wait_until("the bot's session", |window, cx, app| {
+            window.try_find("settings-view").is_none()
+                && app.active_session().is_some_and(|view| {
+                    let view = view.read(cx);
+                    let session = view.session();
+                    view.bot_session().is_some()
+                        && Some(session.id()) != last.as_ref()
+                        && !session.is_replaying()
+                })
+        });
+        let id = ui.session().id().clone();
+        ui.send_from_elsewhere(id.as_str(), "subagent", Send::Prompt);
+        ui.wait_for_session("the turn to end with its subagent running", |session| {
+            session.state() == &RunState::Idle && !session.background().is_empty()
+        });
+        // Shows details, then hides them again.
+        for _ in 0..2 {
+            ui.act(|window, _| assert!(!is_visible(window, "background-0"), "{step}"));
+            show_details(&mut ui);
+        }
+        open_from_menu(&mut ui, "Background work · 1 running");
+        ui.settle();
+        ui.act(|window, _| {
+            assert!(is_visible(window, "panel-background-0"), "{step}");
+            assert!(!is_visible(window, "background-0"), "{step}");
+        });
+        shots(&mut ui, step);
+        ui.click("panel-background-stop-0");
+        ui.wait_for_session("the stop", |session| {
+            session.background()[0].status() == BackgroundStatus::Cancelled
+        });
+        last = Some(id);
+    }
+}
+
 /// The private chat shows what the person wrote and what the bot sent or
 /// reacted with. What it did and wrote for itself shows with details alone,
 /// but find finds none of that without them.
@@ -784,6 +964,93 @@ fn the_private_chat_shows_only_what_was_said() {
         // It is the bot's only conversation, and its folder no repository.
         assert!(!offered("open-surface-side-chat") && !offered("open-surface-diff"));
     });
+}
+
+/// What the bot posts on Discord from its private chat names the channel, and
+/// is no answer to its person: what it wrote last still shows. Nothing says
+/// that a turn that only posted ended without one.
+#[test]
+fn a_post_to_a_channel_is_no_private_answer() {
+    let mut ui = open_bot("bot-post-to", &["c-agents"]);
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Tell #agents that the fix is out."),
+            Delivered::PostTo("c-agents", "u-matt", "The fix is out in **0.34.1**."),
+        ],
+        "I posted it. John also asked for a changelog, so tell me if you want one.",
+    );
+    ui.wait_until("what it wrote", |window, _, _| {
+        is_visible(window, "unsent-2")
+    });
+    ui.settle();
+    ui.shot("wide");
+    scale_window(&mut ui, 100, (390., 700.));
+    ui.shot("phone");
+    assert_eq!(ui.label("post-1-to").as_deref(), Some("Posted to #agents"));
+    assert_eq!(ui.label("post-1-mentions").as_deref(), Some("@matt"));
+
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Thank them too."),
+            Delivered::PostTo("c-agents", "u-matt", "Thanks!"),
+        ],
+        "",
+    );
+    ui.wait_until("the second post", |window, _, _| {
+        is_visible(window, "post-4")
+    });
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    ui.settle();
+    ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
+}
+
+/// A bot's message draws what a reply does: a picture by path shows, at its own
+/// size however short the text beside it, and a file's path links to the file.
+#[test]
+fn a_bots_message_draws_its_picture_and_links_its_file() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
+    let plot = home.join("bot/plot.png");
+    std::fs::create_dir(home.join("bot")).expect("make the bot's folder");
+    std::fs::write(&plot, crate::attachments::png(640, 320, BLUE)).expect("write the picture");
+    // Markdown reads a Windows path's `\.` as an escaped dot.
+    let plot = plot.display().to_string().replace('\\', "/");
+    let ui = open_page("bot-picture");
+    ui.fake().set_rho_home(&home);
+    let (mut ui, id) = open_chat_from(ui);
+    let picture = format!("Here:\n\n![The plot]({plot})");
+    let path = format!("It is in `{plot}`.");
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Plot it."),
+            Delivered::Post("", &picture, Ok(())),
+            Delivered::Post("", &path, Ok(())),
+        ],
+        "",
+    );
+    ui.wait_until("the messages", |window, _, _| is_visible(window, "post-2"));
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    ui.settle();
+    for (size, step) in [((1200., 800.), "wide"), ((390., 700.), "phone")] {
+        scale_window(&mut ui, 100, size);
+        ui.wait_until("the picture", |window, _, _| {
+            (window.try_find("picture"))
+                .is_some_and(|picture| picture.visible() && picture.bounds().size.width > px(200.))
+        });
+        ui.wait_until("the link", |window, _, _| {
+            let links = window.find_all_by_label("plot.png");
+            links.iter().any(gpui_kit::test::ElementSnapshot::visible)
+        });
+        ui.settle();
+        ui.shot(step);
+    }
 }
 
 /// Reading older posts keeps both the activity and the page in place.
@@ -1538,4 +1805,93 @@ fn discord_avatars_follow_the_writer() {
     assert_eq!(ui.fake().avatar_requests(), expected);
     ui.settle();
     ui.shot("recovered");
+}
+
+/// A bot's folder is no project: a new session from its private chat, a
+/// subagent of it or a channel's session starts where one would with
+/// nothing on screen, as rho opens no other session in that folder.
+#[test]
+fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
+    let mut ui = open_bot("bot-new-session", &["c-agents"]);
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    start_outside(&mut ui, "a draft from the chat");
+
+    ui.click("bot-local");
+    ui.wait_for_session("the chat again", |session| !session.is_replaying());
+    ui.send("subagent");
+    ui.wait_for_session("its subagent running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    open_from_menu(&mut ui, "Background work · 1 running");
+    ui.settle();
+    ui.click("panel-background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1" && !session.is_replaying()
+    });
+    start_outside(&mut ui, "a draft from its subagent");
+
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the channel's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    start_outside(&mut ui, "a draft from the channel");
+}
+
+/// Starts a new session from the one on screen, as `what`, which opens in
+/// the folder rho-ui was launched with.
+fn start_outside(ui: &mut Harness, what: &'static str) {
+    ui.click("new-session");
+    ui.settle();
+    ui.wait_until(what, |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == std::env::temp_dir() && draft.session_key().is_some()
+        })
+    });
+    close_project_window(ui);
+}
+
+/// After a restart, a new session starts outside the bot's folder also
+/// while its machine has yet to say that the session on screen is its
+/// bot's.
+#[test]
+fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
+    let home = tempfile::tempdir().expect("a home");
+    let rho_home = home.path().join(".rho");
+    let machines = || Machines {
+        dir: Some(LaunchDir::Default(None)),
+        rho_home: Some(rho_home.clone()),
+        ..Machines::default()
+    };
+    let daemon = FakeDaemon::start(Script {
+        bot: BotMethods::Served,
+        // Names the daemon, so the app reopens its last session.
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let target = daemon.target();
+    let mut ui = Harness::open_with("bot-unknown", target, Some(daemon), machines());
+    ui.wait_until("the bot", |window, _, _| is_visible(window, "bot-local"));
+    ui.click("bot-local");
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let chat = ui.session().id().clone();
+
+    ui.fake().hold(Answers::BotCalls);
+    let mut ui = ui.reopen_on("bot-unknown-restart", machines());
+    ui.wait_for_session("the chat again", |session| {
+        *session.id() == chat && !session.is_replaying()
+    });
+    ui.click("new-session");
+    ui.wait_until("a draft in no project", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.session_key().is_some()
+        })
+    });
 }

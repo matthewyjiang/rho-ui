@@ -98,7 +98,16 @@ impl Controls {
 
     fn menu(&self, options: &RenderOptions) -> Option<impl IntoElement> {
         let deletion = self.deletion.clone()?;
-        Some(delete_menu(self.id("menu"), &self.name, deletion, options))
+        let menu = more_button(self.id("menu"), &self.name)
+            .with_size(options.size())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let deletion = Rc::clone(&deletion);
+                menu.item(
+                    PopupMenuItem::new("Delete…")
+                        .on_click(move |_, window, cx| deletion(window, cx)),
+                )
+            });
+        Some(menu)
     }
 }
 
@@ -109,21 +118,4 @@ pub(super) fn more_button(id: SharedString, name: &str) -> Button {
         .icon(Lucide::Ellipsis)
         .accessibility_label(format!("{name} actions"))
         .tooltip("More actions")
-}
-
-/// The ⋯ menu of `name`'s row, whose Delete… does `deletion`.
-pub(super) fn delete_menu(
-    id: SharedString,
-    name: &str,
-    deletion: Open,
-    options: &RenderOptions,
-) -> impl IntoElement + use<> {
-    more_button(id, name)
-        .with_size(options.size())
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let deletion = Rc::clone(&deletion);
-            menu.item(
-                PopupMenuItem::new("Delete…").on_click(move |_, window, cx| deletion(window, cx)),
-            )
-        })
 }

@@ -11,7 +11,7 @@ use rho_ui_core::{BotFolder, Daemon, DaemonId, DaemonIdentity, Folders, Kind, Li
 impl ChannelRow {
     pub(super) fn can_read(&self, options: &RenderOptions, cx: &App) -> Div {
         let rows = self.channel.can_read.iter().map(|folder| {
-            let (icon, tag) = if folder.lead.is_some() { LEAD } else { FOLDER };
+            let (icon, tag) = if folder.lead.is_some() { NOTES } else { FOLDER };
             let on = folder.machine.as_ref();
             let (machine, tag_of) = self.machine_of(on, cx);
             let home = self.workspaces.read(cx).home(&machine);
@@ -19,7 +19,10 @@ impl ChannelRow {
                 (folder.lead.clone()).unwrap_or_else(|| tilde(&folder.path, home.as_deref()));
             let control = self.disallow(folder, &name);
             Line {
-                id: format!("bot-folder-{}", key(folder)),
+                id: self
+                    .key
+                    .element(&format!("bot-folder-{}", key(folder)))
+                    .to_string(),
                 icon,
                 name,
                 told_by: None,
@@ -44,9 +47,9 @@ impl ChannelRow {
                             let choices = row.folders(cx);
                             pick::open(
                                 &row.bots,
-                                &row.machine,
-                                "Search projects and leads",
-                                "No projects or leads to add",
+                                &row.key,
+                                "Search projects and leads' notes",
+                                "No projects or notes to add",
                                 window,
                                 cx,
                                 async move |_, _| Ok(choices),
@@ -60,7 +63,7 @@ impl ChannelRow {
     /// what shows beside it.
     fn machine_of(&self, on: Option<&DaemonIdentity>, cx: &App) -> (MachineId, Option<MachineTag>) {
         let machines = self.machines.read(cx);
-        let machine = on.map_or_else(|| self.machine.clone(), |on| self.known_as(&on.id, cx));
+        let machine = on.map_or_else(|| self.key.machine.clone(), |on| self.known_as(&on.id, cx));
         let tag = match on {
             // Not one of the settings': its own name for itself.
             Some(on) if machines.get(&machine).is_none() => Some(MachineTag {
@@ -83,7 +86,7 @@ impl ChannelRow {
     fn unusable(&self, on: &DaemonId, path: &Path, cx: &App) -> Option<&'static str> {
         const OLD: &str = "Needs a newer Rho there";
         let mut may_there = None;
-        if let Some(links) = self.machines.read(cx).links_of(&self.machine) {
+        if let Some(links) = self.machines.read(cx).links_of(&self.key.machine) {
             let Some(link) = links.into_iter().find(|link| link.machine == *on) else {
                 return Some("Not linked");
             };
@@ -118,19 +121,19 @@ impl ChannelRow {
             let daemon = bots.daemon(machine)?;
             Some(daemon.info().identity()?.id.clone())
         };
-        let own = identity(&self.machine);
+        let own = identity(&self.key.machine);
         let machines = self.machines.read(cx);
         let shares = |daemon: Daemon| daemon.info().shares_folders();
-        let uses_theirs = bots.daemon(&self.machine).is_some_and(shares)
-            && machines.links_of(&self.machine).is_some();
+        let uses_theirs = bots.daemon(&self.key.machine).is_some_and(shares)
+            && machines.links_of(&self.key.machine).is_some();
         let others = machines.iter().filter(|_| uses_theirs);
         let others = others.filter_map(|machine| {
             let on = identity(&machine.id)?;
             // One may be reached as two machines.
-            let is_own = machine.id == self.machine || own.as_ref() == Some(&on);
+            let is_own = machine.id == self.key.machine || own.as_ref() == Some(&on);
             (!is_own).then(|| (machine.id.clone(), Some(on)))
         });
-        let all = [(self.machine.clone(), None)].into_iter().chain(others);
+        let all = [(self.key.machine.clone(), None)].into_iter().chain(others);
         all.flat_map(|(machine, on)| self.folders_on(&machine, on.as_ref(), cx))
             .collect()
     }
@@ -144,7 +147,7 @@ impl ChannelRow {
             path: row.cwd.clone(),
             name: row.display_title().to_string(),
             detail: None,
-            mark: LEAD,
+            mark: NOTES,
         });
         let roots = self.projects.read(cx).roots();
         let roots = roots.filter(|root| root.machine == *machine);
@@ -186,7 +189,7 @@ impl ChannelRow {
             allowed: false,
         };
         let remove = self.changes(change, format!("Couldn't remove {name}"));
-        Button::new(SharedString::from(format!("bot-unread-{}", key(folder))))
+        Button::new(self.key.element(&format!("bot-unread-{}", key(folder))))
             .ghost()
             .with_size(TOOL)
             .icon(Lucide::X)
@@ -212,9 +215,10 @@ struct Offer {
     mark: Mark,
 }
 
-/// What shows a lead's folder from another.
+/// What shows a lead's folder from another: as its notes, since the lead
+/// that gets work is chosen apart ([`ChannelRow::lead`]).
 type Mark = (Lucide, Option<&'static str>);
-const LEAD: Mark = (Lucide::Network, Some("Lead"));
+const NOTES: Mark = (Lucide::NotebookText, Some("Notes"));
 const FOLDER: Mark = (Lucide::Folder, None);
 
 /// What tells `folder` from every other.

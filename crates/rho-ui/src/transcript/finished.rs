@@ -272,6 +272,7 @@ impl Transcript {
             },
             move |_, _| line,
         );
+        let fold = self.scroll.folds(fold);
         // A replay's working comes after its prompt, and is not news.
         if self.feed == Feed::Replay || self.worked[turn].is_still() {
             fold.at_once().into_any_element()
@@ -357,14 +358,14 @@ impl Transcript {
                 Disclosure::Folded
             };
             let color = theme.muted_foreground;
-            Folding::new(
+            self.scroll.folds(Folding::new(
                 SharedString::from(format!("turn-reason-{id}")),
                 shows,
                 move |_, cx| {
                     let text = div().text_color(color).child(whole).into_any_element();
                     work::part("why", id, Height::Capped, text, cx).into_any_element()
                 },
-            )
+            ))
         });
         div()
             .pt_3()

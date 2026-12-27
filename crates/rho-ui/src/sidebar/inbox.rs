@@ -191,9 +191,11 @@ impl SidebarView {
         };
         let small = |child| h_flex().flex_shrink_0().text_xs().child(child);
         let (title_actions, end) = (title_actions.map(small), end.map(small));
-        let (beside_title, end) = match lines {
-            Lines::Title => (title_actions.or(end), None),
-            Lines::Compact | Lines::Detail => (title_actions, end),
+        let (place, place_words) = self.identity(row, state, cx);
+        let (beside_title, end) = if lines == Lines::Title || place.is_none() {
+            (title_actions.or(end), None)
+        } else {
+            (title_actions, end)
         };
         let title = rename.unwrap_or_else(|| {
             title_line(&row.element_id, row.title().into())
@@ -203,8 +205,6 @@ impl SidebarView {
                 .into_any_element()
         });
         let line = || meta_line(theme);
-        let (place, place_words) = self.identity(row, state, cx);
-        let place = line().child(place);
         let machine = self.row_machine(row, cx);
         let machine_words = machine.as_ref().and_then(|_| self.machine_words(row, cx));
         let pr = self.failing_pr(row, cx);
@@ -224,10 +224,14 @@ impl SidebarView {
             .py(space::SIBLING)
             .child(title);
         let inner = match lines {
-            Lines::Title => inner,
-            Lines::Compact => {
-                inner.child(place.children(machine).child(div().flex_1()).children(end))
-            }
+            Lines::Compact if place.is_some() || machine.is_some() => inner.child(
+                line()
+                    .children(place)
+                    .children(machine)
+                    .child(div().flex_1())
+                    .children(end),
+            ),
+            Lines::Title | Lines::Compact => inner,
             Lines::Detail => {
                 let pr = pr.map(|mark| {
                     pr_line(&mark, theme)
@@ -236,13 +240,14 @@ impl SidebarView {
                         .aria_label(mark_label(&mark))
                         .flex_shrink_0()
                 });
+                let lead = self.left_out_tag(row, cx);
                 inner
-                    .child(place.child(div().flex_1()).children(end))
-                    .child(
-                        line()
-                            .children(pr)
-                            .children(self.left_out_tag(row, cx))
-                            .children(machine),
+                    .when_some(place, |inner, place| {
+                        inner.child(line().child(place).child(div().flex_1()).children(end))
+                    })
+                    .when(
+                        pr.is_some() || lead.is_some() || machine.is_some(),
+                        |inner| inner.child(line().children(pr).children(lead).children(machine)),
                     )
             }
         };
@@ -265,26 +270,25 @@ impl SidebarView {
 
     /// Where `row`'s session works, or the client a search found it by, and
     /// the same in words.
-    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> (Div, SharedString) {
+    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> (Option<Div>, SharedString) {
         if let Some(name) = self.found_client(row) {
             let name = SharedString::from(name.to_owned());
             let icon = Icon::new(Lucide::Plug).xsmall().flex_shrink_0();
             let id = format!("{}-client", row.element_id);
-            return (named(icon, id, name.clone()), name);
+            return (Some(named(icon, id, name.clone())), name);
         }
         if row.bot.is_some() {
-            let name: SharedString = "Private chat".into();
-            return (div().min_w_0().truncate().child(name.clone()), name);
+            return (None, "Private chat".into());
         }
         if row.in_channel {
             let id = format!("{}-bot-name", row.element_id);
             let mark = bot_mark(&row.element_id);
-            return (named(mark, id, "Discord".into()), "Discord".into());
+            return (Some(named(mark, id, "Discord".into())), "Discord".into());
         }
         let projects = &self.row_projects(row, cx);
         let surface = surface(state, cx.theme());
         let names = project_names(&row.element_id, projects, self.naming(), surface);
-        (names, project_stack::names(projects, self.naming()))
+        (Some(names), project_stack::names(projects, self.naming()))
     }
 
     /// What `row` says of its state, and of those under it as one: a word

@@ -19,8 +19,11 @@ use gpui_kit::{
 use rho_ui_core::SecretValue;
 
 use crate::{
-    bot::Bots, confirm::open_dialog, machines::MachineId, pull_requests::not_connected,
-    settings_view::configured::form::lined, sign_in::key_box,
+    bot::{BotKey, Bots},
+    confirm::open_dialog,
+    pull_requests::not_connected,
+    settings_view::configured::form::lined,
+    sign_in::key_box,
 };
 
 /// Where Discord makes a bot and its token.
@@ -47,7 +50,8 @@ struct TokenForm {
     /// Whether it puts a bot on Discord, for which its person has duties.
     adds: bool,
     bots: Entity<Bots>,
-    machine: MachineId,
+    key: BotKey,
+    revision: std::rc::Weak<()>,
     input: Entity<InputState>,
     /// Why the last token wasn't taken.
     problem: Option<String>,
@@ -60,7 +64,7 @@ struct TokenForm {
 /// Asks for the token `of` a bot of `machine`.
 pub(super) fn open(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     of: &Token,
     window: &mut Window,
     cx: &mut App,
@@ -73,7 +77,8 @@ pub(super) fn open(
     let view = cx.new(|cx| TokenForm {
         adds: matches!(of, Token::PutsOnDiscord(_)),
         bots: bots.clone(),
-        machine: machine.clone(),
+        key: machine.clone(),
+        revision: bots.read(cx).revision(machine),
         input: token.clone(),
         problem: None,
         checking: false,
@@ -115,8 +120,13 @@ impl TokenForm {
         }
         self.input
             .update(cx, |token, cx| token.set_value("", window, cx));
-        let Some(daemon) = self.bots.read(cx).daemon(&self.machine) else {
-            self.problem = Some(not_connected(&self.machine).to_string());
+        if self.revision.upgrade().is_none() {
+            self.problem = Some("This bot changed. Open its settings again.".to_owned());
+            cx.notify();
+            return;
+        }
+        let Some(daemon) = self.bots.read(cx).client(&self.key) else {
+            self.problem = Some(not_connected(&self.key.machine).to_string());
             cx.notify();
             return;
         };

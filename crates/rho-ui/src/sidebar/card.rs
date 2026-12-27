@@ -324,11 +324,14 @@ impl SidebarView {
         let (failed, danger) = status_icon(Status::Failed, theme);
         let tree = self.list.lead_tree(&row.id);
         let under = tree.iter().flat_map(|tree| &tree.asks);
-        let asks: Vec<&InputRequest> = (row.asks.iter())
-            .chain(under.filter_map(|line| self.list.row_at(line.row).asks.get(line.ask)))
+        let asks: Vec<(&Row, &InputRequest)> = (row.asks.iter().map(|ask| (row, ask)))
+            .chain(under.filter_map(|line| {
+                let asker = self.list.row_at(line.row);
+                Some((asker, asker.asks.get(line.ask)?))
+            }))
             .collect();
-        for ask in asks.iter().take(ASKS) {
-            card.fact(needs, warning, question(ask));
+        for (asker, ask) in asks.iter().take(ASKS) {
+            card.fact(needs, warning, question(&self.list, asker, ask));
         }
         if asks.len() > ASKS {
             card.fact(needs, warning, format!("{} more", asks.len() - ASKS));

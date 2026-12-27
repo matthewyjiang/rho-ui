@@ -1,11 +1,7 @@
 //! The page's upload client against the fake daemon, which checks each
 //! part's place and each file's digest.
 
-use std::{
-    cell::Cell,
-    future::{pending, ready},
-    time::Duration,
-};
+use std::{cell::Cell, future::pending, time::Duration};
 
 use smol::block_on;
 
@@ -15,16 +11,29 @@ use crate::{
     Daemon, SessionId as Session,
 };
 
-/// A file in memory; `len` is what it said it had when it was picked.
+/// A file in memory; `len` is what it said it had when it was picked. A read
+/// from `stalls_at` or after never ends, so its upload can't either.
 struct Picked {
     bytes: Vec<u8>,
     len: usize,
+    stalls_at: u64,
 }
 
 impl Picked {
     fn of(len: usize) -> Self {
         let bytes = (0..=u8::MAX).cycle().take(len).collect();
-        Self { bytes, len }
+        Self {
+            bytes,
+            len,
+            stalls_at: u64::MAX,
+        }
+    }
+
+    fn stalling_at(len: usize, stalls_at: u64) -> Self {
+        Self {
+            stalls_at,
+            ..Self::of(len)
+        }
     }
 }
 
@@ -40,7 +49,13 @@ impl Slices for Picked {
         let start = usize::try_from(offset).expect("a short file");
         let end = start + usize::try_from(len).expect("a short part");
         let part = self.bytes.get(start..end).map(<[u8]>::to_vec);
-        ready(part.ok_or_else(|| io::ErrorKind::InvalidData.into()))
+        let stalls = offset >= self.stalls_at;
+        async move {
+            if stalls {
+                pending::<()>().await;
+            }
+            part.ok_or_else(|| io::ErrorKind::InvalidData.into())
+        }
     }
 }
 
@@ -119,7 +134,8 @@ fn an_upload_that_stops_is_given_up() {
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = start(&fake).await;
-        let files = [Picked::of(600_000)];
+        // Its first part arrives, and it is stopped at the second.
+        let files = [Picked::stalling_at(600_000, 1)];
         let (stop, stopped) = oneshot::channel::<()>();
         let stop = Cell::new(Some(stop));
         let cancelled = upload_to(
@@ -147,7 +163,9 @@ fn an_upload_that_stops_is_given_up() {
         ));
         until("the unreadable batch", || fake.open_uploads() == 0).await;
 
-        // Cancelled before the daemon says which batch it opened.
+        // Dropped after one poll, as a rule before the daemon says which
+        // batch it opened.
+        let files = [Picked::stalling_at(600_000, 0)];
         let unanswered = upload_to(&daemon, &files, pending(), |_| {});
         assert!(futures::FutureExt::now_or_never(unanswered).is_none());
         until("the batch to begin", || fake.upload_sessions().len() == 3).await;

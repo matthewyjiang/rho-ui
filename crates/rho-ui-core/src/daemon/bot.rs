@@ -1,22 +1,30 @@
 //! The bot people can @ in a Discord channel (`rho/bot/*`), which the
-//! daemon signs in as: one on a machine, with the channels it answers in
+//! daemon signs in as: each with the channels it answers in
 //! and what each account may do in them. Its names are other people's text.
 
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
-    BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams, BotLevel,
+    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
+    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelShellAccessParams,
+    BotChannelWebAccessParams, BotChannelWorkApprovalParams, BotChannelsParams,
+    BotDiscordAddParams, BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel,
     BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState,
     BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
+use crate::PermissionMode;
 
 impl DaemonInfo {
     /// Whether it can sign in as a bot (`bot`).
     pub fn keeps_bot(&self) -> bool {
         self.features.contains(&DaemonFeature::Bot)
+    }
+
+    /// Whether every bot request needs a stable identity.
+    pub fn multiple_bots(&self) -> bool {
+        self.features.contains(&DaemonFeature::MultipleBots)
     }
 
     /// Whether its bot can use folders of the machines linked with it, and
@@ -41,6 +49,30 @@ pub enum BotChannelChange {
         /// Its level from now on.
         level: BotLevel,
     },
+    /// Whether starting work needs the owner's approval.
+    WorkApproval {
+        /// The preference and link shown when the owner clicked.
+        revision: String,
+        /// Ask before starting a session or messaging the designated lead.
+        required: bool,
+    },
+    /// Whether what the private chat posts there needs the owner's approval.
+    PostApproval {
+        /// The preference and link shown when the owner clicked.
+        revision: String,
+        /// Ask before each post.
+        required: bool,
+    },
+    /// Whether the bot may search the web and read public pages there.
+    WebAccess(bool),
+    /// Whether the bot may run commands there, in a sandbox. Allowing it is
+    /// refused where Rho's machine can't run one, with the reason.
+    ShellAccess(bool),
+    /// Set the mode new work from it runs in, any but Plan.
+    DefaultMode(PermissionMode),
+    /// Have the bot hand work to this session, a lead of its own machine, or
+    /// to none. It cancels the requests that wait for the lead before.
+    Lead(Option<SessionId>),
     /// Whether the bot may read a folder for the channel.
     CanRead {
         /// The linked machine the folder is on, unless it is the bot's own.
@@ -74,12 +106,49 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the machine has one, or the connection is gone.
+    /// Fails if an older machine already has one, or the connection is gone.
     pub async fn add_bot(&self, name: String, face: BotFace) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::BotAdd>(&BotAddParams::new(name, face))
-            .await?;
+        let params = BotAddParams::new(name, face);
+        let params = if self.info.multiple_bots() {
+            params.additional()
+        } else {
+            params
+        };
+        self.client.request::<methods::BotAdd>(&params).await?;
         Ok(())
+    }
+
+    /// Bind requests to this connection. An older daemon could silently
+    /// ignore an explicit selector; a new one must never get an implicit one.
+    pub fn bot_client(&self, id: Option<BotId>) -> Option<BotClient> {
+        (self.info.multiple_bots() == id.is_some()).then(|| BotClient {
+            daemon: self.clone(),
+            id,
+        })
+    }
+}
+
+/// A single bot on one connection.
+#[derive(Clone, Debug)]
+pub struct BotClient {
+    daemon: Daemon,
+    id: Option<BotId>,
+}
+
+macro_rules! target {
+    ($client:expr, $params:expr) => {{
+        let params = $params;
+        match &$client.id {
+            Some(id) => params.for_bot(id.clone()),
+            None => params,
+        }
+    }};
+}
+
+impl BotClient {
+    /// Whether a reply still belongs to the current connection.
+    pub fn is_current(&self, daemon: &Daemon) -> bool {
+        self.daemon.is_same_connection(daemon)
     }
 
     /// Names the machine's bot anew in Rho.
@@ -88,8 +157,9 @@ impl Daemon {
     ///
     /// Fails if it has none, or the connection is gone.
     pub async fn rename_bot(&self, name: String) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::BotSet>(&BotSetParams::new(Some(name), None))
+        self.daemon
+            .client
+            .request::<methods::BotSet>(&target!(self, BotSetParams::new(Some(name), None)))
             .await?;
         Ok(())
     }
@@ -102,8 +172,24 @@ impl Daemon {
     /// Fails if Discord refuses the token or can't be reached, it is another
     /// app's than the machine's, or the connection is gone.
     pub async fn add_bot_to_discord(&self, token: SecretValue) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::BotDiscordAdd>(&BotDiscordAddParams::new(token))
+        self.daemon
+            .client
+            .request::<methods::BotDiscordAdd>(&target!(self, BotDiscordAddParams::new(token)))
+            .await?;
+        Ok(())
+    }
+
+    /// Takes the bot off Discord, and deletes its token and what Rho holds of
+    /// its channels. The bot stays, with its private chat and memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it isn't on Discord, or the connection is gone.
+    pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
+        let params = target!(self, BotDiscordRemoveParams::default());
+        self.daemon
+            .client
+            .request::<methods::BotDiscordRemove>(&params)
             .await?;
         Ok(())
     }
@@ -116,21 +202,25 @@ impl Daemon {
     /// Fails if the machine has no bot, or the connection is gone.
     pub async fn open_bot(&self) -> Result<(SessionId, PathBuf), DaemonError> {
         let opened = self
+            .daemon
             .client
-            .request::<methods::BotOpen>(&BotOpenParams::default())
+            .request::<methods::BotOpen>(&target!(self, BotOpenParams::default()))
             .await?;
         Ok((opened.session.into(), opened.folder))
     }
 
     /// What deleting `part` of the bot would delete: all of it by
-    /// [`Self::remove_bot`], or a channel's by [`BotChannelChange::Remove`].
+    /// [`Self::remove_bot`], what it has on Discord by
+    /// [`Self::remove_bot_from_discord`], or a channel's by
+    /// [`BotChannelChange::Remove`].
     ///
     /// # Errors
     ///
     /// Fails if there is no bot, or the connection is gone.
     pub async fn bot_removal(&self, part: BotPart) -> Result<BotRemoval, DaemonError> {
-        let params = BotRemovalParams::new(part);
+        let params = target!(self, BotRemovalParams::new(part));
         Ok(self
+            .daemon
             .client
             .request::<methods::BotRemovalRead>(&params)
             .await?)
@@ -143,8 +233,9 @@ impl Daemon {
     ///
     /// Fails if there is none, or the connection is gone.
     pub async fn remove_bot(&self) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::BotRemove>(&BotRemoveParams::default())
+        self.daemon
+            .client
+            .request::<methods::BotRemove>(&target!(self, BotRemoveParams::default()))
             .await?;
         Ok(())
     }
@@ -158,8 +249,9 @@ impl Daemon {
     /// is gone.
     pub async fn bot_channels(&self) -> Result<Vec<BotVisibleChannel>, DaemonError> {
         let answer = self
+            .daemon
             .client
-            .request::<methods::BotChannels>(&BotChannelsParams::default())
+            .request::<methods::BotChannels>(&target!(self, BotChannelsParams::default()))
             .await?;
         Ok(answer.channels)
     }
@@ -173,8 +265,9 @@ impl Daemon {
     /// the connection is gone.
     pub async fn bot_channel_writers(&self, channel: &str) -> Result<Vec<BotAccount>, DaemonError> {
         let answer = self
+            .daemon
             .client
-            .request::<methods::BotChannelWriters>(&BotChannelParams::new(channel))
+            .request::<methods::BotChannelWriters>(&target!(self, BotChannelParams::new(channel)))
             .await?;
         Ok(answer.accounts)
     }
@@ -187,10 +280,33 @@ impl Daemon {
     /// the connection is gone.
     pub async fn open_bot_channel(&self, channel: &str) -> Result<SessionId, DaemonError> {
         let answer = self
+            .daemon
             .client
-            .request::<methods::BotChannelOpen>(&BotChannelParams::new(channel))
+            .request::<methods::BotChannelOpen>(&target!(self, BotChannelParams::new(channel)))
             .await?;
         Ok(answer.session.into())
+    }
+
+    /// The lead that gets the work of `channel`, if one is designated.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the bot doesn't answer there, Rho is older than designated
+    /// leads, or the connection is gone.
+    pub async fn bot_channel_lead(&self, channel: &str) -> Result<Option<SessionId>, DaemonError> {
+        let params = BotChannelLeadParams::Status {
+            bot_id: self.named()?,
+            channel: channel.to_owned(),
+        };
+        let client = &self.daemon.client;
+        let answer = client.request::<methods::BotChannelLead>(&params).await?;
+        Ok(answer.session.map(Into::into))
+    }
+
+    /// The bot's id, for a request that can't do without.
+    fn named(&self) -> Result<BotId, DaemonError> {
+        let missing = || DaemonError::Refused("Rho there is too old for this.".to_owned());
+        self.id.clone().ok_or_else(missing)
     }
 
     /// Makes `change` to `channel`, by its id.
@@ -198,39 +314,90 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the bot can't see the channel or doesn't answer there, the
-    /// daemon refuses the change, as of the owner's level or a folder of
-    /// Rho's own, or the connection is gone; also of a linked machine's
-    /// folder if [`DaemonInfo::shares_folders`] is false: that daemon would
-    /// drop the machine and take the same path on its own.
+    /// daemon refuses the change, as of the owner's level, a folder of
+    /// Rho's own or a busy lead, or the connection is gone; also of a
+    /// linked machine's folder if [`DaemonInfo::shares_folders`] is false:
+    /// that daemon would drop the machine and take the same path on its own.
     pub async fn change_bot_channel(
         &self,
         channel: &str,
         change: BotChannelChange,
     ) -> Result<(), DaemonError> {
-        let client = &self.client;
+        let client = &self.daemon.client;
         match change {
             BotChannelChange::Add => {
-                let params = BotChannelParams::new(channel);
+                let params = target!(self, BotChannelParams::new(channel));
                 client.request::<methods::BotChannelAdd>(&params).await?
             }
             BotChannelChange::Remove => {
-                let params = BotChannelParams::new(channel);
+                let params = target!(self, BotChannelParams::new(channel));
                 client.request::<methods::BotChannelRemove>(&params).await?
             }
             BotChannelChange::Level { account, level } => {
-                let params = BotChannelLevelParams::new(channel, account, level);
+                let params = target!(self, BotChannelLevelParams::new(channel, account, level));
                 client
                     .request::<methods::BotChannelSetLevel>(&params)
                     .await?
+            }
+            BotChannelChange::WorkApproval { revision, required } => {
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                client
+                    .request::<methods::BotChannelSetWorkApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::PostApproval { revision, required } => {
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                client
+                    .request::<methods::BotChannelSetPostApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::WebAccess(allowed) => {
+                let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
+                client
+                    .request::<methods::BotChannelSetWebAccess>(&params)
+                    .await?
+            }
+            BotChannelChange::ShellAccess(allowed) => {
+                let mut params = BotChannelShellAccessParams::new(self.named()?, channel);
+                params.allowed = Some(allowed);
+                client
+                    .request::<methods::BotChannelSetShellAccess>(&params)
+                    .await?;
+                return Ok(());
+            }
+            BotChannelChange::DefaultMode(mode) => {
+                let params = BotChannelDefaultModeParams::new(
+                    self.named()?,
+                    channel.to_owned(),
+                    mode.to_wire(),
+                );
+                client
+                    .request::<methods::BotChannelSetDefaultMode>(&params)
+                    .await?
+            }
+            BotChannelChange::Lead(session) => {
+                let (bot_id, channel) = (self.named()?, channel.to_owned());
+                let params = match session {
+                    Some(session) => BotChannelLeadParams::Set {
+                        bot_id,
+                        channel,
+                        session: session.to_wire(),
+                    },
+                    None => BotChannelLeadParams::Remove { bot_id, channel },
+                };
+                client.request::<methods::BotChannelLead>(&params).await?;
+                return Ok(());
             }
             BotChannelChange::CanRead {
                 machine,
                 path,
                 allowed,
             } => {
-                let params = BotChannelCanReadParams::new(channel, path, allowed);
+                let params = target!(self, BotChannelCanReadParams::new(channel, path, allowed));
                 let params = match machine {
-                    Some(_) if !self.info.shares_folders() => {
+                    Some(_) if !self.daemon.info.shares_folders() => {
                         let why = "Rho there is too old for folders of linked machines.";
                         return Err(DaemonError::Refused(why.to_owned()));
                     }

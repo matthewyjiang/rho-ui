@@ -75,7 +75,7 @@ use rho_ui_core::{
 use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
-    bot::Bots,
+    bot::{BotKey, Bots},
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
@@ -317,7 +317,7 @@ pub(crate) enum SidebarEvent {
     /// Show the bot in Settings.
     BotSettings,
     /// Ask for another name for a machine's bot.
-    RenameBot(MachineId),
+    RenameBot(BotKey),
     /// Show the agents of the given session.
     Agents(SessionKey),
     /// Open a session with its pull request `pr` showing.
@@ -486,6 +486,7 @@ impl SectionFolds {
 }
 
 pub(crate) struct SidebarView {
+    bots: Entity<Bots>,
     list: SessionList,
     workspaces: Entity<Workspaces>,
     machines: Entity<Machines>,
@@ -667,6 +668,7 @@ impl SidebarView {
         });
         let list = first_list(&state, cx);
         Self {
+            bots,
             list,
             workspaces,
             machines,
@@ -851,8 +853,16 @@ impl SidebarView {
     fn sync_bots(&mut self, bots: &Entity<Bots>, cx: &mut Context<'_, Self>) {
         let bots = bots.read(cx);
         let mut changed = self.list.await_bots(bots.asked().cloned().collect());
-        for (machine, bot) in bots.known() {
-            changed |= self.list.set_bot(machine, bot);
+        for machine in bots.known() {
+            let roster = bots
+                .live(machine)
+                .map(|(id, bot)| {
+                    let mut bot = bot.clone();
+                    bot.name = bots.label(machine, id.as_ref(), &bot.name);
+                    (id.clone(), bot)
+                })
+                .collect();
+            changed |= self.list.set_bots(machine, roster);
         }
         if changed {
             self.rebuild(cx);
@@ -3424,12 +3434,20 @@ fn row_menu(
 /// The menu of a bot's row, which never moves and is deleted in Settings, as
 /// are its channels: the session one has now takes that one's name.
 fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: &App) -> PopupMenu {
-    let machine = row.id.machine.clone();
+    let machine = BotKey {
+        machine: row.id.machine.clone(),
+        id: row.bot_id.clone(),
+    };
     let rename = row.is_bot.then(|| {
+        let revision = view
+            .upgrade()
+            .map(|view| view.read(cx).bots.read(cx).revision(&machine));
         PopupMenuItem::new("Rename…")
             .icon(Icon::new(Lucide::Pencil))
             .on_click(on_view(view, move |_, _, cx| {
-                cx.emit(SidebarEvent::RenameBot(machine.clone()));
+                if revision.as_ref().and_then(std::rc::Weak::upgrade).is_some() {
+                    cx.emit(SidebarEvent::RenameBot(machine.clone()));
+                }
             }))
     });
     let menu = rename.into_iter().fold(menu, PopupMenu::item).item(
@@ -3624,6 +3642,7 @@ struct MenuRow {
     /// family is busy: as with moves, it waits for them.
     busy: bool,
     is_bot: bool,
+    bot_id: Option<rho_ui_core::BotId>,
     is_channels: bool,
 }
 
@@ -3642,6 +3661,7 @@ impl MenuRow {
             },
             busy: row.busy(),
             is_bot: row.bot.is_some(),
+            bot_id: row.bot_id.clone(),
             is_channels: row.is_channels(),
         }
     }

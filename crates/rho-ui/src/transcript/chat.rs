@@ -1,13 +1,13 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
 //! and a box for each message it sent. What it did for
-//! that shows only with details; how a turn ended that sent nothing always
+//! that shows only with details; how a turn ended that gave no answer always
 //! does. Others' messages are drawn as they were typed, never as Markdown.
 
 mod participant;
 
 pub(super) use participant::Avatars;
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -30,17 +30,16 @@ use rho_ui_core::{
 };
 
 use super::{
-    code_actions,
     find::{CardPart, Field},
     finished::Cut,
-    message_style, reason, small_text, Action, ActionHandler, Handlers, Place, Transcript,
+    message_style, message_text, reason, small_text, Action, ActionHandler, Handlers, Place,
+    Transcript,
 };
 use crate::{
     bot::Details,
     bot_face::{self, face},
-    decoded,
     design::space,
-    emoji, link_menu,
+    emoji,
     rail::{Link, OpenHandler},
     words::counted,
 };
@@ -70,10 +69,10 @@ pub(crate) struct Chat {
 /// What a row of a chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChatRow {
-    /// Said in it, by whomever, a surface to use, or how what the bot asked
-    /// for ended.
+    /// Said in it, by whomever, a surface to use, how what the bot asked for
+    /// ended, or a handoff to another model.
     Said,
-    /// What the bot wrote last in a turn that sent nothing: it shows in
+    /// What the bot wrote last in a turn that gave no answer: it shows in
     /// place of a message.
     Unsent,
     /// A message on its way or refused, which shows with details alone.
@@ -86,8 +85,8 @@ enum ChatRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ending<'a> {
     Cut(&'a CutShort),
-    /// It sent nothing, not even a reaction. In a private chat, with the
-    /// entry of what it wrote last, if anything.
+    /// It sent nothing here, not even a reaction. In a private chat, with
+    /// the entry of what it wrote last, if anything.
     Silent(Option<usize>),
 }
 
@@ -200,6 +199,30 @@ impl Transcript {
         changed
     }
 
+    /// What the bot's Discord channels, and the accounts there, are called,
+    /// by id. Says whether that changed.
+    pub(crate) fn name_discord(
+        &mut self,
+        names: HashMap<String, String>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) -> bool {
+        let changed = self.discord != names;
+        if changed {
+            self.discord = names;
+            // A longer name may take a line of its own.
+            self.remeasure(0..self.timeline.rows().len(), cx);
+            self.find_changed(0..entries.len(), entries, cx);
+        }
+        changed
+    }
+
+    /// The accounts `post` @s, `@john @sam`, by name where that is known.
+    pub(super) fn mentions(&self, post: &Post) -> String {
+        let name = |who| format!("@{}", self.discord.get(who).unwrap_or(who));
+        post.mentions.iter().map(name).collect::<Vec<_>>().join(" ")
+    }
+
     /// The connected machines, by their daemons, whose sessions open from
     /// here. Says whether that changed.
     pub(crate) fn set_reached(&mut self, reached: Vec<DaemonId>, cx: &mut App) -> bool {
@@ -265,7 +288,8 @@ impl Transcript {
             Entry::User(message) if message.origin().is_some() && message.asked().is_none() => {
                 ChatRow::Detail
             }
-            Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
+            // A handoff may take a while, and offers Retry if it fails.
+            Entry::User(_) | Entry::Surface(_) | Entry::Handoff(_) => ChatRow::Said,
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
@@ -309,11 +333,18 @@ impl Transcript {
         let mut said = entries[ran.clone()].iter();
         // A card is for the person alone.
         let shown = |entry: &Entry| chat.private && matches!(entry, Entry::Surface(_));
-        if said.any(|entry| sent(entry).is_some() || reaction(entry).is_some() || shown(entry)) {
+        let here = |entry| sent(entry).is_some_and(|post| post.destination.is_none());
+        let answers = |entry| here(entry) || reaction(entry).is_some() || shown(entry);
+        if said.clone().any(answers) {
             return None;
         }
         let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
-        Some(Ending::Silent(ran.rfind(wrote).filter(|_| chat.private)))
+        let wrote = ran.rfind(wrote).filter(|_| chat.private);
+        match wrote {
+            // A post elsewhere is no answer, but says enough alone.
+            None if said.any(|entry| sent(entry).is_some()) => None,
+            wrote => Some(Ending::Silent(wrote)),
+        }
     }
 
     /// What the bot reacted with to entry `ix`, the message that began its
@@ -562,21 +593,31 @@ impl Transcript {
     fn render_post(&self, ix: usize, tool: &ToolCall, window: &Window, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
         // The names are other people's text, so not part of the Markdown.
-        let mentions = tool.post().map_or("", |post| &post.mentions);
+        let mentions = tool.post().map_or_default(|post| self.mentions(post));
         let mentions = (!mentions.is_empty()).then(|| {
             let marks = (self.find).marks(self.ix(ix), Field::Card(0, CardPart::Chip), cx);
             div()
                 .id(SharedString::from(format!("{id}-mentions")))
                 .test_support()
-                .aria_label(mentions.to_owned())
+                .aria_label(mentions.clone())
                 .truncate()
-                .child(marks.text(mentions.to_owned(), cx))
+                .child(marks.text(mentions, cx))
         });
         let body = v_flex().children(mentions).child(self.written(ix, cx));
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                let bubble = Self::bot_box(id, body);
+                let to = tool.post().and_then(|post| post.destination.as_ref());
+                let to = to.map(|to| {
+                    let name = self.discord.get(to).map_or("Discord", String::as_str);
+                    let (id, said) = (format!("{id}-to"), format!("Posted to {name}"));
+                    note(id.into(), Lucide::Send, said, theme.muted_foreground)
+                });
+                let bubble = v_flex()
+                    .gap(space::PART)
+                    .children(to)
+                    .child(Self::bot_box(id, body))
+                    .into_any_element();
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };
@@ -652,12 +693,16 @@ impl Transcript {
         let parts = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
         v_flex()
             .gap(space::SIBLING)
-            .children(parts.iter().map(|part| {
-                decoded::text_view(&part.text)
-                    .style(message_style(small_text(cx), cx))
-                    .code_block_actions(code_actions)
-                    .on_link_click(link_menu::on_url_click(&self.links))
-                    .selectable(true)
+            .children(parts.iter().enumerate().map(|(n, part)| {
+                message_text(
+                    &part.text,
+                    message_style(small_text(cx), cx),
+                    ix,
+                    self.shown_videos(ix, n),
+                    &self.pictures,
+                    &self.links,
+                    &self.find,
+                )
             }))
     }
 
@@ -673,10 +718,22 @@ impl Transcript {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
             .child(body);
-        Message::new().content(MessageContent::new().bubble(bubble))
+        // Size the bubble across first. In a column its height can be set
+        // before it shrinks to the longest line, making the reply wrap again.
+        Message::new().content(MessageContent::new().flex_row().bubble(bubble))
     }
 
-    /// Under the last row of `turn`: that it failed, stopped or sent nothing.
+    /// The row of `turn` that how it ended stands under: its last, but for a
+    /// handoff after it, which that would seem to be about.
+    pub(super) fn ending_row(&self, turn: usize, entries: &[Entry]) -> Option<usize> {
+        let rows = self.timeline.rows();
+        self.timeline.turn_rows(turn).rev().find(
+            |&row| !matches!(rows[row], Row::Message(ix) if matches!(entries[ix], Entry::Handoff(_))),
+        )
+    }
+
+    /// Under [`Self::ending_row`] of `turn`: that it failed, stopped or sent
+    /// nothing.
     pub(super) fn render_ending(
         &self,
         turn: usize,

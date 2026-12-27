@@ -137,7 +137,7 @@ mod worktrees;
 
 pub use agents::AgentError;
 pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
-pub use bot::BotChannelChange;
+pub use bot::{BotChannelChange, BotClient};
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;
@@ -493,8 +493,7 @@ impl From<rho_protocol::SessionId> for SessionId {
     }
 }
 
-/// For a [`ListedTrigger`] a test makes.
-#[cfg(feature = "test-support")]
+/// For a [`rho_protocol::Trigger`] that runs in the session.
 impl From<SessionId> for rho_protocol::SessionId {
     fn from(id: SessionId) -> Self {
         id.to_wire()
@@ -975,6 +974,10 @@ pub enum DaemonEvent {
     /// read; read it again. An edit of `config.toml` by hand counts from when
     /// anything next has Rho read the file.
     SharedSetupChanged,
+    /// The daemon's saved sessions changed in a way its jobs don't say, as
+    /// those of a machine linked with it do: list them again. Sent once
+    /// [`Daemon::follow_jobs`] follows the jobs.
+    SessionsChanged,
     /// What the user must do to finish a login [`Daemon::login`] started:
     /// open a page, and for a device code enter the code there.
     LoginPrompt {
@@ -1110,6 +1113,9 @@ impl DaemonEvents {
                 }
                 DaemonNotification::SharedChanged(_) => {
                     return Some(DaemonEvent::SharedSetupChanged);
+                }
+                DaemonNotification::RemoteSessionsChanged(_) => {
+                    return Some(DaemonEvent::SessionsChanged);
                 }
                 DaemonNotification::LoginPrompt(prompt) => {
                     return Some(DaemonEvent::LoginPrompt {

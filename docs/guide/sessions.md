@@ -4,7 +4,7 @@ title: How sessions run
 
 Sessions belong to the Rho daemon on their machine, not to Rho UI.
 
-A bot’s private chat is separate from its Discord channels. You can read a channel session in Rho UI, but you write in Discord, where everyone in the channel can see the conversation.
+A bot’s private chat is separate from its Discord channels. You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
 <!-- Old section anchors of this page, here and in the list below, kept so old links land near what they meant: keep them. -->
 <a id="things-to-know"></a>
@@ -13,6 +13,10 @@ A bot’s private chat is separate from its Discord channels. You can read a cha
 - **Every client sees the same sessions.** The sidebar lists every saved session on every machine you've added, whichever client started it, and shows when one is working or waiting on you, even if Rho's terminal UI started the turn. A session you start in Rho UI shows up in Rho's terminal UI too.
 - **Sessions you leave are let go.** Once a session you left has nothing under way, Rho UI stops following it, so the daemon can unload it and Rho's terminal UI can open it. Switching back shows it as you left it, scroll position and typed text included, while Rho UI catches up with the daemon. You can send once it has. A `ui` panel above where you were is rebuilt, which can move the scroll.
 - **What you haven't sent is kept.** Drafts, and what you typed in a session or entered in its [forms](./replies), come back after Rho UI quits, updates or crashes, though a crash can lose the last second. They stay on this computer, unencrypted, until you send or clear them, or delete their session. If their machine is [removed elsewhere](./machines#removed-elsewhere), they last only until Rho UI closes. Discarding a draft can be undone for a few seconds, and calls off a message in it still waiting to send. In a browser, each tab keeps its own until you close it, on the device the browser runs on. Passwords and side chats aren't kept.
+
+## Private bots
+
+One machine can keep several bots. Each has its own private chat and memory. Discord is optional. Even when two bots answer in the same channel, each has its own conversation, account permissions and folders it can read. Deleting one bot leaves the others alone.
 
 ## Conversation exports
 

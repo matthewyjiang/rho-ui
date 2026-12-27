@@ -1,5 +1,6 @@
-//! Going to a turn: from a click on the rail, its keys, or the commands
-//! for the turn before and after, which work with no rail too.
+//! Going to a turn, from a click on the rail, its keys, or the commands
+//! for the turn before and after, which work with no rail too; and to what
+//! waits for the user on a surface.
 //!
 //! The transcript glides to a prompt that is loaded. One that isn't is
 //! sought: the view stays still while pages of older history come in
@@ -14,6 +15,7 @@ use gpui_kit::{App, Pixels, Rems, SharedString, Window};
 use rho_ui_core::{Entry, SessionTree};
 
 use super::super::Transcript;
+use crate::surface_view::{PartId, Surfaces};
 
 /// How long the transcript glides to a turn.
 const GLIDE: Duration = Duration::from_millis(380);
@@ -22,15 +24,44 @@ const LANDING: Rems = Rems(1.);
 
 /// Where the transcript goes, or went last.
 pub(super) struct Jump {
-    /// The turn's prompt.
-    pub(super) id: SharedString,
+    pub(super) goal: Goal,
     pub(super) stage: Stage,
+}
+
+/// What a jump goes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Goal {
+    /// The turn of this prompt.
+    Turn(SharedString),
+    /// What waits for the user.
+    Part(PartId),
+}
+
+impl Jump {
+    /// The turn it goes to, if it is one.
+    pub(super) fn turn(&self) -> Option<&SharedString> {
+        match &self.goal {
+            Goal::Turn(id) => Some(id),
+            Goal::Part(_) => None,
+        }
+    }
+}
+
+/// Where a loaded goal is.
+struct Spot {
+    item: usize,
+    /// How far below the item's top; `None` until its surface was drawn as it
+    /// is now.
+    down: Option<Pixels>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     /// Pages come in since then, until its prompt is loaded.
     Sought(Instant),
+    /// Its surface is drawn out of view first, to know where on it the part
+    /// is.
+    Finding,
     /// It glides there, or will from the next frame.
     Landing(Option<Glide>),
     /// It is there: the turn is the current one until the user scrolls, as
@@ -47,6 +78,43 @@ pub(super) struct Glide {
     began: Instant,
 }
 
+/// How much of a part has to be in view for it to be on screen: its title's
+/// line.
+const SEEN: Rems = Rems(1.25);
+
+/// Where something out of view is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    Up,
+    Down,
+}
+
+impl Goal {
+    fn first_stage(&self) -> Stage {
+        match self {
+            Self::Turn(_) => Stage::Landing(None),
+            Self::Part(_) => Stage::Finding,
+        }
+    }
+}
+
+/// The entry that draws `surface`.
+pub(crate) fn surface_entry(
+    surface: &str,
+    entries: &[Entry],
+    surfaces: &Surfaces,
+) -> Option<usize> {
+    entries
+        .iter()
+        .rposition(|entry| draws_surface(surface, entry, surfaces))
+}
+
+/// Whether `entry` draws `surface`.
+pub(crate) fn draws_surface(surface: &str, entry: &Entry, surfaces: &Surfaces) -> bool {
+    matches!(entry, Entry::Surface(shown) if shown.surface() == surface
+        && surfaces.panel(shown).is_some())
+}
+
 /// A turn beside the one on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Beside {
@@ -55,31 +123,39 @@ pub(crate) enum Beside {
 }
 
 impl Transcript {
-    /// Goes to the turn of prompt `id`, once it is loaded.
-    pub(crate) fn go_to_turn(&self, id: SharedString, entries: &[Entry], cx: &App) {
+    /// Goes to `goal`, once it is loaded.
+    pub(crate) fn go_to(&self, goal: Goal, entries: &[Entry], surfaces: &Surfaces, cx: &App) {
         self.let_scroll();
         self.let_go();
-        let stage = if self.prompt_item(&id, entries).is_some() {
-            Stage::Landing(None)
+        let stage = if self.is_loaded(&goal, entries, surfaces, cx) {
+            goal.first_stage()
         } else {
             Stage::Sought(cx.background_executor().now())
         };
-        *self.rail.jump.borrow_mut() = Some(Jump { id, stage });
+        *self.rail.jump.borrow_mut() = Some(Jump { goal, stage });
     }
 
-    /// The prompt pages are to come in for, if one is still sought.
-    pub(crate) fn sought_turn(&self) -> Option<SharedString> {
+    /// Whether pages are to come in for what a jump goes to.
+    pub(crate) fn seeks(&self) -> bool {
         let jump = self.rail.jump.borrow();
-        let jump = jump.as_ref()?;
-        matches!(jump.stage, Stage::Sought(_)).then(|| jump.id.clone())
+        (jump.as_ref()).is_some_and(|jump| matches!(jump.stage, Stage::Sought(_)))
     }
 
-    /// Goes to the prompt sought, if the pages brought it in.
-    pub(crate) fn land_sought(&self, entries: &[Entry]) {
-        let sought = self.sought_turn();
-        if let Some(id) = sought.filter(|id| self.prompt_item(id, entries).is_some()) {
-            let stage = Stage::Landing(None);
-            *self.rail.jump.borrow_mut() = Some(Jump { id, stage });
+    /// Goes to what is sought, if the pages brought it in.
+    pub(crate) fn land_sought(&self, entries: &[Entry], surfaces: &Surfaces, cx: &App) {
+        let mut slot = self.rail.jump.borrow_mut();
+        let sought = (slot.as_mut()).filter(|jump| matches!(jump.stage, Stage::Sought(_)));
+        if let Some(jump) = sought.filter(|jump| self.is_loaded(&jump.goal, entries, surfaces, cx))
+        {
+            jump.stage = jump.goal.first_stage();
+        }
+    }
+
+    /// The part a jump is on its way to.
+    pub(crate) fn goes_to_part(&self) -> Option<PartId> {
+        match &self.rail.jump.borrow().as_ref()?.goal {
+            Goal::Part(part) => Some(part.clone()),
+            Goal::Turn(_) => None,
         }
     }
 
@@ -100,32 +176,44 @@ impl Transcript {
         under_way
     }
 
-    /// The jump's next step, before the list is laid out.
-    pub(crate) fn step_jump(&self, entries: &[Entry], window: &Window, cx: &mut App) {
+    /// The jump's next step, before the list is laid out. Returns the part it
+    /// lands on with it.
+    pub(crate) fn step_jump(
+        &self,
+        entries: &[Entry],
+        surfaces: &Surfaces,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<PartId> {
         let mut slot = self.rail.jump.borrow_mut();
-        let Some(jump) = slot.as_mut() else {
-            return;
-        };
+        let jump = slot.as_mut()?;
         let glide = match jump.stage {
-            Stage::Sought(_) => return,
+            Stage::Sought(_) => return None,
+            Stage::Finding => None,
             Stage::Landing(glide) => glide,
             Stage::Landed(at) => {
                 let is = self
-                    .prompt_item(&jump.id, entries)
-                    .and_then(|item| self.scroll.drawn_at(item));
+                    .spot(&jump.goal, entries, surfaces, cx)
+                    .and_then(|spot| self.scroll.drawn_at(spot.item));
                 match (at, is) {
                     (None, Some(is)) => jump.stage = Stage::Landed(Some(is)),
                     (Some(at), Some(is)) if (is - at).abs() < super::still(window) => {}
                     _ => *slot = None,
                 }
-                return;
+                return None;
             }
         };
-        let Some(item) = self.prompt_item(&jump.id, entries) else {
+        let Some(Spot { item, down }) = self.spot(&jump.goal, entries, surfaces, cx) else {
             *slot = None;
-            return;
+            return None;
         };
-        let landing = LANDING.to_pixels(window.rem_size());
+        if down.is_none() && matches!(jump.stage, Stage::Finding) {
+            self.scroll.find(item);
+            jump.stage = Stage::Landing(None);
+            window.request_animation_frame();
+            return None;
+        }
+        let landing = LANDING.to_pixels(window.rem_size()) - down.unwrap_or_default();
         let now = cx.background_executor().now();
         let glide = glide.unwrap_or_else(|| Glide {
             from: self.short_of(item, landing),
@@ -138,23 +226,33 @@ impl Transcript {
         };
         let easing = &cx.theme().motion_tokens().easing_move;
         let left = glide.from * (1. - easing.sample(through.min(1.)));
-        jump.stage = if through < 1. {
+        let mut landed = None;
+        if through < 1. {
             window.request_animation_frame();
-            Stage::Landing(Some(glide))
-        } else {
-            Stage::Landed(None)
-        };
+            jump.stage = Stage::Landing(Some(glide));
+        } else if jump.turn().is_some() {
+            jump.stage = Stage::Landed(None);
+        } else if let Some(Goal::Part(part)) = slot.take().map(|jump| jump.goal) {
+            landed = Some(part);
+        }
         self.scroll.put(item, landing + left, cx);
+        landed
     }
 
     /// How far below its landing a glide to `item` starts: from where it is
-    /// on screen, or half a view short of it.
+    /// on screen, or half a view short of it. A tall surface can be on screen
+    /// with the part of it far away.
     fn short_of(&self, item: usize, landing: Pixels) -> Pixels {
-        if let Some(at) = self.scroll.drawn_at(item) {
-            return at - landing;
+        let view = self.scroll.view().size.height;
+        let far = self.scroll.drawn_at(item).map(|at| at - landing);
+        if let Some(far) = far.filter(|far| landing > Pixels::ZERO || far.abs() <= view) {
+            return far;
         }
-        let half = self.scroll.view().size.height / 2.;
-        let above = (self.scroll.drawn().keys().next()).is_some_and(|&first| item < first);
+        let half = view / 2.;
+        let above = far.map_or_else(
+            || (self.scroll.drawn().keys().next()).is_some_and(|&first| item < first),
+            |far| far < Pixels::ZERO,
+        );
         if above {
             -half
         } else {
@@ -174,7 +272,7 @@ impl Transcript {
         let turns = self.rail.known.turns(tree, &self.timeline, entries);
         let at = {
             let jump = self.rail.jump.borrow();
-            jump.as_ref().and_then(|jump| turns.index_of(&jump.id))
+            jump.as_ref().and_then(|jump| turns.index_of(jump.turn()?))
         };
         let near = super::still(window);
         let landing = LANDING.to_pixels(window.rem_size());
@@ -201,6 +299,55 @@ impl Transcript {
             }
         };
         Some(turns.all.get(turn?)?.id.clone())
+    }
+
+    fn is_loaded(&self, goal: &Goal, entries: &[Entry], surfaces: &Surfaces, cx: &App) -> bool {
+        self.spot(goal, entries, surfaces, cx).is_some()
+    }
+
+    fn spot(&self, goal: &Goal, entries: &[Entry], surfaces: &Surfaces, cx: &App) -> Option<Spot> {
+        match goal {
+            Goal::Turn(id) => Some(Spot {
+                item: self.prompt_item(id, entries)?,
+                down: Some(Pixels::ZERO),
+            }),
+            Goal::Part(part) => {
+                let entry = surface_entry(part.surface(), entries, surfaces)?;
+                Some(Spot {
+                    item: self.item_of_row(self.timeline.row_of(entry)?),
+                    down: surfaces.place(part, cx).map(|place| place.down),
+                })
+            }
+        }
+    }
+
+    /// Which way `part` is from what is on screen, on the surface that entry
+    /// `entry` draws; `None` if it is on screen, or nothing was drawn yet.
+    pub(crate) fn way_to(
+        &self,
+        part: &PartId,
+        entry: usize,
+        surfaces: &Surfaces,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Way> {
+        let item = self.item_of_row(self.timeline.row_of(entry)?);
+        let drawn = self.scroll.drawn();
+        let (&first, _) = drawn.first_key_value()?;
+        let Some(row) = drawn.get(&item) else {
+            return Some(if item < first { Way::Up } else { Way::Down });
+        };
+        let view = self.scroll.view();
+        let up = |is_above| if is_above { Way::Up } else { Way::Down };
+        let Some(place) = surfaces.place(part, cx) else {
+            // In a section that is shut, or a tab that doesn't show.
+            return Some(up(row.center().y < view.center().y));
+        };
+        let seen = place.bounds.intersect(&view).size.height;
+        let enough = SEEN
+            .to_pixels(window.rem_size())
+            .min(place.bounds.size.height);
+        (seen < enough).then(|| up(place.bounds.top() < view.top()))
     }
 
     /// The scroller's item that shows the prompt of message `id`.

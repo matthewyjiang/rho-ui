@@ -57,10 +57,10 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs,
-    Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing,
-    Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
+    server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
+    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached,
+    Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId,
+    SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -93,7 +93,7 @@ pub(crate) mod views;
 use attention::Attention;
 use relist::relist_after;
 #[cfg(test)]
-pub(crate) use relist::RELIST;
+pub(crate) use relist::{RELIST, REREAD};
 
 use self::link::Redialing;
 use crate::machines::{token::GoneBy, RemoteMachine};
@@ -101,7 +101,7 @@ use crate::{
     app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
-    bot::Bots,
+    bot::{BotKey, Bots},
     cloning,
     composer::ComposerState,
     configured::Configured,
@@ -129,7 +129,7 @@ use crate::{
     },
     session_list::{BotSeat, DraftRow, LiveSession},
     session_search::{self, OpenHit},
-    session_view::{under_live, Initial, Link, SessionEvent, SessionView},
+    session_view::{under_live, By, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
@@ -147,8 +147,8 @@ use crate::{
     window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SaveFile, SearchSessions,
-    ShowProject, ToggleRightPanel, ToggleSidebar,
+    FindInTranscript, NewSession, NextNeedsYou, NextTurn, OpenSettings, PreviousTurn, SaveFile,
+    SearchSessions, ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -311,6 +311,11 @@ struct Connection {
     sessions_task: Task<()>,
     /// Where that read stands.
     sessions_read: SessionsRead,
+    /// When the saved sessions were last asked for.
+    sessions_asked: Option<Instant>,
+    /// Reads them again a little later, as the daemon said they changed;
+    /// `None` once a read has begun since ([`RhoApp::sessions_changed`]).
+    reread: Option<Task<()>>,
     /// The sessions the user renamed or marked since that read's list was
     /// asked for, which it may show as they were.
     changed: HashSet<SessionKey>,
@@ -497,6 +502,8 @@ impl Connection {
             children: HashMap::new(),
             sessions_task: Task::ready(()),
             sessions_read: SessionsRead::Idle,
+            sessions_asked: None,
+            reread: None,
             changed: HashSet::new(),
             deleted: HashSet::new(),
             listed: None,
@@ -1268,6 +1275,8 @@ impl RhoApp {
         // It goes on reading from the daemon it began with.
         connection.sessions_task = Task::ready(());
         connection.sessions_read = SessionsRead::Idle;
+        connection.sessions_asked = None;
+        connection.reread = None;
         connection.jobs = None;
         connection.saving = 0;
         connection.daemon = None;
@@ -1426,6 +1435,8 @@ impl RhoApp {
             connection.links_task = Task::ready(());
             connection.sessions_task = Task::ready(());
             connection.sessions_read = SessionsRead::Idle;
+            connection.sessions_asked = None;
+            connection.reread = None;
             let then = connection.awaited.take().map(|awaited| awaited.then);
             if then == Some(Unanswered::Stopped) {
                 connection.ending = Ending::Stop;
@@ -1797,6 +1808,7 @@ impl RhoApp {
                 }
             }
             DaemonEvent::SharedSetupChanged => SharedSetup::changed(machine, cx),
+            DaemonEvent::SessionsChanged => self.sessions_changed(machine, cx),
             DaemonEvent::LoginPrompt { login, prompt } => {
                 self.auths.update(cx, |auths, cx| {
                     auths.login_prompt(machine, login, prompt, cx);
@@ -2504,9 +2516,11 @@ impl RhoApp {
 
     /// `machine`'s saved sessions are asked for now: the list has what
     /// changed until now, but for changes still being saved.
-    fn sessions_asked(&mut self, machine: &MachineId) {
+    fn sessions_asked(&mut self, machine: &MachineId, cx: &App) {
         if let Some(connection) = self.connection_mut(machine) {
             connection.sessions_read = SessionsRead::Reading;
+            connection.sessions_asked = Some(cx.background_executor().now());
+            connection.reread = None;
             if connection.saving == 0 {
                 connection.changed.clear();
                 connection.deleted.clear();
@@ -2526,7 +2540,10 @@ impl RhoApp {
         };
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
+            if this
+                .update(cx, |this, cx| this.sessions_asked(&id, cx))
+                .is_err()
+            {
                 return;
             }
             // On the executor's clock, which tests move.
@@ -2538,7 +2555,10 @@ impl RhoApp {
                 .await;
             if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
                 cx.background_executor().timer(SESSIONS_RETRY).await;
-                if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
+                if this
+                    .update(cx, |this, cx| this.sessions_asked(&id, cx))
+                    .is_err()
+                {
                     return;
                 }
                 began = cx.background_executor().now();
@@ -2705,8 +2725,8 @@ impl RhoApp {
     }
 
     /// The project of the session or draft on screen, else where the last
-    /// new session started. A session or draft in no project, a lead's or
-    /// a scratch one, counts as none.
+    /// new session started. A session or draft in no project, a lead's, a
+    /// scratch one or a bot's, counts as none.
     fn current_project(&self, cx: &App) -> Option<Place> {
         let on_screen = match &self.pane {
             Pane::Session(view) => {
@@ -2722,7 +2742,11 @@ impl RhoApp {
             }
             Pane::Empty => None,
         };
-        on_screen.or_else(|| self.last_project.clone())
+        // A session whose bot its machine has yet to name, or a draft an
+        // earlier run left, may be in a bot's folder.
+        on_screen
+            .filter(|place| !session_list::is_in_bot_folder(&place.path))
+            .or_else(|| self.last_project.clone())
     }
 
     /// Where a new session starts: in [`Self::current_project`], else in
@@ -3300,6 +3324,16 @@ impl RhoApp {
             let view = view.clone();
             self.uncover(window, cx);
             view.update(cx, |view, cx| view.step_turn(beside, window, cx));
+        }
+    }
+
+    /// Goes to the next of what waits for the user, as [`Self::step_turn`]
+    /// goes to a turn.
+    fn go_to_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
+            let view = view.clone();
+            self.uncover(window, cx);
+            view.update(cx, |view, cx| view.go_to_waiting(By::Pointer, window, cx));
         }
     }
 
@@ -4323,11 +4357,11 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let channel = match seat {
-            BotSeat::Chat => None,
-            BotSeat::Channel(id) => Some(id.as_str()),
+        let key = BotKey {
+            machine: machine.clone(),
+            id: seat.owner.clone(),
         };
-        self.open_bot(machine, channel, then, window, cx);
+        self.open_bot(&key, seat.channel.as_deref(), then, window, cx);
     }
 
     /// Opens the private chat of `machine`'s bot, or the session that answers
@@ -4336,7 +4370,7 @@ impl RhoApp {
     /// something else meanwhile.
     fn open_bot(
         &mut self,
-        machine: &MachineId,
+        key: &BotKey,
         channel: Option<&str>,
         then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
         window: &mut Window,
@@ -4344,16 +4378,18 @@ impl RhoApp {
     ) {
         let failed = "Couldn't open the session";
         let bots = self.bots.read(cx);
-        let Some(daemon) = bots.daemon(machine) else {
+        let machine = &key.machine;
+        let Some(daemon) = bots.client(key) else {
             self.not_connected(machine, failed, window, cx);
             return;
         };
         let channel = channel.map(|id| {
             // Rho says so itself if the channel is gone.
-            let folder = (bots.channel(machine, id)).map_or_default(|now| now.folder.clone());
+            let folder = (bots.channel(key, id)).map_or_default(|now| now.folder.clone());
             (id.to_owned(), folder)
         });
         let machine = machine.clone();
+        let key = key.clone();
         self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
             let opened = match &channel {
                 Some((id, folder)) => {
@@ -4363,6 +4399,14 @@ impl RhoApp {
             };
             let _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok((id, folder)) => {
+                    let bots = this.bots.read(cx);
+                    if bots.bot(&key).is_none()
+                        || !bots
+                            .daemon(&machine)
+                            .is_some_and(|now| daemon.is_current(&now))
+                    {
+                        return;
+                    }
                     if let Some((channel, _)) = channel {
                         this.sidebar.update(cx, |sidebar, cx| {
                             let of = HashMap::from([(id.clone(), channel)]);
@@ -5384,6 +5428,9 @@ impl RhoApp {
             }))
             .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
                 this.step_turn(Beside::Next, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextNeedsYou, window, cx| {
+                this.go_to_waiting(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 this.search_sessions("", window, cx);

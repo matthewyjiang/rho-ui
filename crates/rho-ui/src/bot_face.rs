@@ -6,7 +6,7 @@ use crate::live::BotActivity;
 use bot_mascot_core::{
     Animator, AnimatorInput, AvatarState, PreparedAvatar, RenderOptions, StateInput,
 };
-use gpui_kit::{img, App, IntoElement, Rems, RenderImage, Styled as _, Window};
+use gpui_kit::{img, App, IntoElement, Pixels, Rems, RenderImage, Styled as _, Window};
 use rho_ui_core::BotFace;
 use std::{sync::Arc, time::Duration};
 
@@ -125,7 +125,12 @@ impl Picture {
     }
 
     pub(crate) fn element(&self) -> impl IntoElement {
-        img(Arc::clone(&self.image)).size(BESIDE).flex_shrink_0()
+        let margin = BESIDE.0 * (Pixels::from(self.pose.margin()) / Pixels::from(self.pose.side));
+        img(Arc::clone(&self.image))
+            .h(BESIDE)
+            .w(Rems(BESIDE.0 + 2. * margin))
+            .mx(Rems(-margin))
+            .flex_shrink_0()
     }
 
     pub(crate) fn release(self, cx: &mut App) {
@@ -134,6 +139,11 @@ impl Picture {
 }
 
 impl Pose {
+    // The working ribbon reaches 11 pixels past an 84-pixel face on either side.
+    fn margin(&self) -> u32 {
+        self.side.div_ceil(6)
+    }
+
     fn paint(
         &self,
         animator: &mut Animator,
@@ -175,9 +185,19 @@ impl Pose {
             ),
             ..RenderOptions::default()
         });
-        let pixmap = bot_mascot_render::paint_flat_frame(&frame, side, side, 0., 0., 100.);
+        let width = side + 2 * self.margin();
+        let unit = 100. / f64::from(side);
+        let left = -f64::from(self.margin()) * unit;
+        let pixmap = bot_mascot_render::paint_flat_frame(
+            &frame,
+            width,
+            side,
+            left,
+            0.,
+            f64::from(width) * unit,
+        );
         // tiny-skia paints premultiplied RGBA; GPUI takes straight BGRA.
-        let mut pixels = image::RgbaImage::new(side, side);
+        let mut pixels = image::RgbaImage::new(width, side);
         for (dest, src) in pixels.pixels_mut().zip(pixmap.pixels()) {
             let c = src.demultiply();
             *dest = image::Rgba([c.blue(), c.green(), c.red(), c.alpha()]);
@@ -206,4 +226,28 @@ fn every_bot_face_can_work() {
             "{name}"
         );
     }
+}
+
+/// Chat's first turn used to cut the ribbon off at both sides of the face.
+#[test]
+fn working_ribbon_extends_past_the_face() {
+    let pose = Pose {
+        bot: BotActivity {
+            face: BotFace::Chat,
+            typing: false,
+        },
+        tick: Some(82),
+        side: 56,
+    };
+    let mut animator = Animator::new();
+    let chat = drawing(pose.bot.face);
+    pose.paint(&mut animator, Duration::ZERO, &chat);
+    let image = pose.paint(&mut animator, TICK * 82, &chat);
+    let width = usize::from(image.size(0).width);
+    let margin = (width - usize::try_from(pose.side).unwrap()) / 2;
+    let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+    let painted = |x| pixels.iter().skip(x).step_by(width).any(|p| p[3] != 0);
+    assert!((0..margin).any(painted));
+    assert!((width - margin..width).any(painted));
+    assert!(!painted(0) && !painted(width - 1));
 }

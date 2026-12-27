@@ -126,6 +126,9 @@ pub(super) struct Fake {
     /// The job list, published again whenever a change to the state
     /// changes it, for the clients that follow it.
     pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
+    /// Changes at each word that the saved sessions changed, for the
+    /// clients that follow the jobs.
+    pub(super) sessions_changed: tokio::sync::watch::Sender<()>,
 }
 
 impl Fake {
@@ -203,7 +206,7 @@ impl Fake {
     }
 
     /// Waits while a test holds [`Answers::EntryWrites`].
-    async fn entry_write(&self) -> Result<(), RpcError> {
+    pub(super) async fn entry_write(&self) -> Result<(), RpcError> {
         let wait = self.lock().answer_holds.of(Answers::EntryWrites).arrive();
         hold::released(wait).await
     }
@@ -257,6 +260,15 @@ struct SavedPage<'state> {
 }
 
 impl State {
+    pub(super) fn delete_conversation(&mut self, id: &str) {
+        if let Some(session) = self.sessions.remove(id) {
+            self.update_followers(id);
+            for publisher in session.publishers {
+                publisher.close(DetachReason::Deleted);
+            }
+        }
+    }
+
     /// The saved sessions that `rho/session/list` and `rho/session/search`
     /// cover, newest first, leaving out forks, subagents', those a bot's
     /// channels have now unless pinned, and those whose folder is missing.
@@ -1223,6 +1235,7 @@ fn open_session(
     engine: AgentRuntime,
     asked: Asked,
 ) -> Result<SessionNewResponse, RpcError> {
+    state.check_bot_folder(&params.cwd)?;
     let model = params.setup.model.take().map(|setup| setup.model);
     if engine == AgentRuntime::Rho
         && model.is_none()
@@ -1417,7 +1430,15 @@ impl Service for Fake {
             features.insert(DaemonFeature::WorktreeDelete);
         }
         if state.triggers.served() {
-            features.insert(DaemonFeature::Triggers);
+            features.extend([
+                DaemonFeature::Triggers,
+                DaemonFeature::TriggerDailyLimit,
+                DaemonFeature::TriggerAgentAndMode,
+                DaemonFeature::TriggerOnce,
+            ]);
+        }
+        if state.bot.methods == BotMethods::Multiple {
+            features.insert(DaemonFeature::MultipleBots);
         }
         if state.bot.methods != BotMethods::Missing {
             features.insert(DaemonFeature::Bot);
@@ -1847,6 +1868,12 @@ impl Service for Fake {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 format!("the session has no surface {shown}"),
+            ));
+        }
+        if name == surface::FAILED_EVENT {
+            return Err(RpcError::new(
+                ErrorCode::InternalError,
+                "the fake daemon failed",
             ));
         }
         // The prompt "ui" left its call waiting on the form.
@@ -2431,12 +2458,7 @@ impl Service for Fake {
             .map(|(fork, _)| fork.clone())
             .collect();
         for gone in forks.iter().map(String::as_str).chain([id]) {
-            if let Some(session) = state.sessions.remove(gone) {
-                state.update_followers(gone);
-                for publisher in session.publishers {
-                    publisher.close(DetachReason::Deleted);
-                }
-            }
+            state.delete_conversation(gone);
         }
         Ok(SessionDeleteResponse {})
     }
@@ -2840,7 +2862,10 @@ impl Service for Fake {
             return None;
         }
         state.job_lists += 1;
-        Some(JobWatch::new(self.jobs.subscribe()))
+        Some(
+            JobWatch::new(self.jobs.subscribe())
+                .with_remote_sessions(self.sessions_changed.subscribe()),
+        )
     }
 }
 

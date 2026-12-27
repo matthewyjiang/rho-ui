@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, iter, sync::Arc};
 
 use a2ui::{
-    parse_template, resolve_path, Action, ChildRef, Expr, MessageProcessor, Pointer, Property,
-    Resolved, ResolvedComponent, Scope,
+    parse_template, resolve_path, Action, Catalog, ChildRef, Expr, MessageProcessor, Pointer,
+    Property, Resolved, ResolvedComponent, Scope,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
@@ -236,6 +236,7 @@ impl Builder<'_> {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 open: properties.flag("open"),
+                waits: resolved.catalog_id == Catalog::rho().id() && properties.flag("waits"),
                 actions: self.nodes_of(properties.children("actions"), depth),
                 content: self.child_at(properties, "content", depth).map(Box::new),
             }),

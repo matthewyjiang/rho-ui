@@ -11,11 +11,21 @@ Rho UI keeps two kinds of settings:
 
 ## Rho's settings
 
-Rho's own settings, as each machine's daemon describes them. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
+Rho's own settings on each machine. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
 
 While both compaction percentages are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. Reset both to go back.
 
-A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
+A model setting lists the models that machine's Rho can run with its sign-ins, following each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
+
+## Work requests in Discord
+
+Rho asks by default. Turning off **Require approval for work requests** skips initial approval only for local projects and messages to the designated lead. Work on a linked machine always asks.
+
+Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in the channel's **Default mode**, or Supervised where Auto can't run. Stricter modes refuse earlier requests. The lead keeps its own mode.
+
+Without **Require approval for posts**, posts you ask for in the private chat go out unseen. Pages can try to steer a bot with **Web access**. **Shell access** needs a Linux machine.
+
+A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Leads under **Folders** only share their notes: they get no work, and choosing a lead shares no files.
 
 ## Experimental
 

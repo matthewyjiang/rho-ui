@@ -305,6 +305,8 @@ pub struct Collapsible {
     pub icon: Option<String>,
     /// Initially expanded, until the reader chooses otherwise.
     pub open: bool,
+    /// Whether the agent marked it as waiting for the user.
+    pub waits: bool,
     /// Always visible, beside the title.
     pub actions: Vec<Child>,
     /// Shown below the title when open.

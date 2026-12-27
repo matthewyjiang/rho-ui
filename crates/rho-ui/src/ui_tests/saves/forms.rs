@@ -1,7 +1,9 @@
-//! A hook's, a forge's and an MCP server's form after a save whose answer was
+//! A hook's, a forge's, an MCP server's and a trigger's form after a save whose answer was
 //! lost.
 
-use rho_ui_core::fake_daemon::MCP_SIGN_IN_URL;
+use rho_ui_core::{
+    fake_daemon::MCP_SIGN_IN_URL, ListedTrigger, Trigger, TriggerTarget, TriggerTime,
+};
 use serde_json::{json, Value};
 
 use super::*;
@@ -37,6 +39,13 @@ const SERVER: Form = Form {
     save: "mcp-save",
     cancel: "mcp-cancel",
     said: "mcp-refused",
+};
+
+const TRIGGER: Form = Form {
+    ids: "trigger-form",
+    save: "trigger-form-save",
+    cancel: "trigger-form-cancel",
+    said: "trigger-form-refused",
 };
 
 const HOST: &str = "git.example.com";
@@ -416,6 +425,32 @@ fn a_lost_save_of_a_server_is_settled() {
     back(&mut ui);
     wait_gone(&mut ui, SERVER.ids);
     shows(&mut ui, "mcp-login-prompt");
+}
+
+/// Another time picked after a save whose answer was lost is saved once that
+/// one turns out to have landed.
+#[test]
+fn a_lost_save_of_a_trigger_keeps_the_time_picked_since() {
+    let every = |seconds| {
+        let session = SessionId::from("s1").into();
+        let mut trigger = Trigger::new("runs", "Look", TriggerTarget::Session { session });
+        trigger.when = Some(TriggerTime::Every { seconds });
+        trigger
+    };
+    let listed = |seconds| ListedTrigger::new(every(seconds), None, None, None);
+    let mut ui = open_with_s1("saves-lost-trigger", Script::default());
+    ui.fake().put_trigger(listed(60 * 60));
+    open_settings_page(&mut ui, "Triggers");
+    pick(&mut ui, "trigger-menu-runs", "Edit…", "trigger-form-every");
+    retype(&mut ui, "trigger-form-every", "2");
+    TRIGGER.lose(&mut ui, |fake| fake.put_trigger(listed(2 * 60 * 60)));
+    retype(&mut ui, "trigger-form-every", "3");
+    back(&mut ui);
+    TRIGGER.says_nothing(&mut ui);
+    TRIGGER.saves(&mut ui);
+    let saved = ui.fake().triggers();
+    let saved: Vec<_> = saved.into_iter().map(|listed| listed.trigger).collect();
+    assert_eq!(saved, [every(3 * 60 * 60)]);
 }
 
 /// After a form closed, its save's notice says what is known: a refusal as

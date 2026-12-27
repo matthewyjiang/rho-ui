@@ -18,7 +18,10 @@ use rho_ui_core::{
 use super::{
     advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
 };
-use crate::{app::RELIST, machines::SessionKey};
+use crate::{
+    app::{RELIST, REREAD},
+    machines::{MachineId, SessionKey},
+};
 
 /// Whether element `id` is in sight.
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -500,6 +503,95 @@ fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
         ui.label("session-local-oldest-title").as_deref() == Some("Renamed elsewhere")
             && is_above(ui, "session-local-oldest", "session-local-newest")
     });
+}
+
+/// [`at_rest`] in a window that can't be seen, so that time alone has
+/// nothing read, with the whole list on one page.
+fn at_rest_unseen(name: &'static str) -> Harness {
+    let mut ui = at_rest(name);
+    ui.fake().page_sessions_by(1_000);
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_visibility(WindowVisibility::Hidden, cx);
+        });
+    });
+    ui
+}
+
+/// Has the daemon say that its sessions changed, soon after a read, and
+/// waits for the app to hear it.
+fn say_sessions_changed(ui: &mut Harness) {
+    let app = ui.app.clone();
+    let waits = ui.cx.update(|cx| app.read(cx).rereads_sessions());
+    assert!(!waits, "the last word was read");
+    ui.fake().say_sessions_changed();
+    ui.wait_until("the daemon's word", |_, _, app| app.rereads_sessions());
+}
+
+/// Lets twice as long pass as a read that waits may take to begin, and
+/// checks that none does.
+fn reads_no_more(ui: &mut Harness, reads: usize) {
+    for _ in 0..2 {
+        ui.cx.advance_clock(REREAD);
+        ui.frame();
+        let reading = ui.app.clone();
+        assert!(!ui.cx.update(|cx| reading.read(cx).reads_sessions()));
+    }
+    assert_eq!(ui.fake().detailed_lists(), reads);
+}
+
+/// A session another program saved, which no job names, shows once the
+/// daemon says its sessions changed. However often it says so soon after a
+/// read, one more follows, and a read that begins anyway is that one.
+#[test]
+fn sessions_the_daemon_says_changed_are_read_once() {
+    let mut ui = at_rest_unseen("said-changed");
+    let reads = ui.fake().detailed_lists();
+    ui.fake()
+        .save_session("elsewhere", Path::new("/w/plain"), "Saved elsewhere");
+    say_sessions_changed(&mut ui);
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        app.update(cx, |app, cx| {
+            for _ in 0..3 {
+                app.sessions_changed(&MachineId::local(), cx);
+            }
+        });
+    });
+    assert_eq!(ui.fake().detailed_lists(), reads, "just read");
+    ui.cx.advance_clock(REREAD);
+    ui.wait_for_label("session-local-elsewhere-title", "Saved elsewhere");
+    reads_no_more(&mut ui, reads + 1);
+
+    come_back(&mut ui);
+    ui.wait_until("the list read", |_, _, app| !app.reads_sessions());
+    say_sessions_changed(&mut ui);
+    come_back(&mut ui);
+    ui.wait_until("the list read again", |_, _, app| !app.reads_sessions());
+    reads_no_more(&mut ui, reads + 3);
+}
+
+/// A change the daemon tells of while the list is read, too late for that
+/// list, shows with one more read after it.
+#[test]
+fn sessions_said_to_change_during_a_read_are_read_after_it() {
+    let mut ui = at_rest_unseen("said-changed-late");
+    let reads = ui.fake().detailed_lists();
+    ui.cx.advance_clock(REREAD);
+    ui.fake().hold(Answers::SessionLists);
+    ui.fake().say_sessions_changed();
+    ui.wait_for_daemon("the list asked for at once", |fake| {
+        fake.waiting(Answers::SessionLists) == 1
+    });
+    ui.fake().retitle("older", "Renamed late");
+    say_sessions_changed(&mut ui);
+    ui.cx.advance_clock(REREAD);
+    ui.frame();
+    assert_eq!(ui.fake().detailed_lists(), reads + 1, "one at a time");
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_for_label("session-local-older-title", "Renamed late");
+    reads_no_more(&mut ui, reads + 2);
 }
 
 /// A window that can't be seen still reads the list as work changes: a

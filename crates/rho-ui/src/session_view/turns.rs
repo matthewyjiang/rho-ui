@@ -8,7 +8,7 @@ use gpui_kit::{AnyElement, Context, SharedString, Task, Window};
 use rho_ui_core::{Capability, SessionTree};
 
 use super::{subagent::Writer, Loading, SessionView};
-use crate::transcript::{Beside, RailSource};
+use crate::transcript::{Beside, Goal, RailSource};
 
 /// The session's tree for the rail alone: the newest one read, which stays
 /// until a newer one is there. It is the one the messages' moves come from
@@ -103,7 +103,7 @@ impl SessionView {
             }),
             leave: Rc::new(move |window, cx| {
                 let _ = left.update(cx, |this, cx| {
-                    if this.transcript.sought_turn().is_some() {
+                    if this.transcript.seeks() {
                         this.transcript.call_off_jump();
                     }
                     window.focus(&this.focus_target(window, cx), cx);
@@ -122,7 +122,8 @@ impl SessionView {
     ) {
         self.dismiss_quote(cx);
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.go_to_turn(id, entries, cx);
+        self.transcript
+            .go_to(Goal::Turn(id), entries, &self.surfaces, cx);
         self.seek_turn(window, cx);
         cx.notify();
     }
@@ -143,7 +144,7 @@ impl SessionView {
             self.go_to_turn(turn, window, cx);
         } else if beside == Beside::Previous
             && self.session.earlier().is_some()
-            && self.transcript.sought_turn().is_none()
+            && !self.transcript.seeks()
         {
             self.transcript.scroll_to_top(cx);
             cx.notify();

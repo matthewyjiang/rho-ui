@@ -13,7 +13,13 @@ use rho_ui_core::{
 };
 use serde_json::Value;
 
-use super::{collapsible::SectionsLeft, pointer::PointerIntent, Carries, Receipts, SurfacePanel};
+use super::{
+    collapsible::SectionsLeft,
+    modal::open_modal,
+    pointer::PointerIntent,
+    waits::{Dialog, PartId, PartPlace},
+    Carries, Receipts, SurfacePanel,
+};
 use crate::{
     machines::Place, pictures::Pictures, session_view::SessionView, workspaces::Workspaces,
 };
@@ -227,6 +233,76 @@ impl Surfaces {
     pub(crate) fn panel(&self, shown: &SurfaceRef) -> Option<&Entity<SurfacePanel>> {
         let drawn = self.panels.get(shown.surface())?;
         self.store.draws(shown).then_some(&drawn.panel)
+    }
+
+    /// What waits for the user on each surface that has any, but for what
+    /// they answered: its parts, or the whole surface if `call_waits` for the
+    /// call that shows it and no part does. None on one that is out of date,
+    /// which takes no answer.
+    pub(crate) fn waiting(
+        &self,
+        call_waits: impl Fn(&str) -> bool,
+        cx: &App,
+    ) -> Vec<(&str, Vec<PartId>)> {
+        (self.panels.iter())
+            .filter_map(|(surface, drawn)| {
+                let call = self.store.drawn_under(surface)?;
+                if self.store.stale(surface).is_some() {
+                    return None;
+                }
+                let parts = drawn.panel.read(cx).waiting(|| call_waits(call));
+                (!parts.is_empty()).then_some((surface.as_str(), parts))
+            })
+            .collect()
+    }
+
+    /// Where `part` is on its surface, if it was drawn when that last was.
+    pub(crate) fn place(&self, part: &PartId, cx: &App) -> Option<PartPlace> {
+        self.panels.get(part.surface())?.panel.read(cx).place(part)
+    }
+
+    /// Brings `part` out: opens the sections and dialogs around it, shows its
+    /// tab and its row of a long list, and opens it too. A section already
+    /// open stays so. Returns whether a dialog shows it, which then has the
+    /// keyboard.
+    pub(crate) fn reveal(&self, part: &PartId, window: &mut Window, cx: &mut App) -> bool {
+        let Some(Drawn { panel, .. }) = self.panels.get(part.surface()) else {
+            return false;
+        };
+        let dialogs = panel.update(cx, |panel, cx| panel.reveal(part, window, cx));
+        let in_dialog = !dialogs.is_empty();
+        for Dialog { modal, id, title } in dialogs {
+            open_modal(
+                panel.downgrade(),
+                modal,
+                id,
+                title,
+                part.section.as_ref(),
+                window,
+                cx,
+            );
+        }
+        in_dialog
+    }
+
+    /// Gives the keyboard to a section title or the form's first tab stop.
+    pub(crate) fn focus(&self, part: &PartId, window: &mut Window, cx: &mut App) {
+        let Some(drawn) = self.panels.get(part.surface()) else {
+            return;
+        };
+        let panel = drawn.panel.read(cx);
+        if let Some(target) = &part.section {
+            if let Some(section) = panel.sections.get(target) {
+                section.focus.clone().focus(window, cx);
+            }
+            return;
+        }
+        let form = panel.focus.clone();
+        form.focus(window, cx);
+        window.focus_next(cx);
+        if !form.contains_focused(window, cx) {
+            form.focus(window, cx);
+        }
     }
 
     /// Shows the store the surfaces `session` placed, but those a call it

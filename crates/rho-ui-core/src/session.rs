@@ -588,13 +588,17 @@ impl ToolCall {
         let Some(input) = &update.raw_input else {
             return;
         };
-        let mentions = input.get("mention").and_then(serde_json::Value::as_array);
+        let destination = input.get("destination").and_then(serde_json::Value::as_str);
+        post.destination = destination.map(str::to_owned);
+        // A channel's session names them in `mention`, the private chat in
+        // `mentions`.
+        let mentions = input.get("mention").or_else(|| input.get("mentions"));
+        let mentions = mentions.and_then(serde_json::Value::as_array);
         let mentions = mentions.into_iter().flatten();
         let names = mentions.filter_map(serde_json::Value::as_str);
-        let names: Vec<_> = names
-            .map(|name| format!("@{}", name.trim_start_matches('@')))
+        post.mentions = names
+            .map(|name| name.trim_start_matches('@').to_owned())
             .collect();
-        post.mentions = names.join(" ");
         let text = input.get("text").and_then(serde_json::Value::as_str);
         text.unwrap_or_default().clone_into(&mut post.text);
     }
@@ -607,8 +611,8 @@ impl ToolCall {
             .filter(|_| self.status == ToolStatus::Done)
     }
 
-    /// What the call posts in the channel the session answers in as the
-    /// machine's bot; `None` for any other call.
+    /// What the call says as the machine's bot, where the session answers or
+    /// in another channel; `None` for any other call.
     pub fn post(&self) -> Option<&Post> {
         self.post.as_deref()
     }
@@ -625,12 +629,15 @@ impl ToolCall {
     }
 }
 
-/// What a bot posts in its channel.
+/// What a bot says where its session answers, or posts elsewhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Post {
-    /// The accounts it @s, `@john @sam`, as the model named them: other
+    /// The Discord channel, by id, that it goes to from the private chat;
+    /// `None` for one said in the session's own place.
+    pub destination: Option<String>,
+    /// The accounts it @s, by name or id, as the model named them: other
     /// people's text.
-    pub mentions: String,
+    pub mentions: Vec<String>,
     /// Markdown.
     pub text: String,
 }

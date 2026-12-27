@@ -149,9 +149,13 @@ impl AgentsSurface {
         let state = self.agent_state(agent, &row_id, cx);
         // The job list can still hold a request its open view saw answered.
         let waits = matches!(agent.status, Some(Status::NeedsYou(_)));
+        let list = self.sidebar.read(cx).list();
         let asks = row.asks.iter().filter(|_| waits);
         let asks = asks.enumerate().map(|(ix, ask)| {
-            question_text(format!("{row_id}-ask-{ix}").into(), sidebar::question(ask))
+            question_text(
+                format!("{row_id}-ask-{ix}").into(),
+                sidebar::question(list, row, ask),
+            )
         });
         let asks: Vec<_> = asks.collect();
         let card = Button::new(row_id)

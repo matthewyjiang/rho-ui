@@ -7,7 +7,7 @@ use gpui_kit::base::ToggleGroup;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     collapsible::Collapsible,
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -300,7 +300,7 @@ impl SurfacePanel {
                     line.w_full()
                 })
             });
-        Collapsible::new()
+        let section = Collapsible::new()
             .w_full()
             .gap(space::PART)
             .open(section.open)
@@ -322,8 +322,32 @@ impl SurfacePanel {
                     let indent = indent(details.icon.as_deref());
                     group.content(div().pl(indent).child(self.render_node(body, canvas, cx)))
                 })
-            })
-            .into_any_element()
+            });
+        if let Some((_, scroll)) = canvas.jump.filter(|(target, _)| *target == details.target) {
+            let scroll = scroll.clone();
+            return div()
+                .w_full()
+                .on_prepaint(move |bounds, window, cx| {
+                    window.defer(cx, move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y += scroll.bounds().top() - bounds.top();
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                })
+                .child(section)
+                .into_any_element();
+        }
+        if details.waits && !canvas.in_dialog {
+            let notes = self.waits.notes(details.target.clone());
+            return div()
+                .relative()
+                .w_full()
+                .child(section)
+                .on_prepaint(notes)
+                .into_any_element();
+        }
+        section.into_any_element()
     }
 
     /// One of the section's actions as wide as its share.

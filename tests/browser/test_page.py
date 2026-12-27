@@ -1042,3 +1042,23 @@ def test_a_guest_neither_starts_nor_finishes_a_sign_in(page, daemon, machine):
     back.get_by_role("button", name="Copy address").wait_for()
     assert not daemon.mcp_signed_in()
     assert connections == [], "a guest's page has no way to Rho"
+
+
+@on_a_phone
+def test_a_tap_on_a_hooks_timeout_brings_the_keyboard(page):
+    page.tap("toggle-sidebar")
+    page.tap("open-settings")
+    page.tap("MCP & hooks")
+    page.wait("the page", lambda: page.find("settings-back"))
+    page.tab.mouse.move(200, 500)
+
+    def the_button():
+        found = page.find("hooks-add")
+        if found and found["box"][3] < page.tab.viewport_size["height"]:
+            return found
+        page.tab.mouse.wheel(0, 60)
+
+    page.wait("the button that adds one", the_button)
+    page.tap("hooks-add")
+    page.tap("hooks-timeout")
+    page.wait("the keyboard", page.keyboard_is_up)
