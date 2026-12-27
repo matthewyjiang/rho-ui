@@ -260,8 +260,8 @@ fn a_missing_blocking_hook_stays_until_the_session_loads_it() {
     assert_eq!(missing(&mut ui), ["notify", "guard"], "not loaded yet");
 
     // Wrong again as it reloads, which says why and leads back to Settings.
-    // Clicked with no frame between: a read of the file still under way from
-    // coming back would see it wrong and take the button away.
+    // Clicked before anything waiting runs: a read of the file still under way
+    // from coming back would see it wrong and take the button away.
     ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
     ui.act(|window, cx| window.click("missing-hooks-reload", cx));
     ui.wait_until("why it didn't", |window, _, _| {
