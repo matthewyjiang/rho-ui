@@ -255,10 +255,9 @@ def test_a_dialogs_action_can_open_the_next(page, machine):
 
 def test_segments_show_all_their_words(page, machine):
     panel, _, _ = open_counting(page, machine)
-    cut = panel.get_by_role("radio").evaluate_all(
-        "all => all.flatMap(one => [one, ...one.querySelectorAll('*')]).filter(one => one.scrollWidth > one.clientWidth + 1).map(one => one.innerText)"
-    )
-    assert cut == []
+    # nsh cuts a text that has no room, and ends it with "…".
+    kinds = ("All", "Bugs", "Ideas", "Questions", "Waiting", "Closed")
+    expect(panel.get_by_role("radio")).to_have_text([f"{kind} 334" for kind in kinds])
 
 
 @on_a_phone
