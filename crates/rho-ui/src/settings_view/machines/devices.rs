@@ -461,22 +461,7 @@ impl SettingsView {
             }
             Some(Read::Failed(_)) | None => {}
         }
-        let service = machines.service(machine);
-        if let Some(line) = service
-            .filter(|_| machines.bridge_url(machine).is_some())
-            .and_then(|service| turn_service_on(service, &label))
-        {
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("bridge-service-{machine}")))
-                    .test_support()
-                    .aria_label(SharedString::from(line.clone()))
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(code_spans::line(&line, cx))
-                    .into_any_element(),
-            );
-        }
+        rows.extend(service_row(machine, machines, &label, cx));
         if let Some(known) = known {
             rows.extend(everywhere::pending_rows(
                 machine,
@@ -523,20 +508,33 @@ fn how_to_turn_off(label: &str) -> String {
     format!("To turn it off, run `rho daemon bridge remove` on {label}.")
 }
 
-/// What to run on the machine called `label` so that its bridge is there
-/// after a reboot; `None` where its `service` sees to that, or isn't known.
-fn turn_service_on(service: ServiceState, label: &str) -> Option<String> {
-    let wrong = match service {
+/// What to run on `machine`, called `label`, so that its bridge is there
+/// after a reboot; nothing without a bridge, or where its service sees to
+/// that or isn't known.
+fn service_row(
+    machine: &MachineId,
+    machines: &Machines,
+    label: &str,
+    cx: &App,
+) -> Option<AnyElement> {
+    machines.bridge_url(machine)?;
+    let wrong = match machines.service(machine)? {
         ServiceState::Off => format!("Rho on {label} doesn't start by itself after a reboot."),
         ServiceState::OtherRho => format!("Rho's service on {label} starts another Rho."),
-        ServiceState::EarlierBridge => {
-            format!("Rho's service on {label} is from an older Rho.")
-        }
+        ServiceState::EarlierBridge => format!("Rho's service on {label} is from an older Rho."),
         _ => return None,
     };
-    Some(format!(
-        "{wrong} To fix that, run `rho daemon service on` there."
-    ))
+    let line = format!("{wrong} To fix that, run `rho daemon service on` there.");
+    Some(
+        div()
+            .id(SharedString::from(format!("bridge-service-{machine}")))
+            .test_support()
+            .aria_label(SharedString::from(line.clone()))
+            .text_sm()
+            .text_color(cx.theme().warning)
+            .child(code_spans::line(&line, cx))
+            .into_any_element(),
+    )
 }
 
 /// Where `machine`'s bridge listens, and what turns it off there, as no

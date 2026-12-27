@@ -340,11 +340,12 @@ fn a_bridge_without_its_service_says_what_to_run() {
     local.set_service(Some(ServiceState::Off));
     let mut ui = open_linking("bridge-service", local);
     let line = |ui: &mut Harness| {
-        ui.act(|window, _| {
+        let line = ui.cx.update_window(ui.window, |_, window, _| {
             window
                 .try_find("bridge-service-local")
                 .and_then(|line| line.label().map(str::to_owned))
-        })
+        });
+        line.expect("window is open")
     };
     for (service, says) in [
         (ServiceState::Off, "doesn't start by itself"),

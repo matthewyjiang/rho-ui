@@ -69,7 +69,7 @@ rust-version = "1.100"
 # commands again from their files (`rho/session/commands/refresh`).
 # 1.22 uploads attachments and guards steers by turn. 1.37 queues the
 # messages sent while a session is busy.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "c4ad83b29d589edb6a5ee55fe5448412b6dcd8a6" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "614db3173f4db5d6356f197cf3af900b9c5af6fe" }
 # GPUI Kit pins an exact GPUI release; move both together, on purpose.
 gpui-kit = { version = "=1.1.0", features = ["syntect"] }
 

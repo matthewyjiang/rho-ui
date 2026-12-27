@@ -140,7 +140,7 @@ fn a_stopped_daemon_its_service_starts_connects_by_itself() {
     scale_window(&mut ui, 100, (390., 844.));
     ui.shot("confirm-phone");
     // Only in a short window does a dialog name what it says.
-    scale_window(&mut ui, 100, (844., 340.));
+    scale_window(&mut ui, 100, (667., 320.));
     ui.wait_until("what Stop says", |window, _, _| {
         window
             .try_find("confirm-says")
