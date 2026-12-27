@@ -86,7 +86,7 @@ pub struct Heard {
     /// it, as the two machines were unlinked; `None` while they are linked.
     pub detached_since: Option<i64>,
     /// Only the starting machine lists it: rho-ui doesn't reach the
-    /// session's own machine, or that one hasn't listed it. Its row is that
+    /// session's own machine, or that one hasn't listed all its own. Its row is that
     /// listing alone, unsaved ([`Row::saved`]), so it offers no move, and
     /// what follows a session's own row passes it by
     /// ([`SessionList::own_row`]).
@@ -227,7 +227,8 @@ impl SessionList {
     /// Replaces the sessions `machine`'s sessions started on other
     /// machines, as its daemon listed them. Each joins the family of the
     /// session that started it: as its own daemon's row where rho-ui
-    /// reaches that one and it lists the session, else as this listing.
+    /// reaches that one and it lists the session, else as this listing,
+    /// unless that one listed all its sessions without it.
     /// They stay while the machine's connection is gone, as its saved
     /// sessions do. The list needs a rebuild after it.
     pub fn set_remote(&mut self, machine: &MachineId, remote: Vec<RemoteSession>) {
