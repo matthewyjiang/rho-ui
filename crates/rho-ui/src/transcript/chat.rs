@@ -124,6 +124,21 @@ fn reaction(entry: &Entry) -> Option<&str> {
     }
 }
 
+/// Whether `text` @s `name`, where Rho puts the account as it posts: in any
+/// case, but not within a longer name, as `@al` is not in `@alex` or `@al.b`.
+fn ats(text: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices('@').any(|(at, _)| {
+        let Some((said, rest)) = text[at + 1..].split_at_checked(name.len()) else {
+            return false;
+        };
+        let rest = rest.strip_prefix(['.', '-']).unwrap_or(rest);
+        said.eq_ignore_ascii_case(name)
+            && !rest.starts_with(is_word)
+            && !text[..at].ends_with(is_word)
+    })
+}
+
 /// How many of these `messages`, the oldest, fold.
 pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
     messages.len().saturating_sub(SHOWN)
@@ -220,28 +235,26 @@ impl Transcript {
         changed
     }
 
+    /// The account `who`, as `@john`, by name where that is known.
+    fn at(&self, who: &str) -> String {
+        format!("@{}", self.discord.get(who).map_or(who, String::as_str))
+    }
+
     /// The accounts `post` @s, `@john @sam`, by name where that is known.
     pub(super) fn mentions(&self, post: &Post) -> String {
-        let name = |who| format!("@{}", self.discord.get(who).unwrap_or(who));
-        post.mentions.iter().map(name).collect::<Vec<_>>().join(" ")
+        let names: Vec<_> = post.mentions.iter().map(|who| self.at(who)).collect();
+        names.join(" ")
     }
 
     /// `post` as its Copy takes it: the accounts it @s above its Markdown, as
     /// they are drawn, but for those the text itself @s.
     pub(super) fn posted(&self, post: &Post) -> String {
-        let is_named = |who: &String| {
-            let goes_on = |rest: &str| rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-            (post.text.split('@').skip(1))
-                .filter_map(|after| after.strip_prefix(who.as_str()))
-                .any(|rest| !goes_on(rest))
-        };
-        let mut above = post.clone();
-        above.mentions.retain(|who| !is_named(who));
-        let names = self.mentions(&above);
-        if names.is_empty() {
-            above.text
+        let above = post.mentions.iter().filter(|who| !ats(&post.text, who));
+        let above: Vec<_> = above.map(|who| self.at(who)).collect();
+        if above.is_empty() {
+            post.text.clone()
         } else {
-            format!("{names}\n{}", above.text)
+            format!("{}\n{}", above.join(" "), post.text)
         }
     }
 
@@ -764,6 +777,10 @@ impl Transcript {
     ) -> AnyElement {
         let id = SharedString::from(format!("{kind}-{ix}"));
         let reach = Reach::new(MESSAGE_GROUP);
+        let body = div()
+            .id(SharedString::from(format!("{id}-text")))
+            .test_support()
+            .child(body);
         let more = more(kind, ix, &reach, copy_text, arrived, cx);
         let row = v_flex()
             .id(id.clone())
@@ -897,4 +914,25 @@ fn note_of(
         .text_color(color)
         .child(Icon::new(icon).small().flex_shrink_0().mt(rems(0.25)))
         .child(div().min_w_0().child(words))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ats;
+
+    /// Copy leaves out a name only where Rho put the account in the text.
+    #[test]
+    fn a_text_ats_a_whole_name() {
+        for (text, is_in) in [
+            ("John, thanks. @Matt, ready?", true),
+            ("Ask @matt.", true),
+            ("Ask @matt.smith or @matt-lee", false),
+            ("Ask @matthew", false),
+            ("Mail me@matt", false),
+            ("Ask matt", false),
+            ("@m\u{e9}", false),
+        ] {
+            assert_eq!(ats(text, "matt"), is_in, "{text}");
+        }
+    }
 }

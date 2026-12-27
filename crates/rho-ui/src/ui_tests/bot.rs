@@ -1033,6 +1033,9 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         ui.act(|window, _| shows = is_visible(window, id));
         shows
     };
+    let places = |ui: &mut Harness| {
+        ["user-0", "post-1", "post-1-text", "post-2", "post-2-text"].map(|id| ui.bounds_of(id))
+    };
     let mut ui = open_bot("bot-copy", &["c-agents"]);
     ui.click("bot-open");
     ui.settle();
@@ -1084,14 +1087,14 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
                 hover(&mut ui, "composer".into());
             }
             assert!(!shows(&mut ui, more), "{more} at rest, {step}");
-            let was = [ui.bounds_of("post-1"), ui.bounds_of("post-2")];
+            let was = places(&mut ui);
             if phone {
                 tap(&mut ui, &(*row).into());
             } else {
                 hover(&mut ui, (*row).into());
             }
             assert!(shows(&mut ui, more), "{more} once reached for, {step}");
-            assert_eq!([ui.bounds_of("post-1"), ui.bounds_of("post-2")], was);
+            assert_eq!(places(&mut ui), was, "{row} once reached for, {step}");
             if *row == "post-1" {
                 shots(&mut ui, step);
             }
