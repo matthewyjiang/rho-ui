@@ -701,6 +701,15 @@ pub struct Asked {
     pub approved: bool,
 }
 
+impl Asked {
+    /// The task the bot wrote for the account, if this is one: its one
+    /// message. A bot can ask too, but then the message has its own name.
+    pub fn task(&self) -> Option<&DiscordMessage> {
+        let is_task = |last: &&DiscordMessage| last.bot && last.name != self.name;
+        (self.messages.last()).filter(|last| self.approved || is_task(last))
+    }
+}
+
 impl Origin {
     /// Who the daemon says wrote a message.
     pub(crate) fn from_wire(origin: MessageOrigin) -> Self {

@@ -837,8 +837,14 @@ impl Transcript {
             found(Field::Card(0, CardPart::Text), ended);
         }
         for (n, message) in chat::messages(shown).iter().enumerate() {
-            found(Field::Card(n, CardPart::Chip), &message.name);
-            found(Field::Card(n, CardPart::Text), &message.text);
+            // The owner's shows no name.
+            if !message.owner {
+                found(Field::Card(n, CardPart::Chip), &message.name);
+            }
+            // A task is searched as Markdown, below.
+            if chat::task(shown).is_none() {
+                found(Field::Card(n, CardPart::Text), &message.text);
+            }
         }
         if let Some(post) = chat::post(shown) {
             found(Field::Card(0, CardPart::Chip), &self.mentions(post));

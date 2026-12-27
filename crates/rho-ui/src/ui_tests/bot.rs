@@ -1654,7 +1654,7 @@ fn the_bot_asks_before_it_starts_work() {
     });
     ui.wait_until("whose it is, over the task", |window, _, _| {
         let said = |label| !window.find_all_by_label(label).is_empty();
-        said("Asked for by john on Discord, approved by you")
+        said("Asked for by john in #agents, approved by you")
             && said("helper (bot): Fix the entries.")
     });
 }

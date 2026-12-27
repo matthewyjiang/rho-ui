@@ -16,7 +16,7 @@ use gpui_kit::component::{
     bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonVariants as _},
     h_flex,
-    message::{Message, MessageAvatar, MessageContent, MessageHeader},
+    message::{Message, MessageAlignment, MessageAvatar, MessageContent, MessageHeader},
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -98,6 +98,14 @@ pub(super) fn messages(entry: &Entry) -> &[DiscordMessage] {
     match entry {
         Entry::User(message) => message.asked().map_or(&[], |asked| &asked.messages),
         _ => &[],
+    }
+}
+
+/// The task that `entry` is, in the Markdown of the bot that wrote it.
+pub(super) fn task(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::User(message) => message.asked()?.task().map(|task| &*task.text),
+        _ => None,
     }
 }
 
@@ -554,8 +562,9 @@ impl Transcript {
             older_left_out,
             approved,
             name,
-            ..
+            channel,
         } = asked;
+        let is_task = asked.task().is_some();
         let at = self.ix(ix);
         let key = SharedString::from(format!("asked-{at}"));
         let opens = folded(messages);
@@ -577,7 +586,10 @@ impl Transcript {
         });
         let left_out =
             (*older_left_out && (open || opens == 0)).then(|| "Older messages left out".to_owned());
-        let whose = (*approved).then(|| format!("Asked for by {name} on Discord, approved by you"));
+        let whose = is_task.then(|| {
+            let approved = if *approved { ", approved by you" } else { "" };
+            format!("Asked for by {name} in #{channel}{approved}")
+        });
         let mut reactions = self.render_reaction(ix, entries, window, cx);
         let lines = (messages.iter().enumerate())
             .skip(if open { 0 } else { opens })
@@ -587,32 +599,47 @@ impl Transcript {
                     marks.text(text.to_owned(), cx)
                 };
                 let bot = if said.bot { " (bot)" } else { "" };
-                let name = div().min_w_0().truncate();
-                let header = MessageHeader::new()
-                    .child(name.child(part(CardPart::Chip, &said.name)))
-                    // A webhook takes any name, the person's too.
-                    .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
                 let text = div()
                     .id(SharedString::from(format!("{key}-message-{n}")))
                     .test_support()
                     .aria_label(format!("{}{bot}: {}", said.name, said.text))
-                    .child(part(CardPart::Text, &said.text));
+                    .child(if is_task {
+                        self.written(ix, cx).into_any_element()
+                    } else {
+                        part(CardPart::Text, &said.text).into_any_element()
+                    });
                 // The last is the one that @ed the bot.
                 let reactions = reactions.take_if(|_| n + 1 == messages.len());
+                let (message, variant) = if said.owner {
+                    // The side and the picture say whose it is.
+                    let message = Message::new().alignment(MessageAlignment::End);
+                    (message, BubbleVariant::Muted)
+                } else {
+                    let name = div().min_w_0().truncate();
+                    let header = MessageHeader::new()
+                        .child(name.child(part(CardPart::Chip, &said.name)))
+                        // A webhook takes any name, the person's too.
+                        .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
+                    (Message::new().header(header), BubbleVariant::Outline)
+                };
                 let bubble = Bubble::new()
-                    .with_variant(BubbleVariant::Outline)
+                    .with_variant(variant)
                     .child(text)
                     .when_some(reactions, Bubble::reactions);
-                // The task of work is the bot's own, in a session not its own.
+                // A task is the bot's own, in a session not its own.
                 let bot = self.bots.iter().find(|(name, _)| **name == said.name);
-                let sender = match bot.filter(|_| *approved && said.bot) {
+                let sender = match bot.filter(|_| is_task) {
                     Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
                     None => self.avatars.sender(said).into_any_element(),
                 };
-                Message::new()
+                message
                     .avatar_slot(beside(sender))
-                    .header(header)
-                    .content(MessageContent::new().bubble(bubble))
+                    .content(
+                        MessageContent::new()
+                            // Across first, as in [`Self::reply`].
+                            .when(is_task, gpui_kit::Styled::flex_row)
+                            .bubble(bubble),
+                    )
                     .with_stack_style(gpui_kit::StyleRefinement::default().gap(space::PART))
             })
             .collect::<Vec<_>>();
