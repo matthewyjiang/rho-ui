@@ -6,9 +6,9 @@ use std::time::Duration;
 use gpui_kit::{
     component::message_scroller::MessageScrollerState,
     px,
-    test::{TestEventExt as _, TestWindowExt as _},
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
     ClipboardEntry, ExternalPaths, InputEvent as _, ListOffset, Pixels, Point, SharedString,
-    TouchEvent, TouchPhase,
+    TouchEvent, TouchPhase, Window,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
@@ -16,8 +16,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    bounds, composer_attachments, is_usable, is_visible, message_enter, open_from_menu, pasted_png,
-    Harness, Send, RED,
+    bounds, click_menu_item, composer_attachments, is_usable, is_visible, menu_labels,
+    message_enter, open_from_menu, pasted_png, Harness, Send, RED,
 };
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
@@ -67,9 +67,7 @@ fn open_with_tree(
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     assert!(moved, "the transcript has rows to scroll to");
     ui.frame();
-    ui.wait_until("u0's moves", |window, _, _| {
-        window.try_find(id("edit", u0)).is_some()
-    });
+    offers_moves(&mut ui);
     (ui, ids)
 }
 
@@ -114,8 +112,60 @@ pub(super) fn hover(ui: &mut Harness, id: SharedString) {
     });
 }
 
-/// Clicks `id` once it takes clicks: a message's moves take none until
-/// the tree is read again after a turn, an attach or a move.
+/// Waits until messages' menus offer their moves: they don't until the tree is
+/// read again after a turn, an attach or a move.
+pub(super) fn offers_moves(ui: &mut Harness) {
+    ui.wait_until("the messages' moves", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).transcript().takes_moves())
+    });
+}
+
+/// Opens the ⋯ menu of `message`, such as "user-0", under the pointer.
+pub(super) fn open_menu(ui: &mut Harness, message: &SharedString) {
+    hover(ui, message.clone());
+    click(ui, SharedString::from(format!("{message}-menu")));
+    ui.wait_until("the menu", |window, _, _| !menu_items(window).is_empty());
+    ui.settle();
+}
+
+/// The items of the menu open, each by its label, and whether it is greyed
+/// out.
+pub(super) fn menu_items(window: &Window) -> Vec<(String, bool)> {
+    let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+    let item = |item: &gpui_kit::test::ElementSnapshot| {
+        let label = item.label().unwrap_or_default().to_owned();
+        (label, item.disabled() == Some(true))
+    };
+    items.iter().map(item).collect()
+}
+
+/// The labels in the ⋯ menu of `message`, which it opens, takes pictures of as
+/// `step`, and closes again.
+pub(super) fn message_menu(ui: &mut Harness, message: &SharedString, step: &str) -> Vec<String> {
+    open_menu(ui, message);
+    super::shots(ui, step);
+    let mut labels = Vec::new();
+    ui.act(|window, cx| {
+        labels = menu_labels(window);
+        window.press("escape", cx);
+    });
+    labels
+}
+
+/// Chooses `label` in the ⋯ menu of `message`, once it offers its moves.
+fn choose(ui: &mut Harness, message: &SharedString, label: &str) {
+    offers_moves(ui);
+    open_menu(ui, message);
+    click_menu_item(ui, label);
+}
+
+const EDIT: &str = "Edit";
+const REWIND: &str = "Rewind files and conversation…";
+const CONTINUE: &str = "Continue from this reply";
+
+/// Clicks `id` once it takes clicks, as Undo doesn't while a move is under
+/// way.
 fn click(ui: &mut Harness, id: SharedString) {
     ui.wait_until(&format!("{id} to take a click"), |window, _, _| {
         is_usable(window, id.clone())
@@ -142,72 +192,86 @@ fn select(node: &str) -> TreeChange {
     TreeChange::Select(TreeNodeId::new(node))
 }
 
-/// Edit and Rewind show once Tab reaches them, with the pointer elsewhere,
-/// and hide again once it leaves.
+/// A message's menu shows once Tab reaches it, with the pointer elsewhere,
+/// takes the keys, and hides again once Tab leaves.
 #[test]
-fn a_messages_actions_show_for_the_keyboard() {
+fn a_messages_menu_works_from_the_keyboard() {
     let rows = vec![
         tree_start("start"),
         tree_turn("u0", "start", Some("cp0")),
         tree_turn("u1", "u0", None),
     ];
     let (mut ui, Entries { u0, .. }) = open_with_tree("moves-by-keyboard", rows, "u1");
-    let moves = SharedString::from(format!("user-{u0}-moves"));
-    ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
-    let on = |ui: &mut Harness, button: SharedString| {
-        let on = |window: &gpui_kit::Window| {
-            let button = window.try_find(button.clone());
-            button.is_some_and(|button| button.focused() == Some(true))
-        };
-        let on = ui.cx.update_window(ui.window, |_, window, _| on(window));
-        on.expect("window is open")
+    let more = SharedString::from(format!("user-{u0}-more"));
+    let seen = |ui: &mut Harness| {
+        ui.settle();
+        let mut seen = false;
+        ui.act(|window, _| seen = is_visible(window, more.clone()));
+        seen
     };
+    assert!(!seen(&mut ui));
     // More stops than the window has: a tripwire.
     let mut presses = 0;
-    while !on(&mut ui, id("edit", u0)) {
+    while !seen(&mut ui) {
         ui.act(|window, cx| window.press("tab", cx));
         presses += 1;
-        assert!(presses < 100, "Tab never reached Edit");
+        assert!(presses < 100, "Tab never reached the menu");
     }
-    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Edit shows"));
-    ui.shot("edit");
+    ui.shot("reached");
     ui.act(|window, cx| window.press("tab", cx));
-    assert!(on(&mut ui, id("rewind", u0)));
-    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Rewind shows"));
-    ui.act(|window, cx| window.press("tab", cx));
-    ui.act(|window, _| assert!(!is_visible(window, moves), "both hide"));
+    assert!(!seen(&mut ui), "hidden once Tab leaves");
+    ui.act(|window, cx| window.press("shift-tab", cx));
+    // Copy, then Edit.
+    for key in ["enter", "down", "down", "enter"] {
+        ui.act(|window, cx| window.press(key, cx));
+        ui.settle();
+    }
+    wait_for_changes(&mut ui, &[select("start")]);
 }
 
-/// A finger can't hover, so Edit is hidden until its message is tapped:
-/// a tap where it will be shows it rather than editing, one on it then
-/// edits, and one elsewhere hides it again.
+/// A finger can't hover, so a message's menu is hidden until the message is
+/// tapped: a tap where its button will be shows that rather than pressing it,
+/// one on it then opens the menu, and one elsewhere hides it again.
 #[test]
-fn a_finger_sees_a_messages_actions_before_they_act() {
+fn a_finger_sees_a_messages_menu_before_it_opens() {
     let rows = vec![
         tree_start("start"),
         tree_turn("u0", "start", None),
         tree_turn("u1", "u0", None),
     ];
     let (mut ui, Entries { u0, reply, .. }) = open_with_tree("moves-by-touch", rows, "u1");
-    let edit = id("edit", u0);
-    let moves = SharedString::from(format!("user-{u0}-moves"));
-    ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
+    let button = SharedString::from(format!("user-{u0}-menu"));
+    let more = SharedString::from(format!("user-{u0}-more"));
+    let shows = |ui: &mut Harness| {
+        ui.settle();
+        let mut shows = (false, false);
+        ui.act(|window, _| {
+            shows = (
+                is_visible(window, more.clone()),
+                !menu_items(window).is_empty(),
+            );
+        });
+        shows
+    };
+    assert_eq!(shows(&mut ui), (false, false));
 
-    tap(&mut ui, &edit);
-    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the tap shows Edit"));
+    tap(&mut ui, &button);
+    assert_eq!(shows(&mut ui), (true, false), "the tap shows the button");
     ui.shot("tapped");
 
     tap(&mut ui, &id("reply", reply));
-    ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "hidden again"));
+    assert_eq!(shows(&mut ui), (false, false), "hidden again");
 
     // Nor does a tap act on what a mouse has since hidden.
     tap(&mut ui, &id("user", u0));
-    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the message shows it"));
+    assert_eq!(shows(&mut ui), (true, false), "the message shows it");
     hover(&mut ui, id("reply", reply));
-    ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "the mouse is elsewhere"));
-    tap(&mut ui, &edit);
-    ui.act(|window, _| assert!(is_visible(window, moves), "it shows first"));
-    tap(&mut ui, &edit);
+    assert_eq!(shows(&mut ui), (false, false), "the mouse is elsewhere");
+    tap(&mut ui, &button);
+    assert_eq!(shows(&mut ui), (true, false), "it shows first");
+    tap(&mut ui, &button);
+    assert_eq!(shows(&mut ui), (true, true), "then it opens");
+    click_menu_item(&mut ui, EDIT);
     wait_for_changes(&mut ui, &[select("start")]);
 }
 
@@ -233,14 +297,12 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
     ui.wait_until("u1's switcher", |window, _, _| {
         window.try_find(id("version", at.u1)).is_some()
     });
-    ui.shot("actions");
-
-    hover(&mut ui, id("reply", at.reply));
-    ui.wait_until("Continue to take a click", |window, _, _| {
-        is_usable(window, id("continue", at.reply))
-    });
-    ui.shot("continue");
-    click(&mut ui, id("continue", at.reply));
+    offers_moves(&mut ui);
+    let user = message_menu(&mut ui, &id("user", at.u0), "actions");
+    assert_eq!(user, ["Copy", EDIT, REWIND]);
+    let reply = message_menu(&mut ui, &id("reply", at.reply), "continue");
+    assert_eq!(reply, ["Copy", CONTINUE]);
+    choose(&mut ui, &id("reply", at.reply), CONTINUE);
     wait_for_changes(&mut ui, &[select("u0")]);
     ui.wait_until("the notice of the continue", |window, _, _| {
         is_visible(window, "history-notice")
@@ -251,8 +313,7 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
     click(&mut ui, id("older", at.u1));
     wait_for_changes(&mut ui, &[select("u0"), select("u1"), select("u1b")]);
 
-    hover(&mut ui, id("user", at.u0));
-    click(&mut ui, id("edit", at.u0));
+    choose(&mut ui, &id("user", at.u0), EDIT);
     let edits = [select("u0"), select("u1"), select("u1b"), select("start")];
     wait_for_changes(&mut ui, &edits);
     ui.wait_until("the notice of the edit", |window, _, _| {
@@ -330,8 +391,7 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
         assert_eq!(file.path().as_ref(), Some(&kept));
     };
     ui.type_in("a draft");
-    hover(&mut ui, "user-0".into());
-    click(&mut ui, "edit-0".into());
+    choose(&mut ui, &"user-0".into(), EDIT);
     came_back(&mut ui);
     ui.act(|window, cx| window.input("!", cx));
     assert_eq!(ui.composer_text(), format!("{asked}\n\na draft!"));
@@ -346,8 +406,7 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     ui.act(|window, cx| window.press("secondary-a", cx));
     ui.act(|window, cx| window.press("backspace", cx));
 
-    hover(&mut ui, "user-0".into());
-    click(&mut ui, "edit-0".into());
+    choose(&mut ui, &"user-0".into(), EDIT);
     came_back(&mut ui);
     super::shots(&mut ui, "edited");
     ui.wait_until("Undo is ready", |window, _, _| {
@@ -361,8 +420,7 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
             .is_some_and(|view| view.read(cx).composer_prompt(cx).is_empty())
     });
 
-    hover(&mut ui, "user-0".into());
-    click(&mut ui, "rewind-0".into());
+    choose(&mut ui, &"user-0".into(), REWIND);
     ui.wait_until("the dialog", |window, _, _| {
         is_visible(window, "rewind-dialog")
     });
@@ -442,9 +500,8 @@ fn cancelling_an_edit_restores_the_transcript_view() {
         .position(|entry| matches!(entry, Entry::User(prompt) if prompt.id() == "u4"))
         .expect("the middle prompt was replayed");
     let edit_middle = |ui: &mut Harness| {
-        let [user, edit] = ["user", "edit"].map(|kind| ui.entry_id(kind, middle_prompt));
-        hover(ui, user);
-        click(ui, edit);
+        let user = ui.entry_id("user", middle_prompt);
+        choose(ui, &user, EDIT);
     };
     let mut changes = Vec::new();
     for (follow, escape) in [(true, false), (false, false), (false, true)] {
@@ -620,8 +677,7 @@ fn a_rewind_asks_with_its_plan_then_says_what_it_did() {
     let rewind = TreeChange::Rewind(TreeNodeId::new("cp0"));
     ui.fake().conflict_checkpoint(&old, "cp1");
 
-    hover(&mut ui, id("user", at.u0));
-    click(&mut ui, id("rewind", at.u0));
+    choose(&mut ui, &id("user", at.u0), REWIND);
     ui.wait_until("the dialog", |window, _, _| {
         is_visible(window, "rewind-dialog")
     });
@@ -639,8 +695,7 @@ fn a_rewind_asks_with_its_plan_then_says_what_it_did() {
 
     // Asked again, then moved on before the click: cp1's turn is off the
     // branch now, so every file goes back.
-    hover(&mut ui, id("user", at.u0));
-    click(&mut ui, id("rewind", at.u0));
+    choose(&mut ui, &id("user", at.u0), REWIND);
     ui.wait_until("the dialog", |window, _, _| {
         is_visible(window, "rewind-dialog")
     });

@@ -1,21 +1,18 @@
 //! What a message offers to move the session's conversation along its
-//! tree, as the tree's [`Marks`] say it can: on hover, at a finger's tap on
-//! it, or with the keyboard on them ([`OnReach`]), a user message shows
-//! Edit, if the person wrote it, and Rewind, if its turn took a workspace
-//! checkpoint; under it, the switcher, when its prompt has other versions;
-//! the last reply of
-//! a turn the conversation went on past shows Continue from this reply,
-//! under its time, or beside Copy on a phone's page. The transcript draws
-//! them; the session view reads the tree and carries out the [`Move`] a
-//! click asks for.
+//! tree, as the tree's [`Marks`] say it can: the menu of a message the
+//! person wrote has Edit, and Rewind, if its turn took a workspace
+//! checkpoint ([`MenuMoves`]); the card of one they didn't write has Rewind
+//! alone, as a button; under a message is the switcher, when its prompt has
+//! other versions; the menu of the last reply of a turn the conversation
+//! went on past has Continue from this reply. The transcript draws them; the
+//! session view reads the tree and carries out the [`Move`] a click asks for.
 //!
 //! A session whose runtime keeps its own conversation has no tree: its user
-//! messages show Edit and Rewind greyed out, with the daemon's reason.
+//! messages' menus show Edit and Rewind greyed out, with the daemon's reason.
 //!
 //! While a turn runs, or until the tree is read again after it may have
-//! changed, the moves wait: the hover actions hide, the switcher stays in
-//! place disabled, and Continue keeps its place hidden, so no row changes
-//! height as turns start and end.
+//! changed, the moves wait: the menus leave them out, and the switcher stays
+//! in place disabled, so no row changes height as turns start and end.
 
 use std::rc::Rc;
 
@@ -23,16 +20,21 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    h_flex,
+    menu::{PopupMenu, PopupMenuItem},
+    ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    SharedString, Styled as _, Window,
 };
 
 use super::Ix;
-use crate::on_reach::{OnReach, Reach};
+
+/// The most width the reason that moves are greyed out takes in a menu: it
+/// wraps, rather than widen the menu past a phone's page.
+const WHY_WIDTH: Rems = Rems(16.);
 
 /// A move along the session's tree that a message's action asks for, of
 /// the prompt whose user message has the ID `prompt`.
@@ -83,8 +85,7 @@ pub(crate) struct Marks {
 pub(crate) enum TreeRead {
     /// Read since it last may have changed: the moves take clicks.
     Current,
-    /// It may have changed since: the moves stay drawn, but take no
-    /// clicks until it is read again.
+    /// It may have changed since: the moves wait until it is read again.
     Stale,
 }
 
@@ -130,30 +131,83 @@ impl Offer<'_> {
     }
 }
 
-/// User message `ix`'s actions, left of its time: shown while the pointer
-/// is on the message, as the time is, a finger tapped it, or the keyboard is
-/// on them, and while no turn runs.
-pub(super) fn user_actions(ix: Ix, reach: &Reach, offer: &Offer<'_>) -> Option<AnyElement> {
-    (offer.moves != Moves::Waiting).then(|| {
-        let buttons = h_flex()
-            .gap_0p5()
-            .child(offer.button(
-                "edit",
-                ix,
-                Lucide::Pencil,
-                "Edit: ask again from before this message",
-                MoveKind::Edit,
-            ))
-            .when(offer.marks.rewinds, |this| {
-                this.child(rewind_button(ix, offer))
-            });
-        OnReach::new(format!("user-{ix}-moves"), reach, buttons).into_any_element()
-    })
+/// The moves in a message's menu, under its Copy.
+#[derive(Clone)]
+pub(super) struct MenuMoves {
+    moves: Vec<(MoveKind, &'static str, Lucide)>,
+    prompt: SharedString,
+    /// Why they are greyed out, if they are.
+    refused: Option<SharedString>,
+    on_move: MoveHandler,
+}
+
+impl MenuMoves {
+    /// `moves`, of what `offer` offers, unless they wait.
+    fn of(offer: &Offer<'_>, moves: Vec<(MoveKind, &'static str, Lucide)>) -> Option<Self> {
+        let refused = match offer.moves {
+            Moves::Live => None,
+            Moves::Refused(why) => Some(why.clone()),
+            Moves::Waiting => return None,
+        };
+        Some(Self {
+            moves,
+            prompt: offer.prompt.clone(),
+            refused,
+            on_move: Rc::clone(offer.on_move),
+        })
+    }
+
+    /// Those of a message the person wrote: Edit, and Rewind when its turn
+    /// took a workspace checkpoint.
+    pub(super) fn of_prompt(offer: &Offer<'_>) -> Option<Self> {
+        let mut moves = vec![(MoveKind::Edit, "Edit", Lucide::Pencil)];
+        if offer.marks.rewinds {
+            let label = "Rewind files and conversation…";
+            moves.push((MoveKind::Rewind, label, Lucide::Undo2));
+        }
+        Self::of(offer, moves)
+    }
+
+    /// That of a turn's last reply.
+    pub(super) fn of_reply(offer: &Offer<'_>) -> Option<Self> {
+        let label = "Continue from this reply";
+        Self::of(offer, vec![(MoveKind::Continue, label, Lucide::GitFork)])
+    }
+
+    /// `menu` with them, and why they are greyed out.
+    pub(super) fn add_to(&self, menu: PopupMenu) -> PopupMenu {
+        let menu = self.moves.iter().fold(menu, |menu, &(kind, label, icon)| {
+            let on_move = Rc::clone(&self.on_move);
+            let action = Move {
+                prompt: self.prompt.clone(),
+                kind,
+            };
+            menu.item(
+                PopupMenuItem::new(label)
+                    .icon(icon)
+                    .disabled(self.refused.is_some())
+                    .on_click(move |_, window, cx| on_move(action.clone(), window, cx)),
+            )
+        });
+        let Some(why) = self.refused.clone() else {
+            return menu;
+        };
+        let said = why.clone();
+        let why = PopupMenuItem::element(move |_, cx| {
+            div()
+                .max_w(WHY_WIDTH)
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(why.clone())
+        });
+        menu.item(why.accessibility_label(said).disabled(true))
+    }
 }
 
 /// Rewind, for user message `ix`, one the person didn't write, which
 /// offers no Edit: when its turn took a workspace checkpoint, and no turn
-/// runs. Its row shows it as a [`OnReach`].
+/// runs. Its row shows it once it is reached for.
 pub(super) fn rewind(ix: Ix, offer: &Offer<'_>) -> Option<AnyElement> {
     (offer.moves != Moves::Waiting && offer.marks.rewinds)
         .then(|| rewind_button(ix, offer).into_any_element())
@@ -211,22 +265,5 @@ pub(super) fn switcher(
                 .child(format!("{} / {of}", at + 1)),
         )
         .child(newer)
-        .into_any_element()
-}
-
-/// Continue from this reply, for reply `ix`, under its time: shown while
-/// the pointer is on the reply, a finger tapped it, or the keyboard is on
-/// the button, and the moves take clicks. Its place stays while it hides, so
-/// the reply keeps its height.
-pub(super) fn continue_button(ix: Ix, reach: &Reach, offer: &Offer<'_>) -> AnyElement {
-    let button = offer.button(
-        "continue",
-        ix,
-        Lucide::GitFork,
-        "Continue from this reply",
-        MoveKind::Continue,
-    );
-    OnReach::new(format!("reply-{ix}-moves"), reach, button)
-        .when(offer.moves != Moves::Live, OnReach::hidden)
         .into_any_element()
 }

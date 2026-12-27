@@ -41,7 +41,7 @@ use crate::{
     bot_face::{self, face},
     design::space,
     emoji,
-    on_reach::Reach,
+    on_reach::{OnReach, Reach},
     rail::{Link, OpenHandler},
     window_fit::Room,
     words::counted,
@@ -785,7 +785,7 @@ impl Transcript {
             .id(SharedString::from(format!("{id}-text")))
             .test_support()
             .child(body);
-        let more = more(kind, ix, &reach, copy_text, arrived, cx);
+        let more = more(kind, ix, &reach, copy_text, None, arrived, cx);
         let row = v_flex()
             .id(id.clone())
             .test_support()
@@ -797,13 +797,13 @@ impl Transcript {
                 .child(Self::reply(body, None))
                 .children(note)
                 .mb(-REACH_LINE_IN_GAP)
-                .child(reach_line(kind, ix, &reach, [Some(more)], None, cx)),
+                .child(reach_line(more)),
         };
         reach.row(id, row).into_any_element()
     }
 
     /// `body` in the bot's bubble, and what is `beside` that.
-    fn reply(body: impl IntoElement, beside: Option<AnyElement>) -> Message {
+    fn reply(body: impl IntoElement, beside: Option<OnReach>) -> Message {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
             .child(body);

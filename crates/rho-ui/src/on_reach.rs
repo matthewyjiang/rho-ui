@@ -87,8 +87,6 @@ pub(crate) struct OnReach {
     id: SharedString,
     group: &'static str,
     tapped: Rc<Cell<bool>>,
-    /// `false` keeps them hidden whatever is on them.
-    live: bool,
     buttons: AnyElement,
 }
 
@@ -102,16 +100,7 @@ impl OnReach {
             id: id.into(),
             group: reach.group,
             tapped: Rc::clone(&reach.tapped),
-            live: true,
             buttons: buttons.into_any_element(),
-        }
-    }
-
-    /// Keeps them hidden whatever is on them.
-    pub(crate) fn hidden(self) -> Self {
-        Self {
-            live: false,
-            ..self
         }
     }
 }
@@ -124,7 +113,7 @@ impl RenderOnce for OnReach {
             .read(cx)
             .clone();
         let focused = focus.contains_focused(window, cx);
-        let shown = self.live && (focused || self.tapped.get());
+        let shown = focused || self.tapped.get();
         div()
             .id(self.id)
             .test_support()
@@ -133,9 +122,7 @@ impl RenderOnce for OnReach {
             .track_focus(&focus)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .opacity(if shown { 1. } else { 0. })
-            .when(self.live, |this| {
-                this.group_hover(self.group, |style| style.opacity(1.))
-            })
+            .group_hover(self.group, |style| style.opacity(1.))
             .child(self.buttons)
             // Over the hidden buttons, so it has a finger's tap before them.
             .when(!shown, |this| {

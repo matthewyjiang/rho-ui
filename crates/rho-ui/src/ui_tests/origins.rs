@@ -166,7 +166,7 @@ fn a_message_the_person_did_not_write_sits_on_the_rail() {
     });
     ui.act(|window, _| {
         assert!(
-            window.try_find(format!("edit-{pr_ix}")).is_none(),
+            window.try_find(format!("user-{pr_ix}-menu")).is_none(),
             "a message the person didn't write can't be asked again"
         );
     });

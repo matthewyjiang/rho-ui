@@ -8,4 +8,4 @@ A session's conversation is a tree. Editing a message, asking it again, or conti
 
 - Editing puts the message back in the composer with its attachments, except a file sent by path that is gone.
 - Switching to a branch continues from that branch's newest turn, not from the row you opened.
-- Messages don't offer these moves while a turn runs.
+- These moves are in a message's **⋯** menu, which leaves them out while a turn runs.

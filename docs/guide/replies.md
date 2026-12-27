@@ -15,6 +15,6 @@ An empty required field can block submission before you touch it. Its hint becom
 
 A form's list of 20 rows or more has a search. It also finds words in closed sections, and what you type isn't sent. A list whose rows hold choices or other input fields has no search, because it could hide a question that is still open.
 
-A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in. The reply's Copy button takes all of it, as Markdown.
+A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in. **Copy**, in the reply's **⋯** menu, takes all of it, as Markdown.
 
-On a phone, tap the end of a reply for that button. To select text there, press and hold it once the page is still: a finger that lands while the page moves only stops it.
+On a phone, tap a message for its **⋯** menu, and a long reply at its end. To select text there, press and hold it once the page is still: a finger that lands while the page moves only stops it.

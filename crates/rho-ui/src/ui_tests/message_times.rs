@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{fake_daemon::Script, Entry, RunState};
 
-use super::{is_visible, new_session_with, replied, Harness};
+use super::{click_menu_item, is_visible, new_session_with, replied, Harness};
 use crate::settings::{Appearance, Settings};
 
 /// A reply's time, shown while the pointer is on the reply, sits beside
@@ -66,7 +66,7 @@ fn copy_takes_a_whole_reply_as_markdown() {
         let view = app.read(cx).active_session().expect("a session is open");
         view.update(cx, |view, cx| view.transcript().scroll_to_entry(ix, cx));
     });
-    let copy = id("-copy");
+    let menu = id("-menu");
     ui.wait_until("the reply's start", |window, _, _| {
         is_visible(window, id(""))
     });
@@ -75,8 +75,9 @@ fn copy_takes_a_whole_reply_as_markdown() {
         window.pointer_move(center, None, cx);
     });
     ui.act(|window, cx| {
-        window.within(copy).click("copy-reply", cx);
+        window.click(menu, cx);
     });
+    click_menu_item(&mut ui, "Copy");
     super::shots(&mut ui, "copied");
     let copied = (ui.cx).update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied, Some(reply));
