@@ -1,7 +1,7 @@
 // Every component of `rho-ui`, in one small panel that works.
 import {
-  act, Button, Checkbox, computed, data, Dialog, Field, Footer, List, Menu, MenuItem, MenuLine, Notice, now, Panel, Row, Search,
-  Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
+  act, Button, Checkbox, computed, copy, data, Dialog, Field, Footer, List, Menu, MenuItem, MenuLine, Notice, now, openLink, Panel, Row,
+  saved, Search, Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
 } from "rho-ui";
 
 type Build = { id: number; title: string; state: "passed" | "failed" | "waiting"; took: string };
@@ -11,8 +11,8 @@ const program = data<{ builds: Build[]; settings: Setup }>();
 
 const part = signal("builds");
 const search = signal("");
-const state = signal("all");
-const order = signal("newest");
+const state = saved("state", "all");
+const order = saved("order", "newest");
 const adding = signal(false);
 const title = signal("");
 const added = signal("");
@@ -69,6 +69,8 @@ const Builds = () => (
               <MenuItem icon="play" label="Run" onPress={() => act("run", { id: build().id })} />
               <MenuItem icon="upload" label="Publish" onPress={() => act("publish", { id: build().id })} />
               <MenuItem icon="download" label="Download" disabled onPress={() => {}} />
+              <MenuItem icon="copy" label="Copy title" onPress={() => copy(build().title)} />
+              <MenuItem icon="external-link" label="Open in browser" onPress={() => openLink(`https://example.com/builds/${build().id}`)} />
               <MenuLine />
               <MenuItem icon="trash" label="Delete…" danger onPress={() => deleting.set(build())} />
             </>

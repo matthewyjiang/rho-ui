@@ -5,7 +5,7 @@ import * as source from "./rho-ui";
 
 type Source = typeof source;
 type Declares = Omit<typeof Declared, "jsx" | "jsxs" | "Fragment">;
-type Value = "act" | "computed" | "data" | "now" | "read" | "signal";
+type Value = "act" | "computed" | "copy" | "data" | "now" | "openLink" | "read" | "saved" | "signal";
 export const values: Pick<Declares, Value> = source;
 
 type Takes<F> = F extends (...args: infer Args) => unknown ? Args : never;

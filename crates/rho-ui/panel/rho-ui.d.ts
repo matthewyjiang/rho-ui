@@ -32,6 +32,13 @@ export interface Signal<T> {
   update(change: (value: T) => T): void;
 }
 export function signal<T>(value: T): Signal<T>;
+/**
+ * A `signal` that Rho UI keeps when the tab closes and when it restarts, for what
+ * the user chose, such as a filter. `name` is its own in this panel, `value` what
+ * it is until the user chooses. It keeps what JSON can say. Read it in a
+ * component or a `computed`: at the top of the file it still has its first `value`.
+ */
+export function saved<T>(name: string, value: T): Signal<T>;
 /** A value made from others, worked out again when one of them changes. */
 export function computed<T>(make: () => T): () => T;
 
@@ -43,6 +50,10 @@ export function now(): number;
 export function act<T = unknown>(name: string, args?: unknown): Promise<T>;
 /** Asks the program for the details of something. Its answer, or an `Error` in its words. */
 export function read<T = unknown>(name: string, args?: unknown): Promise<T>;
+/** Opens an `https:`, `http:` or `mailto:` address in the user's browser. Any other is an `Error`. */
+export function openLink(url: string): void;
+/** Puts text on the user's clipboard. */
+export function copy(text: string): Promise<void>;
 
 /**
  * What a press does. If it returns a promise, as `act` does, the control is busy
