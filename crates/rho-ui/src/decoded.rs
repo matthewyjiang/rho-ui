@@ -25,8 +25,8 @@ use gpui_kit::{
     canvas, div, img, AnyElement, App, AppContext as _, Asset, Bounds, Context, Corners, ElementId,
     Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, Pixels, Render, RenderImage, SharedString,
-    SharedUri, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    SvgRenderer, Task, Window,
+    SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _,
+    Subscription, SvgRenderer, Task, Window,
 };
 use image::ImageDecoder as _;
 use resvg::usvg::roxmltree;
@@ -236,13 +236,24 @@ pub(crate) fn source(image: &Arc<Image>) -> ImageSource {
 /// here, as Kit would decode the `data:` images in one by itself.
 pub(crate) fn text_view(state: &Entity<TextViewState>) -> TextView {
     #[expect(clippy::disallowed_methods, reason = "it draws them from in_text")]
-    TextView::new(state).image_source(in_text)
+    ours(TextView::new(state))
 }
 
 /// [`text_view`] of the Markdown `text`, whose view Kit keeps as `id`.
 pub(crate) fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>) -> TextView {
     #[expect(clippy::disallowed_methods, reason = "it draws them from in_text")]
-    TextView::markdown(id, text).image_source(in_text)
+    ours(TextView::markdown(id, text))
+}
+
+/// `view` with what every text of ours sets.
+fn ours(view: TextView) -> TextView {
+    // Kit fits the box behind inline code to the font's capital height, which
+    // `DejaVu Sans Mono` doesn't give: its box was a strip along the bottom.
+    // With a padding set, even none, Kit fits it to the ascent and descent.
+    // This can go once Kit does so itself:
+    // https://github.com/longbridge/gpui-kit/issues/5236
+    view.image_source(in_text)
+        .inline_code_style(StyleRefinement::default().py_0())
 }
 
 /// An image that a text holds in the `data:` URL `url`: `None` if this app
@@ -669,6 +680,52 @@ mod tests {
         ] {
             assert_eq!(stands_alone(svg.as_bytes()), drawn, "{svg}");
         }
+    }
+
+    /// The box behind inline code covers its letters in a font that doesn't
+    /// say how tall its capitals are, as Linux's usual code font doesn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test sizes its window")]
+    fn inline_code_has_a_whole_box_in_a_font_without_a_capital_height() {
+        use gpui_kit::component::{ActiveTheme as _, Theme};
+        use gpui_kit::{px, size, HeadlessAppContext};
+
+        const FONT: &str = "DejaVu Sans Mono";
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+                // Dots, so that no letter is taken for the box's top.
+                div().p_4().child(markdown("text", "`....`"))
+            }
+        }
+
+        let mut cx = HeadlessAppContext::with_platform(
+            crate::ui_tests::text_system(),
+            Arc::new(crate::Assets),
+            crate::ui_tests::headless_renderer,
+        );
+        let em = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let font = cx.text_system().resolve_font(&gpui_kit::font(FONT));
+            let capitals = cx.text_system().cap_height(font, px(16.));
+            assert_eq!(capitals, px(0.), "{FONT} is installed, and gives none");
+            Theme::update(cx, |theme| theme.mono_font_family = FONT.into());
+            cx.theme().font_size
+        });
+        let window = cx
+            .open_window(size(px(200.), px(100.)), |_, cx| cx.new(|_| Page))
+            .expect("open a window");
+        cx.run_until_parked();
+        let shot = cx.capture_screenshot(window.into()).expect("draw it");
+        let page = shot.get_pixel(0, 0);
+        let rows = shot
+            .rows()
+            .filter(|row| row.clone().any(|pixel| pixel != page))
+            .count();
+        let scale = f64::from(shot.width()) / 200.;
+        let tall = f64::from(u32::try_from(rows).unwrap()) / scale;
+        assert!(tall >= f64::from(em) * 0.8, "the box is {tall} px tall");
     }
 
     /// Past the budget, the picture that left the screen first goes, not
