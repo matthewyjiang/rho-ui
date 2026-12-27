@@ -21,6 +21,7 @@ use gpui_kit::component::{
     setting::{RenderOptions, SettingItem},
     Disableable as _, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{rems, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::{
     HookContract, HookEvent, HooksConfigGetResponse, HooksConfigScope, HooksFile, HooksFileScope,
@@ -133,7 +134,9 @@ pub(super) fn hooks_groups(
         std::iter::once(item).chain(wrong).collect::<Vec<_>>()
     });
     let group = group
-        .items(edit.clone().map(edit::item))
+        .when_some(edit.clone(), |group, edit| {
+            group.action(&["Add a hook", "hooks.toml"], edit::add(edit))
+        })
         .items(broken(list, page.shown))
         .items(files);
     let hooks: Vec<(&HooksFile, &HookContract)> = list

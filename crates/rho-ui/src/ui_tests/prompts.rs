@@ -526,9 +526,9 @@ fn a_search_finds_the_prompts_page() {
         "AGENTS.md",
         "instructions",
         "prompt",
-        "template",
+        "prompt templates",
         "command",
-        "model",
+        "per-model prompts",
     ] {
         ui.act(|window, cx| window.press("secondary-f", cx));
         ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));

@@ -11,7 +11,7 @@ use gpui_kit::component::{
     h_flex,
     list::ListItem,
     setting::SettingItem,
-    v_flex, ActiveTheme as _, Icon, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -43,12 +43,14 @@ pub(super) fn item(cx: &App) -> SettingItem {
 
 /// The group, its buttons at the page's `size`.
 fn section(size: Size, cx: &App) -> GroupBox {
-    // Kit's setting group takes a title as text only: this draws Kit's group
-    // box itself, to have the buttons in its title.
+    // As a page's section has its title, in from the rows' edge as they are.
     let title = h_flex()
         .w_full()
+        .px_3()
+        .py_1()
         .gap(space::SIBLING)
-        .child(div().flex_1().child("Custom themes"))
+        .text_sm()
+        .child(div().flex_1().font_semibold().child("Custom themes"))
         .children(buttons(size, cx));
     // The rows' own padding takes them in to Kit's labels and controls: the
     // box adds only a part's space.
@@ -56,7 +58,7 @@ fn section(size: Size, cx: &App) -> GroupBox {
         .id("custom-themes")
         .fill()
         .content_style(StyleRefinement::default().p(space::PART))
-        .title(title)
+        .child(title)
         .child(rows(size, cx))
         .children(on_server(cx))
 }

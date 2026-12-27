@@ -26,8 +26,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    setting::{RenderOptions, SettingField, SettingItem},
-    Disableable as _, Sizable as _, WindowExt as _,
+    setting::{RenderOptions, SettingItem},
+    Disableable as _, WindowExt as _,
 };
 use gpui_kit::{
     rems, App, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription, Window,
@@ -42,7 +42,8 @@ use super::{
     configured::{Shown, Spot},
     detailed::DetailedRow,
     model_picker::{model_items, Listing, ModelPickers, Wanted},
-    status_mark, Mark, SettingsView, CONTROL_REMS,
+    navigation::add_button,
+    nothing, status_mark, Mark, SettingsView, CONTROL_REMS,
 };
 use crate::previews::{self, Previews};
 use crate::{
@@ -145,7 +146,7 @@ impl SettingsView {
     pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new("Agents", Lucide::Bot);
-        let mut head = match self.configured_head(page, view, cx) {
+        let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
         };
@@ -155,8 +156,8 @@ impl SettingsView {
             unread => return head.unlisted(unread, "agents"),
         };
         let shown = head.shown();
-        let new_agent = self.new_agent_item(&head.spot, shown.home, listed.agents.len());
-        let groups = Rows {
+        let new_agent = self.new_agent(&head.spot, shown.home);
+        let mut groups = Rows {
             view: self,
             configured: head.configured,
             entity: &self.configured.configured,
@@ -165,26 +166,31 @@ impl SettingsView {
             previews: previews::previews(cx),
         }
         .groups(listed);
-        head.items.push(new_agent);
-        head.page(groups)
+        if groups.is_empty() {
+            groups.push(PageSection::new().item(nothing("No agents")));
+        }
+        head.page(groups).action(
+            &["Create an agent", "New agent", "Create in a new session"],
+            new_agent,
+        )
     }
 
-    /// New agent…, which starts a session in the project shown, else in
+    /// What makes an agent: it starts a session in the project shown, else in
     /// the machine's home, that asks what the agent is for.
-    fn new_agent_item(&self, spot: &Spot, home: Option<&Path>, count: usize) -> SettingItem {
+    fn new_agent(
+        &self,
+        spot: &Spot,
+        home: Option<&Path>,
+    ) -> impl Fn(&Window, &App) -> Button + 'static {
         let place = spot
             .workspace
             .clone()
             .or_else(|| home.map(Path::to_path_buf))
             .map(|path| Place::new(spot.machine.clone(), path));
         let new_session = Rc::clone(&self.agents.new_session);
-        let field = SettingField::render(move |options, _, _| {
+        move |window, cx| {
             let (place, new_session) = (place.clone(), Rc::clone(&new_session));
-            Button::new("agent-def-new")
-                .outline()
-                .with_size(options.size())
-                .icon(Lucide::Plus)
-                .label("New agent in session…")
+            add_button("agent-def-new", "New agent in session…", window, cx)
                 .disabled(place.is_none())
                 .on_click(move |_, window, cx| {
                     if let Some(place) = place.clone() {
@@ -192,16 +198,7 @@ impl SettingsView {
                         new_session(place, CREATE.to_owned(), window, cx);
                     }
                 })
-        });
-        SettingItem::new(
-            if count == 1 {
-                "1 agent".to_owned()
-            } else {
-                format!("{count} agents")
-            },
-            field,
-        )
-        .keywords(["Create an agent", "New agent", "Create in a new session"])
+        }
     }
 }
 

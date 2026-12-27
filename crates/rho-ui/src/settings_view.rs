@@ -195,7 +195,8 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
                 view.bot.list();
                 view.start_on(BOT_PAGE, cx);
             }
-            Start::FirstPage | Start::AddForge(_) => {}
+            Start::AddForge(_) => view.start_on(SOURCE_CONTROL_PAGE, cx),
+            Start::FirstPage => {}
         }
         view
     });
@@ -943,6 +944,11 @@ fn status_mark(
         .child(div().min_w_0().truncate().child(text.into()))
 }
 
+/// The one row of a list with nothing in it, which `says` so.
+fn nothing(says: &'static str) -> SettingItem {
+    SettingItem::new(says, value("", Tone::Muted))
+}
+
 /// `item`, with `description` under its title if there is one. Kit gives
 /// even an empty description a line, which sets the title off its control.
 fn described(item: SettingItem, description: Option<String>) -> SettingItem {
@@ -1244,6 +1250,7 @@ const MACHINES_PAGE: usize = 2;
 const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
 const RHO_PAGE: usize = APP_PAGES;
 const PROVIDERS_PAGE: usize = APP_PAGES + 1;
+const SOURCE_CONTROL_PAGE: usize = APP_PAGES + 2;
 const WORKTREES_PAGE: usize = APP_PAGES + 3;
 /// Last, after those that are always there.
 const BOT_PAGE: usize = APP_PAGES + MACHINE_PAGES + EXTENSION_PAGES;
