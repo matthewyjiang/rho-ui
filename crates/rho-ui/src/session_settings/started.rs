@@ -243,7 +243,7 @@ pub(super) fn render_band(
             div()
                 .px(space::SIBLING)
                 .pb(space::SIBLING)
-                .child(row.render(Vec::new(), install, cx))
+                .child(row.render(install, cx))
         }))
         .when(applies == Applies::NewChildren, |this| {
             let text = "Applies to new child sessions";

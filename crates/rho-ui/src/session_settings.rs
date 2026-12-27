@@ -107,7 +107,7 @@ pub(crate) use install::Failure;
 pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use install::{InstallFocus, Offer};
 use install_notice::InstallRow;
-pub(crate) use install_notice::{failure_buttons, way_on, InstallNotice, Installed};
+pub(crate) use install_notice::{failure_buttons, InstallNotice, Installed};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,

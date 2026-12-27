@@ -5,19 +5,15 @@
 //! its agent is signed out, Sign in… does ([`crate::agent_sign_in`]).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{alert::Alert, button::Button, v_flex, Sizable as _};
-use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window,
-};
+use gpui_kit::component::{button::Button, Sizable as _};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{CutShort, Prompt, Recovery, RunState, Runtime, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
 use crate::auths::AwsSignIns;
-use crate::design::{space, TOOL};
-use crate::session_settings::{way_on, Availability, InstallNotice};
+use crate::design::{Notice, Tone, TOOL};
+use crate::session_settings::{Availability, InstallNotice};
 use crate::sign_in::SignInSlot;
 
 /// What Continue sends.
@@ -113,7 +109,7 @@ impl SessionView {
     }
 
     /// Why the last turn failed, if it did, with the button to go on.
-    pub(super) fn render_failure(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_failure(&self, cx: &mut Context<'_, Self>) -> Option<Notice> {
         let (RunState::Failed(why) | RunState::Unauthenticated(why)) = self.session.state() else {
             return None;
         };
@@ -146,41 +142,34 @@ impl SessionView {
                 .on_click(cx.listener(|this, _, window, cx| this.recover(window, cx)))
         });
         let buttons = Vec::from_iter(sign_in.into_iter().chain(recover));
-        let id = "turn-error-alert";
         // A refusal or a limit is no fault.
-        let (title, alert): (_, fn(_, SharedString) -> Alert) = match self.session.cut_short() {
-            None | Some(CutShort::Failed { .. }) => ("The turn failed", Alert::error),
-            Some(_) => ("The turn stopped early", Alert::warning),
+        let (title, tone) = match self.session.cut_short() {
+            None | Some(CutShort::Failed { .. }) => ("The turn failed", Tone::Error),
+            Some(_) => ("The turn stopped early", Tone::Warning),
         };
-        let (shown, alert) = match agent {
+        let (tone, text) = match agent {
             Some((runtime, SignIn::Done)) => {
                 let agent = runtime.name();
                 let now = format!("{agent} was signed out. It is signed in now.");
-                ("turn-signed-in", Alert::info(id, SharedString::from(now)))
+                (Tone::Info, now)
             }
-            _ => ("turn-error", alert(id, why.clone().into())),
+            _ => (tone, why.clone()),
         };
-        let alert = alert.title(title).small();
-        let buttons = match &self.failed_turn {
-            Some(failed) => {
-                // After a reconnect, not until it is checked again.
-                let runtime = self.settings.read(cx).runtime();
-                let current = failed.notice.read(cx).is_about(runtime, &self.daemon);
-                let availability = if self.link == Link::Following && current {
-                    Availability::Enabled
-                } else {
-                    Availability::Disabled
-                };
-                (failed.notice.read(cx)).render(buttons, availability, cx)
-            }
-            None => way_on(buttons),
+        // One ID throughout, which the focus of its buttons goes by.
+        let notice = Notice::new("turn-error", tone, text).title(title);
+        let Some(failed) = &self.failed_turn else {
+            return Some(notice.ways(buttons));
         };
-        Some(
-            v_flex()
-                .gap(space::PART)
-                .child(div().id(shown).test_support().child(alert))
-                .children(buttons),
-        )
+        // After a reconnect, not until it is checked again.
+        let runtime = self.settings.read(cx).runtime();
+        let install = failed.notice.read(cx);
+        let current = install.is_about(runtime, &self.daemon);
+        let availability = if self.link == Link::Following && current {
+            Availability::Enabled
+        } else {
+            Availability::Disabled
+        };
+        Some(install.add_to(notice, buttons, availability, cx))
     }
 
     /// The agent whose sign-in the last turn failed for, where its machine's

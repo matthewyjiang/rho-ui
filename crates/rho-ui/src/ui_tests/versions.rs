@@ -224,7 +224,7 @@ fn a_development_build_warns_until_closed() {
         is_visible(window, "skew-local") && is_visible(window, "restart-daemon-local")
     });
     shoot_sidebar(&mut ui, "warning");
-    ui.act(|window, cx| window.within("skew-local").click("close", cx));
+    ui.click("skew-close-local");
     ui.wait_until("the warning hidden", |window, cx, _| {
         !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
     });

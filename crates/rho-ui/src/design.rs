@@ -173,9 +173,9 @@ impl Tone {
     }
 }
 
-/// The least a [`Notice`]'s text takes beside its buttons, 224 pixels: with
-/// less room they go under it.
-const NOTICE_TEXT_LEAST: Rems = Rems(14.);
+/// The least a [`Notice`]'s text takes beside its buttons, 320 pixels: with
+/// less room, as on a phone, they go under it.
+const NOTICE_TEXT_LEAST: Rems = Rems(20.);
 
 /// How much of its color a notice's background has.
 pub(crate) const NOTICE_FILL: f32 = 0.08;
@@ -203,6 +203,8 @@ fn notice_box(
         .border_color(color.opacity(0.35))
         .bg(color.opacity(NOTICE_FILL))
         .text_sm()
+        // Also in a placeholder, which centers its text.
+        .text_left()
 }
 
 /// What the user should know, with the ways on at its right edge. Only the
@@ -215,7 +217,9 @@ pub(crate) struct Notice {
     title: Option<SharedString>,
     text: SharedString,
     bold: Vec<Range<usize>>,
+    trouble: Option<AnyElement>,
     ways: Vec<AnyElement>,
+    close: Option<Button>,
 }
 
 impl Notice {
@@ -226,7 +230,9 @@ impl Notice {
             title: None,
             text: text.into(),
             bold: Vec::new(),
+            trouble: None,
             ways: Vec::new(),
+            close: None,
         }
     }
 
@@ -241,11 +247,23 @@ impl Notice {
         self
     }
 
+    /// Puts `line` under the text: why a way on didn't work.
+    pub(crate) fn trouble(mut self, line: impl IntoElement) -> Self {
+        self.trouble = Some(line.into_any_element());
+        self
+    }
+
     /// Adds `buttons`, which stand under the text where there is no room
     /// beside it.
     pub(crate) fn ways(mut self, buttons: impl IntoIterator<Item = impl IntoElement>) -> Self {
         let buttons = buttons.into_iter().map(IntoElement::into_any_element);
         self.ways.extend(buttons);
+        self
+    }
+
+    /// Lets the user close it with `button`, which this makes a cross.
+    pub(crate) fn close(mut self, button: Button) -> Self {
+        self.close = Some(button);
         self
     }
 }
@@ -269,7 +287,8 @@ impl RenderOnce for Notice {
             .flex_1()
             .min_w_0()
             .children(title)
-            .child(StyledText::new(self.text).with_highlights(bold));
+            .child(StyledText::new(self.text).with_highlights(bold))
+            .children(self.trouble);
         let said = h_flex()
             .flex_grow_1()
             .flex_basis(NOTICE_TEXT_LEAST)
@@ -287,11 +306,14 @@ impl RenderOnce for Notice {
         let ways = (!self.ways.is_empty()).then(|| {
             h_flex()
                 .ml_auto()
+                .min_w_0()
                 .flex_wrap()
                 .justify_end()
                 .gap(space::SIBLING)
                 .children(self.ways)
         });
+        // Beside the text, whatever goes under it.
+        let said = said.children(self.close.map(cross));
         notice_box(self.id, color, says, cx)
             .test_support()
             .flex_wrap()
@@ -317,13 +339,16 @@ pub(crate) fn notice_row(
         .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         .child(div().flex_1().min_w_0().child(text))
         .children(action)
-        .children(close.map(|close| {
-            close
-                .ghost()
-                .xsmall()
-                .icon(IconName::X)
-                .accessibility_label("Close")
-        }))
+        .children(close.map(cross))
+}
+
+/// `button` as the cross that closes a notice.
+fn cross(button: Button) -> Button {
+    button
+        .ghost()
+        .xsmall()
+        .icon(IconName::X)
+        .accessibility_label("Close")
 }
 
 /// The line under a field saying why what it holds won't do, in the

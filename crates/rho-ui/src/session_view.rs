@@ -95,7 +95,6 @@ use web_time::Instant;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
@@ -143,7 +142,7 @@ use crate::{
     bot::{BotSession, Bots, Seat},
     bot_face::face,
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
-    design::{space, CONTENT_WIDTH, TOOL},
+    design::{self, space, Tone, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, Shape},
@@ -284,9 +283,6 @@ enum DropSaid {
     No,
     Yes,
 }
-
-/// Makes one kind of Kit alert, for [`SessionView::render_link`].
-type AlertOf = fn(gpui_kit::ElementId, SharedString) -> Alert;
 
 /// How the app follows a session again, from [`SessionView::reattach`].
 pub(crate) struct Follow {
@@ -3891,22 +3887,14 @@ impl SessionView {
 
     /// Why the session couldn't be opened, with Retry.
     fn render_attach_error(&self, why: &str, cx: &Context<'_, Self>) -> EmptyContent {
-        let alert = Alert::error("attach-error", SharedString::from(why.to_owned()))
-            .title("Couldn't open this session")
-            .small();
         // The parent's rows open a subagent's again.
         let retry = self.is_listed().then(|| {
-            let retry = Self::alert_button("attach-retry", "Retry")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEvent::OpenAgain)));
-            h_flex().justify_end().child(retry)
+            Self::alert_button("attach-retry", "Retry")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEvent::OpenAgain)))
         });
-        EmptyContent::new().max_w(rems(36.)).child(
-            v_flex()
-                .w_full()
-                .gap(space::PART)
-                .child(div().id("attach-error-notice").test_support().child(alert))
-                .children(retry),
-        )
+        let notice = design::Notice::new("attach-error-notice", Tone::Error, why.to_owned());
+        let notice = notice.title("Couldn't open this session").ways(retry);
+        EmptyContent::new().max_w(rems(36.)).child(notice)
     }
 
     /// What shows in place of a transcript with no rows yet.
@@ -4073,7 +4061,7 @@ impl SessionView {
     /// Says so while no connection follows the session: what it shows
     /// stays, and comes up to date once one does.
     fn render_link(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
-        let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
+        let (tone, Notice { title, text }) = match &self.link {
             Link::Following => return None,
             // Nothing, too, once the link is back and the session is being
             // followed again.
@@ -4083,32 +4071,31 @@ impl SessionView {
                 let outage = machines.said_outage(&machine)?;
                 let now = cx.background_executor().now();
                 let notice = outage.notice(&machines.label(&machine), now);
-                (Alert::info, notice)
+                (Tone::Info, notice)
             }
             // A restarted daemon holds no session yet.
             Link::Reconnecting => (
-                Alert::info,
+                Tone::Info,
                 Notice {
                     title: "Reconnecting".to_owned(),
                     text: "Waiting for Rho…".to_owned(),
                 },
             ),
             Link::Lost => (
-                Alert::warning,
+                Tone::Warning,
                 Notice {
                     title: "Disconnected from Rho".to_owned(),
                     text: "This session isn't being followed.".to_owned(),
                 },
             ),
             Link::Refused(why) => (
-                Alert::error,
+                Tone::Error,
                 Notice {
                     title: "Couldn't follow this session again".to_owned(),
                     text: why.clone(),
                 },
             ),
         };
-        let label = format!("{title}: {text}");
         let button = match &self.link {
             Link::Following | Link::Reconnecting => None,
             Link::Waiting(_) | Link::Lost => {
@@ -4125,22 +4112,12 @@ impl SessionView {
                 Some(Self::alert_button("link-retry", "Retry").on_click(follow))
             }
         };
-        Some(
-            v_flex()
-                .gap(space::PART)
-                .child(
-                    div()
-                        .id("link-notice")
-                        .test_support()
-                        .aria_label(label)
-                        .child(alert("link-alert".into(), text.into()).title(title).small()),
-                )
-                .children(button.map(|button| h_flex().justify_end().child(button))),
-        )
+        let notice = design::Notice::new("link-notice", tone, text);
+        Some(notice.title(title).ways(button))
     }
 
-    /// The button under an alert that does again, as `label` says, what the
-    /// alert says failed.
+    /// The button of a notice that does again, as `label` says, what the
+    /// notice says failed.
     fn alert_button(id: &'static str, label: &'static str) -> Button {
         Button::new(id)
             .outline()
@@ -4206,8 +4183,6 @@ impl SessionView {
             } else {
                 space::SIBLING
             })
-            // Each alert is wrapped so UI tests can find it: Kit's Alert
-            // does not register its ID with them.
             .children(self.render_link(cx))
             .children(self.render_failure(cx));
         let wrap = |content: gpui_kit::Div| {
@@ -4367,24 +4342,12 @@ impl SessionView {
             }
             Some(RefusedSwitch::Handoff(_)) | None => None,
         };
-        let alert = div()
-            .id("session-error")
-            .test_support()
-            .aria_label(message.clone())
-            .child(
-                Alert::warning("session-error-alert", SharedString::from(message))
-                    .small()
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-            );
-        Some(
-            v_flex()
-                .gap(space::PART)
-                .child(alert)
-                .children(bypass.map(|button| h_flex().justify_end().child(button))),
-        )
+        let close = Button::new("session-error-close").on_click(cx.listener(|this, _, _, cx| {
+            this.error = None;
+            cx.notify();
+        }));
+        let notice = design::Notice::new("session-error", Tone::Warning, message);
+        Some(notice.close(close).ways(bypass))
     }
 
     /// The button on the refusal of a switch to `to`, whose runtime runs in
