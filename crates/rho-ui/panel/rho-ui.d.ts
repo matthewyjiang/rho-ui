@@ -62,9 +62,10 @@ export function copy(text: string): Promise<void>;
  *
  * A control is known by its `name`, or `label` if it has no name, a `Row` or `Dialog`
  * by its `title`, and an item of a `List` by its id. Keep that the same while the
- * control is busy. Give each its own within one item of a `List`, within what a `Row`
- * opens to, and in parts of the panel that come and go, such as tabs, dialogs and
- * lists. Otherwise one can look busy for the other, and ignore presses.
+ * control is busy. Two controls need different names within one item of a `List`,
+ * within what one `Row` opens to, and within one `Menu`. So do controls that can take
+ * each other's place, as in tabs, dialogs and lists. Otherwise one can look busy for
+ * the other, and ignore presses.
  */
 export type Press = () => void | Promise<unknown>;
 

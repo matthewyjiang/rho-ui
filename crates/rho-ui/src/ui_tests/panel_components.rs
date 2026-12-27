@@ -1,5 +1,5 @@
-//! What a custom panel's `rho-ui` draws, held against Kit's own controls: the
-//! same ones, in the same place, in a window beside it.
+//! The components of a custom panel's `rho-ui`: how they look beside Kit's
+//! controls, and what they do.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -58,7 +58,7 @@ export default () => (
 );
 "#;
 
-/// The same from Kit.
+/// The same, from Kit and Rho UI.
 struct Twin {
     /// The controls of the last frame.
     names: Vec<&'static str>,
@@ -272,8 +272,8 @@ const LOWER: u32 = 8;
 /// How far a color may be off, of 255. Fills are the same to 1.
 const OFF: u8 = 8;
 
-/// Every component of a panel is drawn as Kit draws the control it is named
-/// for: as large, in the same place, with the same colors.
+/// The controls in `VIEW` look like Kit's, or Rho UI's own where Kit has none:
+/// as large, in the same place, with the same colors, in both themes.
 #[test]
 fn a_panels_components_look_like_kits() {
     alone(|| {
@@ -355,12 +355,13 @@ fn escape_in_a_field_closes_its_dialog() {
 }
 
 /// A control whose action runs is busy still when it was out of view or drawn
-/// anew, so that nothing is sent twice.
+/// anew, so that nothing is sent twice. Its label may have changed before.
 #[test]
 fn a_control_that_was_out_of_view_is_busy_still() {
     let view = "import { act, Button, List, Panel, signal, Toolbar } from \"rho-ui\";
         const shown = signal(true);
         const presses = signal(0);
+        const frees = signal(0);
         const press = (name) => {
             act(name);
             presses.set(presses() + 1);
@@ -373,8 +374,8 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             {presses() >= 0 && <Toolbar>
                 <Button label=\"Barred\" onPress={() => press(\"barred\")} />
             </Toolbar>}
-            <Button label=\"Free\" onPress={() => { act(\"free\"); }} />
-            {shown() && <Button label=\"Alone\" onPress={() => press(\"alone\")} />}
+            <Button label=\"Free\" onPress={() => { frees.set(frees() + 1); act(\"free\"); }} />
+            {shown() && <Button label={`Alone ${frees()}`} onPress={() => press(\"alone\")} />}
             {shown() && <List items={[{ id: 1 }]} empty=\"None\">
                 {() => <Button label=\"Listed\" onPress={() => press(\"listed\")} />}
             </List>}
