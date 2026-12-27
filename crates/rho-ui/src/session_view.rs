@@ -4598,8 +4598,8 @@ impl SessionView {
             Rc::new(move |ix, cx| {
                 let text = view.upgrade().and_then(|view| {
                     let this = view.read(cx);
-                    let entry = this.loading.drawn(&this.session)?.get(ix)?;
-                    this.transcript.copied(entry)
+                    let entries = this.loading.drawn(&this.session)?;
+                    this.transcript.copied(ix, entries)
                 });
                 text.unwrap_or_default().into()
             })

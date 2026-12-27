@@ -373,7 +373,7 @@ fn copy_reply(ix: Ix, reach: &Reach, text: CopyText) -> OnReach {
     let copy = Clipboard::new("copy-reply")
         .tooltip("Copy reply")
         .accessibility_label("Copy reply")
-        .value_fn(move |_, cx| text(ix.now, cx));
+        .value_fn(move |_, cx| text(ix, cx));
     OnReach::new(format!("reply-{ix}-copy"), reach, copy)
 }
 
@@ -400,7 +400,7 @@ fn more(
                 let copy_text = Rc::clone(&copy_text);
                 menu.item(PopupMenuItem::new("Copy").icon(Lucide::Copy).on_click(
                     move |_, _, cx| {
-                        let text = copy_text(ix.now, cx);
+                        let text = copy_text(ix, cx);
                         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
                     },
                 ))
@@ -428,7 +428,7 @@ pub(crate) enum Action {
 pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
 /// What the Copy of the message at an entry takes ([`Transcript::copied`]).
-pub(crate) type CopyText = Rc<dyn Fn(usize, &App) -> SharedString>;
+pub(crate) type CopyText = Rc<dyn Fn(Ix, &App) -> SharedString>;
 
 /// What a click in the transcript calls: `act` for what changes the
 /// transcript, `open` for what a card on the rail is about, which the
@@ -1791,6 +1791,7 @@ impl Transcript {
                 .into_any_element();
         }
         let hidden = self.is_hidden(row, entries);
+        let has_ending = ending.is_some();
         let gap_below = ends_row && !hidden && self.keeps_gap_below(row, entries);
         let folds = self.folds(row, entries);
         let shows = match folds {
@@ -1807,6 +1808,12 @@ impl Transcript {
                 let content = content(place, window, cx);
                 div()
                     .when(gap_below && folds.is_some(), Styled::pb_3)
+                    // A box's line ([`reach_line`]) lies in the gap below it,
+                    // which comes after the ending.
+                    .when(
+                        has_ending && !set_back && Room::of(window) == Room::Page,
+                        |row| row.pb(REACH_LINE_IN_GAP),
+                    )
                     .map(|row| {
                         if set_back {
                             row.child(chat::aside(content))
@@ -2001,9 +2008,10 @@ impl Transcript {
 }
 
 impl Transcript {
-    /// What `entry`'s Copy takes: the message as it was written, Markdown.
-    pub(crate) fn copied(&self, entry: &Entry) -> Option<String> {
-        match entry {
+    /// What the Copy of the message named `ix` takes: it as it was written,
+    /// Markdown.
+    pub(crate) fn copied(&self, ix: Ix, entries: &[Entry]) -> Option<String> {
+        match entries.get(self.names.now(ix)?)? {
             Entry::User(message) => Some(message.text().to_owned()),
             Entry::Agent(message) => Some(message.text().to_owned()),
             entry => chat::post(entry).map(|post| self.posted(post)),

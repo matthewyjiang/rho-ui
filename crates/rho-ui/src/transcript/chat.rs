@@ -249,7 +249,11 @@ impl Transcript {
     /// `post` as its Copy takes it: the accounts it @s above its Markdown, as
     /// they are drawn, but for those the text itself @s.
     pub(super) fn posted(&self, post: &Post) -> String {
-        let above = post.mentions.iter().filter(|who| !ats(&post.text, who));
+        let is_said = |who: &str| {
+            let name = self.discord.get(who);
+            ats(&post.text, who) || name.is_some_and(|name| ats(&post.text, name))
+        };
+        let above = post.mentions.iter().filter(|who| !is_said(who));
         let above: Vec<_> = above.map(|who| self.at(who)).collect();
         if above.is_empty() {
             post.text.clone()

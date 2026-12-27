@@ -1119,6 +1119,21 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         }
     }
 
+    // How a turn ended stands clear of the line under its last message.
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    let done = rho_ui_core::ToolStatus::Done;
+    ui.fake()
+        .stream(&id, StreamPart::Post(done, Some("On it.")));
+    ui.fake().stream(&id, StreamPart::FailedWith("no route"));
+    ui.wait_until("that it failed", |window, _, _| {
+        is_visible(window, "ending-1")
+    });
+    ui.settle();
+    let last = ui.session().entries().len() - 1;
+    let last = SharedString::from(format!("post-{last}-more"));
+    assert!(ui.bounds_of(last).bottom() <= ui.bounds_of("ending-1").top());
+
     // The keyboard reaches it too.
     scale_window(&mut ui, 100, (1200., 800.));
     hover(&mut ui, "composer".into());

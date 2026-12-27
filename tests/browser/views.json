@@ -95,6 +95,7 @@
   "settings-bot-bypass": { "from": "settings-bot-mode", "open": ["Bypass…"], "shows": "confirm-ok" },
   "bot-rename": { "from": "bot-row-menu", "open": ["Rename…"], "shows": "bot-name" },
   "bot-chat": { "from": "bot-rename", "open": ["bot-add-cancel", "bot-local:fake-1"], "shows": "approval-allow-once" },
+  "bot-message-menu": { "from": "bot-chat", "open": ["user-0", "user-0-menu"], "shows": "popup-menu" },
   "bot-memory": { "from": "bot-chat", "open": ["toggle-right-panel", "open-surface-memory"], "shows": "memory-room" },
   "bot-chat-menu": { "from": "bot-memory", "open": ["session-menu"], "shows": "popup-menu" },
   "bot-channel": { "from": "settings-bot-kept", "open": ["bot-channel-open-c-agents-local-fake-1"], "shows": "title-bot" },
