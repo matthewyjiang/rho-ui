@@ -103,9 +103,7 @@ fn tour(ui: &mut Harness, id: &SessionId, bot: bool) {
 
 #[test]
 fn a_session_shows_what_it_said_to_others() {
-    let daemon = FakeDaemon::start(Script::default());
-    let target = daemon.target();
-    let mut ui = Harness::open_with("messages", target, Some(daemon), Machines::default());
+    let mut ui = Harness::start("messages", Script::default());
     ui.wait_until("the session", |window, _, _| {
         is_visible(window, "session-local-s1")
     });

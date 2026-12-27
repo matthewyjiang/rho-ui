@@ -63,6 +63,7 @@ impl Sending {
 /// How a message to another session went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sent<'a> {
+    /// It went to this session.
     To(&'a SessionId),
     /// It didn't arrive, or rho can't tell. A session that never started has
     /// no ID.

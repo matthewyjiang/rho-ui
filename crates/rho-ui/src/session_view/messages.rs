@@ -18,8 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StyleRefinement, Styled as _,
-    WeakEntity, Window,
+    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{said_with, Entry, NoticeTone, Said, SessionId};
 
@@ -192,7 +192,7 @@ impl SessionView {
                     .small()
                     .rounded_full()
                     .min_w_0()
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .accessibility_label("Open session")
                     .tooltip("Open session")
                     .child(

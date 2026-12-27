@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, Styled as _, Window,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{Entry, SentMessage, SessionId, ToolCall, ToolFact};
 
