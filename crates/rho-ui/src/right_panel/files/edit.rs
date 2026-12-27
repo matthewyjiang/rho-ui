@@ -22,7 +22,7 @@ use rho_ui_core::text_patch;
 use super::{markdown::Markdown, FilesSurface, MarkdownPreview, OpenFile, Part, Read, Shown};
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::{self, Tone, TOOL},
+    design::{Notice, Tone, TOOL},
     folders::NoHost,
     keys,
     live_diff::LiveDiff,
@@ -474,7 +474,7 @@ impl FilesSurface {
                 Some(Trouble::Changed(Now::Gone)) => {
                     let text = "The file was deleted or renamed after you opened it.";
                     let ways = vec![overwrite("Save as new file")];
-                    Some(notice(Tone::Warning, None, text, ways, cx))
+                    Some(notice(Tone::Warning, None, text, ways))
                 }
                 Some(Trouble::Changed(now)) => {
                     let mut ways = vec![button("files-load", "Load new version")
@@ -493,23 +493,19 @@ impl FilesSurface {
                         ways.push(compare.into_any_element());
                     }
                     let text = "The file changed after you opened it.";
-                    Some(notice(Tone::Warning, None, text, ways, cx))
+                    Some(notice(Tone::Warning, None, text, ways))
                 }
-                Some(Trouble::Refused(why)) => Some(notice(
-                    Tone::Error,
-                    Some("Not saved"),
-                    why.clone(),
-                    vec![],
-                    cx,
-                )),
+                Some(Trouble::Refused(why)) => {
+                    Some(notice(Tone::Error, Some("Not saved"), why.clone(), vec![]))
+                }
                 Some(Trouble::Unconnected) => {
                     let why = NoHost::Unconnected.to_string();
-                    Some(notice(Tone::Error, Some("Not saved"), why, vec![], cx))
+                    Some(notice(Tone::Error, Some("Not saved"), why, vec![]))
                 }
                 Some(Trouble::Lost) => {
                     let text = "The connection dropped first.";
                     let title = Some("This may not have saved");
-                    Some(notice(Tone::Warning, title, text, vec![], cx))
+                    Some(notice(Tone::Warning, title, text, vec![]))
                 }
                 None => None,
             };
@@ -519,7 +515,7 @@ impl FilesSurface {
             if !kept {
                 let text = "This tab has no room to keep your unsaved changes. \
                             Save before you reload or close it.";
-                return Some(notice(Tone::Warning, None, text, vec![], cx));
+                return Some(notice(Tone::Warning, None, text, vec![]));
             }
         }
         let why = read_only.filter(|_| open.tried)?;
@@ -529,15 +525,15 @@ impl FilesSurface {
                     .loading(open.is_reading() && open.part == Part::All)
                     .on_click(cx.listener(|this, _, _, cx| this.show_all(cx)));
                 let text = "Only the first part of the file shows. Show all of it to edit it.";
-                notice(Tone::Info, None, text, vec![all.into_any_element()], cx)
+                notice(Tone::Info, None, text, vec![all.into_any_element()])
             }
             ReadOnly::NotUtf8 => {
                 let text = "This file isn't UTF-8 text, so it can't be edited here.";
-                notice(Tone::Info, None, text, vec![], cx)
+                notice(Tone::Info, None, text, vec![])
             }
             ReadOnly::Older(why) => {
                 let update = UpdateRho::new("files-edit", machine).into_any_element();
-                notice(Tone::Info, None, why.to_string(), vec![update], cx)
+                notice(Tone::Info, None, why.to_string(), vec![update])
             }
         })
     }
@@ -577,11 +573,11 @@ fn notice(
     title: Option<&'static str>,
     text: impl Into<SharedString>,
     ways: Vec<AnyElement>,
-    cx: &App,
 ) -> AnyElement {
-    let text = text.into();
-    let title = title.map(SharedString::from);
-    let said = design::notice("files-notice", tone, title, &text, text.clone(), ways, cx);
+    let mut said = Notice::new("files-notice", tone, text).ways(ways);
+    if let Some(title) = title {
+        said = said.title(title);
+    }
     div().flex_shrink_0().p_2().child(said).into_any_element()
 }
 

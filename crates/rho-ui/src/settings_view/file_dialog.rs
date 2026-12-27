@@ -37,7 +37,7 @@ use super::{
     settle::{self, Reading, Saves, Settles, Trouble},
 };
 use crate::configured::{Configured, Unsaved};
-use crate::design::{notice, Tone};
+use crate::design::{Notice, Tone};
 use crate::line_ends::LineEnds;
 use crate::typed::{textarea, waits_while, OnRestart, Waits};
 
@@ -558,11 +558,11 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     fn said(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let id = self.id("-said");
         let failed = |title, why: &SharedString| {
-            alerted(id.clone(), Tone::Error, Some(title), why.clone(), cx)
+            alerted(id.clone(), Tone::Error, Some(title), why.clone()).into_any_element()
         };
         let base = match &self.file {
             Opened::Reading => {
-                return Some(alerted(id, Tone::Info, None, "Reading…", cx));
+                return Some(alerted(id, Tone::Info, None, "Reading…").into_any_element());
             }
             Opened::Unread(why) => return Some(failed("Not read", why)),
             Opened::Read(_) if self.saves.is_busy() => return None,
@@ -571,14 +571,16 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         Some(match self.saves.trouble() {
             Some(Trouble::Refused(why)) => failed("Not saved", why),
             Some(Trouble::Keys(title, why)) => failed(title, why),
-            Some(Trouble::Unanswered(why)) => settle::unanswered(id, why.as_ref(), cx),
+            Some(Trouble::Unanswered(why)) => {
+                settle::unanswered(id, why.as_ref()).into_any_element()
+            }
             Some(Trouble::Conflict(Conflict::Changed)) => self.changed(cx),
             Some(Trouble::Conflict(Conflict::Gone)) => self.gone(cx),
             None => {
                 let another = self.another(base, cx)?;
                 let title = format!("Already saved as {}", another.saved);
                 let why = format!("Save adds {} beside it.", another.adds);
-                alerted(id, Tone::Warning, Some(&title), why, cx)
+                alerted(id, Tone::Warning, Some(&title), why).into_any_element()
             }
         })
     }
@@ -595,7 +597,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         } else {
             "The file changed after you opened it."
         };
-        self.conflict(text, vec![load, overwrite], cx)
+        self.conflict(text, vec![load, overwrite])
     }
 
     fn gone(&self, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -603,7 +605,6 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         self.conflict(
             "The file was deleted or renamed after you opened it.",
             vec![anew],
-            cx,
         )
     }
 
@@ -616,13 +617,11 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     }
 
     /// That it wasn't saved, as `text` says, with the ways out.
-    fn conflict(&self, text: &'static str, ways: Vec<Button>, cx: &App) -> AnyElement {
-        let ways = ways
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .collect();
-        let title = Some("Not saved".into());
-        notice(self.id("-said"), Tone::Error, title, text, text, ways, cx).into_any_element()
+    fn conflict(&self, text: &'static str, ways: Vec<Button>) -> AnyElement {
+        Notice::new(self.id("-said"), Tone::Error, text)
+            .title("Not saved")
+            .ways(ways)
+            .into_any_element()
     }
 }
 

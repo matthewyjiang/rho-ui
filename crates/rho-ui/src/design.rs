@@ -12,7 +12,7 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -22,9 +22,10 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, FontFeatures, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window,
+    div, font, AnyElement, App, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledText,
+    TextRun, Window,
 };
 
 mod touch;
@@ -151,7 +152,7 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
         .hover_foreground(theme.foreground)
 }
 
-/// How grave a [`notice`] is, which its icon and color show.
+/// How grave a [`Notice`] is, which its icon and color show.
 #[derive(Clone, Copy)]
 pub(crate) enum Tone {
     Info,
@@ -172,7 +173,7 @@ impl Tone {
     }
 }
 
-/// The least a [`notice`]'s text takes beside its buttons, 224 pixels: with
+/// The least a [`Notice`]'s text takes beside its buttons, 224 pixels: with
 /// less room they go under it.
 const NOTICE_TEXT_LEAST: Rems = Rems(14.);
 
@@ -204,56 +205,99 @@ fn notice_box(
         .text_sm()
 }
 
-/// What the user should know, and the `ways` on, at its right edge: `text`,
-/// which says `says`, under a `title` if it has one. Only the icon, the
-/// title and the box have the color of its `tone`. Kit's Alert takes no
-/// buttons.
-pub(crate) fn notice(
-    id: impl Into<ElementId>,
+/// What the user should know, with the ways on at its right edge. Only the
+/// icon, the title and the box have the color of its tone. Kit's Alert takes
+/// no buttons.
+#[derive(IntoElement)]
+pub(crate) struct Notice {
+    id: ElementId,
     tone: Tone,
     title: Option<SharedString>,
-    says: &str,
-    text: impl IntoElement,
+    text: SharedString,
+    bold: Vec<Range<usize>>,
     ways: Vec<AnyElement>,
-    cx: &App,
-) -> impl IntoElement {
-    let (icon, color) = tone.mark(cx);
-    let label = match &title {
-        Some(title) => format!("{title}: {says}").into(),
-        None => SharedString::from(says.to_owned()),
-    };
-    let said = v_flex()
-        .flex_1()
-        .min_w_0()
-        .children(title.map(|title| div().font_semibold().text_color(color).child(title)))
-        .child(text);
-    let said = h_flex()
-        .flex_grow_1()
-        .flex_basis(NOTICE_TEXT_LEAST)
-        .min_w_0()
-        .items_start()
-        .gap(space::SIBLING)
-        // As tall as the first line, to stay beside it.
-        .child(
-            h_flex()
-                .h(ROW_LINE)
-                .flex_shrink_0()
-                .child(Icon::new(icon).small().text_color(color)),
-        )
-        .child(said);
-    let ways = (!ways.is_empty()).then(|| {
-        h_flex()
-            .ml_auto()
-            .flex_wrap()
-            .justify_end()
+}
+
+impl Notice {
+    pub(crate) fn new(id: impl Into<ElementId>, tone: Tone, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            title: None,
+            text: text.into(),
+            bold: Vec::new(),
+            ways: Vec::new(),
+        }
+    }
+
+    pub(crate) fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets the text's `ranges`, in bytes, in bold.
+    pub(crate) fn bold(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.bold = ranges;
+        self
+    }
+
+    /// Adds `buttons`, which stand under the text where there is no room
+    /// beside it.
+    pub(crate) fn ways(mut self, buttons: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        let buttons = buttons.into_iter().map(IntoElement::into_any_element);
+        self.ways.extend(buttons);
+        self
+    }
+}
+
+impl RenderOnce for Notice {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (icon, color) = self.tone.mark(cx);
+        let says = match &self.title {
+            Some(title) => format!("{title}: {}", self.text).into(),
+            None => self.text.clone(),
+        };
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let bold = self.bold.into_iter().map(|range| (range, bold));
+        let title = self
+            .title
+            .map(|title| div().font_semibold().text_color(color).child(title));
+        let said = v_flex()
+            .flex_1()
+            .min_w_0()
+            .children(title)
+            .child(StyledText::new(self.text).with_highlights(bold));
+        let said = h_flex()
+            .flex_grow_1()
+            .flex_basis(NOTICE_TEXT_LEAST)
+            .min_w_0()
+            .items_start()
             .gap(space::SIBLING)
+            // As tall as the first line, to stay beside it.
+            .child(
+                h_flex()
+                    .h(ROW_LINE)
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).small().text_color(color)),
+            )
+            .child(said);
+        let ways = (!self.ways.is_empty()).then(|| {
+            h_flex()
+                .ml_auto()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::SIBLING)
+                .children(self.ways)
+        });
+        notice_box(self.id, color, says, cx)
+            .test_support()
+            .flex_wrap()
+            .child(said)
             .children(ways)
-    });
-    notice_box(id, color, label, cx)
-        .test_support()
-        .flex_wrap()
-        .child(said)
-        .children(ways)
+    }
 }
 
 /// A notice on one line, in the color of its `mark`: what it `says`,

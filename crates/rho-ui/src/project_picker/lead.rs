@@ -26,7 +26,7 @@ use super::{checkbox, newest_checkout, Candidate, ProjectList, ProjectPicker, To
 use crate::{
     badge::Badge,
     cloning::Source,
-    design::{self, notice, pill, space, Pill as _, TOOL},
+    design::{self, pill, space, Notice, Pill as _, TOOL},
     machines::{MachineId, Place},
     workspaces::Workspaces,
 };
@@ -340,17 +340,11 @@ impl ProjectPicker {
         let moved = landing.moved(list.machine(), workspaces);
         let moved: Vec<SharedString> = moved.iter().map(name).collect();
         let machine = list.machines.read(cx).label(list.machine());
-        let (says, bold) = warning_text(&names, &moved, &machine);
+        let (text, bold) = warning_text(&names, &moved, &machine);
         let source = match missing.as_slice() {
             [_] => workspaces.get(first).origin().and_then(Source::new),
             _ => None,
         };
-        let semibold = gpui_kit::HighlightStyle {
-            font_weight: Some(gpui_kit::FontWeight::SEMIBOLD),
-            ..gpui_kit::HighlightStyle::default()
-        };
-        let text = gpui_kit::StyledText::new(says.clone())
-            .with_highlights(bold.into_iter().map(|range| (range, semibold)));
         let clone = source.map(|source| {
             let view = picker.downgrade();
             Button::new("lead-missing-clone")
@@ -375,17 +369,9 @@ impl ProjectPicker {
                     });
                 });
             });
-        let clone = clone.map(IntoElement::into_any_element);
-        let ways = clone.into_iter().chain([uncheck.into_any_element()]);
-        Some(notice(
-            "lead-missing",
-            design::Tone::Warning,
-            None,
-            &says,
-            text,
-            ways.collect(),
-            cx,
-        ))
+        let ways = clone.into_iter().chain([uncheck]);
+        let warning = Notice::new("lead-missing", design::Tone::Warning, text);
+        Some(warning.bold(bold).ways(ways))
     }
 }
 

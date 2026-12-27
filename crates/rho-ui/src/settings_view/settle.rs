@@ -9,14 +9,14 @@
 use std::fmt::Display;
 
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, SharedString, Subscription, Task, Window,
+    App, AsyncWindowContext, Context, Entity, SharedString, Subscription, Task, Window,
 };
 use rho_ui_core::Became;
 
 use super::configured::form::alerted;
 use super::exit::{self, Leaves};
 use crate::configured::Unsaved;
-use crate::design::Tone;
+use crate::design::{Notice, Tone};
 use crate::failure;
 
 /// Why nothing was read or sent.
@@ -39,14 +39,10 @@ pub(super) enum Trouble<C> {
 }
 
 /// What a dialog says of a save that may have landed, in a box `id`.
-pub(super) fn unanswered(
-    id: impl Into<SharedString>,
-    why: Option<&SharedString>,
-    cx: &App,
-) -> AnyElement {
+pub(super) fn unanswered(id: impl Into<SharedString>, why: Option<&SharedString>) -> Notice {
     let why = why.cloned().unwrap_or_else(|| Unsaved::Unanswered.why());
     let title = Some("This may not have saved");
-    alerted(id, Tone::Warning, title, why, cx)
+    alerted(id, Tone::Warning, title, why)
 }
 
 /// Where a dialog stands with its saves.
@@ -156,14 +152,14 @@ impl<S, C> Saves<S, C> {
 
 impl<S, C: Display> Saves<S, C> {
     /// The alert `id` of a form, which offers no way on from a conflict.
-    pub(super) fn alert(&self, id: &'static str, cx: &App) -> Option<AnyElement> {
+    pub(super) fn alert(&self, id: &'static str) -> Option<Notice> {
         let (title, why) = match self.trouble()? {
-            Trouble::Unanswered(why) => return Some(unanswered(id, why.as_ref(), cx)),
+            Trouble::Unanswered(why) => return Some(unanswered(id, why.as_ref())),
             Trouble::Refused(why) => ("Not saved", why.clone()),
             Trouble::Conflict(why) => ("Not saved", why.to_string().into()),
             Trouble::Keys(title, why) => (*title, why.clone()),
         };
-        Some(alerted(id, Tone::Error, Some(title), why, cx))
+        Some(alerted(id, Tone::Error, Some(title), why))
     }
 }
 

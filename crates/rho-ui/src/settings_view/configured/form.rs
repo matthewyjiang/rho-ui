@@ -8,7 +8,7 @@ use gpui_kit::component::form::Field;
 use gpui_kit::{AnyElement, App, IntoElement, SharedString, Window};
 
 use crate::confirm::{Confirmation, Stakes};
-use crate::design::{notice, problem_line, Tone};
+use crate::design::{problem_line, Notice, Tone};
 
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
 /// which a field left empty says so too.
@@ -72,11 +72,12 @@ pub(in crate::settings_view) fn alerted(
     tone: Tone,
     title: Option<&str>,
     text: impl Into<SharedString>,
-    cx: &App,
-) -> AnyElement {
-    let (id, text) = (id.into(), text.into());
-    let title = title.map(|title| SharedString::from(title.to_owned()));
-    notice(id, tone, title, &text, text.clone(), Vec::new(), cx).into_any_element()
+) -> Notice {
+    let notice = Notice::new(id.into(), tone, text);
+    match title {
+        Some(title) => notice.title(title.to_owned()),
+        None => notice,
+    }
 }
 
 /// Asks before removing `name`, saying what that does (`effect`); `remove`

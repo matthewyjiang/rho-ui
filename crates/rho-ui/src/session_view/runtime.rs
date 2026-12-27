@@ -4,11 +4,11 @@
 //! a new one in the same folder with the same projects.
 
 use gpui_kit::component::{button::Button, Sizable as _};
-use gpui_kit::{AnyElement, Context, IntoElement, SharedString};
+use gpui_kit::{AnyElement, Context, IntoElement as _};
 use rho_ui_core::{RunState, Runtime};
 
 use super::{SessionEvent, SessionView};
-use crate::design::{notice, Tone, TOOL};
+use crate::design::{Notice, Tone, TOOL};
 
 impl SessionView {
     /// Whether the session's runtime lost its own copy of the
@@ -36,15 +36,13 @@ impl SessionView {
                 }))
         });
         let name = runtime.map_or("Its runtime", Runtime::name);
-        let said = SharedString::from(format!("{name} couldn't restore this conversation"));
-        let (title, text) = if why.is_empty() {
-            (None, said)
-        } else {
-            (Some(said), why.to_owned().into())
-        };
-        let ways = fresh.map(IntoElement::into_any_element);
-        let ways = ways.into_iter().collect();
+        let said = format!("{name} couldn't restore this conversation");
         let id = "not-restored";
-        Some(notice(id, Tone::Warning, title, &text, text.clone(), ways, cx).into_any_element())
+        let notice = if why.is_empty() {
+            Notice::new(id, Tone::Warning, said)
+        } else {
+            Notice::new(id, Tone::Warning, why.to_owned()).title(said)
+        };
+        Some(notice.ways(fresh).into_any_element())
     }
 }

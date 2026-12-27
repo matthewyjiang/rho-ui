@@ -274,7 +274,6 @@ impl Render for HookForm {
                 Tone::Warning,
                 Some("Not trusted yet"),
                 format!("Rho on {place} skips this project's hooks."),
-                cx,
             )
         });
         v_flex()
@@ -290,7 +289,7 @@ impl Render for HookForm {
                     .pt_3()
                     .child(execution),
             )
-            .children(self.saves.alert("hooks-form-refused", cx))
+            .children(self.saves.alert("hooks-form-refused"))
             .child(self.footer(cx))
     }
 }

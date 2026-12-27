@@ -330,7 +330,7 @@ impl Render for ForgeForm {
                 .child(fields().child(self.variables_field(&lines, cx)))
         });
         let warning = self.warning(&draft);
-        let warning = warning.map(|text| alerted("forge-warning", Tone::Warning, None, text, cx));
+        let warning = warning.map(|text| alerted("forge-warning", Tone::Warning, None, text));
         v_flex()
             .id("forge-form")
             .test_support()
@@ -338,7 +338,7 @@ impl Render for ForgeForm {
             .child(form)
             .children(variables)
             .children(warning)
-            .children(self.saves.alert("forge-refused", cx))
+            .children(self.saves.alert("forge-refused"))
             .child(self.footer(cx))
     }
 }

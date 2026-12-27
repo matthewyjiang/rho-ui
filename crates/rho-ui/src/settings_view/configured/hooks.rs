@@ -182,8 +182,8 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
     let path = tilde(&file.path, shown.home);
     let text = format!("Hooks in {path} on {} don't run.", shown.place());
-    Some(SettingItem::render(move |_, _, cx| {
-        alerted("hooks-broken", Tone::Warning, None, text.clone(), cx)
+    Some(SettingItem::render(move |_, _, _| {
+        alerted("hooks-broken", Tone::Warning, None, text.clone())
     }))
 }
 

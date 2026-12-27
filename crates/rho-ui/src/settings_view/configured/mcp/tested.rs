@@ -180,9 +180,9 @@ impl Tested {
         });
         // The dialog's save button signs it in, which says what to do.
         let alert = if self.needs_sign_in {
-            alerted(id, tone, None, self.title.clone(), cx)
+            alerted(id, tone, None, self.title.clone())
         } else {
-            alerted(id, tone, Some(&self.title), self.text.clone(), cx)
+            alerted(id, tone, Some(&self.title), self.text.clone())
         };
         let update = (self.outdated.as_ref()).map(|machine| UpdateRho::new(id, machine));
         v_flex()
