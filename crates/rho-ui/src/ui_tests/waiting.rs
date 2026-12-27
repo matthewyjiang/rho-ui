@@ -226,8 +226,9 @@ fn a_message_behind_one_answered_during_a_stall_goes_once() {
     sshd.seem_stalled();
     ui.wait_until("the stall", |_, cx, app| super::reconnect::is_down(app, cx));
     remote.release(Answers::PromptAnswers);
+    // Held behind the first, it could be removed too.
     ui.wait_until("the second waiting for the link", |window, _, _| {
-        is_visible(window, "edit-unread-0")
+        is_visible(window, "edit-unread-0") && !is_visible(window, "remove-unread-0")
     });
     assert!(ui.session().held().is_none(), "the first was answered");
 

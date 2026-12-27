@@ -2966,16 +2966,7 @@ impl SessionView {
                     // No failure: the turn's own events say it was stopped.
                     Err(DaemonError::StoppedEarly) => this.give_back(prompt, window, cx),
                     Err(error) => {
-                        // A turn another client began meanwhile is not
-                        // what failed.
-                        if this.session.state().is_busy() {
-                            this.session.prompt_returned();
-                            this.error = Some(format!("Couldn't send the message: {error}"));
-                        } else {
-                            this.session.fail(error.to_string());
-                        }
-                        // Give the prompt back so it isn't lost.
-                        this.give_back(prompt, window, cx);
+                        this.failed_to_send(prompt, &error, window, cx);
                         if unanswered {
                             this.warn_maybe_sent(cx);
                         }
@@ -2985,6 +2976,25 @@ impl SessionView {
             });
         })
         .detach();
+    }
+
+    /// Sending `prompt` failed with `error`.
+    fn failed_to_send(
+        &mut self,
+        prompt: Prompt,
+        error: &DaemonError,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A turn another client began meanwhile is not what failed.
+        if self.session.state().is_busy() {
+            self.session.prompt_returned();
+            self.error = Some(format!("Couldn't send the message: {error}"));
+        } else {
+            self.session.fail(error.to_string());
+        }
+        // Give the prompt back so it isn't lost.
+        self.give_back(prompt, window, cx);
     }
 
     /// Whether a prompt with this `result` goes again by itself: not once
