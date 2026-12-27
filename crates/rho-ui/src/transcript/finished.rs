@@ -33,6 +33,9 @@ pub(super) enum Working {
     /// The same, with its prompt in view: the line waits, as it would push
     /// down what they read.
     Unsaid,
+    /// It is the part of the daemon's turn before a steer: it stays as it
+    /// was until that turn ends.
+    Joined,
 }
 
 impl Working {
@@ -42,12 +45,12 @@ impl Working {
 
     /// Whether the turn's line shows.
     pub(super) fn is_said(self) -> bool {
-        self != Self::Unsaid
+        !matches!(self, Self::Unsaid | Self::Joined)
     }
 
     /// Whether it came to be so at once, with nothing to see move.
     pub(super) fn is_still(self) -> bool {
-        matches!(self, Self::Past | Self::Kept | Self::Unsaid)
+        matches!(self, Self::Past | Self::Kept | Self::Unsaid | Self::Joined)
     }
 
     pub(super) fn disclosure(self) -> Disclosure {
@@ -143,8 +146,15 @@ impl Transcript {
         self.boxed = cut.cloned();
     }
 
-    /// `turn` finished: its working folds, unless the person reads there.
+    /// `turn` finished: its working folds, unless the person reads there. So
+    /// does what came before a steer that joined it.
     pub(super) fn finish(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
+        if let Some(before) = turn
+            .checked_sub(1)
+            .filter(|&before| self.worked[before] == Working::Joined)
+        {
+            self.finish(before, entries, cx);
+        }
         let rows = self.timeline.turn_rows(turn);
         if let Some(prompt) = rows.clone().next() {
             let reads = |row: usize| {
@@ -172,7 +182,7 @@ impl Transcript {
     pub(crate) fn say_finished(&mut self, cx: &mut App) {
         let height = self.scroll.view().size.height;
         for turn in 0..self.worked.len() {
-            if self.worked[turn].is_said() {
+            if self.worked[turn] != Working::Unsaid {
                 continue;
             }
             let prompt = self.timeline.turn_rows(turn).start;
@@ -202,7 +212,10 @@ impl Transcript {
     pub(super) fn is_said_above(&self, row: usize) -> bool {
         self.timeline.turn_of(row).is_some_and(|turn| {
             self.clock.is_finished(turn)
-                && !matches!(self.worked[turn], Working::Kept | Working::Unsaid)
+                && !matches!(
+                    self.worked[turn],
+                    Working::Kept | Working::Unsaid | Working::Joined
+                )
                 && self.steps[row].is_open()
                 && self.timeline.working(turn) == Some(row..row + 1)
         })

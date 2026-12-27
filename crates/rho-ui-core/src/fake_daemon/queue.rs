@@ -6,22 +6,29 @@
 //! ([`super::FakeDaemon::keep_no_queue`]).
 
 use rho_protocol::{
-    ContentBlock, ErrorCode, QueueRemoval, QueueService, QueuedMessage, RpcError,
+    ContentBlock, ErrorCode, MessageOrigin, QueueRemoval, QueueService, QueuedMessage, RpcError,
     SessionCancelParams, SessionCancelResponse, SessionEvent, SessionPromptAnswer,
     SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
     SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse, TurnId,
 };
 
 use super::{
+    origins::wire,
     service::{ls_approval, refused_prompt, Fake},
-    FakeSession, Holders, Prompter, Turn,
+    FakeDaemon, FakeSession, Holders, Prompter, Turn,
 };
+use crate::Origin;
 
 /// What waits in one session.
 #[derive(Debug, Default)]
 pub(super) struct FakeQueue {
     held: bool,
     waiting: Vec<(Turn, SessionPromptParams)>,
+    /// The turn of a message the person didn't write, and who did.
+    from: Option<(TurnId, MessageOrigin)>,
+    /// Whether the first left for its turn, which clients hear once the
+    /// turn runs, and before it shows the message.
+    starting: bool,
 }
 
 impl FakeQueue {
@@ -42,10 +49,16 @@ impl FakeQueue {
                 turn.id.clone(),
                 text.unwrap_or_default(),
                 u32::try_from(attached).unwrap_or(u32::MAX),
-                None,
+                self.writer(&turn.id),
             )
         });
         SessionQueue::new(self.held, messages.collect(), None)
+    }
+
+    /// Who wrote the message `turn` runs, if not the person.
+    pub(super) fn writer(&self, turn: &TurnId) -> Option<MessageOrigin> {
+        let from = self.from.as_ref().filter(|(wrote, _)| wrote == turn);
+        from.map(|(_, origin)| origin.clone())
     }
 
     fn at(&self, turn: &TurnId) -> Option<usize> {
@@ -53,7 +66,29 @@ impl FakeQueue {
     }
 }
 
+impl FakeDaemon {
+    /// Session `id`'s newest waiting message is from `origin`.
+    ///
+    /// # Panics
+    ///
+    /// If none waits.
+    pub fn queued_by(&self, id: &str, origin: &Origin) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a test session");
+        let (turn, _) = session.messages.waiting.last().expect("one waits");
+        session.messages.from = Some((turn.id.clone(), wire(origin)));
+        session.publish_queue();
+    }
+}
+
 impl FakeSession {
+    /// The turn runs of the message that left the queue for it, if one did.
+    pub(super) fn left_queue(&mut self) {
+        if std::mem::take(&mut self.messages.starting) {
+            self.publish_queue();
+        }
+    }
+
     fn publish_queue(&mut self) {
         let queue = self.messages.to_wire();
         self.publish(SessionEvent::Queue(Box::new(queue)));
@@ -73,7 +108,7 @@ impl FakeSession {
             return;
         }
         let (turn, params) = self.messages.waiting.remove(0);
-        self.publish_queue();
+        self.messages.starting = true;
         self.prompts += 1;
         let ask = ls_approval(&self.cwd);
         self.ask(&params, (turn, Prompter::Person), ask, None, Holders::Named);

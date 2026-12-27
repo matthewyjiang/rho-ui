@@ -199,7 +199,7 @@ fn a_held_message_comes_back_to_its_composer() {
         composer_attachments(window).len() == 1
     });
     ui.send("look at this");
-    ui.wait_until("it held", |window, _, _| is_visible(window, "held"));
+    ui.wait_until("it held", |window, _, _| is_visible(window, "unread-0"));
     ui.type_in("and this");
     attach(&mut ui, std::slice::from_ref(&report));
     ui.wait_until("the report", |window, _, _| {

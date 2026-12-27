@@ -820,7 +820,7 @@ impl Scroll {
 /// The room kept at the transcript's end for the live line
 /// ([`crate::live`]), whether a turn runs or not, so nothing moves as one
 /// starts or ends.
-const FOOT: Rems = Rems(2.25);
+pub(super) const FOOT: Rems = Rems(2.25);
 
 /// Where that room is.
 #[derive(Clone)]
@@ -843,16 +843,22 @@ impl Foot {
                 size(wide, FOOT.to_pixels(rem)),
             ));
         }
-        let last = self.items.borrow().len().checked_sub(1)?;
+        let (last, waits) = {
+            let items = self.items.borrow();
+            (items.len().checked_sub(1)?, items.has_waiting())
+        };
         let row = *self.scroll.drawn().get(&last)?;
         let rem = window.rem_size();
         let wide = row.size.width.min(CONTENT_WIDTH.to_pixels(rem));
         let high = FOOT.to_pixels(rem);
         let left = row.left() + (row.size.width - wide) / 2.;
-        Some(Bounds::new(
-            point(left, row.bottom() - high),
-            size(wide, high),
-        ))
+        // Messages not read yet come after what the agent does now.
+        let top = if waits {
+            row.top()
+        } else {
+            row.bottom() - high
+        };
+        Some(Bounds::new(point(left, top), size(wide, high)))
     }
 
     pub(crate) fn mask(&self, window: &Window) -> Bounds<Pixels> {
@@ -970,11 +976,20 @@ impl Transcript {
         // The space at the list's ends is in its first and last items, so
         // that their heights add up to where the list puts them.
         let build: BuildItem = Rc::new(move |item, window, cx| {
-            let last = item + 1 == items.borrow().len();
+            let (last, waits) = {
+                let items = items.borrow();
+                (item + 1 == items.len(), items.has_waiting())
+            };
             div()
                 .w_full()
                 .when(item == 0, Styled::pt_2)
-                .when(last && !pinned, |this| this.pb(FOOT))
+                .when(last && !pinned, |this| {
+                    if waits {
+                        this.pt(FOOT).pb_4()
+                    } else {
+                        this.pb(FOOT)
+                    }
+                })
                 .child(build(item, window, cx))
                 .into_any_element()
         });
