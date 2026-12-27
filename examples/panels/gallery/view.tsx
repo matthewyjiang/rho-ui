@@ -41,7 +41,7 @@ async function add() {
 const Builds = () => (
   <>
     <Toolbar end={<Button look="primary" icon="plus" label="New…" onPress={() => adding.set(true)} />}>
-      <Search value={search()} placeholder="Search builds" onChange={search.set} />
+      <Search value={search()} placeholder="Search" onChange={search.set} />
       <Segmented
         label="State"
         choices={[{ value: "all", label: "All" }, { value: "failed", label: "Failed" }, { value: "waiting", label: "Waiting" }]}
