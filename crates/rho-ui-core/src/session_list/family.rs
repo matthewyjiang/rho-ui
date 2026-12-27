@@ -10,7 +10,7 @@ use crate::{Kind, PromptedBy, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
-    Activity, Attention, Ended, Item, Row, SessionList,
+    Activity, Attention, Ended, Item, Row, SessionList, Status,
 };
 
 /// Sort keys for a session, alone or representing its family.
@@ -93,6 +93,9 @@ pub struct Counts {
     pub done: usize,
     /// Those that work.
     pub working: usize,
+    /// Those that work, wait on background work, watch a pull request, ask
+    /// their starter or are queued.
+    pub in_progress: usize,
 }
 
 #[derive(Debug, Default)]
@@ -108,6 +111,7 @@ impl Agents {
     fn add(&mut self, row: &Row) {
         self.counts.agents += 1;
         self.failed_for_user += usize::from(row.failed_for_user());
+        self.counts.in_progress += usize::from(row.in_progress());
         match row.attention() {
             Attention::Asks => {
                 self.counts.waiting += 1;
@@ -480,14 +484,35 @@ impl SessionList {
         self.agents.get(id).map(|agents| agents.counts)
     }
 
-    /// What `row` says of its agents, if anything: those that need the user
-    /// beside its own status, and without one, any that press, instead of
-    /// its age.
-    pub fn counts_shown(&self, row: &Row) -> Option<Counts> {
-        self.agent_counts(&row.id).filter(|counts| {
-            let presses = counts.failed + counts.done + counts.working > 0;
-            counts.waiting > 0 || (row.status().is_none() && presses)
-        })
+    /// What `row` says in an Agents tab of the sessions under it, however
+    /// deep, if anything: that some need the user, and where it has no
+    /// `status` of its own to say, that some failed or are in progress.
+    pub(super) fn counts_shown(&self, row: &Row, status: Option<Status>) -> Option<Counts> {
+        // Most rows have none under them.
+        if row.kind == Kind::Session && !self.agents.contains_key(&row.id) {
+            return None;
+        }
+        let counts = self.counts_under(&row.id);
+        let presses = counts.failed + counts.in_progress > 0;
+        (counts.waiting > 0 || (status.is_none() && presses)).then_some(counts)
+    }
+
+    /// What all the sessions under `id` do, those they started in turn too.
+    fn counts_under(&self, id: &SessionKey) -> Counts {
+        let mut found = HashSet::from([id]);
+        let mut agents = Agents::default();
+        loop {
+            let before = found.len();
+            for row in self.rows() {
+                let under = row.folds_under().is_some_and(|id| found.contains(id));
+                if under && found.insert(&row.id) {
+                    agents.add(row);
+                }
+            }
+            if found.len() == before {
+                return agents.counts;
+            }
+        }
     }
 
     /// The only session under `id` that needs the user, if exactly one does.
@@ -771,6 +796,7 @@ mod tests {
                 agents: 3,
                 waiting: 1,
                 working: 1,
+                in_progress: 1,
                 ..Counts::default()
             })
         );
@@ -788,6 +814,7 @@ mod tests {
             Some(Counts {
                 agents: 2,
                 working: 1,
+                in_progress: 1,
                 done: 1,
                 ..Counts::default()
             })
@@ -881,6 +908,7 @@ mod tests {
                 agents: 3,
                 done: 1,
                 working: 1,
+                in_progress: 1,
                 ..Counts::default()
             })
         );

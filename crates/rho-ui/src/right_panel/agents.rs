@@ -4,13 +4,14 @@
 //! [`Stage`]: what needs the user, what is in progress, and what is
 //! finished. The finished part starts folded under a header that counts it,
 //! and stays as the user leaves it while the tab is open. A row says what
-//! the sidebar says of its session and of the sessions under it ("1 needs
-//! you"), and with neither how its pull request stands ("#307 · CI
-//! passed"). A lead's surface lists its whole
+//! the sidebar says of its session, but never Done, as its starter reads
+//! its result. Then come the sessions under it ("1 needs you", "2 in
+//! progress"), and with neither how its pull request stands ("#307 · CI
+//! passed"), or "Idle". A lead's surface lists its whole
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A lead it
-//! started is a main session with a family of its own: it has one plain
+//! started is a main session with a family of its own: it has one
 //! row, which no count, filter or board takes in. A bot's channels have a
 //! part of their own, which one leaves only while it needs the user. A
 //! row opens its session, as a sidebar row does, and the pull request
@@ -108,7 +109,7 @@ struct Agent {
     status: Option<Status>,
     /// Whether it watches a PR, which its status leaves out while Done.
     watching: bool,
-    /// What its row says: `status`, and its PR.
+    /// What its row says: `status`, but for Done, and its PR.
     rollup: Rollup,
     child: Child,
     runtime: Option<Runtime>,

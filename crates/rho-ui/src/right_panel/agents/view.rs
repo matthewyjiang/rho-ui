@@ -19,7 +19,7 @@ use crate::{
     pr_mark::state_icon,
     pull_requests::PullRequests,
     row_keys::{self, RowCursor},
-    session_list::{AskLine, Progress, Rollup, Row, SessionList, Stream},
+    session_list::{AskLine, Progress, Rollup, Row, Says, SessionList, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
 };
@@ -347,17 +347,25 @@ impl AgentsSurface {
         if lead && !self.board && !self.filters.active() {
             let leads = list.leads_started_by(&self.session);
             rows.leads
-                .extend(leads.map(|row| self.lead_row(list, row, cx)));
+                .extend(leads.map(|row| self.lead_row(list, row, prs, cx)));
         }
         rows
     }
 
     /// The row of `lead`, which this lead started: its title and what it
-    /// does itself, whatever is under it. It opens the lead.
-    fn lead_row(&self, list: &SessionList, lead: &Row, cx: &Context<'_, Self>) -> Item {
+    /// comes to. It opens the lead.
+    fn lead_row(
+        &self,
+        list: &SessionList,
+        lead: &Row,
+        prs: &PullRequests,
+        cx: &Context<'_, Self>,
+    ) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
         let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
-        let state = self.rollup(&lead.id, &row_id, list.session_rollup(lead, None), None, cx);
+        let rollup = list.session_rollup(lead, sidebar::pr_state(prs, &lead.id));
+        let pr = prs.mark(&lead.id).map(|mark| mark.pr.id.clone());
+        let state = self.rollup(&lead.id, &row_id, rollup, pr, cx);
         let id = lead.id.clone();
         let title = SharedString::from(lead.display_title());
         let row = row(&row_id, glyph, title.clone(), Vec::new(), state, cx)
@@ -404,19 +412,22 @@ impl AgentsSurface {
             .filter(|row| matches(row))
             .peekable();
         let head_row = if matches(head) {
-            let (rollup, pr) = if self.filters.active() {
-                let pr = prs.mark(&head.id).map(|mark| mark.pr.id.clone());
+            let linked = list.linked_rollup(stream, |id| prs.of(id));
+            let mark = prs.mark(&head.id);
+            // Its branch can have a pull request that nothing linked.
+            let unlinked = linked.says == Some(Says::Idle) && mark.is_some();
+            let (rollup, pr) = if self.filters.active() || unlinked {
+                let pr = mark.map(|mark| mark.pr.id.clone());
                 (
                     list.session_rollup(head, sidebar::pr_state(prs, &head.id)),
                     pr,
                 )
             } else {
-                let rollup = list.linked_rollup(stream, |id| prs.of(id));
                 let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
                 let shown = links
                     .iter()
-                    .find(|link| rollup.progress == Some(Progress::Pr(link.id.number)));
-                (rollup, shown.map(|link| link.id.clone()))
+                    .find(|link| linked.progress == Some(Progress::Pr(link.id.number)));
+                (linked, shown.map(|link| link.id.clone()))
             };
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
             self.tree_row(head, glyph, rollup, pr, cx)

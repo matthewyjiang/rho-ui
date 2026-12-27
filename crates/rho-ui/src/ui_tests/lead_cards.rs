@@ -566,7 +566,7 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
     let rollup = ui.label("agents-item-local-o-sidebar-rollup");
     assert_eq!(
         rollup.as_deref(),
-        Some("1 of 2 merged, checks running · Needs you · 4 agents · 1 needs you · 2 working")
+        Some("1 of 2 merged, checks running · Needs you · 4 agents · 1 needs you · 2 in progress")
     );
     ui.act(|window, _| {
         let top = |id: &str| window.find(id.to_owned()).bounds().top();

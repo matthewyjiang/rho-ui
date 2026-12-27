@@ -71,27 +71,49 @@ pub(crate) struct Under {
 }
 
 impl Under {
-    /// What `counts` ([`crate::session_list::SessionList::counts_shown`])
-    /// says beside `own`, the session's own status, if any of it presses.
+    /// What the sidebar says of `counts` beside `own`, the session's own
+    /// status, if any of it presses.
     pub(crate) fn of(counts: Counts, own: Option<Status>, theme: &Theme) -> Option<Self> {
         let parts = [
-            (
-                counts.waiting,
-                Status::NeedsYou(None),
-                "needs you",
-                "need you",
-            ),
-            (counts.failed, Status::Failed, "failed", "failed"),
-            (counts.done, Status::Done, "done", "done"),
-            (counts.working, Status::Working(None), "working", "working"),
+            (counts.failed, Status::Failed, "failed"),
+            (counts.done, Status::Done, "done"),
+            (counts.working, Status::Working(None), "working"),
         ];
+        Self::pressing(counts, &parts, own, theme)
+    }
+
+    /// What a row in an Agents tab says of `counts` beside `own`: not that
+    /// some are Done, or first that some failed, as their starter reads that.
+    pub(crate) fn in_agents(counts: Counts, own: Option<Status>, theme: &Theme) -> Option<Self> {
+        let parts = [
+            (counts.in_progress, Status::Working(None), "in progress"),
+            (counts.failed, Status::Failed, "failed"),
+        ];
+        Self::pressing(counts, &parts, own, theme)
+    }
+
+    /// `counts`' sessions that need the user, then `rest`, each shown as a
+    /// status with a word: the first of any presses most.
+    fn pressing(
+        counts: Counts,
+        rest: &[(usize, Status, &str)],
+        own: Option<Status>,
+        theme: &Theme,
+    ) -> Option<Self> {
+        let needs_you = Status::NeedsYou(None);
+        let mut parts = vec![(counts.waiting, needs_you, "needs you", "need you")];
+        parts.extend(
+            rest.iter()
+                .map(|&(n, status, word)| (n, status, word, word)),
+        );
         let &(count, status, one, many) = parts.iter().find(|&&(count, ..)| count > 0)?;
         let (icon, color) = status_icon(status, theme);
         let word = if count == 1 { one } else { many };
-        let parts = parts.map(|(count, status, one, many)| {
+        let parts = parts.into_iter().map(|(count, status, one, many)| {
             let (_, color) = status_icon(status, theme);
             (count, color, one, many)
         });
+        let parts = Vec::from_iter(parts);
         let (label, _) = tally_words(counts.agents, &parts);
         Some(Self {
             label: label.into(),

@@ -129,7 +129,7 @@ pub enum Progress {
 /// What a session's row in an Agents tab says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Says {
-    /// What its row in the sidebar says.
+    /// What its row in the sidebar says, but never Done.
     Status(Status),
     /// How its pull request stands, where the sidebar's row says only its
     /// age.
@@ -137,6 +137,8 @@ pub enum Says {
     /// The state of its pull request: one with nothing to note, or a draft
     /// that nothing blocks.
     State(PullRequestState),
+    /// It is at rest, with no pull request.
+    Idle,
 }
 
 /// What a session's row in an Agents tab comes to: "2 of 4 merged ·
@@ -155,8 +157,7 @@ pub struct Rollup {
     /// What it does; at rest, how its pull request stands, unless it is an
     /// orchestrator or has `under` to say.
     pub says: Option<Says>,
-    /// What it says of the sessions under its own, as its row in the
-    /// sidebar does ([`SessionList::counts_shown`]).
+    /// What it says of the sessions under its own, if anything.
     pub under: Option<Counts>,
 }
 
@@ -171,6 +172,31 @@ impl Row {
     /// isn't.
     pub fn finished(&self) -> bool {
         self.activity.is_idle() && shelf::marked_done(self.mark, self.updated)
+    }
+
+    /// Its [`Row::status`] in the list of the session that started it. Never
+    /// Done, which marks a result the user has yet to read: the starter
+    /// reads this one.
+    fn status_for_starter(&self) -> Option<Status> {
+        match self.status() {
+            Some(Status::Done) => self.watching.then_some(Status::Watching),
+            status => status,
+        }
+    }
+
+    /// Whether it goes on without the user: it works, waits, watches, asks
+    /// its starter or is queued.
+    pub(super) fn in_progress(&self) -> bool {
+        matches!(
+            self.status_for_starter(),
+            Some(
+                Status::Working(_)
+                    | Status::Background
+                    | Status::Watching
+                    | Status::Asking
+                    | Status::Queued(_)
+            )
+        )
     }
 }
 
@@ -378,8 +404,8 @@ impl SessionList {
     }
 
     /// `row`'s rollup, which says its status and what is under it, and only
-    /// without either what its pull requests come to, `stands`. `progress`
-    /// counts `prs`.
+    /// without either what its pull requests come to, `stands`, or with none
+    /// that it is idle. `progress` counts `prs`.
     fn rolled_up(
         &self,
         row: &Row,
@@ -387,12 +413,15 @@ impl SessionList {
         prs: &[PrState],
         stands: Option<Says>,
     ) -> Rollup {
-        let under = self.counts_shown(row);
-        let stands = stands.filter(|_| under.is_none());
-        let says = (row.status().map(Says::Status)).or(stands);
+        let status = row.status_for_starter();
+        let under = self.counts_shown(row, status);
+        // No agent started a bot's channel.
+        let idle = (prs.is_empty() && !row.is_channels()).then_some(Says::Idle);
+        let rests = stands.or(idle).filter(|_| under.is_none());
+        let says = status.map(Says::Status).or(rests);
         let said = match says {
             Some(Says::Note(note)) => note.check(),
-            Some(Says::Status(_) | Says::State(_)) | None => None,
+            Some(Says::Status(_) | Says::State(_) | Says::Idle) | None => None,
         };
         let state = match (progress, says, prs) {
             // One not read yet has none to show.
@@ -688,6 +717,7 @@ mod tests {
                 agents: 3,
                 waiting,
                 working,
+                in_progress: working,
                 ..Counts::default()
             })
         };
@@ -736,7 +766,7 @@ mod tests {
             progress: Some(Progress::NoWorkers),
             state: None,
             check: None,
-            says: None,
+            says: Some(Says::Idle),
             under: None,
         };
         assert_eq!(rollup, want, "an orchestrator with no worker yet");
@@ -757,7 +787,7 @@ mod tests {
         let needs_you = Some(Says::Status(Status::NeedsYou(None)));
         let works = Some(Says::Status(Status::Working(None)));
         let cases = [
-            (None, None, None, None),
+            (None, None, None, Some(Says::Idle)),
             (
                 None,
                 Some((Open, Passing, None)),
@@ -918,6 +948,112 @@ mod tests {
             };
             let count = usize::from(status.is_some());
             assert_eq!((line.failed, line.done), (count, 0));
+        }
+    }
+
+    /// The starter reads what its sessions come to, so none of them says
+    /// Done to it: at rest one says how its pull request stands, or that it
+    /// is idle, seen by a person or not, and how many under it go on. One
+    /// that needs the person comes first. The sidebar still says Done.
+    #[test]
+    fn a_session_never_says_done_to_its_starter() {
+        use JobActivity::{Asking, Background, Waiting, Working};
+        use PullRequestState::Merged;
+        // The case, what the workers do, who watches a pull request, the
+        // session asked of, its pull request, and what it says of itself and
+        // of how many under it: those that need the person, and go on.
+        type Case<'a> = (
+            &'a str,
+            &'a [(&'a str, JobActivity)],
+            &'a [&'a str],
+            (&'a str, Option<PrState>),
+            (Option<Says>, Option<(usize, usize)>),
+        );
+        let merged = Some(pr(1, Merged, PullRequestRollup::Passing));
+        let idle = Some(Says::Idle);
+        let cases: [Case<'_>; 9] = [
+            ("no PR", &[], &[], ("w1", None), (idle, None)),
+            (
+                "merged",
+                &[],
+                &[],
+                ("w1", merged),
+                (Some(Says::State(Merged)), None),
+            ),
+            (
+                "watching",
+                &[],
+                &["w1"],
+                ("w1", merged),
+                (Some(Says::Status(Status::Watching)), None),
+            ),
+            ("all at rest", &[], &[], ("orch", None), (idle, None)),
+            (
+                "two go on",
+                &[("w1", Working), ("w2", Background)],
+                &[],
+                ("orch", merged),
+                (None, Some((0, 2))),
+            ),
+            (
+                "one needs the person",
+                &[("w1", Asking), ("w2", Waiting)],
+                &["w3"],
+                ("orch", merged),
+                (None, Some((1, 2))),
+            ),
+            (
+                "one goes on further down",
+                &[("helper", Working)],
+                &[],
+                ("orch", merged),
+                (None, Some((0, 1))),
+            ),
+            ("a started lead", &[], &[], ("second", None), (idle, None)),
+            (
+                "a started lead's worker goes on",
+                &[("deep", Working)],
+                &[],
+                ("second", None),
+                (None, Some((0, 1))),
+            ),
+        ];
+        let sessions = [
+            "orch", "w1", "w2", "w3", "helper", "second", "stream", "deep",
+        ];
+        for (case, jobs, watching, (asked, pr), want) in cases {
+            for seen in [None, Some(6)] {
+                let saved = vec![
+                    lead(),
+                    under("orch", "lead", Some(ORCHESTRATOR)),
+                    under("w1", "orch", None),
+                    under("w2", "orch", None),
+                    under("w3", "orch", None),
+                    under("helper", "w1", None),
+                    SavedSession {
+                        kind: Kind::Lead,
+                        ..under("second", "lead", Some("lead"))
+                    },
+                    under("stream", "second", Some(ORCHESTRATOR)),
+                    under("deep", "stream", None),
+                ];
+                let mut list = list_of(saved, jobs, &[]);
+                let turn = crate::LastTurn {
+                    seen: crate::SessionSeen::new(Some(5), seen),
+                    prompted_by: Some(crate::PromptedBy::Person),
+                    ..crate::LastTurn::default()
+                };
+                let turns = sessions.map(|text| (id(text), turn));
+                list.set_last_turns(&here(), HashMap::from(turns));
+                rebuild_watching(&mut list, 10, watching);
+                let row = list.row(&id(asked)).expect("listed");
+                if seen.is_none() {
+                    assert_eq!(row.status(), Some(Status::Done), "{case}: the sidebar");
+                }
+                let rollup = list.session_rollup(row, pr);
+                let under = rollup.under.map(|under| (under.waiting, under.in_progress));
+                assert_eq!((rollup.says, under), want, "{case}, seen {seen:?}");
+            }
         }
     }
 
