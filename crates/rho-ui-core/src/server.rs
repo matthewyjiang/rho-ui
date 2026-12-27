@@ -20,6 +20,7 @@ use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
 use futures::future::{pending, select, Either};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
+use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::watch;
 
 pub use self::linked::{LinkedError, LinkedTarget};
@@ -118,33 +119,39 @@ impl ServerTarget {
     ) -> Result<Vec<String>, wire::SshProblem> {
         use wire::SshProblem;
 
-        let link = self.link();
-        let url = link.url(wire::SSH, &[]);
-        let target = link.target;
-        let failed = |error: serde_json::Error| SshProblem::Failed(error.to_string());
+        let server = self.clone();
         let ask = async move {
-            let (mut send, mut receive) =
-                Box::pin(ws::open(&url, &target)).await.map_err(|why| {
-                    match target.refused(why) {
-                        DaemonError::Offline(_) => SshProblem::Offline,
-                        error => SshProblem::Failed(error.to_string()),
-                    }
-                })?;
-            send.send_text(&serde_json::to_string(&trust).map_err(failed)?)
-                .await
-                .map_err(|_| SshProblem::Offline)?;
-            let Some(Frame::Text(json)) = receive.recv().await else {
-                return Err(SshProblem::Offline);
-            };
-            serde_json::from_str(&json).map_err(failed)?
+            let asked = server.ask(wire::SSH, &trust);
+            within(crate::connection::CONNECT_TIMEOUT, asked).await
         };
-        on_io(async move {
-            within(crate::connection::CONNECT_TIMEOUT, ask)
-                .await
-                .unwrap_or(Err(SshProblem::Offline))
-        })
-        .await
-        .map_err(|_| SshProblem::Offline)?
+        match on_io(ask).await {
+            Ok(Ok(Ok(answer))) => answer,
+            Ok(Ok(Err(error))) if !matches!(error, DaemonError::Offline(_)) => {
+                Err(SshProblem::Failed(error.to_string()))
+            }
+            _ => Err(SshProblem::Offline),
+        }
+    }
+
+    /// Sends `asked` to `endpoint` over a WebSocket of its own, and returns
+    /// what the server answers, both as JSON. Call it on the I/O runtime.
+    pub(crate) async fn ask<R: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        asked: &(impl Serialize + Sync),
+    ) -> Result<R, DaemonError> {
+        let garbled = |error: serde_json::Error| DaemonError::Unreachable(error.to_string());
+        let gone = || DaemonError::Offline("the connection to rho-ui serve closed".to_owned());
+        let asked = serde_json::to_string(asked).map_err(garbled)?;
+        let url = self.link().url(endpoint, &[]);
+        let (mut send, mut receive) = Box::pin(ws::open(&url, self))
+            .await
+            .map_err(|error| self.refused(error))?;
+        send.send_text(&asked).await.map_err(|_| gone())?;
+        match receive.recv().await {
+            Some(Frame::Text(json)) => serde_json::from_str(&json).map_err(garbled),
+            _ => Err(gone()),
+        }
     }
 
     /// Runs `rho` on the machine to start its daemon: a name looked up on

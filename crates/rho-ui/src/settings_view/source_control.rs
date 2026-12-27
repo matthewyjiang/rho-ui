@@ -37,8 +37,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, outdated_item, status_mark, unreachable_section, value, Mark,
-    SettingsView, Tone,
+    described, machine_picker, navigation::add_button, nothing, outdated_item, status_mark,
+    unreachable_section, value, Mark, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -59,9 +59,6 @@ pub(crate) struct AddForge {
     pub(crate) machine: MachineId,
     pub(crate) host: String,
 }
-
-/// The row that heads the page, for Settings to open on.
-const ADD_ITEM: &str = "source-control-add-item";
 
 /// The page's own state.
 pub(super) struct SourceControlFields {
@@ -129,7 +126,10 @@ impl SettingsView {
         let refresh = refresh_button(&self.source_control.forges, &machine);
         let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
         let target = self.forge_target(&machine, cx);
-        let page = page.group(Section::new().item(add_item(target.clone())));
+        let page = page.action(
+            &["Add forge", "Add a forge", "adapter", "GitHub Enterprise"],
+            add(target.clone()),
+        );
         let (page, listed) = match forges.listing(&machine) {
             Some(Listing::Listed(listed)) => (page, Some(listed.as_slice())),
             Some(Listing::Failed(why)) => {
@@ -169,6 +169,8 @@ impl SettingsView {
             };
             forge_section(host, forge, entry, standing, &target)
         };
+        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
+        let none = none.then(|| Section::new().item(nothing("No forges")));
         // Those rho lists, then the entries it doesn't: one just added, or
         // every new one while it can't use the file.
         let listed = listed.unwrap_or_default();
@@ -177,7 +179,8 @@ impl SettingsView {
             .filter(|entry| !listed.iter().any(|forge| forge.host == entry.key));
         page.groups(
             (listed.iter().map(|forge| section(&forge.host, Some(forge))))
-                .chain(unlisted.map(|entry| section(&entry.key, None))),
+                .chain(unlisted.map(|entry| section(&entry.key, None)))
+                .chain(none),
         )
     }
 
@@ -195,32 +198,21 @@ impl SettingsView {
         }
     }
 
-    /// Shows the page with Add forge… over it, filled in for `host`.
-    pub(super) fn add_forge(&mut self, host: &str, window: &mut Window, cx: &mut App) {
-        self.show_page();
-        self.panel
-            .update(cx, |panel, cx| panel.reveal_item(ADD_ITEM, cx));
+    /// Opens Add forge… over the page, filled in for `host`.
+    pub(super) fn add_forge(&self, host: &str, window: &mut Window, cx: &mut App) {
         let target = self.forge_target(&self.machine(cx), cx);
         edit::open_linked(target, host, window, cx);
     }
 }
 
-/// The row that heads the page, with Add forge….
-fn add_item(target: Where) -> SettingItem {
-    let field = SettingField::render(move |options, _, _| {
+/// What adds a forge at `target`.
+fn add(target: Where) -> impl Fn(&Window, &App) -> Button + 'static {
+    move |window, cx| {
         let target = target.clone();
-        Button::new("source-control-add")
-            .outline()
-            .with_size(options.size())
-            .icon(Lucide::Plus)
-            .label("Add forge…")
-            .on_click(move |_, window, cx| {
-                edit::open(target.clone(), ForgeDraft::default(), window, cx);
-            })
-    });
-    SettingItem::new("Your forges", field)
-        .id(ADD_ITEM)
-        .keywords(["Add forge", "Add a forge", "adapter", "GitHub Enterprise"])
+        add_button("source-control-add", "Add forge…", window, cx).on_click(move |_, window, cx| {
+            edit::open(target.clone(), ForgeDraft::default(), window, cx);
+        })
+    }
 }
 
 /// Lists `machine`'s forges again; it spins while a list runs.

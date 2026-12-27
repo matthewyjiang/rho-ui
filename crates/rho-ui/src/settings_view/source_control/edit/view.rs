@@ -10,7 +10,6 @@ use gpui_kit::component::{
     form::{field, h_form, v_form, Field},
     h_flex,
     input::Input,
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
@@ -21,6 +20,7 @@ use rho_ui_core::{forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServ
 
 use super::{ForgeForm, Row, LABEL_REMS};
 use crate::design::{problem_line, space, Tone};
+use crate::segmented;
 use crate::settings_view::configured::form::{alerted, lined, Lines};
 use crate::settings_view::{exit, settle};
 use crate::window_fit::Room;
@@ -112,19 +112,19 @@ impl ForgeForm {
         let mut fields = vec![lined(host, lines.at(Spot::Host), "forge-host-line")];
         if takes_adapter(&forge_host(&draft.host)) {
             let pick = cx.entity().downgrade();
-            let servers = TabBar::new("forge-server")
-                .segmented()
-                .selected_index(usize::from(draft.served_by() == ForgeServer::Adapter))
-                .child(Tab::new().label("GitHub Enterprise").disabled(saving))
-                .child(Tab::new().label("Adapter").disabled(saving))
-                .on_click(move |ix: &usize, _, cx| {
-                    let server = if *ix == 1 {
-                        ForgeServer::Adapter
-                    } else {
-                        ForgeServer::Gh
-                    };
-                    let _ = pick.update(cx, |this, cx| this.set_server(server, cx));
-                });
+            let servers = segmented::choices(
+                "forge-server",
+                "Served by",
+                [
+                    (ForgeServer::Gh, "GitHub Enterprise"),
+                    (ForgeServer::Adapter, "Adapter"),
+                ],
+                &draft.served_by(),
+                move |server, _, cx| {
+                    let _ = pick.update(cx, |this, cx| this.set_server(*server, cx));
+                },
+            )
+            .disabled(saving);
             fields.push(field().label("Served by").child(servers));
         }
         fields

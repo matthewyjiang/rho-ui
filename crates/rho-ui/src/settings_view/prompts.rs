@@ -23,8 +23,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
-    setting::{RenderOptions, SettingField, SettingItem},
-    Sizable as _,
+    setting::{RenderOptions, SettingItem},
 };
 use gpui_kit::{App, Context, Entity, Window};
 use rho_ui_core::{
@@ -36,7 +35,8 @@ use super::{
     configured::{too_old, unlisted, Shown},
     controls::{Controls, Opens},
     detailed::DetailedRow,
-    status_mark, Destination, Mark, Section, SettingsView,
+    navigation::add_button,
+    nothing, status_mark, Destination, Mark, Section, SettingsView,
 };
 use crate::{
     configured::{Answer, ChangeState, Configured, GlobalFile, Outcome},
@@ -86,7 +86,9 @@ impl SettingsView {
         };
         let models = Section::named("Per-model prompts");
         let models = match &head.reading.model_prompts {
-            Answer::Listed(listed) => models.items(rows.model_prompts(listed)),
+            Answer::Listed(listed) => models
+                .action(&["Add a prompt"], rows.add_model_prompt())
+                .items(rows.model_prompts(listed)),
             unread => models.items(unlisted(unread, "per-model prompts", &shown)),
         };
         head.page([instructions, templates, models].into_iter().chain(skipped))
@@ -181,40 +183,30 @@ impl Rows<'_> {
         .item()
     }
 
-    /// The templates, under how many there are, and the files rho skipped, if
-    /// any.
+    /// The templates, and the files rho skipped, if any.
     fn templates(&self, listed: &PromptTemplatesListResponse) -> (Section, Option<Section>) {
         let skipped = |template: &&PromptTemplate| {
             matches!(template.status, PromptTemplateStatus::Skipped { .. })
         };
         let row = |template: &PromptTemplate| self.template(template);
         let (skipped, templates): (Vec<_>, Vec<_>) = listed.templates.iter().partition(skipped);
+        let none = templates.is_empty().then(|| nothing("No templates"));
         let templates = Section::named("Prompt templates")
-            .item(self.add(templates.len()))
-            .items(templates.into_iter().map(row));
+            .action(&["Slash commands", "Add a template"], self.add())
+            .items(templates.into_iter().map(row).chain(none));
         let skipped = (!skipped.is_empty())
             .then(|| Section::named("Skipped files").items(skipped.into_iter().map(row)));
         (templates, skipped)
     }
 
-    /// How many templates there are, with Add template….
-    fn add(&self, count: usize) -> SettingItem {
+    /// What adds a template.
+    fn add(&self) -> impl Fn(&Window, &App) -> Button + 'static {
         let open = dialogs::template(self.machine(), Template::New, self.entity);
-        let field = SettingField::render(move |options, _, _| {
+        move |window, cx| {
             let open = Rc::clone(&open);
-            Button::new("prompt-add")
-                .outline()
-                .with_size(options.size())
-                .icon(Lucide::Plus)
-                .label("Add template…")
+            add_button("prompt-add", "Add template…", window, cx)
                 .on_click(move |_, window, cx| open(window, cx))
-        });
-        let title = match count {
-            0 => "No templates".to_owned(),
-            1 => "1 template".to_owned(),
-            count => format!("{count} templates"),
-        };
-        SettingItem::new(title, field).keywords(["Prompt templates", "Slash commands", "Add"])
+        }
     }
 
     /// `template`'s row: how its text starts, and why a session doesn't use
@@ -223,9 +215,15 @@ impl Rows<'_> {
     fn template(&self, template: &PromptTemplate) -> SettingItem {
         let command = format!("/prompt:{}", template.name);
         let start = template.text.as_deref().and_then(first_line);
-        let overridden = match &template.status {
-            PromptTemplateStatus::Overridden { by } => Some(self.overridden(by, &command)),
-            _ => None,
+        let (status, unused) = match &template.status {
+            PromptTemplateStatus::Overridden { by } => (
+                Some((Mark::Warn, "Overridden")),
+                Some(self.overridden(by, &command)),
+            ),
+            PromptTemplateStatus::Skipped { message } => {
+                (Some((Mark::Bad, "Skipped")), Some(message.clone()))
+            }
+            _ => (None, None),
         };
         let (ids, title, controls) = if let PromptTemplateSource::File {
             file,
@@ -265,23 +263,10 @@ impl Rows<'_> {
         let (deleting, failed) = deletion
             .as_ref()
             .map_or((false, None), |deletion| self.deletion(&deletion.file));
-        let (status, skipped) = match &template.status {
-            PromptTemplateStatus::Overridden { .. } => (Some((Mark::Warn, "Overridden")), None),
-            PromptTemplateStatus::Skipped { message } => {
-                (Some((Mark::Bad, "Skipped")), Some(message.clone()))
-            }
-            _ => (None, None),
-        };
         let in_config = matches!(template.source, PromptTemplateSource::Config)
             .then(|| "In config.toml".to_owned());
-        // What rho says of a skipped file matters more than how it starts.
-        let warnings: Vec<String> = failed.into_iter().chain(skipped).collect();
-        let start = start.filter(|_| warnings.is_empty());
-        let lines: Vec<String> = start
-            .into_iter()
-            .chain(overridden)
-            .chain(in_config)
-            .collect();
+        let warnings: Vec<String> = failed.into_iter().chain(unused).collect();
+        let lines: Vec<String> = start.into_iter().chain(in_config).collect();
         let details = format!("{ids}/details");
         let controls = Controls {
             ids: ids.into(),

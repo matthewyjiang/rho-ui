@@ -11,7 +11,6 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 - A browser can't open files in your computer's apps or folders. [Download](./file-links#opening-in-another-app) the file instead.
 - A browser can add a [custom theme](./custom-themes), but to change or remove one, use the themes folder on the server's machine.
 - A browser adds a machine by a [one-time pairing code](./machines#over-its-websocket-bridge) or over SSH, not by its address and token.
-- Scrolling follows your browser and system, so Settings has no Smooth scrolling.
 
 ## What the browser limits
 

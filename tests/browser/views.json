@@ -56,6 +56,7 @@
   "settings-source-control": { "from": "settings-providers", "open": ["Source control"], "shows": "source-control-github.com" },
   "settings-worktrees": { "from": "settings-source-control", "open": ["Worktrees"], "shows": "worktrees-refresh" },
   "settings-delete-worktree": { "from": "settings-worktrees", "open": ["worktree-delete-rho-tally"], "shows": "confirm-ok" },
+  "settings-remove-worktrees": { "from": "settings-worktrees", "open": ["worktrees-remove"], "shows": "confirm-ok" },
   "settings-mcp-and-hooks": { "from": "settings-rho", "open": ["MCP & hooks"], "shows": "hooks-file-user" },
   "settings-triggers": { "from": "settings-mcp-and-hooks", "open": ["Triggers"], "shows": "trigger-row-count-words" },
   "settings-trigger-add": { "from": "settings-triggers", "open": ["trigger-add", "trigger-form-advanced"], "shows": "trigger-form-mode" },

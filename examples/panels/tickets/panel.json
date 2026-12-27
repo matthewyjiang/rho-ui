@@ -1,0 +1,6 @@
+{
+  "title": "Tickets",
+  "command": ["python3", "tickets.py"],
+  "icon": "ticket",
+  "components": 1
+}

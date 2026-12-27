@@ -162,3 +162,19 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
+
+# What releases ship (.github/workflows/release.yml); the web build takes all
+# but `strip` (xtask/src/main.rs). On GitHub's runners, built as a release at
+# 73e17509 (runs 52105735772, 52126793932 and 52139481852), these settings
+# took the program from 213.8 to 145.0 MB on Linux, 161.7 to 111.6 on macOS
+# and 133.2 to 121.1 on Windows.
+#
+# No LTO: thin made the Linux program and the web build bigger than one
+# codegen unit alone does. Fat made the Linux program 5% smaller still, and
+# the Windows one no smaller, but took 76 min to build on macOS, against 37,
+# and more memory for the web build than its runner has.
+[profile.release]
+codegen-units = 1
+# Symbol names, which only name the frames of a backtrace or a system crash
+# report. A panic still says its message, file and line.
+strip = true

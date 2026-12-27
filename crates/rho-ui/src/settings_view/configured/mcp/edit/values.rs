@@ -10,7 +10,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState},
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -22,6 +21,7 @@ use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpSave};
 use super::{Sent, ServerForm};
 use crate::configured::{Lack, Lacking};
 use crate::design::space;
+use crate::segmented;
 use crate::settings_view::settle::Saves;
 use crate::view_focus::guard_secret;
 
@@ -285,16 +285,17 @@ impl Rows {
                                 ),
                         )
                         .child(
-                            TabBar::new(id("from"))
-                                .segmented()
-                                .selected_index(usize::from(row.from == Source::Env))
-                                .child(Tab::new().label("Value").disabled(saving))
-                                .child(Tab::new().label("From env").disabled(saving))
-                                .on_click(move |ix: &usize, _, cx| {
-                                    let from = if *ix == 1 { Source::Env } else { Source::Value };
+                            segmented::choices(
+                                id("from"),
+                                "Comes from",
+                                [(Source::Value, "Value"), (Source::Env, "From env")],
+                                &row.from,
+                                move |from, _, cx| {
                                     let _ =
-                                        pick.update(cx, |this, cx| this.set_from(key, from, cx));
-                                }),
+                                        pick.update(cx, |this, cx| this.set_from(key, *from, cx));
+                                },
+                            )
+                            .disabled(saving),
                         )
                         .child(
                             div()

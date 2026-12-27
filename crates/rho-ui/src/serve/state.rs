@@ -3,7 +3,8 @@
 //! each change back. An open desktop app and an open page are then as two
 //! desktop apps: each loads at start and writes row by row, or setting by
 //! setting, and the last write to one wins. A page also hears of the
-//! settings and the custom themes that others change, and adds themes.
+//! settings, the custom themes and the panels that others change, and adds
+//! themes.
 
 use std::{
     collections::HashMap,
@@ -18,15 +19,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use rho_ui_core::server::{
-    settings::{changes_linked, with_changes},
-    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+use rho_ui_core::{
+    panel::PanelFolder,
+    server::{
+        settings::{changes_linked, with_changes},
+        wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    },
 };
 use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::{
     machines::{ClientId, KnownDaemons},
+    panels,
     settings::{self, Settings, NO_FOLDER},
     store::{self, StateDb},
     themes,
@@ -117,6 +122,11 @@ impl Shared {
     /// The settings file, if there is a config folder.
     pub(super) fn settings(&self) -> Option<&std::path::Path> {
         self.settings.as_deref()
+    }
+
+    /// The panels folder, beside the settings file.
+    pub(super) fn panels(&self) -> Option<PathBuf> {
+        Some(self.settings.as_ref()?.with_file_name(panels::folder::NAME))
     }
 
     /// This computer's client id, which the desktop app pairs with too.
@@ -326,6 +336,8 @@ struct Heard {
     theme_on_the_way: bool,
     /// Whether some it has are gone or changed, and it wasn't told.
     themes_left: bool,
+    /// The panels, once it was told of them.
+    panels: Option<Vec<PanelFolder>>,
 }
 
 impl Heard {
@@ -363,6 +375,14 @@ impl Heard {
         if let Some(text) = self.changed_settings(shared) {
             self.settings = Some(text.clone());
             say(socket, &StateNews::Settings { text }).await?;
+        }
+        // What can't be listed now may be there still.
+        let panels = shared
+            .panels()
+            .and_then(|at| panels::folder::read(&at).ok());
+        if let Some(panels) = panels.filter(|now| self.panels.as_ref() != Some(now)) {
+            self.panels = Some(panels.clone());
+            say(socket, &StateNews::Panels { panels }).await?;
         }
         self.tell_themes(socket).await
     }

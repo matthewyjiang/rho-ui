@@ -2,10 +2,12 @@
 //! branch. Keep the heading with its contents instead and use Kit's own
 //! page selection and group scrolling for jumps.
 use super::{
+    dialog_size,
     narrow::{self, Front},
-    page_header, space,
+    page_header, space, MIN_WIDTH_REMS,
 };
-use crate::menus::DropdownMenu as _;
+use crate::{design::TOOL, menus::DropdownMenu as _};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::Text;
 use gpui_kit::component::{
     button::Button,
@@ -16,8 +18,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
-    prelude::FluentBuilder, App, Div, Entity, FontWeight, ParentElement as _, SharedString,
-    Styled as _, Window,
+    div, prelude::FluentBuilder, AnyElement, App, Div, Entity, FontWeight, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Window,
 };
 
 pub(super) struct Section {
@@ -28,6 +30,9 @@ pub(super) struct Section {
     subject: Option<&'static str>,
     /// Whether it stands in for what is still being read.
     is_reading: bool,
+    action: Option<Action>,
+    /// What else the search finds its title by.
+    keywords: &'static [&'static str],
 }
 
 impl FluentBuilder for Section {}
@@ -40,6 +45,8 @@ impl Section {
             items: Vec::new(),
             subject: None,
             is_reading: false,
+            action: None,
+            keywords: &[],
         }
     }
 
@@ -70,11 +77,26 @@ impl Section {
         self
     }
 
+    /// Puts what `action` makes, which adds to the section, at the end of its
+    /// title's line. The search finds it by `keywords`.
+    pub(super) fn action<E: IntoElement>(
+        mut self,
+        keywords: &'static [&'static str],
+        action: impl Fn(&Window, &App) -> E + 'static,
+    ) -> Self {
+        debug_assert!(self.title.is_some(), "the action goes on the title's line");
+        self.action = Some(Box::new(move |window, cx| {
+            action(window, cx).into_any_element()
+        }));
+        self.keywords = keywords;
+        self
+    }
+
     fn into_group(
         mut self,
         front: Front,
         page: &'static str,
-        scope: &[&'static str],
+        terms: &[&'static str],
         search: Option<&SharedString>,
     ) -> SettingGroup {
         // Kit leaves a page without a match for good, so what is being read
@@ -84,11 +106,12 @@ impl Section {
         // target should still lead to the settings it controls.
         for item in &mut self.items {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
-            keywords.extend(scope.iter().copied().map(SharedString::from));
+            keywords.extend(terms.iter().copied().map(SharedString::from));
             keywords.extend(search.cloned());
         }
         let title = self.title;
-        let heading = title.map(|title| heading(title, self.icon, &self.items));
+        let heading =
+            title.map(|title| heading(title, self.icon, self.action, self.keywords, &self.items));
         front.group(
             self.subject.unwrap_or(page),
             heading.into_iter().chain(self.items),
@@ -106,9 +129,17 @@ impl Section {
 }
 
 /// Kit filters items independently, including custom headings. Keep the
-/// heading for a hit on any child title, plain-text description or alias.
-fn heading(title: SharedString, icon: Option<Icon>, items: &[SettingItem]) -> SettingItem {
-    let mut terms = Vec::new();
+/// heading for a hit on any child title, plain-text description or alias, on
+/// `title` itself, and on `keywords`, its action's.
+fn heading(
+    title: SharedString,
+    icon: Option<Icon>,
+    action: Option<Action>,
+    keywords: &[&'static str],
+    items: &[SettingItem],
+) -> SettingItem {
+    let mut terms = vec![title.clone()];
+    terms.extend(keywords.iter().copied().map(SharedString::from));
     for item in items {
         let keywords = match item {
             SettingItem::Item {
@@ -127,19 +158,58 @@ fn heading(title: SharedString, icon: Option<Icon>, items: &[SettingItem]) -> Se
         };
         terms.extend_from_slice(keywords);
     }
-    SettingItem::render(move |_, _, _| {
+    SettingItem::render(move |_, window, cx| {
         h_flex()
+            .w_full()
             .gap(space::SIBLING)
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .children(icon.clone().map(|icon| icon.small().flex_shrink_0()))
-            .child(title.clone())
+            .child(div().flex_1().min_w_0().child(title.clone()))
+            .children(action.as_ref().map(|action| at_end(action, window, cx)))
     })
     .keywords(terms)
 }
 
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
-type Action = Box<dyn Fn() -> Button>;
+type Action = Box<dyn Fn(&Window, &App) -> AnyElement>;
+
+/// What `action` makes, as it ends a title's line.
+fn at_end(action: &Action, window: &Window, cx: &App) -> Div {
+    let action = action(window, cx);
+    div()
+        .flex_shrink_0()
+        .font_weight(FontWeight::NORMAL)
+        .child(action)
+}
+
+/// The button with `label` that adds to a page or a section, for the line of
+/// its title.
+pub(super) fn add_button(
+    id: &'static str,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Button {
+    title_button(id, Lucide::Plus, label, window, cx)
+}
+
+/// A button for the line of a title: `icon` and `label`, or `icon` alone where
+/// the window squeezes the dialog, whose titles leave no room for both.
+pub(super) fn title_button(
+    id: &'static str,
+    icon: Lucide,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Button {
+    let button = Button::new(id).outline().with_size(TOOL).icon(icon);
+    if dialog_size(window, cx).width < window.rem_size() * MIN_WIDTH_REMS {
+        button.accessibility_label(label).tooltip(label)
+    } else {
+        button.label(label)
+    }
+}
 
 pub(super) struct Destination {
     name: &'static str,
@@ -147,7 +217,8 @@ pub(super) struct Destination {
     sections: Vec<Section>,
     tools: Option<Tools>,
     action: Option<Action>,
-    scope: &'static [&'static str],
+    /// What the search finds every row of the page by.
+    terms: Vec<&'static str>,
 }
 
 impl Destination {
@@ -160,25 +231,33 @@ impl Destination {
             sections: Vec::new(),
             tools: None,
             action: None,
-            scope: &[],
+            terms: Vec::new(),
         }
     }
 
     pub(super) fn tools(mut self, tools: impl Fn(&mut Window, &mut App) -> Div + 'static) -> Self {
-        self.scope = &["machine"];
+        self.terms.push("machine");
         self.tools = Some(Box::new(tools));
         self
     }
 
-    /// Puts the button that `action` makes, the page's one main action, at
-    /// the end of its title's line.
-    pub(super) fn action(mut self, action: impl Fn() -> Button + 'static) -> Self {
-        self.action = Some(Box::new(action));
+    /// Puts what `action` makes, the page's main action, at the end of its
+    /// title's line. The search looks at no title of a page, so it finds the
+    /// page's rows by `keywords`.
+    pub(super) fn action<E: IntoElement>(
+        mut self,
+        keywords: &[&'static str],
+        action: impl Fn(&Window, &App) -> E + 'static,
+    ) -> Self {
+        self.action = Some(Box::new(move |window, cx| {
+            action(window, cx).into_any_element()
+        }));
+        self.terms.extend(keywords);
         self
     }
 
     pub(super) fn with_project(mut self) -> Self {
-        self.scope = &["machine", "project"];
+        self.terms.push("project");
         self
     }
 
@@ -209,7 +288,7 @@ impl Destination {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(front, self.name, self.scope, search));
+            page = page.group(section.into_group(front, self.name, &self.terms, search));
         }
         let panel = panel.clone();
         page.title_suffix(move |window, cx| {
@@ -276,13 +355,12 @@ impl Destination {
                     let tools = tools(window, cx).flex_1().flex_nowrap();
                     narrow::under_title(h_flex().child(tools).child(row), window, cx)
                 }
-                Some(tools) => row.child(tools(window, cx)),
+                // They share the title's line, so they give way, not wrap.
+                Some(tools) => row.child(tools(window, cx).flex_1().flex_nowrap()),
                 None => row,
             };
-            match &self.action {
-                Some(action) => narrow::title_line(self.name, beside, action(), front, window, cx),
-                None => beside,
-            }
+            let action = (self.action.as_ref()).map(|action| at_end(action, window, cx));
+            narrow::title_line(self.name, beside, action, front, window, cx)
         })
     }
 }

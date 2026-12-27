@@ -76,7 +76,7 @@ pub(crate) fn watch(folder: PathBuf, cx: &mut App) {
     if let Err(error) = std::fs::create_dir_all(&folder) {
         eprintln!("rho-ui: couldn't make {}: {error}", folder.display());
     }
-    let watching = Watch::start(&folder, cx);
+    let watching = Watch::start(&folder, RecursiveMode::NonRecursive, reload, cx);
     cx.set_global(Folder {
         path: folder,
         _watching: watching,
@@ -99,8 +99,12 @@ enum Change {
 /// itself changed, [`Watch::rearm`] watches whatever folder is there now.
 /// Where the folder is a symlink, its target removed and made again is
 /// watched again only on macOS: elsewhere that happens outside the parent.
-struct Watch {
+pub(crate) struct Watch {
     watcher: notify::RecommendedWatcher,
+    /// Whether the folders in the folder are watched too.
+    mode: RecursiveMode,
+    /// Reads the folder again.
+    reload: fn(&mut App),
     /// The folder, under its parent's canonical path: the path `FSEvents`
     /// names the parent's entries by.
     dir: PathBuf,
@@ -115,7 +119,12 @@ impl Watch {
         clippy::print_stderr,
         reason = "rho-ui has no log; stderr reaches the terminal or the journal"
     )]
-    fn start(folder: &Path, cx: &mut App) -> Option<Task<()>> {
+    pub(crate) fn start(
+        folder: &Path,
+        mode: RecursiveMode,
+        reload: fn(&mut App),
+        cx: &mut App,
+    ) -> Option<Task<()>> {
         let (sender, events) = mpsc::unbounded::<Change>();
         let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
             eprintln!("rho-ui: {} has no parent to watch", folder.display());
@@ -136,7 +145,12 @@ impl Watch {
         let watcher = watcher
             .inspect_err(|error| eprintln!("rho-ui: couldn't watch {}: {error}", parent.display()))
             .ok()?;
-        let mut watch = Self { watcher, dir };
+        let mut watch = Self {
+            watcher,
+            mode,
+            reload,
+            dir,
+        };
         watch.rearm();
         Some(cx.spawn(async move |cx: &mut AsyncApp| watch.follow(events, cx).await))
     }
@@ -152,7 +166,7 @@ impl Watch {
             if change == Change::Folder {
                 self.rearm();
             }
-            cx.update(reload);
+            cx.update(self.reload);
         }
     }
 
@@ -172,7 +186,7 @@ impl Watch {
         if !self.dir.is_dir() {
             return;
         }
-        if let Err(error) = self.watcher.watch(&self.dir, RecursiveMode::NonRecursive) {
+        if let Err(error) = self.watcher.watch(&self.dir, self.mode) {
             eprintln!("rho-ui: couldn't watch {}: {error}", self.dir.display());
         }
     }

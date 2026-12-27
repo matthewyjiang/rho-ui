@@ -411,13 +411,11 @@ fn an_agent_on_devin_names_its_runtime() {
     let mut ui = Harness::open("devin-agent", target, Some(daemon), Projects::of(["/w/a"]));
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Agents");
-    ui.wait_until("the reviewer's lines", |window, _, _| {
-        is_visible(window, "agent-def-reviewer/details-shown-1")
+    ui.wait_until("the reviewer", |window, _, _| {
+        is_visible(window, "agent-def-reviewer/details-all")
     });
-    assert_eq!(
-        ui.label("agent-def-reviewer/details-shown-1").as_deref(),
-        Some("Prefers fake/large · Runs on Devin preview")
-    );
+    ui.click("agent-def-reviewer/details-all");
+    ui.wait_for_label("agent-def-reviewer/full-Runtime", "Runtime: Devin preview");
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "agents");
 }

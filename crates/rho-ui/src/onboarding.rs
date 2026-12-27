@@ -717,6 +717,8 @@ impl Onboarding {
             return;
         };
         let under = &mut self.journeys[ix];
+        // An arrow picks each way to sign in it passes, and goes on from it.
+        let arrowed = matches!(event, Event::PickMethod(_)) && window.last_input_was_keyboard();
         let (journey, effect) = under.journey.clone().apply(event, &facts);
         if let Some(journey) = journey {
             if journey != under.journey {
@@ -726,19 +728,25 @@ impl Onboarding {
                 // A server's address box takes the keys first as it shows,
                 // with rho's address for it until the user types another.
                 let address = journey.step().address_for();
-                if let (None, Some(default)) = (under.journey.step().address_for(), address) {
+                let first = if let (None, Some(default)) =
+                    (under.journey.step().address_for(), address)
+                {
                     if under.address.read(cx).value().is_empty() {
                         under.address.update(cx, |address, cx| {
                             address.set_value(default.to_owned(), window, cx);
                         });
                     }
-                    under.address.read(cx).focus_handle(cx).focus(window, cx);
+                    Some(under.address.read(cx).focus_handle(cx))
                 } else if is.is_some() && was.is_none() {
-                    under.key.read(cx).focus_handle(cx).focus(window, cx);
+                    Some(under.key.read(cx).focus_handle(cx))
                 } else if journey.step().asks_aws_login() && !under.journey.step().asks_aws_login()
                 {
-                    let region = under.aws.read(cx).region.clone();
-                    region.focus_handle(cx).focus(window, cx);
+                    Some(under.aws.read(cx).region.focus_handle(cx))
+                } else {
+                    None
+                };
+                if let Some(first) = first.filter(|_| !arrowed) {
+                    first.focus(window, cx);
                 }
                 // Left, or now for another profile.
                 if was.is_some() && was != is {

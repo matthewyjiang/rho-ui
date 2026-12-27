@@ -24,7 +24,7 @@ use gpui_kit::component::{
     description_list::DescriptionList,
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SettingField, SettingItem},
+    setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
@@ -38,13 +38,13 @@ use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget}
 
 use super::{
     configured::{redacted_url, Shown, Spot},
-    described,
     detailed::DetailedRow,
-    status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    navigation::add_button,
+    nothing, status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, Outcome, UpdateAllState},
-    design::space,
+    design::{space, TOOL},
     menus::DropdownMenu as _,
     workspaces::tilde,
 };
@@ -94,7 +94,7 @@ impl SettingsView {
     pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new("Plugins", Lucide::Puzzle);
-        let mut head = match self.configured_head(page, view, cx) {
+        let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
         };
@@ -112,13 +112,21 @@ impl SettingsView {
             shown: &shown,
         };
         let actions = rows.actions();
-        let mut groups = Vec::new();
+        let updated = rows.updated().map(|item| Section::new().item(item));
+        let mut groups = Vec::from_iter(updated);
         if head.spot.workspace.is_some() {
             groups.push(rows.group(PluginScope::Project));
         }
         groups.push(rows.group(PluginScope::User));
-        head.items.push(actions);
-        head.page(groups)
+        head.page(groups).action(
+            &[
+                "Manage plugins",
+                "Add plugin",
+                "Add a plugin",
+                "Update all plugins",
+            ],
+            actions,
+        )
     }
 }
 
@@ -132,77 +140,60 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    /// Update all (when there are git installs) and Add plugin….
-    fn actions(&self) -> SettingItem {
+    /// Update all, when there are git installs, and Add plugin….
+    fn actions(&self) -> impl Fn(&Window, &App) -> Div + 'static {
         let git: Vec<PluginTarget> = self
             .plugins
             .iter()
             .filter(|plugin| matches!(plugin.source, PluginSource::Git { .. }))
             .map(|plugin| PluginTarget::new(plugin.name.clone(), plugin.scope))
             .collect();
-        let on = self.shown.place();
-        let update_all = self
-            .configured
-            .update_all_state(&self.spot.machine, self.spot.workspace.as_ref());
-        let said = match &update_all {
-            Some(UpdateAllState::Said(said)) => Some(said.to_string()),
-            _ => None,
+        let running = matches!(self.update_all(), Some(UpdateAllState::Running));
+        let configured = self.entity.clone();
+        let target = add::Target {
+            machine: self.spot.machine.clone(),
+            workspace: self.spot.workspace.clone(),
+            label: self.shown.place(),
+            home: self.shown.home.map(PathBuf::from),
         };
-        let running = matches!(update_all, Some(UpdateAllState::Running));
-        let (configured, spot, home) = (
-            self.entity.clone(),
-            self.spot.clone(),
-            self.shown.home.map(PathBuf::from),
-        );
-        let update_keyword = (!git.is_empty()).then_some("Update all");
-        let field = SettingField::render(move |options, _, _| {
+        move |window, cx| {
             let update = (!git.is_empty()).then(|| {
-                let (configured, spot, git) = (configured.clone(), spot.clone(), git.clone());
+                let (configured, target, git) = (configured.clone(), target.clone(), git.clone());
                 Button::new("plugins-update-all")
                     .outline()
-                    .with_size(options.size())
+                    .with_size(TOOL)
                     .label("Update all")
                     .loading(running)
                     .disabled(running)
                     .on_click(move |_, _, cx| {
-                        let workspace = spot.workspace.clone();
+                        let workspace = target.workspace.clone();
                         configured.update(cx, |configured, cx| {
-                            configured.update_all_plugins(&spot.machine, workspace, &git, cx);
+                            configured.update_all_plugins(&target.machine, workspace, &git, cx);
                         });
                     })
             });
-            let (configured, spot, on, home) =
-                (configured.clone(), spot.clone(), on.clone(), home.clone());
-            h_flex().gap_2().children(update).child(
-                Button::new("plugins-add")
-                    .outline()
-                    .with_size(options.size())
-                    .icon(Lucide::Plus)
-                    .label("Add plugin…")
-                    .on_click(move |_, window, cx| {
-                        let target = add::Target {
-                            machine: spot.machine.clone(),
-                            workspace: spot.workspace.clone(),
-                            label: on.clone(),
-                            home: home.clone(),
-                        };
-                        add::open(target, configured.clone(), window, cx);
-                    }),
-            )
-        });
-        let loaded = self
-            .plugins
-            .iter()
-            .filter(|plugin| plugin.status == PluginStatus::Loaded)
-            .count();
-        described(
-            SettingItem::new(format!("{loaded} of {} loaded", self.plugins.len()), field).keywords(
-                ["Manage plugins", "Add a plugin", "Add plugin"]
-                    .into_iter()
-                    .chain(update_keyword),
-            ),
-            said,
-        )
+            let (configured, target) = (configured.clone(), target.clone());
+            let add = add_button("plugins-add", "Add plugin…", window, cx).on_click(
+                move |_, window, cx| {
+                    add::open(target.clone(), configured.clone(), window, cx);
+                },
+            );
+            h_flex().gap(space::SIBLING).children(update).child(add)
+        }
+    }
+
+    fn update_all(&self) -> Option<UpdateAllState> {
+        self.configured
+            .update_all_state(&self.spot.machine, self.spot.workspace.as_ref())
+    }
+
+    /// What the last Update all came to, once it says.
+    fn updated(&self) -> Option<SettingItem> {
+        let Some(UpdateAllState::Said(said)) = self.update_all() else {
+            return None;
+        };
+        let item = SettingItem::new("Update all", value("", Tone::Muted));
+        Some(item.description(said))
     }
 
     /// The group of `scope`'s plugins.
@@ -218,7 +209,7 @@ impl Rows<'_> {
         };
         let group = Section::named(title);
         if listed.is_empty() {
-            return group.item(SettingItem::new("No plugins", value("", Tone::Muted)));
+            return group.item(nothing("No plugins"));
         }
         let items: Vec<SettingItem> = listed
             .iter()

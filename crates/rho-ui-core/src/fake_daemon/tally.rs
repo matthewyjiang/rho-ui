@@ -93,6 +93,8 @@ impl FakeDaemon {
         drop(state);
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
+        let base = "main".to_owned();
+        fake.add_session_worktree(None, "rho/merged", WorktreeVerdict::Merged { base });
         fake.put_trigger(tally_trigger());
         fake
     }

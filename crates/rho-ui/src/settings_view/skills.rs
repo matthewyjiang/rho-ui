@@ -17,19 +17,16 @@ mod file;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{
-    button::Button,
-    setting::{SettingField, SettingItem},
-    Sizable as _,
-};
-use gpui_kit::{Context, Entity, Task, WeakEntity};
+use gpui_kit::component::{button::Button, setting::SettingItem};
+use gpui_kit::{App, Context, Entity, Task, WeakEntity, Window};
 use rho_ui_core::{SkillAccess, SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus};
 
 use super::{
     configured::{Shown, Spot},
     controls::{Controls, Opens},
     detailed::DetailedRow,
-    Destination, Mark, Section, SettingsView,
+    navigation::add_button,
+    nothing, Destination, Mark, Section, SettingsView,
 };
 use crate::{
     configured::{Answer, Configured, OwnSkill, SkillKey},
@@ -49,7 +46,7 @@ impl SettingsView {
     pub(super) fn skills_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new("Skills", Lucide::BookOpen);
-        let mut head = match self.configured_head(page, view.clone(), cx) {
+        let head = match self.configured_head(page, view.clone(), cx) {
             Ok(head) => head,
             Err(page) => return *page,
         };
@@ -66,11 +63,20 @@ impl SettingsView {
             spot: &head.spot,
             shown: &shown,
         };
-        let count = listed.iter().filter(|skill| !is_skipped(skill)).count();
-        let add = rows.add(count);
-        let groups = rows.groups(listed);
-        head.items.push(add);
-        head.page(groups)
+        let add = rows.add();
+        let mut groups = rows.groups(listed);
+        if groups.is_empty() {
+            groups.push(Section::new().item(nothing("No skills")));
+        }
+        head.page(groups).action(
+            &[
+                "Add a skill",
+                "SKILL.md",
+                "~/.agents/skills",
+                "~/.rho/skills",
+            ],
+            add,
+        )
     }
 }
 
@@ -200,28 +206,16 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    /// How many skills there are, with Add skill….
-    fn add(&self, count: usize) -> SettingItem {
+    /// What adds a skill.
+    fn add(&self) -> impl Fn(&Window, &App) -> Button + 'static {
         let (configured, spot) = (self.entity.clone(), self.spot.clone());
         let home = self.shown.home.map(Path::to_path_buf);
-        let field = SettingField::render(move |options, _, _| {
+        move |window, cx| {
             let (configured, spot, home) = (configured.clone(), spot.clone(), home.clone());
-            Button::new("skill-add")
-                .outline()
-                .with_size(options.size())
-                .icon(Lucide::Plus)
-                .label("Add skill…")
-                .on_click(move |_, window, cx| {
-                    add::open(&configured, &spot, home.as_deref(), window, cx);
-                })
-        });
-        let title = counted(count, "skill");
-        SettingItem::new(title, field).keywords([
-            "Add a skill",
-            "SKILL.md",
-            "~/.agents/skills",
-            "~/.rho/skills",
-        ])
+            add_button("skill-add", "Add skill…", window, cx).on_click(move |_, window, cx| {
+                add::open(&configured, &spot, home.as_deref(), window, cx);
+            })
+        }
     }
 
     /// A card for each kind that has skills.
@@ -265,7 +259,7 @@ impl Rows<'_> {
         };
         let by_hand = (skill.model_invocation == Some(false))
             .then(|| format!("Only when you type ${}", skill.name));
-        // On one line, so that a long one leaves room for where it is.
+        // On one line: the row shows only the first.
         let description = skill.description.as_deref();
         let description =
             description.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));

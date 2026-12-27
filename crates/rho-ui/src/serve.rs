@@ -28,6 +28,7 @@ mod files;
 pub(crate) mod in_process;
 mod linked;
 mod oauth_return;
+mod panel;
 mod pulse;
 mod qr;
 mod restart;
@@ -246,11 +247,17 @@ fn router(
     });
     let changes = updates.scripts.clone();
     let scripts = updates.scripts.clone();
+    let acts = updates.scripts.clone();
+    let panels = shared.as_ref().ok().and_then(|shared| shared.panels());
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
             wire::SCRIPT,
             get(async move |Query(asked), upgrade| script::open(asked, upgrade, scripts)),
+        )
+        .route(
+            wire::PANEL,
+            get(async move |upgrade| panel::open(panels, upgrade, acts)),
         )
         .route(wire::SOCKET, get(socket::open))
         .route(

@@ -25,7 +25,7 @@ fn a_hook_is_added_to_the_projects_file() {
     // The command is focused, and names the hook.
     ui.act(|window, cx| window.input("lint.sh --changed", cx));
     // Kit numbers a radio group's radios, so they go by their labels.
-    click_label(&mut ui, "The project's, /w/a/.rho/hooks.toml");
+    click_label(&mut ui, "This project, /w/a/.rho/hooks.toml");
     ui.wait_until("the project's warnings", |window, _, _| {
         is_visible(window, "hooks-form-untrusted")
     });
@@ -94,8 +94,13 @@ fn a_hooks_dialog_fits_a_phones_width() {
             outside.is_empty() && timeout == wide[2],
             "at {width}: {outside:?} leave {form:?}, the timeout's box is {timeout:?}"
         );
-        assert!(parts[1].1.size.height > wide[1].height);
     }
+    // Whether it needs the second line on a wider phone is up to the
+    // machine's font.
+    scale_window(&mut ui, 100, (320., 731.));
+    let project = ui.bounds_of("hooks-saves-project");
+    assert!(project.size.height > wide[1].height, "{project:?}");
+    assert!(project.right() <= ui.bounds_of("hooks-form").right());
 }
 
 /// A hook's Edit… saves what changed in place; its switch turns it off in
