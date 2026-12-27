@@ -378,12 +378,13 @@ struct SettingsView {
 
 impl SettingsView {
     fn new(app: AppState, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let trigger_fields = TriggersFields::new(&app, cx);
         let AppState {
             machines,
             rho_settings,
             auths,
             worktrees,
-            triggers,
+            triggers: _,
             bots,
             configured,
             machine,
@@ -396,7 +397,7 @@ impl SettingsView {
             installs,
             updates,
             new_session,
-            open_session,
+            open_session: _,
             open_bot,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
@@ -417,14 +418,6 @@ impl SettingsView {
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.panel_changed(window, cx);
         });
-        let trigger_fields = TriggersFields::new(
-            triggers,
-            sidebar.clone(),
-            workspaces.clone(),
-            (projects.clone(), project.clone()),
-            open_session,
-            cx,
-        );
         let mut view = Self {
             panel: panel.clone(),
             narrow: Narrow::new(window, cx),
@@ -455,7 +448,7 @@ impl SettingsView {
                 project,
                 session,
                 projects,
-                workspaces.clone(),
+                workspaces,
                 cx,
             ),
             triggers: trigger_fields,

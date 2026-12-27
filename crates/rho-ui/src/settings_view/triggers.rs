@@ -29,8 +29,8 @@ use gpui_kit::{
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::more_button, machine_picker, outdated_item, unreachable_section, value, Destination,
-    Section, SettingsView, Tone,
+    controls::more_button, machine_picker, outdated_item, unreachable_section, value, AppState,
+    Destination, Section, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -71,26 +71,19 @@ pub(super) struct TriggersFields {
 }
 
 impl TriggersFields {
-    pub(super) fn new(
-        triggers: Entity<Triggers>,
-        sidebar: Entity<SidebarView>,
-        workspaces: Entity<Workspaces>,
-        (projects, project): (Entity<Projects>, Option<Place>),
-        open: OpenSession,
-        cx: &mut Context<'_, SettingsView>,
-    ) -> Self {
+    pub(super) fn new(app: &AppState, cx: &mut Context<'_, SettingsView>) -> Self {
         let changes = [
-            cx.observe(&triggers, |_, _, cx| cx.notify()),
+            cx.observe(&app.triggers, |_, _, cx| cx.notify()),
             // A run's new session is listed a moment after the run.
-            cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            cx.observe(&app.sidebar, |_, _, cx| cx.notify()),
         ];
         Self {
-            triggers,
-            sidebar,
-            workspaces,
-            projects,
-            project,
-            open,
+            triggers: app.triggers.clone(),
+            sidebar: app.sidebar.clone(),
+            workspaces: app.workspaces.clone(),
+            projects: app.projects.clone(),
+            project: app.project.clone(),
+            open: Rc::clone(&app.open_session),
             _changes: changes,
         }
     }

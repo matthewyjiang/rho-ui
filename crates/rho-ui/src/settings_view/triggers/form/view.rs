@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, Styled as _, Window,
 };
 
 use super::{Choices, Goes, Problem, Runs, TriggerForm, Unit};
