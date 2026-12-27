@@ -8,13 +8,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
     BotChannelDefaultModeParams, BotChannelLeadParams, BotChannelLeadResponse,
-    BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWebAccessParams,
-    BotChannelWorkApprovalParams, BotChannelWritersResponse, BotChannelsParams,
-    BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams, BotDiscordRemoveParams,
-    BotEntry, BotFolder, BotGetParams, BotId, BotLevel, BotOpenParams, BotOpenResponse, BotPart,
-    BotRemoval, BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams,
-    BotSetResponse, BotState, BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity,
-    ErrorCode, RpcError, SessionId,
+    BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelShellAccessParams,
+    BotChannelShellAccessResponse, BotChannelWebAccessParams, BotChannelWorkApprovalParams,
+    BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord,
+    BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder, BotGetParams, BotId,
+    BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval, BotRemovalParams,
+    BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse, BotState,
+    BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -595,6 +595,20 @@ impl BotService for Fake {
                 Ok(())
             })?;
         Ok(BotChangeResponse::default())
+    }
+
+    async fn set_shell_access(
+        &self,
+        params: BotChannelShellAccessParams,
+    ) -> Result<BotChannelShellAccessResponse, RpcError> {
+        self.bot_call().await?;
+        self.lock()
+            .bot
+            .change(Some(&params.bot_id), &params.channel, |channel| {
+                channel.shell_access = params.allowed.or(channel.shell_access);
+                Ok(())
+            })?;
+        Ok(BotChannelShellAccessResponse::new(None))
     }
 
     async fn set_default_mode(

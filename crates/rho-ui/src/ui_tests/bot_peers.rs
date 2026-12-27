@@ -90,6 +90,7 @@ fn private_bots_are_peers() {
 const APPROVAL: &str = "bot-channel-work-approval-c-agents-local-fake-1";
 const POSTS: &str = "bot-channel-post-approval-c-agents-local-fake-1";
 const WEB: &str = "bot-channel-web-access-c-agents-local-fake-1";
+const SHELL: &str = "bot-channel-shell-access-c-agents-local-fake-1";
 pub(super) const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
 
 pub(super) fn approval_bot() -> rho_ui_core::Bot {
@@ -100,6 +101,7 @@ pub(super) fn approval_bot() -> rho_ui_core::Bot {
     channel.work_approval = Some(approval.clone());
     channel.post_approval = Some(approval);
     channel.web_access = Some(false);
+    channel.shell_access = Some(false);
     channel
         .can_read
         .push(rho_ui_core::BotFolder::new("/w/shop".into(), None));
@@ -122,7 +124,12 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
     let mut ui = open_bots("work-approval", &local, &[], StateDb::in_memory());
     ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
     ui.click(FOLD);
-    for (switch, on) in [(APPROVAL, true), (POSTS, true), (WEB, false)] {
+    for (switch, on) in [
+        (APPROVAL, true),
+        (POSTS, true),
+        (WEB, false),
+        (SHELL, false),
+    ] {
         ui.wait_until(switch, |window, _, _| {
             is_usable(window, switch) && window.find(switch).checked() == Some(on)
         });
@@ -141,6 +148,7 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
         *setting = rho_ui_core::BotWorkApproval::new(true, "original".into());
     }
     assert_eq!(channel.web_access.replace(false), Some(true));
+    assert_eq!(channel.shell_access.replace(false), Some(true));
     assert_eq!(changed, original);
     drop(ui);
     let mut ui = open_bots("work-approval-reopened", &local, &[], StateDb::in_memory());
@@ -158,7 +166,7 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
         ((1200., 1000.), "approval-wide"),
     ] {
         scale_window(&mut ui, 100, size);
-        assert!(is_whole(&mut ui, WEB));
+        assert!(is_whole(&mut ui, SHELL));
         shots(&mut ui, name);
     }
 }
@@ -197,10 +205,11 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
         channel.work_approval = None;
         channel.post_approval = None;
         channel.web_access = None;
+        channel.shell_access = None;
     });
     ui.wait_until("no switch an older Rho lacks", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
-            && [APPROVAL, POSTS, WEB]
+            && [APPROVAL, POSTS, WEB, SHELL]
                 .iter()
                 .all(|switch| window.try_find(*switch).is_none())
             && window.try_find(bot_lead::LEAD).is_none()
