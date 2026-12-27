@@ -1,5 +1,5 @@
 // What the user types and ticks.
-import { signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { platform, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
 import { self } from "rho-ui/bars";
 import { RING } from "rho-ui/button";
@@ -14,10 +14,10 @@ const WITHIN = "focus-within:border-ring focus-within:ring-3 focus-within:ring-f
 // A phone's browser zooms in on text smaller than 16 px as one starts to type.
 const TYPED = "selection:bg-selection min-w-0 flex-1 text-(length:--field-text) leading-5 caret-caret placeholder:text-muted-foreground";
 
-/** For a field in a dialog. nsh's desktop only takes the focus from a field at Escape, so the dialog closes from here. */
+/** For a field in a dialog. nsh's desktop only takes the focus from a field at Escape, so the dialog closes from here. In a page nsh closes it. */
 function escapes() {
   const asking = Asking();
-  return { onKeyPress: ({ key }: { key: string }) => { if (key === "Escape") asking?.close(); } };
+  return { onKeyPress: ({ key }: { key: string }) => { if (key === "Escape" && platform.os !== "web") asking?.close(); } };
 }
 
 /** `control` under its label. */

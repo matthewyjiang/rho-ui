@@ -207,17 +207,23 @@ fn buttons() -> Vec<(&'static str, AnyElement)> {
 
 impl Render for Twin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let tabs = TabBar::new("tabs").underline().selected_index(0);
+        let tabs = TabBar::new("bar").underline().selected_index(0);
         let tabs = tabs.children(["Builds", "Settings"].map(|label| Tab::new().label(label)));
         let controls = self.controls(window, cx);
-        self.names = controls.iter().map(|(name, _)| *name).collect();
+        let names = controls.iter().map(|(name, _)| *name);
+        self.names = std::iter::once("tabs").chain(names).collect();
         let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
-            .child(div().px_3().pt_1().child(tabs))
+            .child(
+                div()
+                    .px_3()
+                    .pt_1()
+                    .child(div().id("tabs").test_support().child(tabs)),
+            )
             .child(
                 v_flex()
                     .px_3()
@@ -256,6 +262,8 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
 /// of its pixels. All that are right have none; a checkbox without its round
 /// corners has 3 %.
 const SHARE: f64 = 0.02;
+/// How much further down the last control may stand, in device pixels.
+const LOWER: u32 = 8;
 /// How far a color may be off, of 255. Fills are the same to 1.
 const OFF: u8 = 8;
 
@@ -399,6 +407,9 @@ fn differences(
         if share > SHARE {
             wrong.push(format!("{name}: {:.1} % of its pixels", share * 100.));
         }
+    }
+    if lower > LOWER {
+        wrong.push(format!("the last control: {lower} pixels too low"));
     }
     wrong
 }

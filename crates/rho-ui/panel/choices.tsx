@@ -64,7 +64,7 @@ export const Tabs = (props: Props) => inBar("top", () => (
     <BaseTabs orientation="horizontal" accessibilityLabel={props.label} class="max-w-full shrink-0 flex-row gap-4 self-start" indicatorClass="bottom-0 h-0.5 bg-check">
       {choices(props).map(({ value, label }) => (
         <Tab selected={props.value === value} onPress={() => props.onChange(value)}
-          class="group h-9 min-h-(--finger) min-w-(--finger) shrink justify-center rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
+          class="group h-9 min-h-(--finger) min-w-(--finger) shrink justify-center pb-[3px] rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
           <Text class="text-sm leading-[1.25] text-tab group-hover:text-tab-active group-selected:text-tab-active" style={{ numberOfLines: 1 }}>{label}</Text>
         </Tab>
       ))}

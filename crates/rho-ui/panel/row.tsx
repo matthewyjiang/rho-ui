@@ -30,10 +30,10 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
           </View>
           {!!props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
         </View>
-        <InLine.Provider value={true}><Small.Provider value={true}>
+        <InLine.Provider value={true}><Small.Provider value={true}><Where.Provider value={{ ...where, id, item: false }}>
           {"end" in props && <View class="shrink-0 flex-row items-center gap-1">{shown(props.end)}</View>}
           {"menu" in props && <Menu icon="ellipsis" name="More">{props.menu}</Menu>}
-        </Small.Provider></InLine.Provider>
+        </Where.Provider></Small.Provider></InLine.Provider>
       </View>
       {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Bars.Provider value={null}><Where.Provider value={{ ...where, id: () => `${id()}/in`, item: false }}>{shown(props.children)}</Where.Provider></Bars.Provider></View>}
     </View>
