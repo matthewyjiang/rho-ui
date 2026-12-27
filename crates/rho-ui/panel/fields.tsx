@@ -1,11 +1,11 @@
 // What the user types and ticks.
-import { platform, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { effect, keymap, platform, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
 import { action } from "rho-ui/action";
 import { InLine, self } from "rho-ui/bars";
 import { RING, Spinner } from "rho-ui/button";
 import { Asking } from "rho-ui/dialog";
-import { Icon } from "rho-ui/core";
+import { enterSends, Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
 type Props<F extends (props: never) => unknown> = Parameters<F>[0];
@@ -50,16 +50,21 @@ export function Field(props: Props<typeof Panels.Field>) {
   const escape = escapes();
   const wrong = signal<ViewRef>();
   const tall = () => (props.lines ?? 1) > 1;
+  // As in Rho UI's own message box, Enter does what the user chose for it.
+  const breaks = () => tall() && !(props.onSubmit && enterSends());
+  const typing = signal(false);
   const { busy, run } = action(() => props.label, () => props.onSubmit);
   const submit = () => {
     if (!props.onSubmit) asking?.confirm?.();
     else if (props.value.trim() && !props.disabled) void run();
   };
+  effect(() => { if (typing() && breaks() && props.onSubmit) keymap.bind("mod+enter", submit, { when: "always" }); });
   return (
     <Labelled label={props.label}>
       <View class={`${FRAME} ${props.error ? "border-destructive" : "border-input"} ${props.disabled ? "bg-field-disabled" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
         <Input {...escape} value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled || busy()} focusable={!props.disabled}
-          multiline={tall()} submitBehavior={tall() && !props.onSubmit ? "newline" : "submit"} returnKeyType={props.onSubmit ? "send" : "default"} onSubmit={submit}
+          multiline={tall()} submitBehavior={breaks() ? "newline" : "submit"} returnKeyType={props.onSubmit && !breaks() ? "send" : "default"} onSubmit={submit}
+          onFocus={() => typing.set(true)} onBlur={() => typing.set(false)}
           accessibilityLabel={props.label} accessibilityState={{ invalid: !!props.error, disabled: props.disabled, busy: busy() }} accessibilityDescribedBy={props.error ? wrong() ?? null : null}
           class={`px-(--field-side) ${tall() ? "py-(--field-top)" : "h-full"} ${props.disabled || busy() ? "opacity-50" : ""} text-foreground ${TYPED}`}
           style={tall() ? { height: (props.lines ?? 1) * 20 + 16 } : {}} />

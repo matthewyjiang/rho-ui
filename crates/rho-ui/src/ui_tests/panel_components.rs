@@ -583,8 +583,8 @@ fn a_view_can_draw_something_else_for_nothing() {
     });
 }
 
-/// Enter in a panel's field sends once, however often it is pressed, and
-/// Shift+Enter starts a line.
+/// The key that sends in a panel's field does so once, however often it is
+/// pressed, and Shift+Enter starts a line, or Enter where another key sends.
 #[test]
 fn enter_in_a_field_sends_once() {
     let view = "import { act, Button, Field, Panel, signal } from \"rho-ui\";
@@ -625,24 +625,37 @@ fn enter_in_a_field_sends_once() {
         drawn(&mut ui);
         // Nothing to send yet.
         ui.act(|window, cx| window.press("enter", cx));
-        for (key, typed) in [("a", "a"), ("shift-enter", "a\n"), ("b", "a\nb")] {
-            ui.act(|window, cx| window.press(key, cx));
-            until(&mut ui, key, &|| {
-                asked("typed").last() == Some(&json!(typed))
-            });
-        }
-        ui.act(|window, cx| window.press("enter", cx));
+        let types = |ui: &mut Harness, keys: &[(&str, &str)]| {
+            for (key, typed) in keys {
+                ui.act(|window, cx| window.press(key, cx));
+                until(ui, key, &|| asked("typed").last() == Some(&json!(typed)));
+            }
+        };
+        types(
+            &mut ui,
+            &[("a", "a"), ("shift-enter", "a\n"), ("b", "a\nb")],
+        );
+        // A phone's keyboard has no Shift+Enter: there, as in Rho UI's own
+        // message box, a line takes this setting.
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.send_key = SendKey::ModEnter;
+            settings.apply(cx);
+        });
+        drawn(&mut ui);
+        types(&mut ui, &[("enter", "a\nb\n"), ("c", "a\nb\nc")]);
+        ui.act(|window, cx| window.press("secondary-enter", cx));
         until(&mut ui, "the text to be sent", &|| {
             !asked("send").is_empty()
         });
         ui.act(|window, cx| {
-            window.press("enter", cx);
+            window.press("secondary-enter", cx);
             let free = ClickOptions::default().with_offset(gpui_kit::point(px(30.), px(24.)));
             window.click_with_options("panel-view", free, cx);
         });
         // Heard after the Enter before it.
         until(&mut ui, "the press", &|| !asked("free").is_empty());
-        assert_eq!(asked("send"), [json!("a\nb")]);
+        assert_eq!(asked("send"), [json!("a\nb\nc")]);
     });
 }
 

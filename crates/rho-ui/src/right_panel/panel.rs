@@ -38,6 +38,7 @@ use crate::{
     design::{space, Notice, Tone, FINGER, TOOL},
     desktop::{hand, Handed},
     panels::{Kept, Panel, Panels, View},
+    settings::{SendKey, Settings},
     sidebar::{SidebarEvent, SidebarView},
     window_fit::Room,
 };
@@ -610,6 +611,7 @@ fn look(window: &Window, cx: &App) -> Look {
     let touch = Room::of(window) == Room::Page;
     let event = json!({
         "touch": touch,
+        "enterSends": cx.global::<Settings>().send_key == SendKey::Enter,
         "tokens": { "cssVars": {
             "theme": {
                 "radius": fixed(radius),

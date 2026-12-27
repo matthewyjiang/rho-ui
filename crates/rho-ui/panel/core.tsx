@@ -5,18 +5,23 @@ import type { Icon as Name } from "rho-ui";
 
 // Rho UI
 
-/** What Rho UI says of its look: nsh's theme tokens, and whether it is a phone's. */
+/** What Rho UI says of its look and its settings. */
 interface Look {
+  /** nsh's theme. */
   tokens: Parameters<typeof setTheme>[0];
   touch: boolean;
+  enterSends: boolean;
 }
 
 /** Whether controls are at least a finger's size. */
 export const touch = signal(false);
+/** Whether the setting "Send with" is Enter, which is Ctrl+Enter or Cmd+Enter otherwise. */
+export const enterSends = signal(true);
 host.on("theme", (value) => batch(() => {
   const look = value as unknown as Look;
   setTheme(look.tokens);
   touch.set(look.touch);
+  enterSends.set(look.enterSends);
 }));
 
 /** Tells Rho UI of an error nobody caught, which it shows over the panel. */

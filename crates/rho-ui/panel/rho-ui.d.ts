@@ -203,7 +203,8 @@ export function Field(props: {
   lines?: number;
   /**
    * What Enter does unless the field is empty; in a field of several lines, Shift+Enter
-   * starts a line. While it is busy the text can't be changed. A button that does the
+   * starts a line. There the setting "Send with" counts too: with Ctrl+Enter, Enter starts a
+   * line, and a phone needs a button to send. While it is busy the text can't be changed. A button that does the
    * same is an action of its own, which this doesn't make busy. Without it, Enter starts
    * a line, or in a field of one line confirms the dialog around it.
    */
