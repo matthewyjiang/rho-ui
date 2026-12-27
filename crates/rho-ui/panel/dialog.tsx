@@ -1,7 +1,7 @@
 // A question or a form over the panel, in the panel's own box.
 import { cleanup, context, Scroll, signal, Text, View } from "nsh";
 import { Dialog as Base } from "nsh/base";
-import { action, place, Trouble, Where, type Place } from "rho-ui/action";
+import { action, Trouble, Where, within, type Place } from "rho-ui/action";
 import { Bars } from "rho-ui/bars";
 import { Drawing } from "rho-ui/button";
 import { Cross, Notice } from "rho-ui/notice";
@@ -14,7 +14,7 @@ type Props = Parameters<typeof Panels.Dialog>[0];
 export const Asking = context<{ confirm?: () => void; close: () => void } | null>(null);
 
 export function Dialog(props: Props) {
-  const where = place();
+  const where = within(() => props.title);
   return (
     <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) props.onClose(); }}
       accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}

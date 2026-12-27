@@ -57,10 +57,13 @@ export function copy(text: string): Promise<void>;
 
 /**
  * What a press does. If it returns a promise, as `act` does, the control is busy
- * until that settles, and an error it leaves shows at the top of the panel, or in
- * the dialog the control is in. In one item of a `List`, or in what a `Row` opens to, a
- * control is known by its `name`, or `label` if it has no name, and a `Row` by its
- * `title`: no two may be the same, and it stays while the control is busy.
+ * until that settles, also if it goes out of view meanwhile, and an error it leaves shows
+ * at the top of the panel, or in the dialog the control is in.
+ *
+ * A control is known by its `name`, or `label` if it has no name, a `Row` or `Dialog`
+ * by its `title`, and an item of a `List` by its id, in whichever list it is. So the
+ * name stays while the control is busy, and no two are the same in one item of a
+ * `List`, in what a `Row` opens to, or in parts of the panel that take turns.
  */
 export type Press = () => void | Promise<unknown>;
 

@@ -11,7 +11,7 @@ const TONE = { muted: "tint-muted-foreground", success: "tint-success", warning:
 
 export function Row(props: Parameters<typeof Panels.Row>[0]) {
   const shared = Where();
-  const where = shared ?? place();
+  const where = shared ?? place(props.title);
   // A row within another's content, which shares its item with that one.
   const id = () => (!shared || shared.item ? where.id() : `${where.id()}/${props.title}`);
   const opens = "children" in props;

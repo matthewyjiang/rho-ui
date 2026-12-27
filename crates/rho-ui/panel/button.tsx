@@ -1,7 +1,7 @@
 // Rho UI's button, and the `Menu` that opens from one.
 import { computed, context, signal, Text, View, type JSX } from "nsh";
 import { Button as Base, Menu as BaseMenu, MenuItem as BaseItem, MenuSeparator, Tooltip } from "nsh/base";
-import { action, place, Where } from "rho-ui/action";
+import { action, Where, within } from "rho-ui/action";
 import { self } from "rho-ui/bars";
 import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
@@ -89,10 +89,8 @@ const Chosen = context<(run: () => void) => void>((run) => run());
 
 export function Menu(props: Props<typeof Panels.Menu>) {
   // The items are made anew each time it opens, so what they do is kept here, and shows on the button once it is shut.
-  const shared = Where();
-  const around = shared ?? place();
-  const id = () => (shared ? `${around.id()}/${props.name ?? props.label}` : "");
-  const busy = computed(() => [...around.busy()].some((name) => name.startsWith(`${id()}/`)));
+  const where = within(() => props.name ?? props.label ?? "");
+  const busy = computed(() => [...where.busy()].some((name) => name.startsWith(`${where.id()}/`)));
   const open = signal(false);
   let chosen: (() => void) | undefined;
   return (
@@ -106,7 +104,7 @@ export function Menu(props: Props<typeof Panels.Menu>) {
         busy={busy()} />}
     >
       <Chosen.Provider value={(run) => { chosen = run; }}>
-        <Where.Provider value={{ ...around, id, item: false }}>{props.children as JSX.Element}</Where.Provider>
+        <Where.Provider value={where}>{props.children as JSX.Element}</Where.Provider>
       </Chosen.Provider>
     </BaseMenu>
   );

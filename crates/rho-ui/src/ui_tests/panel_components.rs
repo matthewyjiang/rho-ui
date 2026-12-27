@@ -346,6 +346,52 @@ fn escape_in_a_field_closes_its_dialog() {
     });
 }
 
+/// A control whose action runs is busy still when it was out of view, so that
+/// nothing is sent twice.
+#[test]
+fn a_control_that_was_out_of_view_is_busy_still() {
+    let view = "import { act, Button, List, Panel, signal } from \"rho-ui\";
+        const shown = signal(true);
+        const press = (name) => {
+            act(name);
+            shown.set(false);
+            setTimeout(() => { shown.set(true); act(`${name} is back`); }, 100);
+            return new Promise(() => {});
+        };
+        export default () => <Panel>
+            {shown() && <Button label=\"Alone\" onPress={() => press(\"alone\")} />}
+            {shown() && <List items={[{ id: 1 }]} empty=\"None\">
+                {() => <Button label=\"Listed\" onPress={() => press(\"listed\")} />}
+            </List>}
+        </Panel>;";
+    alone(|| {
+        let (mut ui, program) = open("panel-busy", view, Ok(json!({})));
+        ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+        drawn(&mut ui);
+        let count = |name: &str| {
+            let acts =
+                |call: &&PanelCall| matches!(call, PanelCall::Act { name: act, .. } if act == name);
+            program.asked.borrow().iter().filter(acts).count()
+        };
+        let click = |ui: &mut Harness, down: f32| {
+            let at = ClickOptions::default().with_offset(gpui_kit::point(px(30.), px(down)));
+            ui.act(|window, cx| window.click_with_options("panel-view", at, cx));
+        };
+        let buttons = [("alone", 24.), ("listed", 64.)];
+        for (name, down) in buttons {
+            click(&mut ui, down);
+            let back = format!("{name} is back");
+            ui.poll(WAIT, &back, |_| count(&back) == 1, Harness::labels_seen);
+            drawn(&mut ui);
+        }
+        for (name, down) in buttons {
+            click(&mut ui, down);
+            drawn(&mut ui);
+            assert_eq!(count(name), 1, "{name} was sent again");
+        }
+    });
+}
+
 /// The controls that look other than Kit's, and by how much.
 fn differences(
     ui: &mut Harness,
