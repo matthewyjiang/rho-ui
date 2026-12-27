@@ -3019,6 +3019,8 @@ fn the_row_menu_renames_pins_and_copies_a_session() {
     click_label(&mut ui, "Pin");
     ui.wait_until("the pinned session on top", |window, _, _| {
         above(window, "session-local-old", "session-local-s1")
+            && is_visible(window, "session-local-old-pinned")
+            && !is_visible(window, "session-local-s1-pinned")
     });
     ui.wait_for_daemon("old marked pinned", |fake| {
         matches!(fake.mark("old"), Some(SessionMark::Pinned { .. }))

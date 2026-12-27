@@ -181,7 +181,7 @@ fn every_state_is_on_its_row_or_in_its_card() {
         ("done", "Done, atlas, Done", &["Done 2 hours ago", "atlas"]),
         (
             "pinned",
-            "Pinned, atlas, 2h",
+            "Pinned, atlas, 2h, pinned",
             &["Active 2 hours ago", "Pinned", "atlas"],
         ),
         (

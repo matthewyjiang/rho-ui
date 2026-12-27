@@ -8,7 +8,7 @@
 //! the user left with a message come before them all, saying Draft;
 //! hovering one offers Discard. An active row says only what the user may act
 //! on (see [`inbox`]), and its card the rest (see [`card`]); hovering it swaps
-//! the state for Snooze and Settle, or Unpin. A turn that finished off
+//! the state for Snooze and Settle, or a pinned one's pin for Unpin. A turn that finished off
 //! screen, or on screen while the window was in the background, shows Done
 //! until its session is seen.
 //! Right-click a row for its menu, which also renames it in place. A shelf
@@ -1715,26 +1715,42 @@ impl SidebarView {
         }
     }
 
+    /// The pin at the end of a pinned `row`'s title line, which turns into
+    /// Unpin in its place while the row is hovered. Not for a finger, which
+    /// can leave a row hovered: its tap there opens the session.
+    fn pin_mark(row: &Row, state: RowState, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        if !state.hovered || window.last_input_was_touch() {
+            let id = SharedString::from(format!("{}-pinned", row.element_id));
+            let pin = Icon::new(Lucide::Pin).with_size(TOOL);
+            return h_flex()
+                .id(id)
+                .test_support()
+                // As a `TOOL` icon button, whose place it holds.
+                .size_6()
+                .flex_shrink_0()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(pin)
+                .into_any_element();
+        }
+        let row_id = row.id.clone();
+        Button::new("unpin")
+            .ghost()
+            .tab_stop(false)
+            .with_size(TOOL)
+            .icon(Icon::new(Lucide::PinOff))
+            .accessibility_label("Unpin")
+            .tooltip("Unpin")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_pinned(&row_id, Pin::Unpin, cx);
+            }))
+            .into_any_element()
+    }
+
     /// The buttons a hovered row shows in place of its status: Snooze and
     /// Settle, or the snooze durations once Snooze is pressed.
     fn render_actions(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if row.pinned.is_some() {
-            let row_id = row.id.clone();
-            return Some(
-                Button::new("unpin")
-                    .ghost()
-                    .tab_stop(false)
-                    .with_size(TOOL)
-                    .icon(Icon::new(Lucide::PinOff))
-                    .accessibility_label("Unpin")
-                    .tooltip("Unpin")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_pinned(&row_id, Pin::Unpin, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
         let offered = ShelfAction::for_row(row);
         if offered.is_empty() {
             return None;
@@ -1821,7 +1837,7 @@ impl SidebarView {
             .map(|&item| match item {
                 Item::Draft(ix) => self.render_draft(self.list.draft_at(ix), cx),
                 Item::Session(ix) | Item::Lead(ix) => {
-                    self.render_row(self.list.row_at(ix), clock, cx)
+                    self.render_row(self.list.row_at(ix), clock, window, cx)
                 }
                 Item::Shelved(ix) => {
                     self.render_shelved(self.list.row_at(ix), age_width, clock, cx)
