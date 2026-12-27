@@ -28,6 +28,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). Trigger [daily limits](./triggers). |
 | 3.36 | [Multiple bots](./bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). [Triggers](./triggers): one-time, agent, permissions. |
 | 3.37 | [Messages after the turn](./steering#after-the-turn). [Discord: web, shell, post approval and default mode](./settings#work-requests-in-discord). A bot looking things up in its whole [Rho chat](./bots) for a channel, command output and files included. Links to [any pull request](./pull-requests). [PR artifacts](./pull-requests). |
+| 3.38 | [**Shell access**](./settings#work-requests-in-discord) on macOS. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 
