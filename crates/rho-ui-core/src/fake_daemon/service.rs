@@ -1423,7 +1423,9 @@ impl Service for Fake {
 
     async fn answer_status(&self) -> DaemonStatusAnswer {
         let clients = self.lock().clients;
-        DaemonStatusAnswer::new(self.status().await, clients)
+        let mut answer = DaemonStatusAnswer::new(self.status().await, clients);
+        answer.service = self.lock().service;
+        answer
     }
 
     async fn stop(&self) {

@@ -27,7 +27,9 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, WeakEntity, Window,
 };
-use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice, PendingRevoke};
+use rho_ui_core::{
+    Daemon, Device, DeviceError, DeviceKind, PairedDevice, PendingRevoke, ServiceState,
+};
 
 use self::pairing::Pairing;
 use super::rows::section;
@@ -459,6 +461,22 @@ impl SettingsView {
             }
             Some(Read::Failed(_)) | None => {}
         }
+        let service = machines.service(machine);
+        if let Some(line) = service
+            .filter(|_| machines.bridge_url(machine).is_some())
+            .and_then(|service| turn_service_on(service, &label))
+        {
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("bridge-service-{machine}")))
+                    .test_support()
+                    .aria_label(SharedString::from(line.clone()))
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(code_spans::line(&line, cx))
+                    .into_any_element(),
+            );
+        }
         if let Some(known) = known {
             rows.extend(everywhere::pending_rows(
                 machine,
@@ -503,6 +521,22 @@ impl SettingsView {
 /// What turns off the bridge of the machine called `label`.
 fn how_to_turn_off(label: &str) -> String {
     format!("To turn it off, run `rho daemon bridge remove` on {label}.")
+}
+
+/// What to run on the machine called `label` so that its bridge is there
+/// after a reboot; `None` where its `service` sees to that, or isn't known.
+fn turn_service_on(service: ServiceState, label: &str) -> Option<String> {
+    let wrong = match service {
+        ServiceState::Off => format!("Rho on {label} doesn't start by itself after a reboot."),
+        ServiceState::OtherRho => format!("Rho's service on {label} starts another Rho."),
+        ServiceState::EarlierBridge => {
+            format!("Rho's service on {label} is from an older Rho.")
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "{wrong} To fix that, run `rho daemon service on` there."
+    ))
 }
 
 /// Where `machine`'s bridge listens, and what turns it off there, as no

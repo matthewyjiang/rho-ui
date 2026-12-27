@@ -23,7 +23,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
-    KeychainError, LocalNetwork, RestartCost, RhoInstall,
+    KeychainError, LocalNetwork, RestartCost, RhoInstall, ServiceState,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget, TokenAccount};
@@ -497,7 +497,8 @@ pub(crate) enum MachineStatus {
     NotBack(SharedString),
     /// Its daemon stopped, as the user asked here or a followed session
     /// heard. rho-ui starts it again only when asked
-    /// ([`DaemonAction::Connect`]).
+    /// ([`DaemonAction::Connect`]), and connects by itself once Rho's service
+    /// there started it.
     Stopped,
 }
 
@@ -782,6 +783,9 @@ struct Entry {
     status: MachineStatus,
     /// Its link stalled or dropped, while it connects again.
     outage: Option<Outage>,
+    /// Whether Rho's service keeps its daemon running, as the daemon last
+    /// said, also once it stopped; `None` where none said.
+    service: Option<ServiceState>,
     /// Whether its daemon has listed its saved sessions on this connection.
     listed: bool,
     /// Why its daemon refused to list its saved sessions.
@@ -1044,6 +1048,7 @@ impl Machines {
                         machine,
                         status: MachineStatus::Connecting,
                         outage: None,
+                        service: None,
                         listed: false,
                         sessions_error: None,
                         jobs_error: None,
@@ -1228,6 +1233,18 @@ impl Machines {
             Some(DaemonTarget::Linked(_)) => "bridge",
             _ => "ssh",
         }
+    }
+
+    /// The state of the service that keeps `id`'s daemon running, as the
+    /// daemon last said.
+    pub(crate) fn service(&self, id: &MachineId) -> Option<ServiceState> {
+        self.entry(id)?.service
+    }
+
+    /// Records the state of `id`'s service. Whether it changed.
+    pub(crate) fn set_service(&mut self, id: &MachineId, service: Option<ServiceState>) -> bool {
+        self.entry_mut(id)
+            .is_some_and(|entry| std::mem::replace(&mut entry.service, service) != service)
     }
 
     /// Whether `id`'s link is down, and since when. A view says so only of

@@ -8,7 +8,7 @@ use std::{pin::pin, time::Duration};
 
 use futures::future::{self, Either};
 use gpui_kit::{assets::IconName as Lucide, Context, Window};
-use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall};
+use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall, ServiceState};
 
 use super::{Ending, RhoApp};
 use crate::confirm::{Confirmation, Stakes};
@@ -117,15 +117,21 @@ impl RhoApp {
             let machine = machine.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let deadline = cx.background_executor().timer(STATUS_DEADLINE);
-                let cut = match future::select(pin!(daemon.status()), deadline).await {
-                    Either::Left((Ok(status), _)) => CutShort {
+                let status = match future::select(pin!(daemon.status()), deadline).await {
+                    Either::Left((Ok(status), _)) => Some(status),
+                    Either::Left((Err(_), _)) | Either::Right(_) => None,
+                };
+                let cut = status
+                    .as_ref()
+                    .map_or(CutShort::of(None), |status| CutShort {
                         in_progress: Some(status.in_progress),
                         clients: status.clients,
-                    },
-                    Either::Left((Err(_), _)) | Either::Right(_) => CutShort::of(None),
-                };
+                    });
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.asking = false;
+                    if let Some(status) = status {
+                        this.set_service(&machine, status.service, cx);
+                    }
                     let target = Target::Connected(daemon);
                     this.ask_first(&machine, control, target, cut, window, cx);
                 });
@@ -156,11 +162,14 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let on = self
-            .machines
-            .read(cx)
+        let machines = self.machines.read(cx);
+        let on = machines
             .tag(machine)
             .map_or_default(|tag| format!(" on {}", tag.label));
+        let consequence = match (control, machines.service(machine)) {
+            (Control::Stop, Some(ServiceState::On)) => stopped_a_while(cut),
+            _ => description(control, cut),
+        };
         let (title, ok, icon) = match control {
             Control::Restart => (format!("Restart Rho{on}?"), "Restart", Lucide::RotateCw),
             Control::Stop => (format!("Stop Rho{on}?"), "Stop", Lucide::Square),
@@ -170,7 +179,7 @@ impl RhoApp {
             icon,
             stakes: Stakes::Loss,
             title: title.into(),
-            consequence: description(control, cut).into(),
+            consequence: consequence.into(),
             confirm: ok.into(),
         }
         .ask(window, cx, move |window, cx| {
@@ -271,7 +280,8 @@ impl RhoApp {
 
     /// Stops `machine`'s daemon. The connection's end, which follows, shows
     /// the machine stopped, and nothing connects to it again until the
-    /// user asks ([`DaemonAction::Connect`]).
+    /// user asks ([`DaemonAction::Connect`]) or Rho's service there started
+    /// it ([`Self::keep_trying`]).
     fn stop_daemon(
         &mut self,
         machine: &MachineId,
@@ -335,4 +345,17 @@ fn description(control: Control, cut: CutShort) -> String {
         (Control::Stop, false) => " Rho UI doesn't start it again until you do.",
     };
     format!("{}{then}", cut.sentence())
+}
+
+/// What the dialog that asks to stop a daemon says where Rho's service
+/// starts it again, given that it would cut `cut` short.
+fn stopped_a_while(cut: CutShort) -> String {
+    let cuts = match cut.in_progress {
+        Some(0) => "",
+        _ => " Background processes stop too.",
+    };
+    format!(
+        "{}{cuts} Rho's service there starts it again within a minute.",
+        cut.sentence()
+    )
 }

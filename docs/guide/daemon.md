@@ -5,7 +5,7 @@ title: The daemon
 **Settings → About** shows each machine's daemon, with **Restart…** and **Stop…**.
 
 - **Restart cuts running turns short.** They carry on afterwards, but background processes stop.
-- **Stop sticks, unless Rho's service is on.** Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts. On a machine where you set up a bridge, paired a device or linked another machine, Rho's service starts it again within a minute: run `rho daemon service off` there first.
+- **Stop sticks, unless Rho's service is on.** Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts. On a machine where you set up a bridge, paired a device or linked another machine, Rho's service starts it again within a minute, and Rho UI reconnects then: run `rho daemon service off` there first. Before you confirm, Stop says so.
 - **Both disconnect every other client** of that daemon, such as Rho's terminal UI or another Rho UI. Before you confirm, they say how many.
 - **A daemon too old for Rho UI** refuses to connect. **Updates** offers to update Rho there, or to restart the daemon into the newer Rho installed there. Restarting a busy remote daemon needs a Rho installed there that is new enough for it (see [Older Rho versions](./versions-older)); otherwise Rho UI can only show Rho's message with **Reconnect**.
 - **A daemon newer than Rho UI** refuses to connect too, and **Updates** says to update Rho UI.

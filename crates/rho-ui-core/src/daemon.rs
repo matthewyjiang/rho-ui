@@ -265,7 +265,7 @@ pub use rho_protocol::{RestartCost, VersionFix, VersionMismatch};
 
 /// How a daemon that says so ends ([`DaemonEvent::Stopping`]), as
 /// rho-protocol has it.
-pub use rho_protocol::DaemonEnding;
+pub use rho_protocol::{DaemonEnding, ServiceState};
 
 /// Whether connecting may start the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -924,6 +924,9 @@ pub struct DaemonStatus {
     pub clients: Option<u64>,
     /// The upgrade it waits to run, if its program was replaced.
     pub upgrade: Option<PendingUpgrade>,
+    /// Whether Rho's service there starts the daemon again; `None` where the
+    /// daemon can't tell, or predates saying so.
+    pub service: Option<ServiceState>,
 }
 
 /// A newer rho the daemon has found installed over its own program, and
@@ -1866,7 +1869,7 @@ impl Daemon {
             .client
             .request::<methods::StatusAnswered>(&StatusParams {})
             .await?;
-        let (clients, status) = (status.clients, status.status);
+        let (clients, service, status) = (status.clients, status.service, status.status);
         Ok(DaemonStatus {
             in_progress: status.in_progress,
             clients,
@@ -1874,6 +1877,7 @@ impl Daemon {
                 version: upgrade.version,
                 waiting_for: upgrade.waiting_for,
             }),
+            service,
         })
     }
 

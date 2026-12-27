@@ -22,8 +22,8 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{Context, Task, Window};
 use rho_ui_core::{
-    ConnectionFailure, Daemon, DaemonError, DaemonEvents, DaemonTarget, Redial, Start, REDIAL_WAIT,
-    RETRY_WAIT_MOST,
+    ConnectionFailure, Daemon, DaemonError, DaemonEvents, DaemonTarget, Redial, ServiceState,
+    Start, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
 use web_time::{Instant, SystemTime};
 
@@ -75,6 +75,9 @@ enum After {
     /// Its daemon didn't come back from a restart, as its status says, in
     /// the words of a failure of this kind.
     NotBack(Redial),
+    /// Its daemon stopped, and Rho's service there starts it again. It says
+    /// it stopped meanwhile, with Start.
+    Stopped,
 }
 
 impl Redialing {
@@ -231,9 +234,12 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) -> Option<Duration> {
         let now = cx.background_executor().now();
-        let failed = target.redial(error);
         let redial = self.redialing(machine, token)?;
         let after = redial.after;
+        let failed = match after {
+            After::Stopped => error.redial_awaited(),
+            _ => target.redial(error),
+        };
         let ends = match (after, failed) {
             // The user asked for the daemon, and this is why it doesn't run.
             (After::Link(Down::Dropped), Redial::Later) => redial.start == Start::IfNone,
@@ -387,7 +393,8 @@ impl RhoApp {
     /// Meanwhile the machine says why, as `failure` does, and
     /// Reconnect tries at once ([`Self::connect_now`], which starts this
     /// over if it fails). A try that fails for good ends it, for the user to
-    /// fix.
+    /// fix. A daemon that stopped is waited for only where Rho's service
+    /// starts it again.
     pub(super) fn keep_trying(
         &mut self,
         machine: &MachineId,
@@ -400,7 +407,13 @@ impl RhoApp {
             return false;
         };
         let failed = target.redial(error);
+        let serviced = self.machines.read(cx).service(machine) == Some(ServiceState::On);
         let (after, start) = match (failure, failed) {
+            (ConnectionFailure::Stopped, _)
+                if serviced && matches!(error.redial_awaited(), Redial::Again | Redial::Later) =>
+            {
+                (After::Stopped, Start::Never)
+            }
             (ConnectionFailure::Failed(_), Redial::Again) => {
                 (After::Unreached(failed), Start::IfNone)
             }
@@ -433,7 +446,10 @@ impl RhoApp {
             .connection(machine)
             .and_then(|connection| connection.redial.as_ref())
             .map(|redial| redial.after);
-        if matches!(after, Some(After::Unreached(_) | After::NotBack(_))) {
+        if matches!(
+            after,
+            Some(After::Unreached(_) | After::NotBack(_) | After::Stopped)
+        ) {
             self.set_link(machine, &Link::Reconnecting, window, cx);
             // Its drafts wait for it, rather than fail again.
             self.set_status(machine, MachineStatus::Connecting, cx);

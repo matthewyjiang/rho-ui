@@ -415,10 +415,10 @@ use rho_protocol::{
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
     ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
     PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
-    RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, SessionActivity,
-    SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
-    ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal,
-    PROTOCOL_VERSION,
+    RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
+    SessionActivity, SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent,
+    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch,
+    VersionRefusal, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -1405,6 +1405,12 @@ impl FakeDaemon {
     /// them out, as a daemon older than rho 3.9 does.
     pub fn set_clients(&self, clients: Option<u64>) {
         self.service.lock().clients = clients;
+    }
+
+    /// The state of its service `rho/daemon/status` names; `None`, as at
+    /// first, leaves it out, as a daemon older than rho 3.38 does.
+    pub fn set_service(&self, service: Option<ServiceState>) {
+        self.service.lock().service = service;
     }
 
     /// Has the daemon answer each hello as another build than the
@@ -4674,6 +4680,8 @@ struct State {
     in_progress: u64,
     /// The other clients `rho/daemon/status` counts, if it counts them.
     clients: Option<u64>,
+    /// The state of its service `rho/daemon/status` names, if it does.
+    service: Option<ServiceState>,
     /// While the daemon answers hellos as another build, what it says a
     /// restart costs.
     skew: Option<RestartCost>,
@@ -4929,6 +4937,7 @@ impl State {
             upgrade: None,
             in_progress: 0,
             clients: None,
+            service: None,
             skew: None,
             older: None,
             newer: false,
