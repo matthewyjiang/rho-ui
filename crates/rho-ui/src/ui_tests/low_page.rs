@@ -3,7 +3,7 @@
 
 use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 
-use rho_ui_core::fake_daemon::Pose;
+use rho_ui_core::fake_daemon::{FakeControl, Pose};
 
 use super::{
     composer_footer::{footer_fits, full_footer},
@@ -290,6 +290,153 @@ fn what_is_added_to_a_message_gives_way_in_a_low_page() {
             matches!(entry, Entry::User(sent) if sent.text().is_empty() && sent.attachments().len() == 2)
         })
     });
+}
+
+/// A phone on its side shows a line of the command to approve, whatever else
+/// stands over the message, which takes one row meanwhile and loses nothing.
+#[test]
+fn a_message_takes_one_row_under_a_request_on_a_phones_side() {
+    const DRAFT: &str = "one line\ntwo lines\nthree lines";
+    for beside in ["notice", "work", "nothing"] {
+        let mut ui = if beside == "notice" {
+            let mut ui =
+                super::hooks_notice::open_with("phone-side-notice", &[super::hooks_notice::GUARD]);
+            ui.cx.update(|cx| cx.set_global(AsPage));
+            ui
+        } else {
+            start("phone-side")
+        };
+        let _phone = crate::window_fit::on_phone::OnPhone::new();
+        ui.act(|window, _| window.activate_window());
+        if beside == "work" {
+            ui.send("background");
+            ui.wait_for_session("the work", |session| {
+                session.state() == &RunState::Idle && !session.background().is_empty()
+            });
+        }
+        scale_window(&mut ui, 100, PAGE);
+        ui.send("list the files");
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "input-card-body")
+        });
+        ui.settle();
+        for size in [(750., 320.), (667., 320.)] {
+            scale_window(&mut ui, 100, size);
+            ui.settle();
+            ui.shot(&format!("{beside}-{}x{}", size.0, size.1));
+            let (command, middle) = (
+                ui.bounds_of("approval-subject"),
+                ui.bounds_of("input-card-body"),
+            );
+            let shown = middle.intersect(&command).size.height;
+            assert!(
+                shown >= px(20.),
+                "{shown:?} of the command beside {beside} at {size:?}"
+            );
+            assert_whole(
+                &mut ui,
+                &["approval-allow-once", "composer", "composer-stop"],
+            );
+        }
+
+        ui.type_in(DRAFT);
+        ui.paste(pasted_png(320, 180, RED));
+        ui.wait_until("the image", |window, _, _| {
+            window.try_find("composer-attach").is_some_and(|attach| {
+                (attach.label()).is_some_and(|label| label.contains("1 added"))
+            })
+        });
+        assert_takes(&mut ui, &format!("{beside}-draft"), 5., 1.);
+        assert_whole(&mut ui, &["composer-stop"]);
+        let low = ui.bounds_of("composer").size.height;
+
+        ui.click("approval-allow-once");
+        ui.wait_until("the request answered", |window, _, _| {
+            window.try_find("input-card").is_none()
+        });
+        ui.settle();
+        ui.shot(&format!("{beside}-answered"));
+        assert!(ui.bounds_of("composer").size.height > low, "its usual box");
+        ui.act(|window, _| {
+            assert_eq!(composer_attachments(window).len(), 1, "the image again");
+        });
+        assert_eq!(ui.composer_text(), DRAFT);
+    }
+}
+
+/// What an agent would send another session, however long, leaves its answers on
+/// the page of a phone on its side.
+#[test]
+fn an_agents_prompt_leaves_its_answers_on_a_phones_side() {
+    let mut ui = start("phone-side-prompt");
+    let _phone = crate::window_fit::on_phone::OnPhone::new();
+    let id = active_key(&mut ui).id;
+    let prompt = "Port the importer to the new store. ".repeat(40);
+    ui.fake().pose(
+        id.as_str(),
+        Pose::Control(FakeControl {
+            action: "prompt",
+            session: Some("importer"),
+            workspace: "/w/atlas",
+            text: Some(&prompt),
+            reason: "prompts another session, which acts with its own permissions",
+        }),
+    );
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-card-body")
+    });
+    for size in [(750., 320.), (667., 320.)] {
+        scale_window(&mut ui, 100, size);
+        ui.settle();
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        let middle = ui.bounds_of("input-card-body");
+        for id in ["approval-allow-once", "approval-deny"] {
+            let answer = ui.bounds_of(id);
+            assert!(
+                middle.top() <= answer.top() && answer.bottom() <= middle.bottom(),
+                "{id} at {answer:?} leaves {middle:?} at {size:?}"
+            );
+        }
+        assert_whole(&mut ui, &["composer", "composer-stop"]);
+    }
+}
+
+/// A questionnaire on a phone's side that folds gives the message its usual box
+/// back. Opened again, it leaves the conversation where it was.
+#[test]
+fn a_folded_questionnaire_gives_the_message_its_box_back() {
+    let mut ui = start("phone-side-questions");
+    let _phone = crate::window_fit::on_phone::OnPhone::new();
+    let id = active_key(&mut ui).id;
+    ui.fake().pose(id.as_str(), Pose::Question("Another"));
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.wait_until("the questions", |window, _, _| {
+        is_visible(window, "questions-toggle")
+    });
+    ui.type_in("half a message");
+    ui.settle();
+    ui.shot("open");
+    let low = ui.bounds_of("composer").size.height;
+    let app = ui.app.clone();
+    let reading_at = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    let conversation = reading_at(&mut ui);
+    tap(&mut ui, &"questions-toggle".into());
+    ui.settle();
+    ui.shot("folded");
+    assert!(
+        ui.bounds_of("composer").size.height > low,
+        "beside a header"
+    );
+    tap(&mut ui, &"questions-toggle".into());
+    ui.settle();
+    assert_eq!(ui.bounds_of("composer").size.height, low, "opened again");
+    assert_eq!(reading_at(&mut ui), conversation, "back in its place");
+    assert_eq!(ui.composer_text(), "half a message");
 }
 
 /// The message takes one part in `share` of the page at most, and shows `lines`
