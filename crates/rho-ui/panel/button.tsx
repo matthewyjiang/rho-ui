@@ -89,8 +89,9 @@ const Chosen = context<(run: () => void) => void>((run) => run());
 
 export function Menu(props: Props<typeof Panels.Menu>) {
   // The items are made anew each time it opens, so what they do is kept here, and shows on the button once it is shut.
-  const around = Where() ?? place();
-  const id = () => `${around.id()}/${props.name ?? props.label}`;
+  const shared = Where();
+  const around = shared ?? place();
+  const id = () => (shared ? `${around.id()}/${props.name ?? props.label}` : "");
   const busy = computed(() => [...around.busy()].some((name) => name.startsWith(`${id()}/`)));
   const open = signal(false);
   let chosen: (() => void) | undefined;
@@ -105,7 +106,7 @@ export function Menu(props: Props<typeof Panels.Menu>) {
         busy={busy()} />}
     >
       <Chosen.Provider value={(run) => { chosen = run; }}>
-        <Where.Provider value={{ ...around, id }}>{props.children as JSX.Element}</Where.Provider>
+        <Where.Provider value={{ ...around, id, item: false }}>{props.children as JSX.Element}</Where.Provider>
       </Chosen.Provider>
     </BaseMenu>
   );

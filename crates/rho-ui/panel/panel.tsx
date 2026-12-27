@@ -21,23 +21,20 @@ Scrollbar.setTheme({
 
 export function Panel(props: Props<typeof Panels.Panel>) {
   const said = signal("");
-  const where = place();
   const bars = { top: side(), bottom: side() };
   return (
     <Trouble.Provider value={said}>
-      <Where.Provider value={where}>
-        <Bars.Provider value={bars}>
-          <View class="min-h-0 flex-1 bg-background">
-            <Bars.Provider value={null}><Each of={bars.top.bars()}>{(bar) => bar().draw()}</Each></Bars.Provider>
-            {/* Outside what scrolls, so that it is seen wherever that is. */}
-            {!!said() && <View class="shrink-0 px-3 pt-2"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
-            <Scroll class="flex-1" contentClass="grow gap-2 px-3 py-2" keyboardShouldPersistTaps="handled">
-              {shown(props.children)}
-            </Scroll>
-            <Bars.Provider value={null}><Each of={bars.bottom.bars()}>{(bar) => bar().draw()}</Each></Bars.Provider>
-          </View>
-        </Bars.Provider>
-      </Where.Provider>
+      <Bars.Provider value={bars}>
+        <View class="min-h-0 flex-1 bg-background">
+          <Bars.Provider value={null}><Each of={bars.top.bars()}>{(bar) => bar().draw()}</Each></Bars.Provider>
+          {/* Outside what scrolls, so that it is seen wherever that is. */}
+          {!!said() && <View class="shrink-0 px-3 pt-2"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
+          <Scroll class="flex-1" contentClass="grow gap-2 px-3 py-2" keyboardShouldPersistTaps="handled">
+            {shown(props.children)}
+          </Scroll>
+          <Bars.Provider value={null}><Each of={bars.bottom.bars()}>{(bar) => bar().draw()}</Each></Bars.Provider>
+        </View>
+      </Bars.Provider>
     </Trouble.Provider>
   );
 }
@@ -73,7 +70,7 @@ export function List<T>(props: { items: readonly T[]; empty: string; id?: (item:
       each={props.items} keyExtractor={id} viewport="parent" estimatedItemSize={touch() ? 44 : 32} class="shrink-0"
       empty={<View class="items-center justify-center p-6"><Line class="text-center text-sm text-muted-foreground">{props.empty}</Line></View>}
     >
-      {(item) => <Where.Provider value={{ ...where, id: () => id(item()) }}>{shown(props.children(item))}</Where.Provider>}
+      {(item) => <Where.Provider value={{ ...where, id: () => id(item()), item: true }}>{shown(props.children(item))}</Where.Provider>}
     </Rows>
   );
 }

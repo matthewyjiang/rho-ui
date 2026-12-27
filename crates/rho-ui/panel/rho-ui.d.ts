@@ -47,7 +47,8 @@ export function read<T = unknown>(name: string, args?: unknown): Promise<T>;
 /**
  * What a press does. If it returns a promise, as `act` does, the control is busy
  * until that settles, and an error it leaves shows at the top of the panel, or in
- * the dialog the control is in.
+ * the dialog the control is in. In one item of a `List`, no two buttons may have the
+ * same `name`, or `label` if they have no name.
  */
 export type Press = () => void | Promise<unknown>;
 

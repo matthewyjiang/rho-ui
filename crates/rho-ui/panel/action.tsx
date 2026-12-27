@@ -16,6 +16,8 @@ export function put(names: Names, name: string, on: boolean) {
 /** Where controls keep what they remember, by name. */
 export interface Place {
   id: () => string;
+  /** Whether `id` is a `List` item's own, so that of the row that draws it. */
+  item?: boolean;
   /** The actions that run. */
   busy: Names;
   /** The rows that are open. */
@@ -25,7 +27,7 @@ export interface Place {
 export const place = (): Place => ({ id: () => "", busy: signal<ReadonlySet<string>>(new Set()), open: signal<ReadonlySet<string>>(new Set()) });
 
 /**
- * The place of the controls below it. A `List` draws another item in a row that scrolled away, so a row's place goes by
+ * The place that the controls below it share. Without one each keeps its own. A `List` draws another item in a row that scrolled away, so a row's place goes by
  * its item's id: what a control keeps for itself would turn up on that other item.
  */
 export const Where = context<Place | null>(null);
@@ -34,8 +36,9 @@ export const Where = context<Place | null>(null);
 export const Trouble = context<{ (): string; set: (why: string) => void }>(signal(""));
 
 /** The action of the control called `name`. */
-export function action(name: () => string, press: () => Press | undefined, where = Where() ?? place(), trouble = Trouble()) {
-  const key = () => `${where.id()}/${name()}`;
+export function action(name: () => string, press: () => Press | undefined, shared = Where(), trouble = Trouble()) {
+  const where = shared ?? place();
+  const key = () => (shared ? `${where.id()}/${name()}` : "");
   const busy = computed(() => where.busy().has(key()));
   /** Does it, unless it runs. Whether it went well. */
   const run = async () => {

@@ -27,35 +27,36 @@ def act(state, name, args):
     """Changes `state`, or raises a `ValueError` for the person to read."""
     builds = state["builds"]
     if name == "run":
-        time.sleep(2)
         for build in builds:
             if build["id"] == args["id"]:
                 build.update(state="passed", took="2 s")
     elif name == "publish":
-        time.sleep(1)
         raise ValueError("The registry didn't take the build: it wants a version number.")
     elif name == "delete":
-        time.sleep(1)
         state["builds"] = [build for build in builds if build["id"] != args["id"]]
     elif name == "add":
-        time.sleep(1)
         if any(build["title"] == args["title"] for build in builds):
             raise ValueError(f"There is a build called “{args['title']}” already.")
         builds.insert(0, {"id": state["next"], "title": args["title"], "state": "waiting", "took": ""})
         state["next"] += 1
     elif name == "save":
-        time.sleep(1)
         state["settings"] = args
     else:
         raise ValueError(f"This panel can't {name}.")
 
 
-state = json.loads(FILE.read_text()) if FILE.exists() else START
 verb, asked = sys.argv[-1], json.load(sys.stdin)
+if verb == "act":
+    # The work. Another call may change the builds meanwhile, so they are read after it.
+    time.sleep(2 if asked["name"] == "run" else 1)
+state = json.loads(FILE.read_text()) if FILE.exists() else START
 try:
     if verb == "act":
         act(state, asked["name"], asked["args"])
-        FILE.write_text(json.dumps(state))
+        # In one step, for a call that reads it now.
+        new = FILE.with_suffix(".new")
+        new.write_text(json.dumps(state))
+        new.replace(FILE)
     answer = {"data": state}
 except ValueError as error:
     answer = {"error": str(error)}

@@ -1,7 +1,7 @@
 // A question or a form over the panel, in the panel's own box.
 import { cleanup, context, Scroll, signal, Text, View } from "nsh";
 import { Dialog as Base } from "nsh/base";
-import { action, place, Trouble, Where } from "rho-ui/action";
+import { action, place, Trouble, Where, type Place } from "rho-ui/action";
 import { Bars } from "rho-ui/bars";
 import { Drawing } from "rho-ui/button";
 import { Cross, Notice } from "rho-ui/notice";
@@ -13,24 +13,26 @@ type Props = Parameters<typeof Panels.Dialog>[0];
 /** Does what the dialog around a field is for, as Enter in the field does. */
 export const Confirm = context<(() => void) | null>(null);
 
-export const Dialog = (props: Props) => (
-  <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) props.onClose(); }}
-    accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}
-    class="flex-1 px-4 pt-4" style={{ paddingBottom: "calc(env(keyboard-inset-height) + 16px)" }}>
-    <Opened {...props} />
-  </Base>
-);
+export function Dialog(props: Props) {
+  const where = place();
+  return (
+    <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+      accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}
+      class="flex-1 px-4 pt-4" style={{ paddingBottom: "calc(env(keyboard-inset-height) + 16px)" }}>
+      <Opened {...props} where={where} />
+    </Base>
+  );
+}
 
-/** Made anew each time the dialog opens, so nothing of the last time is left in it. */
-function Opened(props: Props) {
+/** Made anew each time the dialog opens, so nothing of the last time is left in it but an action that still runs. */
+function Opened(props: Props & { where: Place }) {
   const said = signal("");
   const behind = Trouble();
   let shut = false;
   cleanup(() => { shut = true; });
   // An action goes on when the dialog is closed, and what went wrong then shows on the panel.
   const trouble = Object.assign(() => said(), { set: (why: string) => (shut ? behind : said).set(why) });
-  const where = place();
-  const { busy, run } = action(() => "confirm", () => props.confirm?.onPress, where, trouble);
+  const { busy, run } = action(() => "confirm", () => props.confirm?.onPress, props.where, trouble);
   const confirm = async () => {
     if (props.confirm && !props.confirm.disabled && await run() && !shut) props.onClose();
   };
@@ -43,7 +45,7 @@ function Opened(props: Props) {
         <Text role="header" class="px-4 pr-10 text-base font-semibold leading-[1.25] text-foreground">{props.title}</Text>
         {!!said() && <View class="shrink-0 px-4"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
         <Trouble.Provider value={trouble}>
-          <Where.Provider value={where}>
+          <Where.Provider value={null}>
             <Confirm.Provider value={props.confirm ? confirm : null}>
               {/* The padding leaves a control's focus ring its room. */}
               <Scroll class="-my-1 shrink" contentClass="gap-3 px-4 py-1">

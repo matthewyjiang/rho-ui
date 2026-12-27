@@ -29,7 +29,7 @@ export function Search(props: Props<typeof Panels.Search>) {
       <Input value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} accessibilityLabel={props.placeholder}
         autoCapitalize="none" autoCorrect={false} returnKeyType="search" class={`h-full text-foreground ${TYPED}`} />
       {props.value !== "" && (
-        <Base focusable={false} accessibilityLabel="Clear" onPress={() => props.onChange("")} hitSlop={12} class="cursor-default">
+        <Base focusable={false} accessibilityLabel="Clear" onPress={() => props.onChange("")} hitSlop={16} class="cursor-default">
           <Icon name="x" size={12} class="tint-secondary-foreground" />
         </Base>
       )}

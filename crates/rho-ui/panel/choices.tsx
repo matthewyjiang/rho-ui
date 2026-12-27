@@ -4,7 +4,7 @@ import { Radio, RadioGroup, Select as BaseSelect, Tab, Tabs as BaseTabs } from "
 import { inBar, InLine, self } from "rho-ui/bars";
 import { RING } from "rho-ui/button";
 import { Labelled } from "rho-ui/fields";
-import { Icon } from "rho-ui/core";
+import { Icon, touch } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
 type Props = Parameters<typeof Panels.Select<string>>[0];
@@ -20,7 +20,7 @@ export const Segmented = (props: Props) => (
     <RadioGroup axis="horizontal" accessibilityLabel={props.label} class={`max-w-full shrink-0 flex-row items-center ${self()}`}>
       {choices(props).map(({ value, label }, at, all) => (
         <Radio checked={props.value === value} onChange={() => props.onChange(value)}
-          class={`h-8 min-h-(--finger) min-w-8 ${label.length > 6 ? "shrink" : "shrink-0"} items-center justify-center border-y border-r border-border bg-background px-2 cursor-default transition-colors duration-150
+          class={`h-8 min-h-(--finger) ${touch() ? "min-w-(--finger)" : "min-w-8"} ${label.length > 6 ? "shrink" : "shrink-0"} items-center justify-center border-y border-r border-border bg-background px-2 cursor-default transition-colors duration-150
             hover:bg-picked-hover checked:bg-picked checked:shadow-[inset_0_-2px_0_var(--ring)] focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]
             ${at === 0 ? "rounded-l-(--radius) border-l" : ""} ${at === all.length - 1 ? "rounded-r-(--radius)" : ""}`}>
           <Text class="min-w-0 max-w-full text-sm leading-[1.25] text-foreground" style={{ numberOfLines: 1 }}>{label}</Text>
@@ -64,7 +64,7 @@ export const Tabs = (props: Props) => inBar("top", () => (
     <BaseTabs orientation="horizontal" accessibilityLabel={props.label} class="max-w-full shrink-0 flex-row gap-4 self-start" indicatorClass="bottom-0 h-0.5 bg-check">
       {choices(props).map(({ value, label }) => (
         <Tab selected={props.value === value} onPress={() => props.onChange(value)}
-          class="group h-9 min-h-(--finger) min-w-0 shrink justify-center rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
+          class="group h-9 min-h-(--finger) min-w-(--finger) shrink justify-center rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
           <Text class="text-sm leading-[1.25] text-tab group-hover:text-tab-active group-selected:text-tab-active" style={{ numberOfLines: 1 }}>{label}</Text>
         </Tab>
       ))}
