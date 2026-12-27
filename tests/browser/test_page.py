@@ -543,32 +543,41 @@ WATCH = """text => {
 }"""
 
 
+# Scrolls up by 37 pixels as a touchpad does on Linux: Playwright's own wheel is
+# a mouse's, one notch whatever its distance (`wheelDelta`).
+SWIPE = """([x, y]) => document.elementFromPoint(x, y).dispatchEvent(new WheelEvent("wheel", {
+    deltaY: -37, wheelDeltaY: 37, clientX: x, clientY: y, bubbles: true, cancelable: true,
+}))"""
+
+
 def test_a_wheel_glides_and_a_touchpad_scrolls_as_sent(page):
-    """This wheel's `wheelDelta` is as many as its pixels, so 120 pass for a
-    mouse's notch and 37 for a touchpad's (`kinetic::is_notch`)."""
     page.click("toggle-settled")
     page.click("session-local-old")
     end = page.wait_still("the last reply", lambda: page.says("Answer 19"))
     page.tab.evaluate(WATCH, "Answer 19")
 
-    def scroll(*turns):
-        """Scrolls up by each of `turns`, and returns how far each frame
-        moved."""
+    def steps(distance, scroll):
+        """How far each frame moves once `scroll` is done, which has to come
+        to `distance`."""
         page.tab.evaluate("tops.splice(0, tops.length - 1)")
-        for turn in turns:
-            page.scroll(end, -turn)
-        distance = pytest.approx(sum(turns), abs=1)
+        scroll()
+        whole = pytest.approx(distance, abs=1)
         moved = lambda: page.tab.evaluate("tops.at(-1) - tops[0]")
-        page.wait("the whole distance", lambda: moved() == distance)
+        page.wait("the whole distance", lambda: moved() == whole)
         # Longer than a fling waits to start: a headless browser draws 60
         # frames a second at most.
         for _ in range(10):
             page.frame()
-        assert moved() == distance, "it stops there"
+        assert moved() == whole, "it stops there"
         return page.tab.evaluate("tops.slice(1).map((top, n) => top - tops[n])")
 
-    assert max(scroll(120)) < 60, "a notch glides"
-    for step in scroll(37, 37, 37):
+    assert max(steps(120, lambda: page.scroll(end, -120))) < 60, "a notch glides"
+
+    def swipe():
+        for _ in range(3):
+            page.tab.evaluate(SWIPE, middle(end))
+
+    for step in steps(111, swipe):
         assert step / 37 == pytest.approx(round(step / 37), abs=0.05), "a touchpad's event moves at once"
 
 
