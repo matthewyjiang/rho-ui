@@ -3,7 +3,6 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::AlertVariant,
     button::{Button, ButtonVariants as _},
     collapsible::Collapsible,
     date_picker::{DatePicker, DatePickerState},
@@ -23,7 +22,7 @@ use gpui_kit::{
 
 use super::{Choices, Goes, Problem, Runs, TriggerForm, Unit};
 use crate::{
-    design::space,
+    design::{space, Tone},
     settings_view::{
         configured::form::{alerted, lined, Lines},
         exit, settle,
@@ -365,7 +364,7 @@ impl Render for TriggerForm {
         let lifts = lifts.then(|| {
             alerted(
                 "trigger-form-agents",
-                AlertVariant::Warning,
+                Tone::Warning,
                 None,
                 "An agent added this. Saving lifts its permission limit on new sessions.",
             )
