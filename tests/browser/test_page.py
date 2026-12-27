@@ -351,6 +351,9 @@ def test_an_address_opens_its_session(page, machine):
     page.tab.goto("about:blank")
     page.open(f"{machine.url}&session=tally")
     at("tally", "Done.")
+    page.tab.goto("about:blank")
+    page.open(f"{machine.url.split('#')[0]}#session=old")
+    at("old", "Answer 19")
 
 
 def test_the_fonts_are_asked_for_at_once(page):

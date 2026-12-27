@@ -41,11 +41,21 @@ thread_local! {
 /// The tab, for the app.
 pub(super) fn tab(window: &web_sys::Window) -> Tab {
     let (page, shown) = (window.clone(), window.clone());
-    let db = open(window);
+    let stopped = storage().is_some_and(|it| it.get_item(STARTING).is_ok_and(|it| it.is_some()));
+    let (token, asked) = super::address::read(window);
+    let db = open();
+    // What stopped the page, or a token that may be to another server, opens
+    // nothing by itself; the text is still in the sidebar.
+    if stopped || token.is_some() {
+        db.remove(Key::LastSession);
+        db.remove(Key::LastDraft);
+        // Also for a page that reloads before its window opens.
+        keep(&db);
+    }
     Tab {
         db,
-        asked: super::address::read(window).session,
-        show: Rc::new(move |session| super::address::show(&shown, session)),
+        asked: asked.filter(|_| !stopped),
+        show: Rc::new(move |session| super::address::show(&shown, session.as_ref())),
         keep: Rc::new(keep),
         reload: Rc::new(move || {
             RELOADS.set(true);
@@ -60,15 +70,12 @@ pub(super) fn reloads() -> bool {
 }
 
 /// This tab's own database, as it was when the page last went, or empty.
-/// Nothing opens by itself again if the last page stopped while it did, or
-/// if the address is a link, which may be to another server; the text is
-/// still in the sidebar.
 ///
 /// Each write to it is kept: while the page shows, but for what is attached,
 /// so that typing stays smooth, and in a hidden page all of it. With text
 /// typed in files that took 3 ms for 64 KiB, 27 ms for 1 MiB and 79 ms for
 /// 3 MiB, most a second after a change, in Chromium.
-fn open(window: &web_sys::Window) -> StateDb {
+fn open() -> StateDb {
     let storage = storage();
     let kept = storage
         .as_ref()
@@ -80,18 +87,6 @@ fn open(window: &web_sys::Window) -> StateDb {
             .ok()
     });
     let db = db.unwrap_or_else(StateDb::in_memory);
-    if let Some(storage) = &storage {
-        let stopped = storage.get_item(STARTING).ok().flatten().is_some();
-        if stopped {
-            super::address::show(window, None);
-        }
-        if stopped || super::address::read(window).token.is_some() {
-            db.remove(Key::LastSession);
-            db.remove(Key::LastDraft);
-            // Also for a page that reloads before its window opens.
-            keep(&db);
-        }
-    }
     let own = db.clone();
     db.forwarding(move |_| {
         if WAITS.replace(true) {
