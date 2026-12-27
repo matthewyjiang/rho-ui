@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled,
+    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::{
@@ -174,7 +174,13 @@ impl SidebarView {
 
     /// A session or a lead in the active list, and its accessible name from
     /// the same parts: a screen reader reads a row by that alone.
-    pub(super) fn render_row(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn render_row(
+        &self,
+        row: &Row,
+        clock: Clock,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let state = self.row_state(row, cx);
         let lines = self.inbox_layout(row, cx);
@@ -184,10 +190,16 @@ impl SidebarView {
             .then(|| self.render_actions(row, cx))
             .flatten();
         let (title_actions, end) = match actions {
-            Some(actions) if row.pinned.is_none() && rename.is_none() => (Some(actions), None),
+            Some(actions) if rename.is_none() => (Some(actions), None),
             Some(actions) => (None, Some(actions)),
             None => (None, Some(self.state_mark(row, clock, cx))),
         };
+        let pin = (row.pinned.is_some()).then(|| {
+            // The slot's padding hangs outside, so the icon ends near the
+            // state under it.
+            let pin = Self::pin_mark(row, state, window, cx);
+            div().flex_shrink_0().mr(-space::PART).child(pin)
+        });
         let small = |child| h_flex().flex_shrink_0().text_xs().child(child);
         let (title_actions, end) = (title_actions.map(small), end.map(small));
         let (place, place_words) = self.identity(row, state, cx);
@@ -201,9 +213,11 @@ impl SidebarView {
         let title = rename.unwrap_or_else(|| {
             title_line(&row.element_id, row.title().into())
                 .children(moon)
-                .when_some(beside_title, |line, beside| {
-                    line.child(div().flex_1()).child(beside)
+                .when(beside_title.is_some() || pin.is_some(), |line| {
+                    line.child(div().flex_1())
                 })
+                .children(beside_title)
+                .children(pin)
                 .into_any_element()
         });
         let line = || meta_line(theme);
@@ -218,6 +232,7 @@ impl SidebarView {
             state_words(self.list.headline(row), row, clock),
             pr.as_ref().map(|mark| mark_label(mark).into()),
             lead.map(|lead| format!("from {}", lead.display_title()).into()),
+            row.pinned.is_some().then(|| "pinned".into()),
         ]);
         let inner = v_flex()
             .min_w_0()
