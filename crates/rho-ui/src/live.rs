@@ -345,13 +345,8 @@ impl Live {
                 })
                 .child(said.word())
         });
-        // As far from the end as from the edges of the round button, so the
-        // pill starts and ends as that.
-        let arrow = h_flex()
-            .absolute()
-            .right(rems((HEIGHT.0 - ICON.0) / 2. - 1. / 16.))
-            .h_full()
-            .child(Icon::new(IconName::ArrowDown).with_size(ICON.to_pixels(window.rem_size())));
+        let arrow =
+            at_end(Icon::new(IconName::ArrowDown).with_size(ICON.to_pixels(window.rem_size())));
         let view = self.view.clone();
         let button = Button::new("jump-to-latest")
             .secondary()
@@ -534,22 +529,17 @@ impl Live {
             })
             .child(
                 h_flex()
+                    .relative()
                     .size_full()
-                    // Both without the border, which the width counts in.
+                    // Without the border, which the width counts in.
                     .pl(rems(PAD.0 - 1. / 16.))
-                    .pr(rems((HEIGHT.0 - ICON.0) / 2. - 1. / 16.))
                     .gap(GAP)
                     .text_size(TEXT)
                     .child(still(Lucide::CircleAlert, theme.warning))
                     .children(shape.text(needs))
-                    .child(
-                        div()
-                            .id("needs-arrow")
-                            .test_support()
-                            .flex_shrink_0()
-                            .ml_auto()
-                            .child(Icon::new(arrow).with_size(ICON.to_pixels(window.rem_size()))),
-                    ),
+                    .child(at_end(div().id("needs-arrow").test_support().child(
+                        Icon::new(arrow).with_size(ICON.to_pixels(window.rem_size())),
+                    ))),
             );
         // Grow into the gap below the button, not over the last line.
         let extra = design::touch_size(HEIGHT, window) - HEIGHT.to_pixels(window.rem_size());
@@ -604,6 +594,20 @@ fn words_width(word: SharedString, window: &Window, cx: &App) -> Pixels {
     // The arrow and what is around it take the round button's end.
     let around = Rems(PAD.0 + ICON.0 + GAP.0 * 2. + f32::midpoint(HEIGHT.0, ICON.0));
     (text + around.to_pixels(rem)).ceil()
+}
+
+/// `arrow` in the middle of the button's round end: a square as tall as the
+/// button inside its border, which is all of a round button. A phone's taller
+/// button keeps the end its width counts in.
+fn at_end(arrow: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .absolute()
+        .right_0()
+        .h_full()
+        .max_h(HEIGHT)
+        .aspect_square()
+        .justify_center()
+        .child(arrow)
 }
 
 /// `element` where `place` says once the transcript is drawn, if anywhere,

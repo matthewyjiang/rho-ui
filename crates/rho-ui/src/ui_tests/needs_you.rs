@@ -405,7 +405,7 @@ fn the_next_question_survives_removals() {
 
 /// A call that waits for an answer on its surface counts without a marked
 /// part, until it has the answer. The button's arrow is as far from its end
-/// as from its top, and no nearer the end on a phone's taller button.
+/// as from its top, and stays by the end on a phone's taller button.
 #[test]
 fn a_call_that_waits_shows_the_button() {
     let mut ui = Harness::start("needs-you-call", Script::default());
@@ -420,15 +420,21 @@ fn a_call_that_waits_shows_the_button() {
     assert!(is_seen(&mut ui, BUTTON));
     let arrow_to_end =
         |ui: &mut Harness| ui.bounds_of(BUTTON).right() - ui.bounds_of("needs-arrow").right();
+    let arrow_to_top =
+        |ui: &mut Harness| ui.bounds_of("needs-arrow").top() - ui.bounds_of(BUTTON).top();
+    // A larger scale leaves the button's border as thin as it was.
+    for percent in [125, 100] {
+        set_ui_scale(&mut ui, percent);
+        ui.settle();
+        assert_eq!(arrow_to_end(&mut ui), arrow_to_top(&mut ui), "{percent}%");
+    }
     let desktop = ui.bounds_of(BUTTON).size;
-    let margin = ui.bounds_of("needs-arrow").top() - ui.bounds_of(BUTTON).top();
-    assert_eq!(arrow_to_end(&mut ui), margin);
     let _phone = crate::window_fit::on_phone::OnPhone::new();
     scale_window(&mut ui, 100, (844., 390.));
     land(&mut ui);
     let phone = ui.bounds_of(BUTTON).size;
     assert!(phone.width < desktop.width, "no words on a sideways phone");
-    assert_eq!(arrow_to_end(&mut ui), margin);
+    assert!(arrow_to_end(&mut ui) < arrow_to_top(&mut ui));
     assert!(phone.width.min(phone.height) >= crate::design::FINGER);
     tab_to(&mut ui, &BUTTON.into());
     ui.act(|window, cx| window.press("enter", cx));
