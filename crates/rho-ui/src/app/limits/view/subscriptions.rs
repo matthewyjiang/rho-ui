@@ -166,7 +166,7 @@ impl Group {
                             id: id_of_sum,
                             name: name.to_owned(),
                             lacks,
-                            notes: Vec::from_iter(next_reset(originals, windows)),
+                            notes: resets(originals, windows),
                             left,
                             amount,
                         },
@@ -204,20 +204,22 @@ fn about(left: f64) -> String {
     }
 }
 
-/// The day the first of `originals` resets next, or that some have since
-/// they were read.
-fn next_reset(originals: &[Original], windows: &[LimitsWindow]) -> Option<String> {
+/// Whether some of `originals` have reset since they were read, and the day
+/// the first of the others does.
+fn resets(originals: &[Original], windows: &[LimitsWindow]) -> Vec<String> {
     let now = time::now_unix();
     let resets = originals
         .iter()
         .filter_map(|original| windows[original.index].resets_at_unix);
     let (past, next): (Vec<_>, Vec<_>) = resets.partition(|at| *at <= now);
-    let Some(next) = next.into_iter().min() else {
-        return (!past.is_empty()).then(|| HAS_RESET.to_owned());
-    };
-    if !past.is_empty() {
-        return Some("Partly reset since".to_owned());
-    }
-    let day = time::day(DateTime::from_timestamp(next, 0)?, Local::now());
-    Some(format!("Next reset {day}"))
+    let next = next.into_iter().min();
+    let past = (!past.is_empty()).then(|| match next {
+        Some(_) => "Partly reset since".to_owned(),
+        None => HAS_RESET.to_owned(),
+    });
+    let next = next.and_then(|at| {
+        let day = time::day(DateTime::from_timestamp(at, 0)?, Local::now());
+        Some(format!("Next reset {day}"))
+    });
+    past.into_iter().chain(next).collect()
 }
