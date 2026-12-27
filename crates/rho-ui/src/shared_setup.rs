@@ -33,12 +33,13 @@ use crate::{
 /// before this.
 const SAVING_RETRY: Duration = Duration::from_secs(1);
 
-/// How long a run waits for each answer, so that one whose Rho hangs keeps
-/// nobody from the page: a link that is alive never ends such a wait, nor
-/// does the client. As long as Rho gives two machines to exchange shared
-/// settings (its `EXCHANGE_TIMEOUT`), which rides out the 34 s of silence it
-/// measured on a live but lossy link. What was asked may still be done
-/// after: the machine then says so, and is read again.
+/// How long a run or a change waits for each answer, so that one whose Rho
+/// hangs keeps nobody from the page, or from the next change: a link that is
+/// alive never ends such a wait, nor does the client. As long as Rho gives
+/// two machines to exchange shared settings (its `EXCHANGE_TIMEOUT`), which
+/// rides out the 34 s of silence it measured on a live but lossy link. What
+/// was asked may still be done after: the machine then says so, and is read
+/// again.
 pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// One connected machine whose Rho knows shared settings.
@@ -364,7 +365,7 @@ impl SharedSetup {
     }
 
     /// The connected machines whose Rho knows shared settings.
-    pub(crate) fn daemons(&self) -> Daemons {
+    fn daemons(&self) -> Daemons {
         self.connected
             .iter()
             .filter(|(_, held)| held.reach != Reach::NeedsUpdate)
@@ -372,9 +373,9 @@ impl SharedSetup {
             .collect()
     }
 
-    /// [`Self::daemons`] for a run, which waits [`ANSWER_LIMIT`] for each
-    /// answer.
-    fn daemons_in_time(&self, cx: &App) -> Daemons {
+    /// [`Self::daemons`] for a run or a change, which waits [`ANSWER_LIMIT`]
+    /// for each answer.
+    pub(crate) fn daemons_in_time(&self, cx: &App) -> Daemons {
         let limited = self.daemons().into_iter().map(|(machine, daemon)| {
             let executor = cx.background_executor().clone();
             let limited = daemon.answering_within(move || executor.timer(ANSWER_LIMIT));

@@ -859,6 +859,54 @@ fn the_bots_row_opens_its_chat_and_renames_it() {
     });
 }
 
+/// What the bot runs is listed in the panel alone, with or without details.
+/// A subagent has to be there too, as nothing else on the page stops it.
+#[test]
+fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
+    let mut ui = open_bot("bot-background", &["c-agents"]);
+    let mut last = None;
+    for (open, step) in [
+        ("bot-channel-open-c-agents", "channel"),
+        ("title-back", "chat"),
+    ] {
+        ui.click(open);
+        // Settings fades out.
+        ui.settle();
+        ui.wait_until("the bot's session", |window, cx, app| {
+            window.try_find("settings-view").is_none()
+                && app.active_session().is_some_and(|view| {
+                    let view = view.read(cx);
+                    let session = view.session();
+                    view.bot_session().is_some()
+                        && Some(session.id()) != last.as_ref()
+                        && !session.is_replaying()
+                })
+        });
+        let id = ui.session().id().clone();
+        ui.send_from_elsewhere(id.as_str(), "subagent", Send::Prompt);
+        ui.wait_for_session("the turn to end with its subagent running", |session| {
+            session.state() == &RunState::Idle && !session.background().is_empty()
+        });
+        // Shows details, then hides them again.
+        for _ in 0..2 {
+            ui.act(|window, _| assert!(!is_visible(window, "background-0"), "{step}"));
+            show_details(&mut ui);
+        }
+        open_from_menu(&mut ui, "Background work · 1 running");
+        ui.settle();
+        ui.act(|window, _| {
+            assert!(is_visible(window, "panel-background-0"), "{step}");
+            assert!(!is_visible(window, "background-0"), "{step}");
+        });
+        shots(&mut ui, step);
+        ui.click("panel-background-stop-0");
+        ui.wait_for_session("the stop", |session| {
+            session.background()[0].status() == BackgroundStatus::Cancelled
+        });
+        last = Some(id);
+    }
+}
+
 /// The private chat shows what the person wrote and what the bot sent or
 /// reacted with. What it did and wrote for itself shows with details alone,
 /// but find finds none of that without them.

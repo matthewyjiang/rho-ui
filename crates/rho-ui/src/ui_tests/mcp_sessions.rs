@@ -16,6 +16,14 @@ fn mac() -> DaemonId {
     DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID")
 }
 
+/// The daemon of the attic, linked with node0, which rho-ui doesn't reach.
+fn attic() -> DaemonId {
+    DaemonId::new("00000000-0000-4000-8000-000000000004").expect("a UUID")
+}
+
+/// The row of session "w2" on the attic, as node0's daemon heard of it.
+const ATTIC_W2: &str = "session-daemon=00000000-0000-4000-8000-000000000004-w2";
+
 /// Unix seconds `ago` seconds before now.
 fn ago(seconds: i64) -> u64 {
     u64::try_from(time::now_unix() - seconds).unwrap_or_default()
@@ -104,10 +112,10 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
     ui.shot("header");
 }
 
-/// node0's daemon, linked with the mac, which lists the sessions its agent
-/// started there: "w1", which the mac lists too, and "w2", which it
-/// doesn't, then `held`, by ID and title. rho-ui reaches both; node0's
-/// daemon answers as `rho` says.
+/// node0's daemon, linked with the mac and the attic, which lists the
+/// sessions its agent started there: "w1" on the mac, which lists it too,
+/// and "w2" on the attic, then `held` on the mac, by ID and title. rho-ui
+/// reaches node0 and the mac; node0's daemon answers as `rho` says.
 fn open_node0_and_the_mac(
     name: &'static str,
     mac_daemon: &FakeDaemon,
@@ -124,11 +132,12 @@ fn open_node0_and_the_mac(
     local.set_identity(DaemonIdentity::new(node0(), "node0"));
     let there = DaemonIdentity::new(mac(), "mac");
     local.hear_of_held(&there, ("w1", "grok"), "e2e", ago(60));
-    local.hear_of_held(&there, ("w2", "grok"), "Bump the deps", ago(120));
+    let unreached = DaemonIdentity::new(attic(), "attic");
+    local.hear_of_held(&unreached, ("w2", "grok"), "Bump the deps", ago(120));
     for &(id, title) in held {
         local.hear_of_held(&there, (id, "grok"), title, ago(30));
     }
-    local.set_links(vec![(there, online())]);
+    local.set_links(vec![(there, online()), (unreached, online())]);
     with_remotes(name, local, &[("mac", mac_daemon)])
 }
 
@@ -167,15 +176,12 @@ fn an_mcp_clients_sessions_each_name_the_client_and_machine() {
     let mut ui = open_node0_and_the_mac("mcp-sessions", &mac_daemon, Rho::Current, &[]);
     ui.wait_until(
         "w1 working on the mac, and node0's report of w2",
-        |window, _, _| {
-            says(window, "session-mac-w1", "Working") && is_visible(window, "session-mac-w2")
-        },
+        |window, _, _| says(window, "session-mac-w1", "Working") && is_visible(window, ATTIC_W2),
     );
     // A search by the client's name has each say it.
     ui.search_sidebar("grok");
-    for id in ["session-mac-w1-client", "session-mac-w2-client"] {
-        ui.wait_for_label(id, "grok");
-    }
+    ui.wait_for_label("session-mac-w1-client", "grok");
+    ui.wait_for_label(format!("{ATTIC_W2}-client").leak(), "grok");
     ui.search_sidebar("");
     let card = session_card::facts(&mut ui, "session-mac-w1");
     assert!(card.contains(&"mac".to_owned()), "{card:?}");
@@ -241,7 +247,7 @@ fn settling_an_open_mcp_session_leaves_its_siblings_active() {
         is_visible(window, "toggle-settled")
             && !is_visible(window, "session-mac-w3")
             && is_visible(window, "session-mac-w1")
-            && is_visible(window, "session-mac-w2")
+            && is_visible(window, ATTIC_W2)
     });
     assert_eq!(ui.session().id().as_str(), "w3");
     ui.click("toggle-settled");
@@ -373,7 +379,8 @@ fn snoozing_all_via_a_client_reaches_each_owner() {
     laptop.set_mark("w2", &NewSessionMark::Done);
     let there = DaemonIdentity::new(mac(), "mac");
     node.hear_of_held(&there, ("w2", "grok"), "Done", ago(60));
-    node.hear_of_held(&there, ("w3", "grok"), "Only heard", ago(60));
+    let unreached = DaemonIdentity::new(attic(), "attic");
+    node.hear_of_held(&unreached, ("w2", "grok"), "Only heard", ago(60));
     node.set_links(links);
     let mut ui = with_remotes("mcp-owners", node, &[("mac", &laptop), ("lab", &desktop)]);
     ui.wait_until(
@@ -381,7 +388,7 @@ fn snoozing_all_via_a_client_reaches_each_owner() {
         |window, _, _| {
             label_of(window, "session-mac-w1-title").as_deref() == Some("mac")
                 && label_of(window, "session-lab-w1-title").as_deref() == Some("lab")
-                && is_visible(window, "session-mac-w3")
+                && is_visible(window, ATTIC_W2)
                 && !is_visible(window, "session-mac-w2")
         },
     );
@@ -404,11 +411,11 @@ fn snoozing_all_via_a_client_reaches_each_owner() {
     );
     assert!(matches!(laptop.mark("w2"), Some(SessionMark::Done { .. })));
     ui.wait_until("only the reported session still active", |window, _, _| {
-        is_visible(window, "session-mac-w3")
+        is_visible(window, ATTIC_W2)
             && !is_visible(window, "session-mac-w1")
             && !is_visible(window, "session-lab-w1")
             && is_visible(window, "toggle-snoozed")
     });
-    ui.act(|window, cx| window.hover("session-mac-w3", cx));
+    ui.act(|window, cx| window.hover(ATTIC_W2, cx));
     ui.act(|window, _| assert!(!is_visible(window, "settle") && !is_visible(window, "snooze")));
 }

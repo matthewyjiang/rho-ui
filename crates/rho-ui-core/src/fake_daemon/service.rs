@@ -126,6 +126,9 @@ pub(super) struct Fake {
     /// The job list, published again whenever a change to the state
     /// changes it, for the clients that follow it.
     pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
+    /// Changes at each word that the saved sessions changed, for the
+    /// clients that follow the jobs.
+    pub(super) sessions_changed: tokio::sync::watch::Sender<()>,
 }
 
 impl Fake {
@@ -2853,7 +2856,10 @@ impl Service for Fake {
             return None;
         }
         state.job_lists += 1;
-        Some(JobWatch::new(self.jobs.subscribe()))
+        Some(
+            JobWatch::new(self.jobs.subscribe())
+                .with_remote_sessions(self.sessions_changed.subscribe()),
+        )
     }
 }
 

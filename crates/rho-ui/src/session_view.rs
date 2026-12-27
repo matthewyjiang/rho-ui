@@ -4242,16 +4242,19 @@ impl SessionView {
                             .child(card.clone()),
                     )
                 })
-                .children(self.render_background(cx))
-                .children(PlanList::new(self.session.plan(), self.plan, {
-                    let view = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.plan.toggle();
-                            cx.notify();
-                        });
-                    }
-                }))
+                .children(self.work_beside_request(window, cx))
+                .children(
+                    PlanList::new(self.session.plan(), self.plan, {
+                        let view = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.plan.toggle();
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .filter(|_| !self.is_crowded(window)),
+                )
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
@@ -4441,10 +4444,15 @@ impl SessionView {
     }
 
     /// The running background work; a subagent's session can't stop its
-    /// own.
+    /// own. A bot's shows in the right panel alone, but its children that
+    /// wait for the person stay here.
     fn render_background(&self, cx: &mut Context<'_, Self>) -> Option<BackgroundList> {
+        let running: &[BackgroundWork] = match self.bot_session() {
+            Some(_) => &[],
+            None => self.session.background(),
+        };
         let list = BackgroundList::new(
-            self.session.background(),
+            running,
             &self.listed.put_off,
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
@@ -4453,6 +4461,26 @@ impl SessionView {
             return Some(list);
         }
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
+    }
+
+    /// Whether a request is open on a phone's short page, which has no room for
+    /// all that stands between it and the message: what is there would lie over
+    /// the request, a Stop on what opens it.
+    fn is_crowded(&self, window: &Window) -> bool {
+        self.card.is_some() && window_fit::is_short(window)
+    }
+
+    /// [`Self::render_background`] in what room an open request leaves it.
+    fn work_beside_request(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<BackgroundList> {
+        let list = self.render_background(cx)?;
+        if !self.is_crowded(window) {
+            return Some(list);
+        }
+        (!window_fit::is_strip(window)).then(|| list.one_row())
     }
 
     /// What the rows of the session's background work read besides the
@@ -4500,7 +4528,7 @@ impl SessionView {
     /// The work of `work` that Background work lists, in the ⋯ menu and the
     /// panel: processes, workflows, and the ended subagents Agents doesn't
     /// show, as rho stops listing a run some time after it ended. One that
-    /// runs shows above the composer.
+    /// runs shows above the composer, or here in a bot's session.
     fn listed_background<'a>(
         &'a self,
         work: &'a [BackgroundWork],
@@ -4513,7 +4541,10 @@ impl SessionView {
                 self.listed.children.get(&key)
             };
             work.kind() != BackgroundKind::Subagent
-                || work.status() != BackgroundStatus::Running && in_agents().is_none()
+                || match work.status() {
+                    BackgroundStatus::Running => self.bot_session().is_some(),
+                    _ => in_agents().is_none(),
+                }
         })
     }
 

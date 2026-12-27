@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use rho_protocol::{
     methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
-    BotChannelLevelParams, BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace,
-    BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
+    BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
+    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotDiscordRemoveParams,
+    BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
     BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
     SecretValue,
 };
@@ -54,6 +55,15 @@ pub enum BotChannelChange {
         /// Ask before starting a session or messaging the designated lead.
         required: bool,
     },
+    /// Whether what the private chat posts there needs the owner's approval.
+    PostApproval {
+        /// The preference and link shown when the owner clicked.
+        revision: String,
+        /// Ask before each post.
+        required: bool,
+    },
+    /// Whether the bot may search the web and read public pages there.
+    WebAccess(bool),
     /// Have the bot hand work to this session, a lead of its own machine, or
     /// to none. It cancels the requests that wait for the lead before.
     Lead(Option<SessionId>),
@@ -163,6 +173,21 @@ impl BotClient {
         Ok(())
     }
 
+    /// Takes the bot off Discord, and deletes its token and what Rho holds of
+    /// its channels. The bot stays, with its private chat and memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it isn't on Discord, or the connection is gone.
+    pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
+        let params = target!(self, BotDiscordRemoveParams::default());
+        self.daemon
+            .client
+            .request::<methods::BotDiscordRemove>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// The session of the bot's private chat, which the daemon starts if
     /// there is none yet, and the folder it works in.
     ///
@@ -179,7 +204,9 @@ impl BotClient {
     }
 
     /// What deleting `part` of the bot would delete: all of it by
-    /// [`Self::remove_bot`], or a channel's by [`BotChannelChange::Remove`].
+    /// [`Self::remove_bot`], what it has on Discord by
+    /// [`Self::remove_bot_from_discord`], or a channel's by
+    /// [`BotChannelChange::Remove`].
     ///
     /// # Errors
     ///
@@ -307,14 +334,23 @@ impl BotClient {
                     .await?
             }
             BotChannelChange::WorkApproval { revision, required } => {
-                let params = rho_protocol::BotChannelWorkApprovalParams::new(
-                    self.named()?,
-                    channel.to_owned(),
-                    revision,
-                    required,
-                );
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::PostApproval { revision, required } => {
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                client
+                    .request::<methods::BotChannelSetPostApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::WebAccess(allowed) => {
+                let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
+                client
+                    .request::<methods::BotChannelSetWebAccess>(&params)
                     .await?
             }
             BotChannelChange::Lead(session) => {

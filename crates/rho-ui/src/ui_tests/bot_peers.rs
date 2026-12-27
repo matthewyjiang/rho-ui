@@ -88,13 +88,18 @@ fn private_bots_are_peers() {
 }
 
 const APPROVAL: &str = "bot-channel-work-approval-c-agents-local-fake-1";
+const POSTS: &str = "bot-channel-post-approval-c-agents-local-fake-1";
+const WEB: &str = "bot-channel-web-access-c-agents-local-fake-1";
 pub(super) const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
 
 pub(super) fn approval_bot() -> rho_ui_core::Bot {
     let mut bot = on_discord("Robin");
     let discord = bot.discord.as_mut().unwrap();
     let channel = &mut discord.channels[0];
-    channel.work_approval = Some(rho_ui_core::BotWorkApproval::new(true, "original".into()));
+    let approval = rho_ui_core::BotWorkApproval::new(true, "original".into());
+    channel.work_approval = Some(approval.clone());
+    channel.post_approval = Some(approval);
+    channel.web_access = Some(false);
     channel
         .can_read
         .push(rho_ui_core::BotFolder::new("/w/shop".into(), None));
@@ -105,10 +110,11 @@ pub(super) fn approval_bot() -> rho_ui_core::Bot {
     bot
 }
 
-/// A round trip changes only this channel of this bot, not who may ask
-/// or the folders they can use. Reopening reads the saved value from Rho.
+/// Each switch changes its own setting of this channel of this bot, not who
+/// may ask or the folders they can use. Reopening reads the saved value from
+/// Rho.
 #[test]
-fn work_approval_belongs_to_one_bot_and_channel() {
+fn a_channels_switches_belong_to_one_bot_and_channel() {
     let local = keeper();
     let original = approval_bot();
     let first = local.add_bot(original.clone());
@@ -116,25 +122,25 @@ fn work_approval_belongs_to_one_bot_and_channel() {
     let mut ui = open_bots("work-approval", &local, &[], StateDb::in_memory());
     ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
     ui.click(FOLD);
-    ui.wait_until("approval required", |window, _, _| {
-        is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(true)
-    });
-    ui.click(APPROVAL);
-    ui.wait_until("approval off", |window, _, _| {
-        is_usable(window, APPROVAL)
-            && window.find(APPROVAL).checked() == Some(false)
-            && is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
-            && is_usable(window, "bot-channel-add-folder-c-agents-local-fake-1")
-    });
+    for (switch, on) in [(APPROVAL, true), (POSTS, true), (WEB, false)] {
+        ui.wait_until(switch, |window, _, _| {
+            is_usable(window, switch) && window.find(switch).checked() == Some(on)
+        });
+        ui.click(switch);
+        ui.wait_until("switched", |window, _, _| {
+            is_usable(window, switch) && window.find(switch).checked() == Some(!on)
+        });
+    }
     assert_eq!(local.bot_by_id(&second), Some(original.clone()));
     let mut changed = local.bot_by_id(&first).unwrap();
-    let setting = changed.discord.as_mut().unwrap().channels[0]
-        .work_approval
-        .as_mut()
-        .unwrap();
-    assert!(!setting.required);
-    assert_ne!(setting.revision, "original");
-    *setting = rho_ui_core::BotWorkApproval::new(true, "original".into());
+    let channel = &mut changed.discord.as_mut().unwrap().channels[0];
+    for setting in [&mut channel.work_approval, &mut channel.post_approval] {
+        let setting = setting.as_mut().unwrap();
+        assert!(!setting.required);
+        assert_ne!(setting.revision, "original");
+        *setting = rho_ui_core::BotWorkApproval::new(true, "original".into());
+    }
+    assert_eq!(channel.web_access.replace(false), Some(true));
     assert_eq!(changed, original);
     drop(ui);
     let mut ui = open_bots("work-approval-reopened", &local, &[], StateDb::in_memory());
@@ -148,11 +154,11 @@ fn work_approval_belongs_to_one_bot_and_channel() {
         is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(true)
     });
     for (size, name) in [
-        ((390., 844.), "approval-390"),
-        ((1200., 800.), "approval-wide"),
+        ((390., 1100.), "approval-390"),
+        ((1200., 1000.), "approval-wide"),
     ] {
         scale_window(&mut ui, 100, size);
-        assert!(is_whole(&mut ui, APPROVAL));
+        assert!(is_whole(&mut ui, WEB));
         shots(&mut ui, name);
     }
 }
@@ -187,13 +193,55 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
     let discord = local.bot_by_id(&id).unwrap().discord.unwrap();
     assert!(discord.channels[0].work_approval.as_ref().unwrap().required);
     local.edit_bot_by_id(&id, |bot| {
-        bot.as_mut().unwrap().discord.as_mut().unwrap().channels[0].work_approval = None;
+        let channel = &mut bot.as_mut().unwrap().discord.as_mut().unwrap().channels[0];
+        channel.work_approval = None;
+        channel.post_approval = None;
+        channel.web_access = None;
     });
-    ui.wait_until("no unsupported opt-out", |window, _, _| {
+    ui.wait_until("no switch an older Rho lacks", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
-            && window.try_find(APPROVAL).is_none()
+            && [APPROVAL, POSTS, WEB]
+                .iter()
+                .all(|switch| window.try_find(*switch).is_none())
             && window.try_find(bot_lead::LEAD).is_none()
     });
+}
+
+/// Disconnecting takes one bot off Discord, after it said what goes. The bot
+/// stays, so it can be added there again, and so does its peer.
+#[test]
+fn disconnecting_discord_keeps_the_bot() {
+    let local = keeper();
+    let first = local.add_bot(on_discord("Robin"));
+    let second = local.add_bot(on_discord("Robin"));
+    let mut ui = open_bots("bot-disconnect", &local, &[], StateDb::in_memory());
+    let menu = "bot-menu-local-fake-1";
+    ui.wait_until("the menu", |window, _, _| is_usable(window, menu));
+    ui.click(menu);
+    ui.settle();
+    shots(&mut ui, "menu-wide");
+    click_menu_item(&mut ui, "Disconnect Discord…");
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "confirm-kept")
+    });
+    ui.settle();
+    let seen = ui.labels_seen();
+    assert!(
+        seen.contains("Its Discord token") && !seen.contains("Its memory"),
+        "what goes: {seen}"
+    );
+    for (size, name) in [((390., 844.), "ask-390"), ((1200., 800.), "ask-wide")] {
+        scale_window(&mut ui, 100, size);
+        shots(&mut ui, name);
+    }
+    ui.click("confirm-ok");
+    ui.wait_until("off Discord", |window, _, _| {
+        is_usable(window, "bot-add-discord-local-fake-1")
+    });
+    let mut left = on_discord("Robin");
+    left.discord = None;
+    assert_eq!(local.bot_by_id(&first), Some(left));
+    assert_eq!(local.bot_by_id(&second), Some(on_discord("Robin")));
 }
 
 /// Permission changes in the same Discord channel remain local to one

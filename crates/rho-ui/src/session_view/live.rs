@@ -133,7 +133,7 @@ impl SessionView {
             // A subagent's asks where its starter or the person answers.
             Activity::Waiting(_) | Activity::Asking if self.card.is_none() => Some(Now::Asking),
             // Its card stands over the composer, where what runs in the
-            // background is listed too.
+            // background is listed too, except a bot's.
             _ => None,
         };
         State {

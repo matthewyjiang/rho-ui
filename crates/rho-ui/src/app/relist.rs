@@ -2,7 +2,8 @@
 //! daemon says what another client renamed, pinned or settled only to those
 //! that follow the session, so a list left alone goes stale: it is read
 //! again when the window comes to the front, and now and then while it can
-//! be seen ([`relist_after`]).
+//! be seen ([`relist_after`]). What a daemon does say of its list as a whole
+//! has it read soon ([`RhoApp::sessions_changed`]).
 
 use std::time::Duration;
 
@@ -24,6 +25,10 @@ const RELIST_PER_SESSION: Duration = Duration::from_millis(60);
 /// link, or from a busy daemon, reading takes at most a hundredth of the
 /// time.
 const RELIST_PER_READ: u32 = 100;
+
+/// The least time between two reads that a daemon's word alone asks for: one
+/// linked with a busy machine may send it many times a second.
+pub(crate) const REREAD: Duration = Duration::from_secs(5);
 
 /// How long after a read that listed `sessions` and `took` so long the next
 /// one comes, while the window can be seen.
@@ -68,6 +73,30 @@ impl RhoApp {
         }
     }
 
+    /// `machine`'s daemon says its saved sessions changed: reads them again,
+    /// [`REREAD`] after they were last asked for. Until then every further
+    /// word waits for that read, or for one that begins sooner.
+    pub(crate) fn sessions_changed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let now = cx.background_executor().now();
+        let Some(connection) = self.connection_mut(machine) else {
+            return;
+        };
+        if connection.reread.is_some() {
+            return;
+        }
+        let since = connection.sessions_asked.map(|asked| now - asked);
+        let left = since.map_or(Duration::ZERO, |since| REREAD.saturating_sub(since));
+        if left.is_zero() {
+            self.refresh_sessions(machine, cx);
+            return;
+        }
+        let id = machine.clone();
+        connection.reread = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |this, cx| this.refresh_sessions(&id, cx));
+        }));
+    }
+
     /// The sidebar may show other than `machine`'s last list says: the next
     /// one is shown even if it says the same.
     pub(super) fn list_outdated(&mut self, machine: &MachineId) {
@@ -83,5 +112,12 @@ impl RhoApp {
         self.connections.iter().any(|connection| {
             connection.sessions_read != SessionsRead::Idle || connection.jobs.is_none()
         })
+    }
+
+    /// Whether a daemon's word that its sessions changed waits for a read,
+    /// for UI tests.
+    #[cfg(test)]
+    pub(crate) fn rereads_sessions(&self) -> bool {
+        (self.connections.iter()).any(|connection| connection.reread.is_some())
     }
 }

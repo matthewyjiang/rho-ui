@@ -1,6 +1,6 @@
 // Fails the docs build when a guide page grows past one concept's worth.
 //
-// A guide page covers one concept (AGENTS.md). Counted as the words a
+// A guide page covers one concept (docs/AGENTS.md). Counted as the words a
 // reader reads, the split pages ran 76 to 476 words when this check came
 // in (versions the longest). 500 leaves room to grow a little. Past it,
 // split the page rather than raise the limit.
