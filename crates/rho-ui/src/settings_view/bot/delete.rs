@@ -21,6 +21,8 @@ const NAMED: usize = 3;
 pub(super) enum Part {
     /// The bot and all of it.
     Bot,
+    /// Its place on Discord, with all its channels.
+    Discord,
     /// What it has of the channel with this id.
     Channel(String),
 }
@@ -35,16 +37,26 @@ pub(super) fn ask(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (verb, does, kept, asked) = match &part {
+    let on_discord = format!("{name} from Discord");
+    let (verb, does, name, kept, asked) = match &part {
         Part::Bot => (
             "Delete",
             "delete",
+            name,
             "Sessions it started, and everything on Discord",
             BotPart::Whole,
+        ),
+        Part::Discord => (
+            "Disconnect",
+            "disconnect",
+            on_discord.as_str(),
+            "The bot, its private chat and memory, sessions it started, and everything on Discord",
+            BotPart::Discord,
         ),
         Part::Channel(id) => (
             "Remove",
             "remove",
+            name,
             "The bot's private chat and memory, sessions it started, and everything on Discord",
             BotPart::Channel {
                 channel: id.clone(),
@@ -103,15 +115,20 @@ fn delete(
         );
         return;
     };
-    if let Part::Channel(id) = part {
+    if let Part::Channel(id) = &part {
         bots.update(cx, |bots, cx| {
-            bots.change(machine, &id, BotChannelChange::Remove, failed, window, cx);
+            bots.change(machine, id, BotChannelChange::Remove, failed, window, cx);
         });
         return;
     }
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = daemon.remove_bot().await {
+            let removed = if matches!(part, Part::Discord) {
+                daemon.remove_bot_from_discord().await
+            } else {
+                daemon.remove_bot().await
+            };
+            if let Err(error) = removed {
                 let _ = cx.update(|window, cx| {
                     failure::tell(failed, error.to_string(), window, cx);
                 });
@@ -142,7 +159,11 @@ fn deleted(part: &Part, removal: &BotRemoval) -> Vec<(Lucide, SharedString)> {
     });
     let memory = removal.memory.then(|| "Its memory".to_owned());
     // Rho doesn't list it, as the bot has none of its own.
-    let access = matches!(part, Part::Channel(_)).then(|| "Who has access".to_owned());
+    let access = match part {
+        Part::Bot => None,
+        Part::Discord => Some("Its channels, and who has access".to_owned()),
+        Part::Channel(_) => Some("Who has access".to_owned()),
+    };
     let token = removal.token.then(|| "Its Discord token".to_owned());
     [
         (Lucide::MessageSquare, chats),

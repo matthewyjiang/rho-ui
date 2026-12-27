@@ -632,15 +632,15 @@ impl BotRow {
         );
         let revision = std::rc::Weak::clone(&self.revision);
         let waits = self.removal_waits.is_some();
-        let delete = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let delete = Rc::new(move |part, window: &mut Window, cx: &mut App| {
             if current(&revision, window, cx) {
-                delete::ask(&bots, &machine, delete::Part::Bot, &name, window, cx);
+                delete::ask(&bots, &machine, part, &name, window, cx);
             }
         });
         more_button(self.machine.element("bot-menu"), &self.bot.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let delete = Rc::clone(&delete);
+                let (delete, disconnect) = (Rc::clone(&delete), Rc::clone(&delete));
                 let (bots, key, revision) = rename.clone();
                 menu.item(
                     PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
@@ -659,9 +659,16 @@ impl BotRow {
                             .disabled(waits)
                             .on_click(move |_, window, cx| replace(window, cx)),
                     )
+                    .item(PopupMenuItem::new("Disconnect Discord…").on_click(
+                        move |_, window, cx| {
+                            disconnect(delete::Part::Discord, window, cx);
+                        },
+                    ))
                 })
                 .item(
-                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| delete(window, cx)),
+                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+                        delete(delete::Part::Bot, window, cx);
+                    }),
                 )
             })
     }
