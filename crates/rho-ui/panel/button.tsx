@@ -49,6 +49,18 @@ export const Spinner = (props: { size?: 12 | 14 | 16; class?: string }) => (
   <View class="shrink-0 animate-spin"><Icon name="loader" size={props.size} class={props.class} /></View>
 );
 
+/** Says `words` over what the pointer is on, as the `tooltip` of that. */
+export function Hint(props: { words?: string }) {
+  const over = signal(false);
+  return (
+    // Not for the keyboard's focus, which Kit's shows no tooltip for either.
+    <Tooltip open={over()} onOpenChange={({ open, reason }) => over.set(open && reason === "hover")} placement="top" offset={12}
+      class="rounded-(--radius) border border-border bg-popover px-2 py-0.5 shadow-md transition-all duration-150" startingClass="opacity-0 translate-y-1">
+      <Text class="text-sm leading-[1.618] text-popover-foreground">{props.words}</Text>
+    </Tooltip>
+  );
+}
+
 interface Drawn {
   label?: string; icon?: IconName; name?: string; look: Look;
   busy?: boolean; caret?: boolean; disabled?: boolean; onPress?: () => void;
@@ -57,17 +69,10 @@ interface Drawn {
 /** Draws a button. `caret` marks one that opens a menu. */
 export function Drawing(props: Drawn) {
   const small = Small();
-  const over = signal(false);
   const at = self();
   const ink = () => (props.disabled ? "disabled-foreground" : LOOK[props.look].ink);
   // Made once: nsh reads `tooltip` again with each other prop that changes, and a new one starts out hidden.
-  const hint = computed(() => (props.label ? undefined : (
-    // Not for the keyboard's focus, which Kit's shows no tooltip for either.
-    <Tooltip open={over()} onOpenChange={({ open, reason }) => over.set(open && reason === "hover")} placement="top" offset={12}
-      class="rounded-(--radius) border border-border bg-popover px-2 py-0.5 shadow-md transition-all duration-150" startingClass="opacity-0 translate-y-1">
-      <Text class="text-sm leading-[1.618] text-popover-foreground">{props.name}</Text>
-    </Tooltip>
-  )));
+  const hint = computed(() => (props.label ? undefined : <Hint words={props.name} />));
   const room = () => (props.label ? (small ? "h-6 px-2 gap-1" : "h-8 px-2.5 gap-2") : small ? "size-6" : "size-8");
   return (
     <Base

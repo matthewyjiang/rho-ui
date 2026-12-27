@@ -2,7 +2,7 @@
 import { computed, Text, View } from "nsh";
 import { Where, within } from "rho-ui/action";
 import { InLine } from "rho-ui/bars";
-import { Column, Menu, Small } from "rho-ui/button";
+import { Column, Hint, Menu, Small } from "rho-ui/button";
 import { Icon } from "rho-ui/core";
 import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
@@ -31,9 +31,14 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
     <View class={`-mx-1 shrink-0 rounded-(--radius) ${opens ? (open() ? "bg-row-selected" : "hover:bg-row-hover") : ""}`}>
       <View class="min-h-(--finger) flex-row items-center gap-2 pr-2">
         <View onPress={opens ? toggle : undefined} role={opens ? "button" : undefined}
-          accessibilityLabel={opens ? [props.title, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
-          class="min-h-8 self-stretch min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) pl-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
-          {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}
+          accessibilityLabel={opens ? [props.title, props.state, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
+          class="self-stretch min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) pl-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
+          {props.icon && (
+            // A row that opens says it in its own label.
+            <View tooltip={props.state ? <Hint words={props.state} /> : undefined} role={props.state && !opens ? "image" : undefined} accessibilityLabel={opens ? undefined : props.state}>
+              <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />
+            </View>
+          )}
           <View class="min-h-8 min-w-0 flex-1 flex-row flex-wrap content-center items-center gap-x-2 py-1">
             <Text class="min-w-0 shrink text-sm leading-[1.618] text-foreground" style={{ numberOfLines: 1 }}>{props.title}</Text>
             {!!props.detail && <Text class="min-w-0 shrink text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}

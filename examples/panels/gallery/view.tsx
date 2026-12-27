@@ -32,9 +32,9 @@ const builds = computed(() => {
 });
 
 const LOOK = {
-  passed: { icon: "circle-check", tone: "success" },
-  failed: { icon: "circle-x", tone: "danger" },
-  waiting: { icon: "circle-dashed", tone: "warning" },
+  passed: { icon: "circle-check", tone: "success", state: "Passed" },
+  failed: { icon: "circle-x", tone: "danger", state: "Failed" },
+  waiting: { icon: "circle-dashed", tone: "warning", state: "Waiting" },
 } as const;
 
 async function add() {

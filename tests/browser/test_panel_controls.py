@@ -489,7 +489,7 @@ def test_a_view_keeps_which_row_is_open(page, machine):
     page.click("toggle-right-panel")
     page.click("open-panel-gallery")
     panel = page.tab.locator(".rho-panel")
-    row = panel.get_by_role("button", name=re.compile("Update the icons"))
+    row = panel.get_by_role("button", name=re.compile("Update the icons, Passed"))
     row.click()
     expect(row).to_have_attribute("aria-expanded", "true")
     note = panel.get_by_role("textbox", name="Note")

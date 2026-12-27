@@ -131,6 +131,8 @@ export function Row(props: {
   icon?: Icon;
   /** The icon's color. */
   tone?: Tone;
+  /** What the icon and its color say, in a word: "Failed". Pointing at the icon shows it, and screen readers say it. */
+  state?: string;
   /** More about it, after the title, or below it where there is no room. */
   detail?: string;
   /** A few words at the end, such as a time. */
