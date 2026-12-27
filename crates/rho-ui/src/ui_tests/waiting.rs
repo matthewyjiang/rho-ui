@@ -254,6 +254,16 @@ fn a_message_behind_one_answered_during_a_stall_goes_once() {
     assert_eq!(ui.composer_text(), "");
 }
 
+/// Waits until the app knows that the link is down and offers back the
+/// message whose answer went with it. The button alone says neither: the
+/// message behind that one has the same button while the link is up.
+#[cfg(unix)]
+fn wait_until_unanswered(ui: &mut Harness) {
+    ui.wait_until("the unanswered message back", |window, cx, app| {
+        super::reconnect::is_down(app, cx) && is_visible(window, "edit-unread-0")
+    });
+}
+
 /// How many times the transcript has the message `text`.
 #[cfg(unix)]
 fn sent(session: &Session, text: &str) -> usize {
@@ -319,9 +329,7 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     send_behind(&mut ui, "then tell me");
     sshd.unreachable();
     sshd.cut();
-    ui.wait_until("it waiting", |window, _, _| {
-        is_visible(window, "edit-unread-0")
-    });
+    wait_until_unanswered(&mut ui);
     shots(&mut ui, "unanswered");
     ui.click("edit-unread-0");
     assert_eq!(ui.composer_text(), "deploy it\nthen tell me");
@@ -376,9 +384,7 @@ fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
     ui.type_in("typed since");
     sshd.unreachable();
     sshd.cut();
-    ui.wait_until("it waiting", |window, _, _| {
-        is_visible(window, "edit-unread-0")
-    });
+    wait_until_unanswered(&mut ui);
     remote.pose("old", Pose::Working);
     remote.release(Answers::Prompts);
     sshd.reachable();
