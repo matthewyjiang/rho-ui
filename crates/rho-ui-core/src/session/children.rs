@@ -155,14 +155,9 @@ impl Session {
     /// of that subagent, which then shows it: the card stays in the
     /// transcript, as it opens the turn that reads it, but draws nothing of
     /// its own. News of a run still under way, such as its asking its
-    /// parent to act, stays a card of its own. `body` is what the run
-    /// returned, as the typed card has it, else the card's whole text is.
-    /// Returns the child's entry, if `card` joined it.
-    pub(super) fn absorb_result(
-        &mut self,
-        card: &mut Notice,
-        body: Option<String>,
-    ) -> Option<usize> {
+    /// parent to act, stays a card of its own. Returns the child's entry, if
+    /// `card` joined it.
+    pub(super) fn absorb_result(&mut self, card: &mut Notice) -> Option<usize> {
         let Some(NotificationSubject::Subagent { run, .. }) = card.subject() else {
             return None;
         };
@@ -199,7 +194,7 @@ impl Session {
             });
         let (ix, result) = child?;
         *result = Some(ChildResult {
-            text: body.or_else(|| card.description().map(str::to_owned)),
+            text: card.description().map(str::to_owned),
             tone: card.tone(),
             end,
         });

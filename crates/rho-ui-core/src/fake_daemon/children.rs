@@ -19,7 +19,7 @@ use rho_protocol::{
 };
 
 use super::{
-    card, text, Card, FakeDaemon, FakeSession, SUBAGENT_AGENT, SUBAGENT_TASK, WORKFLOW_ERROR,
+    card, cards, text, Card, FakeDaemon, FakeSession, SUBAGENT_AGENT, SUBAGENT_TASK, WORKFLOW_ERROR,
 };
 use crate::SessionId as UiSessionId;
 
@@ -77,8 +77,7 @@ impl FakeSession {
 }
 
 /// The card that delivers subagent run `run`'s result, `body`, from
-/// session `child`, as rho sends it: its markdown opens with the card's
-/// routing line, which the typed card keeps apart.
+/// session `child`.
 pub(super) fn result_card(run: &str, child: &str, body: &str) -> Card {
     let title = format!("Completed · {SUBAGENT_TASK}");
     let display = NotificationCard {
@@ -95,11 +94,11 @@ pub(super) fn result_card(run: &str, child: &str, body: &str) -> Card {
         output: None,
         details: Vec::new(),
     };
-    let routed = format!("{SUBAGENT_AGENT} → parent · {run}\n{body}");
+    let text = cards::text(&display);
     Card {
         about: Some(result_info(run, child, &title)),
         display: Some(Box::new(display)),
-        ..Card::new(&title, &routed, CardTone::Neutral)
+        ..Card::new(&title, &text, CardTone::Neutral)
     }
 }
 
