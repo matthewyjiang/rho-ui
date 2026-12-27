@@ -45,9 +45,6 @@ use crate::{
 /// work" and its caret.
 const LEVEL_WIDTH: Rems = rems(9.);
 
-/// How wide the names of the parts are beside them.
-const PART_WIDTH: Rems = rems(5.5);
-
 /// The levels an account can be given, with what each lets it do.
 const LEVELS: [(BotLevel, &str); 3] = [
     (BotLevel::None, "Ignored"),
@@ -99,7 +96,7 @@ struct Toggle {
     id: &'static str,
     label: &'static str,
     /// What to know before changing it.
-    help: &'static str,
+    help: Option<&'static str>,
     /// What a refusal says couldn't be changed.
     what: &'static str,
     on: bool,
@@ -165,19 +162,22 @@ impl ChannelRow {
     fn render(&self, options: &RenderOptions, cx: &App) -> AnyElement {
         let narrow = options.layout().is_vertical();
         let parts = self.unfolded.then(|| {
+            let settings = (self.lead(cx).into_iter())
+                .chain(self.default_mode(cx))
+                .chain(
+                    self.switches()
+                        .map(|toggle| self.switch(toggle, options, cx)),
+                );
+            let settings: Vec<_> = settings.collect();
             v_flex()
                 .w_full()
                 .gap_4()
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
-                .child(part("Access", self.access(options, cx), options, cx))
-                .children(
-                    self.switches()
-                        .map(|toggle| self.switch(toggle, options, cx)),
-                )
-                .children(self.default_mode(options, cx))
-                .children(self.lead(options, cx))
-                .child(part("Folders", self.can_read(options, cx), options, cx))
+                // An older Rho has none.
+                .children((!settings.is_empty()).then(|| v_flex().children(settings)))
+                .child(self.people(options, cx))
+                .child(self.can_read(options, cx))
         });
         ruled(cx)
             .id(self.id("row"))
@@ -195,9 +195,8 @@ impl ChannelRow {
     fn switches(&self) -> impl Iterator<Item = Toggle> + '_ {
         let work = self.channel.work_approval.as_ref().map(|approval| Toggle {
             id: "work-approval",
-            label: "Require approval for work requests",
-            help:
-                "Ask me before starting a new session or sending a message to the designated lead.",
+            label: "Ask me before work starts",
+            help: None,
             what: "work approval",
             on: approval.required,
             change: BotChannelChange::WorkApproval {
@@ -207,8 +206,8 @@ impl ChannelRow {
         });
         let posts = self.channel.post_approval.as_ref().map(|approval| Toggle {
             id: "post-approval",
-            label: "Require approval for posts",
-            help: "Ask me before the bot sends a post I asked for in its Rho chat.",
+            label: "Ask me before the bot posts",
+            help: None,
             what: "post approval",
             on: approval.required,
             change: BotChannelChange::PostApproval {
@@ -219,8 +218,10 @@ impl ChannelRow {
         let web = self.channel.web_access.map(|allowed| Toggle {
             id: "web-access",
             label: "Web access",
-            help: "Anyone who can ask here can have the bot search the web at your cost. \
-                   What it reads here could end up in a search.",
+            help: Some(
+                "Anyone who can ask here can have the bot search the web at your cost. \
+                 What it reads here could end up in a search.",
+            ),
             what: "web access",
             on: allowed,
             change: BotChannelChange::WebAccess(!allowed),
@@ -228,9 +229,11 @@ impl ChannelRow {
         let shell = self.channel.shell_access.map(|allowed| Toggle {
             id: "shell-access",
             label: "Shell access",
-            help: "Let the bot run commands in an offline sandbox. Anyone who can ask here can \
-                   then read the shared projects' whole Git history: also deleted files, \
-                   stashes and anything ever staged.",
+            help: Some(
+                "Let the bot run commands in an offline sandbox. Anyone who can ask here can \
+                 then read the shared projects' whole Git history: also deleted files, \
+                 stashes and anything ever staged.",
+            ),
             what: "shell access",
             on: allowed,
             change: BotChannelChange::ShellAccess(!allowed),
@@ -257,7 +260,7 @@ impl ChannelRow {
             .disabled(pending)
             .with_size(options.size())
             .on_click(move |_, window, cx| submit(window, cx));
-        setting(label, help, switch, options, cx)
+        setting(label, switch, help, cx)
     }
 
     fn chevron(&self) -> Button {
@@ -277,17 +280,38 @@ impl ChannelRow {
             })
     }
 
-    /// Its name and server over who may do something there, which open its
-    /// session.
+    /// Its name and server, and who may do something there, which open its
+    /// session. Why the bot can't answer there goes under them.
     fn heading(&self, cx: &App) -> Button {
         let theme = cx.theme();
         let (open, machine) = (Rc::clone(&self.open), self.key.clone());
         let id = self.channel.id.clone();
-        let who = if self.can_answer {
-            theme.muted_foreground
-        } else {
-            theme.warning
-        };
+        let names = h_flex()
+            .min_w_0()
+            .gap(space::SIBLING)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .child(self.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(self.channel.server.name.clone())),
+            );
+        // Its people are listed right below while it is open.
+        let people = (self.can_answer && !self.unfolded).then(|| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(self.who.clone())
+        });
         Button::new(self.id("open"))
             .text()
             .flex_1()
@@ -300,34 +324,22 @@ impl ChannelRow {
                     .min_w_0()
                     .items_start()
                     .line_height(rems(1.25))
+                    // Its people go under the names where they don't fit.
                     .child(
                         h_flex()
-                            .h_6()
-                            .max_w_full()
-                            .gap(space::SIBLING)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_medium()
-                                    .text_color(theme.foreground)
-                                    .child(self.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(self.channel.server.name.clone())),
-                            ),
+                            .w_full()
+                            .min_h_6()
+                            .flex_wrap()
+                            .gap_x(space::GROUP)
+                            .child(names)
+                            .children(people),
                     )
-                    // Its people are listed right below while it is open.
-                    .when(!self.unfolded || !self.can_answer, |body| {
+                    .when(!self.can_answer, |body| {
                         body.child(
                             div()
                                 .max_w_full()
                                 .truncate()
-                                .text_color(who)
+                                .text_color(theme.warning)
                                 .child(self.who.clone()),
                         )
                     }),
@@ -378,7 +390,8 @@ impl ChannelRow {
             })
     }
 
-    fn access(&self, options: &RenderOptions, cx: &App) -> Div {
+    /// Who has a level there, each with what changes it.
+    fn people(&self, options: &RenderOptions, cx: &App) -> Div {
         let accounts = &self.channel.accounts;
         let rows = accounts.iter().map(|account| {
             let tag = match account {
@@ -405,15 +418,10 @@ impl ChannelRow {
             .render(self.level(account, id, cx), options, cx)
         });
         let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
-        v_flex()
-            .items_start()
-            .gap(space::SIBLING)
-            .child(table(rows, cx))
-            .child(
-                add_button(self.id("add-account"))
-                    .accessibility_label(format!("Add someone to {}", self.name))
-                    .on_click(move |_, window, cx| add_account(&bots, &machine, &id, window, cx)),
-            )
+        let add = add_button(self.id("add-account"), "Add person…")
+            .accessibility_label(format!("Add person to {}", self.name))
+            .on_click(move |_, window, cx| add_account(&bots, &machine, &id, window, cx));
+        part("People", add, cx).children(rows)
     }
 
     /// What `account` may do: the level asked for until its answer comes,
@@ -430,6 +438,7 @@ impl ChannelRow {
                 .px_2()
                 .border_1()
                 .border_color(gpui_kit::transparent_black())
+                .text_color(cx.theme().muted_foreground)
                 .child(level_name(level))
                 .into_any_element();
         }
@@ -502,8 +511,11 @@ fn add_account(
     pick::open(
         bots,
         machine,
-        "Search people and bots",
-        "Nobody else wrote here lately",
+        pick::Words {
+            placeholder: "Search people and bots",
+            nothing: "Nobody else wrote here lately",
+            note: None,
+        },
         window,
         cx,
         async move |daemon, _| {
@@ -549,67 +561,32 @@ fn hint(text: &'static str, cx: &App) -> Div {
         .child(text)
 }
 
-/// `content`, named `name` on the line of its first row, or over it where
-/// that is narrow.
-fn part(name: &'static str, content: Div, options: &RenderOptions, cx: &App) -> Div {
-    let name = h_flex()
-        .flex_shrink_0()
-        .text_color(cx.theme().muted_foreground)
-        .child(name);
-    if options.layout().is_vertical() {
-        v_flex()
-            .gap(space::PART)
-            .child(name)
-            .child(content.w_full())
-    } else {
-        h_flex()
-            .items_start()
-            .gap(space::GROUP)
-            .child(name.w(PART_WIDTH).h(LIST_ROW))
-            .child(content.flex_1().min_w_0())
-    }
+/// The rows named `name`, which follow, with `add` for another.
+fn part(name: &'static str, add: Button, cx: &App) -> Div {
+    let name = div().text_color(cx.theme().muted_foreground).child(name);
+    let line = h_flex().h(LIST_ROW).justify_between();
+    v_flex().child(line.child(name).child(add))
 }
 
-/// The setting `label` with `control` at the end of its line and `help`
-/// under both, in line with what the parts hold.
+/// The setting `label` with `control` at the end of its line, and under it
+/// the `help` to know before changing it.
 fn setting(
     label: &'static str,
-    help: &'static str,
     control: impl IntoElement,
-    options: &RenderOptions,
+    help: Option<&'static str>,
     cx: &App,
 ) -> Div {
     let line = h_flex()
-        .items_start()
+        .min_h(LIST_ROW)
         .gap(space::GROUP)
         .child(div().flex_1().min_w_0().child(label))
         .child(control);
     v_flex()
-        .gap(space::PART)
-        .when(!options.layout().is_vertical(), |setting| {
-            setting.pl(PART_WIDTH + space::GROUP)
-        })
         .child(line)
-        .child(hint(help, cx))
+        .children(help.map(|help| hint(help, cx).pb(space::PART)))
 }
 
-/// `rows` in a border, a line between each two, which is no part of a row's
-/// height.
-fn table(rows: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
-    let border = cx.theme().border;
-    v_flex()
-        .w_full()
-        .border_1()
-        .border_color(border)
-        .rounded(cx.theme().radius)
-        .children(rows.enumerate().flat_map(|(ix, row)| {
-            let between = div().w_full().border_t_1().border_color(border);
-            let between = (ix > 0).then(|| between.into_any_element());
-            between.into_iter().chain([row])
-        }))
-}
-
-/// A row of a table, which names what it is. All are one line and as tall,
+/// A row of a part, which names what it is. All are one line and as tall,
 /// whatever they hold; but on a narrow page, why one can't be used goes
 /// under its name.
 struct Line {
@@ -669,8 +646,6 @@ impl Line {
             .w_full()
             .min_h(LIST_ROW)
             .when(under.is_some(), |row| row.py(space::PART))
-            .pl(space::SIBLING)
-            .pr(space::PART)
             .gap(space::SIBLING)
             .when(self.unusable.is_some(), |row| row.text_color(muted))
             .child(Icon::new(self.icon).small().flex_shrink_0())
@@ -682,10 +657,10 @@ impl Line {
     }
 }
 
-fn add_button(id: SharedString) -> Button {
+fn add_button(id: SharedString, label: &'static str) -> Button {
     Button::new(id)
-        .outline()
+        .ghost()
         .with_size(TOOL)
         .icon(Lucide::Plus)
-        .label("Add…")
+        .label(label)
 }

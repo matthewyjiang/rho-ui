@@ -316,8 +316,7 @@ fn an_unfinished_delete_says_why_and_adds_nothing() {
     let held = |ui: &mut Harness, add: &'static str| {
         ui.wait_until("why", |window, _, _| {
             let said = label_of(window, "bot-not-deleted-local");
-            let is_off = is_visible(window, add) && !is_usable(window, add);
-            said.is_some_and(|said| said.ends_with(why)) && is_off
+            said.is_some_and(|said| said.ends_with(why)) && !is_usable(window, add)
         });
     };
     local.hold_bot_removal(Some(why));

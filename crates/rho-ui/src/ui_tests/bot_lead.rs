@@ -8,11 +8,8 @@ use super::{
     *,
 };
 
-/// What the channel's lead is said to be.
+/// The button that shows the channel's lead, and changes it.
 pub(super) const LEAD: &str = "bot-channel-lead-c-agents-local-fake-1";
-const CHOOSE: &str = "bot-channel-choose-lead-c-agents-local-fake-1";
-const REMOVE: &str = "bot-channel-remove-lead-c-agents-local-fake-1";
-const NONE: &str = "No designated lead";
 const GENERAL: &str = "General improvements to rho and rho-ui";
 
 /// A daemon with two leads, whose bot may read the notes of both, and a
@@ -38,8 +35,13 @@ fn open_channel(name: &'static str, local: &FakeDaemon, remote: &FakeDaemon) -> 
     // The lead is below the switches, out of sight in a lower window.
     scale_window(&mut ui, 100, (1200., 1000.));
     ui.click(FOLD);
-    ui.wait_until("its lead", |window, _, _| is_usable(window, CHOOSE));
+    ui.wait_until("its lead", |window, _, _| is_usable(window, LEAD));
     ui
+}
+
+/// Whether the channel's lead is said to be `lead`.
+fn leads(window: &Window, lead: &str) -> bool {
+    label_of(window, LEAD) == Some(format!("Lead in #agents: {lead}"))
 }
 
 fn shots_of(ui: &mut Harness, name: &str) {
@@ -47,7 +49,7 @@ fn shots_of(ui: &mut Harness, name: &str) {
         scale_window(ui, 100, size);
         // A palette or a notice has faded in by then.
         ui.cx.advance_clock(Duration::from_secs(1));
-        assert!(is_whole(ui, CHOOSE), "{name} at {page}");
+        assert!(is_whole(ui, LEAD), "{name} at {page}");
         shots(ui, &format!("{name}-{page}"));
     }
 }
@@ -68,13 +70,13 @@ fn a_channels_lead_is_apart_from_the_notes_it_reads() {
     };
     let shared = folders(&local);
     assert_eq!(shared.len(), 3, "a project and the notes of two leads");
-    assert_eq!(ui.label(LEAD).as_deref(), Some(NONE));
+    ui.act(|window, _| assert!(leads(window, "None")));
     shots_of(&mut ui, "none");
 
     ui.wait_until("the remote lead", |window, _, _| {
         window.try_find("session-box-away").is_some()
     });
-    ui.click(CHOOSE);
+    ui.click(LEAD);
     ui.wait_until("the leads", |window, _, _| {
         is_visible(window, "bot-pick-bots") && is_visible(window, "bot-pick-ui")
     });
@@ -85,7 +87,7 @@ fn a_channels_lead_is_apart_from_the_notes_it_reads() {
     shots_of(&mut ui, "picker");
     bot::pick(&mut ui, "bots");
     ui.wait_until("the lead picked", |window, _, _| {
-        is_usable(window, REMOVE) && label_of(window, LEAD).as_deref() == Some("Rho Bots")
+        is_usable(window, LEAD) && leads(window, "Rho Bots")
     });
     assert_eq!(
         local.channel_lead(&bot, "c-agents").as_deref(),
@@ -93,18 +95,47 @@ fn a_channels_lead_is_apart_from_the_notes_it_reads() {
     );
     assert_eq!(local.channel_lead(&bot, "c-other"), None);
     assert_eq!(folders(&local), shared);
-    shots_of(&mut ui, "chosen");
 
     local.set_channel_lead(&bot, "c-agents", Some("ui"));
-    ui.wait_until("the terminal's lead", |window, _, _| {
-        label_of(window, LEAD).as_deref() == Some(GENERAL)
+    ui.wait_until("the terminal's lead", |window, _, _| leads(window, GENERAL));
+    shots_of(&mut ui, "chosen");
+    ui.click(LEAD);
+    ui.wait_until("no lead to pick", |window, _, _| {
+        is_visible(window, "bot-pick-none")
     });
-    ui.click(REMOVE);
+    shots_of(&mut ui, "picker-chosen");
+    bot::pick(&mut ui, "none");
     ui.wait_until("no lead", |window, _, _| {
-        is_usable(window, CHOOSE) && label_of(window, LEAD).as_deref() == Some(NONE)
+        is_usable(window, LEAD) && leads(window, "None")
     });
     assert_eq!(local.channel_lead(&bot, "c-agents"), None);
     assert_eq!(folders(&local), shared);
+}
+
+/// With no other lead to pick, Enter as the palette opens leaves the one
+/// there is: only picking "None" removes it.
+#[test]
+fn enter_alone_keeps_the_only_lead() {
+    let local = keeper();
+    local.save_lead("only", Path::new("/leads/only"), "Only", &[]);
+    let bot = local.add_bot(approval_bot());
+    local.set_channel_lead(&bot, "c-agents", Some("only"));
+    let remote = FakeDaemon::start(Script::default());
+    let mut ui = open_channel("bot-lead-only", &local, &remote);
+    ui.click(LEAD);
+    ui.wait_until("what there is", |window, _, _| {
+        is_visible(window, "bot-pick-none")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert_eq!(
+        local.channel_lead(&bot, "c-agents").as_deref(),
+        Some("only")
+    );
+    bot::pick(&mut ui, "none");
+    ui.wait_until("no lead", |window, _, _| {
+        is_usable(window, LEAD) && leads(window, "None")
+    });
 }
 
 /// A lead that Rho refuses shows only until the answer, and then the one
@@ -117,18 +148,16 @@ fn a_refused_lead_leaves_the_one_before() {
     let mut ui = open_channel("bot-lead-refused", &local, &remote);
     let mut refuse = |why: &str| {
         local.hold(Answers::BotCalls);
-        ui.click(CHOOSE);
+        ui.click(LEAD);
         bot::pick(&mut ui, "ui");
         ui.wait_until("the lead asked for", |window, _, _| {
-            is_visible(window, CHOOSE)
-                && !is_usable(window, CHOOSE)
-                && label_of(window, LEAD).as_deref() == Some(GENERAL)
+            is_visible(window, LEAD) && !is_usable(window, LEAD) && leads(window, GENERAL)
         });
         local.release(Answers::BotCalls);
         ui.wait_until("why not", |window, _, _| {
-            is_visible(window, "notice-words") && is_usable(window, CHOOSE)
+            is_visible(window, "notice-words") && is_usable(window, LEAD)
         });
-        assert_eq!(ui.label(LEAD).as_deref(), Some("Rho Bots"));
+        ui.act(|window, _| assert!(leads(window, "Rho Bots")));
         assert_eq!(
             local.channel_lead(&bot, "c-agents").as_deref(),
             Some("bots")

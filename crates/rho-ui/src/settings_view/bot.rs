@@ -21,7 +21,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SettingField, SettingItem},
+    setting::{RenderOptions, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
 };
@@ -133,7 +133,7 @@ impl SettingsView {
         if !self.bot.listed {
             return None;
         }
-        let page = Destination::new("Bot", Lucide::MessageSquare);
+        let mut page = Destination::new("Bot", Lucide::MessageSquare);
         let mut held = Vec::new();
         let mut can = Vec::new();
         for machine in ids() {
@@ -167,9 +167,9 @@ impl SettingsView {
             }
         }
         if !shown.is_empty() {
-            let mut page = shown.into_iter().fold(page, Destination::group);
+            page = shown.into_iter().fold(page, Destination::group);
             if !can.is_empty() {
-                page = page.group(Section::new().item(self.add_bot(can, "Bots")));
+                page = page.action(self.add_bot(can));
             }
             return Some(if held.is_empty() {
                 page
@@ -200,7 +200,10 @@ impl SettingsView {
         }) {
             one(said(format!("Couldn't read: {why}")))
         } else if !can.is_empty() || !held.is_empty() {
-            one(self.add_bot(can, "No bot"))
+            if !can.is_empty() {
+                page = page.action(self.add_bot(can));
+            }
+            one(said("No bot".to_owned()))
         } else if let Some((machine, _)) = listings.first() {
             one(too_old(machine))
         } else {
@@ -286,34 +289,29 @@ impl SettingsView {
             let (bots, machine) = (bots.clone(), machine.clone());
             let waits = bots.read(cx).removal_waits(&machine).is_some();
             let add = Button::new(machine.element("bot-add-channel"))
-                .outline()
+                .ghost()
                 .with_size(TOOL)
                 .icon(Lucide::Plus)
                 .label("Add channel…")
                 .disabled(waits)
                 .on_click(move |_, window, cx| add_channel(&bots, &machine, window, cx));
-            channel::ruled(cx).child(h_flex().pl_7().child(add))
+            channel::ruled(cx).child(h_flex().child(add))
         })
     }
 
     /// What adds a bot, on one of the machines that `can` keep it now.
-    fn add_bot(&self, can: Vec<MachineId>, title: &'static str) -> SettingItem {
+    fn add_bot(&self, can: Vec<MachineId>) -> impl Fn() -> Button + 'static {
         let (bots, machines) = (self.bot.bots.clone(), self.machine_list.clone());
         let can = Rc::<[_]>::from(can);
-        SettingItem::new(
-            title,
-            SettingField::<SharedString>::render(move |options, _, _| {
-                let (bots, machines, can) = (bots.clone(), machines.clone(), Rc::clone(&can));
-                Button::new("bot-add")
-                    .outline()
-                    .with_size(options.size())
-                    .label("Add bot…")
-                    .disabled(can.is_empty())
-                    .on_click(move |_, window, cx| {
-                        add::open(&bots, &machines, &can, window, cx);
-                    })
-            }),
-        )
+        move || {
+            let (bots, machines, can) = (bots.clone(), machines.clone(), Rc::clone(&can));
+            Button::new("bot-add")
+                .outline()
+                .with_size(TOOL)
+                .icon(Lucide::Plus)
+                .label("Add bot…")
+                .on_click(move |_, window, cx| add::open(&bots, &machines, &can, window, cx))
+        }
     }
 
     /// Unfolds `channel`, or folds it.
@@ -333,8 +331,11 @@ fn add_channel(bots: &Entity<Bots>, machine: &BotKey, window: &mut Window, cx: &
     pick::open(
         bots,
         machine,
-        "Search channels",
-        "No channels to add",
+        pick::Words {
+            placeholder: "Search channels",
+            nothing: "No channels to add",
+            note: None,
+        },
         window,
         cx,
         async move |daemon, cx| {
@@ -449,8 +450,8 @@ fn on_machine(tag: MachineTag, cx: &App) -> Div {
     tag.element("bot-on".into(), Some(pick::MACHINE_WIDTH), cx.theme())
 }
 
-/// The bot's own row: its name, how its connection stands, and what can be
-/// done to it.
+/// The bot's own row: its name, how its connection stands unless that is
+/// well, and what can be done to it.
 struct BotRow {
     revision: std::rc::Weak<()>,
     bots: Entity<Bots>,
@@ -481,14 +482,16 @@ impl BotRow {
         let theme = cx.theme();
         let connection = self.bot.discord.as_ref().map(|discord| &discord.connection);
         let (status, why) = match connection {
-            None => ("Not on Discord", None),
-            Some(BotConnection::Connecting) => ("Discord · Connecting…", None),
-            Some(BotConnection::Connected) => ("Discord · Connected", None),
-            Some(BotConnection::Offline { message }) => ("Discord · Offline", Some(message)),
+            None => (Some("Not on Discord"), None),
+            Some(BotConnection::Connecting) => (Some("Discord · Connecting…"), None),
+            Some(BotConnection::Connected) => (None, None),
+            Some(BotConnection::Offline { message }) => (Some("Discord · Offline"), Some(message)),
             // Not only its token may be why, so that is left to the message.
-            Some(BotConnection::Refused { message }) => ("Discord · Not connected", Some(message)),
+            Some(BotConnection::Refused { message }) => {
+                (Some("Discord · Not connected"), Some(message))
+            }
             // A kind a newer rho sends.
-            Some(_) => ("Discord · Not connected", None),
+            Some(_) => (Some("Discord · Not connected"), None),
         };
         let color = match why {
             Some(_) => theme.danger,
@@ -515,15 +518,15 @@ impl BotRow {
                         }
                     }),
             )
-            .child(
+            .children(status.map(|status| {
                 div()
                     .id(self.machine.element("bot-status"))
                     .test_support()
                     .aria_label(status)
                     .flex_shrink_0()
                     .text_color(color)
-                    .child(status),
-            )
+                    .child(status)
+            }))
             .children(beside);
         let body = v_flex()
             .flex_1()

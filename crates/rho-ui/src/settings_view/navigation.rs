@@ -139,12 +139,14 @@ fn heading(title: SharedString, icon: Option<Icon>, items: &[SettingItem]) -> Se
 }
 
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
+type Action = Box<dyn Fn() -> Button>;
 
 pub(super) struct Destination {
     name: &'static str,
     page: SettingPage,
     sections: Vec<Section>,
     tools: Option<Tools>,
+    action: Option<Action>,
     scope: &'static [&'static str],
 }
 
@@ -157,6 +159,7 @@ impl Destination {
                 .header_style(&page_header()),
             sections: Vec::new(),
             tools: None,
+            action: None,
             scope: &[],
         }
     }
@@ -164,6 +167,13 @@ impl Destination {
     pub(super) fn tools(mut self, tools: impl Fn(&mut Window, &mut App) -> Div + 'static) -> Self {
         self.scope = &["machine"];
         self.tools = Some(Box::new(tools));
+        self
+    }
+
+    /// Puts the button that `action` makes, the page's one main action, at
+    /// the end of its title's line.
+    pub(super) fn action(mut self, action: impl Fn() -> Button + 'static) -> Self {
+        self.action = Some(Box::new(action));
         self
     }
 
@@ -261,13 +271,17 @@ impl Destination {
                         }),
                 );
             }
-            match &self.tools {
+            let beside = match &self.tools {
                 Some(tools) if below => {
                     let tools = tools(window, cx).flex_1().flex_nowrap();
                     narrow::under_title(h_flex().child(tools).child(row), window, cx)
                 }
                 Some(tools) => row.child(tools(window, cx)),
                 None => row,
+            };
+            match &self.action {
+                Some(action) => narrow::title_line(self.name, beside, action(), front, window, cx),
+                None => beside,
             }
         })
     }

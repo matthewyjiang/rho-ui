@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    h_flex,
     setting::{SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
     ActiveTheme as _,
 };
@@ -15,7 +16,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Rems, SharedString, Stateful, StyleRefinement, Styled as _, Window,
 };
 
-use super::{dialog_size, page_header, SettingsView, PAGES_REMS};
+use super::{dialog_size, page_header, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
 use crate::window_fit::Room;
 
 /// Room on the left of a page's title for the button back to the list.
@@ -228,6 +229,31 @@ impl SettingsView {
 /// A page's header with room under the title for [`under_title`].
 pub(super) fn header_over_tools() -> StyleRefinement {
     page_header().pl(rems(BACK_ROOM_REMS)).pb(rems(2.5))
+}
+
+/// The line of a page's title, `name`, with `beside` right after it and
+/// `action` at its end. Kit gives what is beside a title no more room than
+/// it needs, so this lies over the title.
+pub(super) fn title_line(
+    name: &'static str,
+    beside: Div,
+    action: Button,
+    front: Front,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let before = match front {
+        Front::Both => PAGES_REMS + PAGE_REMS,
+        Front::List | Front::Page => BACK_ROOM_REMS,
+    };
+    let across = dialog_size(window, cx).width / window.rem_size() - before - CLOSE_ROOM_REMS;
+    h_flex()
+        .absolute()
+        .left_0()
+        .w(rems(across))
+        .child(div().invisible().child(name))
+        .child(beside.flex_1())
+        .child(div().font_weight(FontWeight::NORMAL).child(action))
 }
 
 /// `tools`, a page's machine, project and the like, in a row of their own
