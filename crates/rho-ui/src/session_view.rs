@@ -345,6 +345,9 @@ struct Unsent {
     /// Whether a try's answer was lost with its connection, so its turn
     /// may have begun.
     unanswered: bool,
+    /// The newest message of the conversation as it was first tried, by its
+    /// ID.
+    after: Option<String>,
 }
 
 impl Unsent {
@@ -356,6 +359,7 @@ impl Unsent {
             since: cx.background_executor().now(),
             tried: false,
             unanswered: false,
+            after: None,
         }
     }
 }
@@ -2872,9 +2876,11 @@ impl SessionView {
             since,
             tried,
             unanswered,
+            after,
         } = message;
+        let after = if tried { after } else { self.newest_message() };
         let prompt = Rc::new(prompt);
-        self.prompts_early(&prompt);
+        self.prompts_early(&prompt, after.clone());
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         // What the user wants next is this, not what waits.
@@ -2938,6 +2944,7 @@ impl SessionView {
                             since,
                             tried: true,
                             unanswered: unanswered || matches!(error, DaemonError::Closed),
+                            after,
                         };
                         if waits {
                             this.outgoing = Some(Outgoing::Waiting(message));

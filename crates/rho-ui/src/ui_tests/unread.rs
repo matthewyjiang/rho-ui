@@ -1,7 +1,7 @@
 //! Messages the conversation doesn't have yet: at its end from the moment
 //! they are sent, and where they were once it has them.
 
-use rho_ui_core::fake_daemon::StreamPart;
+use rho_ui_core::{fake_daemon::StreamPart, Origin};
 
 use super::*;
 
@@ -19,11 +19,11 @@ fn open_session(ui: &mut Harness) {
 
 /// Where the messages that read `text` are drawn in this frame, on their way
 /// or in the conversation.
-fn places(ui: &mut Harness, text: &str) -> Vec<Bounds<Pixels>> {
+pub(super) fn places(ui: &mut Harness, text: &str) -> Vec<Bounds<Pixels>> {
     let session = ui.session();
     let mut ids: Vec<String> = (session.entries().iter().enumerate())
         .filter(|(_, entry)| matches!(entry, Entry::User(message) if message.text() == text))
-        .map(|(ix, _)| format!("user-{ix}"))
+        .map(|(ix, _)| ui.entry_id("user", ix).to_string())
         .collect();
     ids.push("going-text".to_owned());
     ids.extend((0..4).map(|n| format!("unread-{n}-text")));
@@ -112,6 +112,38 @@ fn a_message_joins_the_conversation_where_it_showed() {
         ui.fake().stream(&id, StreamPart::Done("The API stays."));
         joins(&mut ui, "Then open a pull request.", None);
     }
+}
+
+/// Another session's queued message says who it is from, and shows once as
+/// its turn starts.
+#[test]
+fn a_queued_message_from_a_session_shows_once() {
+    let mut ui = Harness::start("unread-from", Script::default());
+    open_session(&mut ui);
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.send_from_elsewhere("s1", "and count them", Send::Prompt);
+    ui.wait_for_session("it queued", |session| session.queue().messages.len() == 1);
+    let origin = Origin::Session {
+        id: SessionId::from("old"),
+        on: None,
+        title: Some("Loader".to_owned()),
+    };
+    ui.fake().queued_by("s1", &origin);
+    ui.wait_until("who it is from", |window, _, _| {
+        label_of(window, "waits-for-0").as_deref() == Some("From Loader · Sends after this turn")
+    });
+    shots(&mut ui, "waiting");
+    let id = SessionId::from("s1");
+    ui.fake().stream(&id, StreamPart::Done("Sorted."));
+    ui.wait_for_session("its message", |session| {
+        user_texts(session).last().map(String::as_str) == Some("and count them")
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "going"), "it shows a second time");
+        assert!(!is_visible(window, "unread-0"), "it still waits");
+    });
 }
 
 /// Removed, a steer is gone rather than back in the box.

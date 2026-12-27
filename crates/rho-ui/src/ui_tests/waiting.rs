@@ -156,9 +156,15 @@ fn nothing_goes_twice_when_the_link_drops_with_a_message_behind() {
     send_behind(&mut ui, "and sort them");
     sshd.unreachable();
     sshd.cut();
-    ui.wait_until("the first waiting", |window, _, _| {
-        is_visible(window, "edit-unread-0")
+    ui.wait_until("the link down", |_, cx, app| {
+        super::reconnect::is_down(app, cx)
     });
+    ui.settle();
+    assert_eq!(
+        super::unread::places(&mut ui, "list files").len(),
+        1,
+        "it shows once"
+    );
     assert!(ui.session().held().is_some(), "the second waits behind it");
     remote.release(Answers::PromptAnswers);
     assert_eq!(remote.steers("old"), []);
@@ -176,6 +182,27 @@ fn nothing_goes_twice_when_the_link_drops_with_a_message_behind() {
     assert_eq!(remote.steers("old"), [Prompt::from("and sort them")]);
     assert_eq!(remote.prompts("old"), 1);
     assert_eq!(ui.composer_text(), "");
+    assert_eq!(
+        super::unread::places(&mut ui, "list files").len(),
+        1,
+        "it shows once"
+    );
+}
+
+/// A message rho has not answered shows once as its link stalls, though the
+/// request is still open.
+#[cfg(unix)]
+#[test]
+fn an_unanswered_message_shows_once_as_its_link_stalls() {
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-stalled", Script::default());
+    remote.hold(Answers::Prompts);
+    ui.send("list files");
+    sshd.unreachable();
+    sshd.seem_stalled();
+    ui.wait_until("the stall", |_, cx, app| super::reconnect::is_down(app, cx));
+    ui.settle();
+    assert_eq!(super::unread::places(&mut ui, "list files").len(), 1);
 }
 
 /// The last message can be answered while its link still counts as

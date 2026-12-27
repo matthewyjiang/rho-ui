@@ -96,8 +96,8 @@ use super::{
     started::{StartedChange, StartedInheritance, StartedRuntimes},
     steers, surface,
     worktrees::WorktreeMethods,
-    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Started,
-    State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Stamp,
+    Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 /// The features every fake daemon names, whatever its script.
@@ -1052,7 +1052,8 @@ impl FakeSession {
         });
         self.state(JobState::Running);
         self.left_queue();
-        self.publish(echo(&turn_id, params));
+        let writer = self.messages.writer(&turn_id);
+        self.publish_as(echo(&turn_id, params), Stamp::Timed(None), writer);
         if runs_ls {
             self.tool(
                 &tool,

@@ -73,6 +73,14 @@ struct Drawn {
     _relayout: Option<Subscription>,
 }
 
+/// What a message's row keeps from its time in the tail.
+pub(super) struct Stood {
+    /// How far it is from the row above.
+    pub(super) gap: Rems,
+    /// Its parsed text.
+    pub(super) text: Option<Entity<TextViewState>>,
+}
+
 #[derive(Default)]
 pub(super) struct Tail {
     /// The one whose turn starts, and how far it is from the row above.
@@ -98,13 +106,19 @@ impl Tail {
         }
     }
 
-    /// The parsed text of the message that reads `source`, for its row.
-    pub(super) fn text_of(&self, source: &str) -> Option<Entity<TextViewState>> {
-        let mut drawn = self.drawn();
-        drawn
-            .find(|drawn| drawn.message.prompt.text() == source)?
-            .text
-            .clone()
+    /// What the row of a message that reads `source` keeps, if it is one of
+    /// these. A command that runs may read otherwise than it was typed.
+    pub(super) fn stands(&self, source: &str) -> Option<Stood> {
+        let reads = |drawn: &&Drawn| drawn.message.prompt.text() == source;
+        let gap = match &self.going {
+            Some((_, gap)) => *gap,
+            None => APART,
+        };
+        let drawn = self.drawn().find(reads);
+        (self.going.is_some() || drawn.is_some()).then(|| Stood {
+            gap,
+            text: drawn.and_then(|drawn| drawn.text.clone()),
+        })
     }
 }
 
@@ -134,25 +148,33 @@ impl Transcript {
             return;
         }
         let gap = self.tail.gap().unwrap_or(super::PROMPT_GAP);
-        let mut old: Vec<Drawn> = std::mem::take(&mut self.tail.waiting);
-        old.extend(self.tail.going.take().map(|(drawn, _)| drawn));
+        let mut old: Vec<Drawn> = (self.tail.going.take().into_iter())
+            .map(|(drawn, _)| drawn)
+            .collect();
+        old.append(&mut self.tail.waiting);
         self.tail.going = going.map(|message| (self.draw(message, &mut old, cx), gap));
         self.tail.waiting = (waiting.into_iter())
             .map(|message| self.draw(message, &mut old, cx))
             .collect();
         let edit = (self.items.borrow_mut())
             .set_tail(self.tail.going.iter().len(), self.tail.waiting.len().min(1));
-        self.splice(edit, cx);
+        if edit.old.len() == edit.count {
+            // Replaced, one the person reads would jump to its top.
+            self.scroll.remeasure(edit.old, cx);
+        } else {
+            self.splice(edit, cx);
+        }
     }
 
     /// `message` with its parsed text, as one of `old` has it if it was
     /// shown before.
     fn draw(&self, message: Unread, old: &mut Vec<Drawn>, cx: &mut App) -> Drawn {
         let same = |drawn: &Drawn| drawn.message.prompt == message.prompt;
-        if let Some(at) = old.iter().position(same) {
+        // Of two that read the same, the row of the first keeps its text.
+        if let Some(at) = old.iter().rposition(same) {
             return Drawn {
                 message,
-                ..old.swap_remove(at)
+                ..old.remove(at)
             };
         }
         let source = message.prompt.text();
@@ -253,8 +275,8 @@ impl Transcript {
             previews,
             ..
         } = drawn;
-        // Entry of no row: nothing is found or linked in it yet.
-        let ix = self.ix(usize::MAX - waits.map_or(0, |(at, _)| at + 1));
+        // Past the last entry: nothing is found or linked in it yet.
+        let ix = self.ix(self.markdown.len() + waits.map_or(0, |(at, _)| at + 1));
         let numbered = || previews.iter().enumerate();
         let images = attachment_row(numbered().filter_map(|(n, preview)| {
             let tile = preview.image()?.tile(IMAGE_HEIGHT);

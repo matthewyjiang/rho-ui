@@ -31,6 +31,8 @@ pub(super) struct UnreadMessages {
 
 struct Early {
     prompt: Rc<Prompt>,
+    /// How many attachments `prompt` lacks, if it was never read whole.
+    attached: u32,
     stage: Stage,
     /// The newest message of the conversation as it went, by its ID.
     after: Option<String>,
@@ -61,7 +63,8 @@ enum Back {
     Queued(TurnId),
 }
 
-/// The person's messages, newest first, down to the one named `after`.
+/// The messages, whoever wrote them, newest first, down to the one named
+/// `after`.
 fn since<'a>(
     entries: &'a [Entry],
     after: Option<&'a str>,
@@ -70,13 +73,11 @@ fn since<'a>(
         Entry::User(message) => Some(message),
         _ => None,
     });
-    users
-        .take_while(move |message| Some(message.id()) != after)
-        .filter(|message| message.origin().is_none())
+    users.take_while(move |message| Some(message.id()) != after)
 }
 
 /// Whether `listed`, a message as the queue names it, is `prompt`'s start.
-fn names(listed: &QueuedMessage, prompt: &Prompt) -> bool {
+pub(super) fn names(listed: &QueuedMessage, prompt: &Prompt) -> bool {
     let start = listed.text.trim_end_matches('…');
     let words: Vec<_> = prompt.text().split_whitespace().collect();
     listed.from.is_none() && words.join(" ").starts_with(start)
@@ -103,30 +104,50 @@ fn waits(prompt: &Prompt, why: impl Into<SharedString>) -> Unread {
     }
 }
 
-const EDIT: &[TakeBack] = &[TakeBack::Edit];
-const EDIT_OR_REMOVE: &[TakeBack] = &[TakeBack::Edit, TakeBack::Remove];
+impl Early {
+    fn unread(&self, why: &'static str) -> Unread {
+        Unread {
+            attached: self.attached,
+            ..waits(&self.prompt, why)
+        }
+    }
+}
+
+impl Back {
+    /// The buttons that take it back.
+    fn offers(&self) -> &'static [TakeBack] {
+        match self {
+            Self::No => &[],
+            Self::Waiting => &[TakeBack::Edit],
+            Self::Steer(_) | Self::Held | Self::Queued(_) => &[TakeBack::Edit, TakeBack::Remove],
+        }
+    }
+}
 
 impl SessionView {
     /// `prompt` goes to rho now, to steer the turn.
     pub(super) fn steers_early(&mut self, prompt: &Rc<Prompt>) {
-        self.goes_early(prompt, Stage::Steers);
+        let after = self.newest_message();
+        self.goes_early(prompt, Stage::Steers, after);
     }
 
-    /// `prompt` goes to rho now, for a turn of its own.
-    pub(super) fn prompts_early(&mut self, prompt: &Rc<Prompt>) {
+    /// `prompt` goes to rho now, for a turn of its own. It first went when
+    /// `after` was the newest message.
+    pub(super) fn prompts_early(&mut self, prompt: &Rc<Prompt>, after: Option<String>) {
         let stage = if self.turn_runs() {
             Stage::Queues
         } else {
             Stage::Starts
         };
-        self.goes_early(prompt, stage);
+        self.goes_early(prompt, stage, after);
     }
 
-    fn goes_early(&mut self, prompt: &Rc<Prompt>, stage: Stage) {
+    fn goes_early(&mut self, prompt: &Rc<Prompt>, stage: Stage, after: Option<String>) {
         self.unread.early.push(Early {
             prompt: Rc::clone(prompt),
+            attached: 0,
             stage,
-            after: self.newest_message(),
+            after,
         });
     }
 
@@ -150,12 +171,13 @@ impl SessionView {
     pub(super) fn uploaded_early(&mut self, prompt: &Prompt, turn: &TurnId, after: Option<String>) {
         self.unread.early.push(Early {
             prompt: Rc::new(prompt.clone()),
+            attached: 0,
             stage: Stage::Took(turn.clone()),
             after,
         });
     }
 
-    /// The newest message of the person's, by its ID.
+    /// The newest message of the conversation, by its ID.
     pub(super) fn newest_message(&self) -> Option<String> {
         since(self.session.entries(), None)
             .next()
@@ -165,6 +187,21 @@ impl SessionView {
     /// Whether the conversation has `prompt`, sent when `after` was newest.
     pub(super) fn has_message(&self, prompt: &Prompt, after: Option<&str>) -> bool {
         since(self.session.entries(), after).any(|message| message.text() == prompt.text())
+    }
+
+    /// Whether the conversation has the outgoing message, though its answer
+    /// was lost or is late.
+    fn has_outgoing(&self) -> bool {
+        match &self.outgoing {
+            Some(Outgoing::Waiting(message)) => {
+                message.tried && self.has_message(&message.prompt, message.after.as_deref())
+            }
+            Some(Outgoing::Sent(sent)) => {
+                let mut early = self.unread.early.iter();
+                !early.any(|early| Rc::ptr_eq(&early.prompt, sent))
+            }
+            _ => false,
+        }
     }
 
     /// Drops what the conversation or the queue shows by now, and what went
@@ -209,6 +246,7 @@ impl SessionView {
             if self.session.running_turn() == Some(&turn) {
                 self.unread.early.push(Early {
                     prompt: Rc::new(message.prompt),
+                    attached: message.attached,
                     stage: Stage::Took(turn),
                     after: self.unread.newest.clone(),
                 });
@@ -229,6 +267,11 @@ impl SessionView {
                 sent.stage = Stage::Took(message.turn.clone());
                 Queued {
                     prompt: Prompt::clone(&sent.prompt),
+                    attached: 0,
+                }
+            } else if let Some(prompt) = Self::upload_listed(&mut self.outgoing, message) {
+                Queued {
+                    prompt,
                     attached: 0,
                 }
             } else {
@@ -273,52 +316,52 @@ impl SessionView {
         self.sync_queued(cx);
         self.settle_early();
         self.unread.newest = self.newest_message();
+        let wait = self.waiting(cx);
+        // One whose connection went shows as waiting for it instead.
+        let sent = wait.is_none();
+        let wait = wait.filter(|_| !self.has_outgoing());
         let mut going = (self.unread.early.iter())
             .find(|early| match &early.stage {
-                Stage::Starts => true,
+                Stage::Starts => sent,
                 Stage::Took(turn) => self.session.running_turn() == Some(turn),
                 Stage::Steers | Stage::Queues => false,
             })
-            .map(|early| waits(&early.prompt, ""));
+            .map(|early| early.unread(""));
         let mut waiting = Vec::new();
         let takes_back = self.holds() && !self.in_channel();
         for steer in self.session.pending_steers() {
-            let mut unread = waits(steer.prompt(), FOR_THE_AGENT);
-            let mut back = Back::No;
-            if steer.can_withdraw() && takes_back {
-                unread.take_backs = EDIT_OR_REMOVE;
-                back = Back::Steer(steer.id().clone());
-            }
-            waiting.push((unread, back));
+            let back = if steer.can_withdraw() && takes_back {
+                Back::Steer(steer.id().clone())
+            } else {
+                Back::No
+            };
+            waiting.push((waits(steer.prompt(), FOR_THE_AGENT), back));
         }
         let running = self.session.running_turn();
         let early = |queues: bool| {
             let early = self.unread.early.iter();
             early.filter(move |early| match &early.stage {
                 Stage::Steers => !queues,
-                Stage::Queues => queues,
+                Stage::Queues => queues && sent,
                 Stage::Took(turn) => queues && running != Some(turn),
                 Stage::Starts => false,
             })
         };
-        waiting.extend(early(false).map(|early| (waits(&early.prompt, FOR_THE_AGENT), Back::No)));
-        if let Some(wait) = self.waiting(cx) {
+        waiting.extend(early(false).map(|early| (early.unread(FOR_THE_AGENT), Back::No)));
+        if let Some(wait) = wait {
             if self.waits_a_moment(cx) {
                 going = going.or(Some(waits(wait.prompt, "")));
             } else {
-                let mut unread = waits(wait.prompt, wait.why);
-                let mut back = Back::No;
-                if wait.withdrawable {
-                    unread.take_backs = EDIT;
-                    back = Back::Waiting;
-                }
-                waiting.push((unread, back));
+                let back = if wait.withdrawable {
+                    Back::Waiting
+                } else {
+                    Back::No
+                };
+                waiting.push((waits(wait.prompt, wait.why), back));
             }
         }
         if let Some(held) = self.session.held() {
-            let mut unread = waits(held, self.held_for(cx));
-            unread.take_backs = EDIT_OR_REMOVE;
-            waiting.push((unread, Back::Held));
+            waiting.push((waits(held, self.held_for(cx)), Back::Held));
         }
         let queue = self.session.queue();
         for (at, message) in queue.messages.iter().enumerate() {
@@ -338,15 +381,20 @@ impl SessionView {
             let mut unread = waits(&queued.prompt, why);
             unread.attached = queued.attached;
             unread.failed = problem.is_some();
-            let mut back = Back::No;
-            if takes_back {
-                unread.take_backs = EDIT_OR_REMOVE;
-                back = Back::Queued(message.turn.clone());
-            }
+            let back = if takes_back {
+                Back::Queued(message.turn.clone())
+            } else {
+                Back::No
+            };
             waiting.push((unread, back));
         }
-        waiting.extend(early(true).map(|early| (waits(&early.prompt, AFTER_THIS_TURN), Back::No)));
-        let (waiting, backs) = waiting.into_iter().unzip();
+        waiting.extend(early(true).map(|early| (early.unread(AFTER_THIS_TURN), Back::No)));
+        let (waiting, backs) = (waiting.into_iter())
+            .map(|(mut unread, back): (Unread, Back)| {
+                unread.take_backs = back.offers();
+                (unread, back)
+            })
+            .unzip();
         self.unread.backs = backs;
         self.transcript.set_tail(going, waiting, cx);
     }

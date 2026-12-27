@@ -75,7 +75,7 @@ pub const LEAD_CARDS: [FakeCard; 2] = [
 ];
 
 /// `origin` as the daemon sends it.
-fn wire(origin: &Origin) -> MessageOrigin {
+pub(super) fn wire(origin: &Origin) -> MessageOrigin {
     match origin {
         Origin::Session {
             id, on: Some(on), ..

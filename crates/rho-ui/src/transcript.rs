@@ -579,9 +579,8 @@ pub(crate) struct Transcript {
     entered: Option<(String, Instant)>,
     /// The messages the conversation doesn't have yet.
     tail: tail::Tail,
-    /// The user messages that stood in the tail as they came, by ID, and how
-    /// far each stays from the row above.
-    stood: HashMap<String, Rems>,
+    /// The user messages that stood in the tail as they came, by ID.
+    stood: HashMap<String, tail::Stood>,
     /// How the entries of the last [`Self::sync`] came, or `Replay` since a
     /// rebuild ([`Self::truncate`]).
     feed: Feed,
@@ -1102,9 +1101,9 @@ impl Transcript {
             match entry {
                 Entry::User(message) if live => {
                     let id = message.id().to_owned();
-                    if let Some(gap) = self.tail.gap() {
+                    if let Some(stood) = self.tail.stands(message.text()) {
                         // It is on screen already.
-                        self.stood.insert(id, gap);
+                        self.stood.insert(id, stood);
                     } else {
                         let now = cx.background_executor().now();
                         self.entered = Some((id, now));
@@ -1379,16 +1378,30 @@ impl Transcript {
         let sources = self.shown_parts(ix, entry, cx);
         let parts = sources.into_iter().enumerate();
         parts
-            .map(|(part, source)| self.part(row, part, source, cx))
+            .map(|(part, source)| {
+                // One that stood in the tail is parsed already.
+                let parsed = match entry {
+                    Entry::User(message) if source == message.text() => {
+                        (self.stood.get(message.id())).and_then(|stood| stood.text.clone())
+                    }
+                    _ => None,
+                };
+                self.part(row, part, source, parsed, cx)
+            })
             .collect()
     }
 
-    /// Part `part` of the Markdown of `row`'s entry, parsing `source` from
-    /// now.
-    fn part(&self, row: usize, part: usize, source: String, cx: &mut App) -> Markdown {
-        // One that stood in the tail is parsed already.
-        let text = (self.tail.text_of(&source))
-            .unwrap_or_else(|| cx.new(|cx| TextViewState::markdown(&source, cx)));
+    /// Part `part` of the Markdown of `row`'s entry: `parsed`, or `source`,
+    /// parsing from now.
+    fn part(
+        &self,
+        row: usize,
+        part: usize,
+        source: String,
+        parsed: Option<Entity<TextViewState>>,
+        cx: &mut App,
+    ) -> Markdown {
+        let text = parsed.unwrap_or_else(|| cx.new(|cx| TextViewState::markdown(&source, cx)));
         let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let row = Rc::new(Cell::new(row));
@@ -1440,7 +1453,7 @@ impl Transcript {
             }
         }
         for (part, source) in (shown..).zip(sources) {
-            let markdown = self.part(row, part, source, cx);
+            let markdown = self.part(row, part, source, None, cx);
             self.markdown[ix].push(markdown);
         }
         self.markdown[ix].truncate(count);
@@ -1895,7 +1908,7 @@ impl Transcript {
             },
             _ => None,
         };
-        stood.copied().unwrap_or(PROMPT_GAP)
+        stood.map_or(PROMPT_GAP, |stood| stood.gap)
     }
 
     /// The row of `message`, which rises into place if it is the user's
