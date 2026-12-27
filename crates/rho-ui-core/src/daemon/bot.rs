@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use rho_protocol::{
     methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
-    BotChannelLevelParams, BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace,
-    BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
-    BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
-    SecretValue,
+    BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
+    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams,
+    BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams,
+    BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -54,6 +54,15 @@ pub enum BotChannelChange {
         /// Ask before starting a session or messaging the designated lead.
         required: bool,
     },
+    /// Whether what the private chat posts there needs the owner's approval.
+    PostApproval {
+        /// The preference and link shown when the owner clicked.
+        revision: String,
+        /// Ask before each post.
+        required: bool,
+    },
+    /// Whether the bot may search the web and read public pages there.
+    WebAccess(bool),
     /// Have the bot hand work to this session, a lead of its own machine, or
     /// to none. It cancels the requests that wait for the lead before.
     Lead(Option<SessionId>),
@@ -307,14 +316,23 @@ impl BotClient {
                     .await?
             }
             BotChannelChange::WorkApproval { revision, required } => {
-                let params = rho_protocol::BotChannelWorkApprovalParams::new(
-                    self.named()?,
-                    channel.to_owned(),
-                    revision,
-                    required,
-                );
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::PostApproval { revision, required } => {
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                client
+                    .request::<methods::BotChannelSetPostApproval>(&params)
+                    .await?
+            }
+            BotChannelChange::WebAccess(allowed) => {
+                let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
+                client
+                    .request::<methods::BotChannelSetWebAccess>(&params)
                     .await?
             }
             BotChannelChange::Lead(session) => {
