@@ -262,11 +262,6 @@ impl State {
         session.bot_channel.is_some() && !channels.any(is_now)
     }
 
-    /// The session of the bot's private chat, saved now if there is none.
-    pub(super) fn open_bot_chat(&mut self) -> Result<BotOpenResponse, RpcError> {
-        self.open_chat(None)
-    }
-
     fn bot_folder(&self, id: Option<&BotId>) -> Result<std::path::PathBuf, RpcError> {
         let root = &self.host.rho_home;
         let Some(id) = id else {
@@ -281,7 +276,11 @@ impl State {
         Ok(root.join("bots").join(entry.id.as_str()))
     }
 
-    fn open_chat(&mut self, target: Option<&BotId>) -> Result<BotOpenResponse, RpcError> {
+    /// The session of the bot's private chat, saved now if there is none.
+    pub(super) fn open_chat(
+        &mut self,
+        target: Option<&BotId>,
+    ) -> Result<BotOpenResponse, RpcError> {
         let mut bot = self.bot.bot(target)?;
         let folder = self.bot_folder(target)?;
         if let Some(chat) = bot.chat {
