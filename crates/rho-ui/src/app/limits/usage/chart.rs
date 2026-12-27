@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
-use crate::{logos, words::counted};
+use crate::{logos, time, words::counted};
 
 // Only the final, rounded labels and Kit coordinates use floating point.
 #[expect(
@@ -156,8 +156,11 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
     let labels = grid.edges()[..n]
         .iter()
         .map(|date| {
-            date.format(if n == 24 { "%H:%M" } else { "%b %-d" })
-                .to_string()
+            if n == 24 {
+                time::clock(*date)
+            } else {
+                date.format("%b %-d").to_string()
+            }
         })
         .collect::<Vec<_>>();
     let series = s.rows.iter().filter(|r| r.sum.complete(metric));

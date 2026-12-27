@@ -15,12 +15,9 @@ fn section(id: &str, label: &str, left: Option<f64>) -> LimitsSection {
     section.refreshable = true;
     let mut window = LimitsWindow::new("Weekly".into());
     window.remaining_percent = left;
-    window.resets_at_unix = Some(1_797_197_400);
-    section.sample = Some(LimitsSample::new(
-        LimitsOrigin::Cached,
-        1_797_190_920,
-        vec![window],
-    ));
+    let now = crate::time::now_unix();
+    window.resets_at_unix = Some(now + 2 * 24 * 60 * 60);
+    section.sample = Some(LimitsSample::new(LimitsOrigin::Cached, now, vec![window]));
     section
 }
 
@@ -89,7 +86,7 @@ fn compare_and_refresh_selection() {
     });
     ui.shot("loading");
     remote.release(Answers::Limits);
-    ui.wait_for_label("limits-workstation-1-0", "Account 1 / Window 1: Unknown");
+    ui.wait_for_label("limits-workstation-1-0", "Account 1 · Window 1: Unknown");
     ui.wait_until("shared meters", |w, _, _| {
         is_usable(w, "limits-local-0-match")
     });
@@ -170,6 +167,34 @@ fn compare_and_refresh_selection() {
         app.sidebar_search(cx).is_focused(window)
     });
     ui.shot("return");
+}
+
+/// What was read hours ago, or before its window reset, doesn't pass for
+/// what is left now, even in rows that are folded or stand for an account.
+#[test]
+fn an_outdated_reading_says_so() {
+    use rho_ui_core::{LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow};
+    let (mut ui, remote, mut codex) = two_machines();
+    let sample = codex.sample.as_mut().expect("a sample");
+    sample.at_unix -= 3 * 60 * 60;
+    sample.windows[0].resets_at_unix = Some(sample.at_unix + 60 * 60);
+    let mut monitor = anonymous();
+    let window = &mut monitor.sample.as_mut().expect("a sample").windows[0];
+    window.label = "Codex 1 / 5-hour".into();
+    window.remaining_percent = Some(3.);
+    window.resets_at_unix = Some(crate::time::now_unix() - 60);
+    let mut proxy = LimitsProxyWindow::new(LimitsProxyProvider::Codex, std::num::NonZeroUsize::MIN);
+    proxy.kind = Some(LimitsProxyKind::FiveHour);
+    window.proxy = Some(proxy);
+    ui.fake().answer_limits(vec![codex.clone(), monitor]);
+    remote.answer_limits(vec![codex]);
+    remote.release(Answers::Limits);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-match-age", "Read 3 hours ago");
+    for note in ["limits-local-0-0-note", "limits-local-1-summary-0-note"] {
+        assert_eq!(ui.label(note).as_deref(), Some("Has reset since"), "{note}");
+    }
+    ui.shot("outdated");
 }
 
 /// Completing a launch replaces the draft behind Limits, not the page the
@@ -303,7 +328,7 @@ mod subscriptions {
         .map(|(provider, number, kind, factor, label, left, minutes)| {
             let mut window = LimitsWindow::new(label.to_owned());
             window.remaining_percent = Some(left);
-            window.resets_at_unix = Some(1_797_585_300 + 60 * minutes);
+            window.resets_at_unix = Some(crate::time::now_unix() + 60 * minutes);
             let mut proxy =
                 LimitsProxyWindow::new(provider, NonZeroUsize::new(number).expect("account"));
             proxy.kind = kind;
@@ -316,7 +341,7 @@ mod subscriptions {
         reading.refreshable = true;
         reading.sample = Some(LimitsSample::new(
             LimitsOrigin::Cached,
-            1_797_585_300,
+            crate::time::now_unix(),
             windows,
         ));
         reading
@@ -357,26 +382,35 @@ mod subscriptions {
         ui.wait_until("only local windows", |w, _, _| {
             is_visible(w, "limits-local-0-summary-6") && !is_visible(w, "limits-Studio-0-summary-4")
         });
+        // All is well with it, so only its numbers show, and that one of
+        // them isn't of every account.
+        assert_eq!(ui.label("source-limits-local-0"), None);
+        let claude = ui.label("limits-local-0-summary-0");
+        assert_eq!(claude.as_deref(), Some("Weekly: about 93% left"));
+        let lacks = |ui: &mut Harness, row: &'static str| {
+            let note = ui.label(row).expect("when it resets");
+            note.starts_with("1 of 2 accounts · ")
+        };
+        assert!(!lacks(&mut ui, "limits-local-0-summary-4-note"));
+        assert!(lacks(&mut ui, "limits-local-0-summary-6-note"));
         ui.shot("wide");
         ui.click("limits-local-0-Codex");
         ui.wait_until("original", |w, _, _| {
             is_visible(w, "limits-local-0-original-4")
         });
-        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.act(|w, cx| w.hover("limits-local-0-summary-0", cx));
         ui.shot("expanded");
         ui.click("limits-local-0-Claude");
-        ui.click("limits-local-0-Mistral");
-        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.act(|w, cx| w.hover("limits-local-0-summary-0", cx));
         ui.shot("all");
         ui.click("limits-local-0-Claude");
-        ui.click("limits-local-0-Mistral");
         scale_window(&mut ui, 100, (720., 640.));
         ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
         ui.settle();
         ui.toggle_pane("toggle-sidebar");
         ui.shot("narrow-open");
         ui.click("limits-local-0-Codex");
-        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.act(|w, cx| w.hover("limits-local-0-summary-0", cx));
         ui.shot("narrow");
         let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
         for f in [ui.fake(), &remote] {
@@ -387,6 +421,7 @@ mod subscriptions {
         sample.windows[0].remaining_percent = None;
         sample.windows[0].note = Some("unknown".into());
         sample.partial = true;
+        sample.at_unix -= 3 * 60 * 60;
         next.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
         ui.fake().answer_limits(vec![next]);
         ui.click("limits-local-0-Codex");
@@ -406,8 +441,12 @@ mod subscriptions {
                     && is_visible(w, "limits-local-0-original-5")
             },
         );
-        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.act(|w, cx| w.hover("limits-local-0-summary-0", cx));
         ui.shot("missing");
+        assert_eq!(
+            ui.label("source-limits-local-0").as_deref(),
+            Some("local: Refresh failed · Partial · Read 3 hours ago")
+        );
         ui.click("limits-local-0-Codex");
         ui.click("limits-local-0-Claude");
         ui.wait_until("unknown account stays visible", |w, _, _| {

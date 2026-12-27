@@ -1,17 +1,17 @@
-use super::super::subscriptions::{Group, Kind, Provider as Service, Remaining, Row, Summary};
-use super::{detail, leading, meter, window_text, window_times, Layout, Member};
-use crate::logos;
-use gpui_kit::base::TestSupportExt as _;
+use super::super::subscriptions::{
+    Group, Kind, Original, Provider as Service, Remaining, Row, Summary,
+};
+use super::{detail, leading, percent, Layout, Line, Member, HAS_RESET};
+use crate::{logos, time, words::counted};
+use chrono::{DateTime, Local};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex,
-    progress::Progress,
-    v_flex, ActiveTheme as _, IconName, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    Styled as _, Window,
 };
 use rho_ui_core::{LimitsWindow, Mark};
 
@@ -33,7 +33,7 @@ impl Summary {
         let id = member.id();
         let mut list = v_flex().gap_2();
         for &i in &self.ungrouped {
-            list = list.child(meter(format!("{id}-{i}"), &windows[i], layout, cx));
+            list = list.child(Line::of(format!("{id}-{i}"), &windows[i]).render(layout, cx));
         }
         for group in &self.groups {
             let (name, mark) = match group.provider {
@@ -41,24 +41,19 @@ impl Summary {
                 Service::Codex => ("Codex", Mark::Codex),
                 Service::Mistral => ("Mistral", Mark::Mistral),
             };
-            if !group.rows.iter().any(|row| match row {
-                Row::Comparable { .. } => true,
-                Row::Individual(i) => !window_times(&windows[*i]).is_empty(),
-            }) {
-                let heading = h_flex()
-                    .pl_6()
-                    .gap_2()
-                    .text_sm()
-                    .child(logos::provider_icon(Some(mark)).small())
-                    .child(name);
-                list = list.child(group.rows(
-                    v_flex().gap_1().child(heading),
-                    &id,
-                    windows,
-                    Disclosure::Closed,
-                    layout,
-                    cx,
-                ));
+            let only = group.only_account(windows);
+            let accounts = only.map_or_else(|| counted(group.accounts, "account"), str::to_owned);
+            let title = h_flex()
+                .gap_2()
+                .child(logos::provider_icon(Some(mark)).small())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(detail(accounts.clone(), cx));
+            // Opened, it tells what each account has of a kind.
+            let compares = |row: &Row| matches!(row, Row::Comparable { .. });
+            if group.accounts == 1 || !group.rows.iter().any(compares) {
+                let section = v_flex().gap_1().child(title.pl_6().text_sm());
+                let closed = Disclosure::Closed;
+                list = list.child(group.rows(section, &id, windows, closed, layout, cx));
                 continue;
             }
             let key = SharedString::from(format!("subscription-{}-{name}", member.source.instance));
@@ -70,24 +65,13 @@ impl Summary {
             } else {
                 IconName::ChevronRight
             };
-            let accounts = match group.accounts {
-                1 => "1 account".to_owned(),
-                n => format!("{n} accounts"),
-            };
             let toggle = Button::new(SharedString::from(format!("{id}-{name}")))
                 .small()
                 .ghost()
                 .ml_neg_2()
                 .accessibility_label(format!("{name}, {accounts}"))
                 .aria_expanded(open)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(leading(chevron, cx))
-                        .child(logos::provider_icon(Some(mark)).small())
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                        .child(detail(accounts, cx)),
-                )
+                .child(h_flex().gap_2().child(leading(chevron, cx)).child(title))
                 .on_click(move |_, _, cx| {
                     expanded.update(cx, |value, cx| {
                         *value = match *value {
@@ -104,7 +88,21 @@ impl Summary {
     }
 }
 
+/// The account of a monitor's window, "Codex 3" of "Codex 3 / Weekly".
+fn account(window: &LimitsWindow) -> Option<&str> {
+    Some(window.label.split_once(" / ")?.0)
+}
+
 impl Group {
+    /// The name of its account, if it is of one: the rows then go without.
+    fn only_account<'a>(&self, windows: &'a [LimitsWindow]) -> Option<&'a str> {
+        let first = match self.rows.first()? {
+            Row::Individual(index) => *index,
+            Row::Comparable { originals, .. } => originals.first()?.index,
+        };
+        (self.accounts == 1).then(|| account(&windows[first]))?
+    }
+
     fn rows(
         &self,
         mut section: Div,
@@ -117,29 +115,21 @@ impl Group {
         let mut details = v_flex()
             .gap_1()
             .ml_6()
-            .pl_3()
             .border_l_1()
             .border_color(cx.theme().border);
         let mut has_details = false;
         for row in &self.rows {
             match row {
                 Row::Individual(index) => {
-                    let original = &windows[*index];
-                    let left = original.remaining_percent;
-                    let times = match disclosure {
-                        Disclosure::Open => window_times(original),
-                        Disclosure::Closed => Vec::new(),
-                    };
-                    let (amount, notes) = window_text(original, times, |p| format!("{p}% left"));
-                    section = section.child(line(
-                        format!("{id}-single-{index}"),
-                        &original.label,
-                        Caption::Individual(notes),
-                        left,
-                        amount,
-                        layout,
-                        cx,
-                    ));
+                    let window = &windows[*index];
+                    let mut line = Line::of(format!("{id}-single-{index}"), window);
+                    if let Some((_, name)) = (self.accounts == 1)
+                        .then(|| window.label.split_once(" / "))
+                        .flatten()
+                    {
+                        name.clone_into(&mut line.name);
+                    }
+                    section = section.child(line.render(layout, cx));
                 }
                 Row::Comparable {
                     kind,
@@ -152,44 +142,49 @@ impl Group {
                         Kind::FiveHour => "5-hour",
                         Kind::WeeklyFable => "Weekly Fable",
                     };
-                    let coverage = format!("{reporting} of {}", self.accounts);
-                    let (value, amount) = match remaining {
-                        Remaining::Unknown => (None, "Unknown".into()),
-                        Remaining::Direct(left) => (Some(*left), format!("{left}% left")),
-                        Remaining::WeightUnavailable => (None, "Plan weight unavailable".into()),
-                        Remaining::AccountAverage(left) => (
-                            Some(*left),
-                            format!("Account avg. {}% left", estimate(*left)),
-                        ),
-                        Remaining::Estimate(left) => {
-                            (Some(*left), format!("Est. {}% left", estimate(*left)))
+                    let (left, amount) = match remaining {
+                        Remaining::Unknown => (None, "Unknown".to_owned()),
+                        Remaining::Direct(left) => (Some(*left), percent(*left)),
+                        Remaining::WeightUnavailable => {
+                            (None, "Plan weight unavailable".to_owned())
+                        }
+                        Remaining::AccountAverage(left) | Remaining::Estimate(left) => {
+                            (Some(*left), about(*left))
                         }
                     };
-                    let index = originals[0].index;
-                    section = section.child(line(
-                        format!("{id}-summary-{index}"),
-                        name,
-                        Caption::Reports(coverage),
-                        value,
-                        amount,
-                        layout,
-                        cx,
-                    ));
+                    let is_part = *reporting > 0 && *reporting < self.accounts;
+                    let lacks =
+                        is_part.then(|| format!("{reporting} of {} accounts", self.accounts));
+                    let id_of_sum = format!("{id}-summary-{}", originals[0].index);
+                    let line = match &originals[..] {
+                        [only] => Line {
+                            name: name.to_owned(),
+                            lacks,
+                            ..Line::of(id_of_sum, &windows[only.index])
+                        },
+                        _ => Line {
+                            id: id_of_sum,
+                            name: name.to_owned(),
+                            lacks,
+                            notes: resets(originals, windows),
+                            left,
+                            amount,
+                        },
+                    };
+                    section = section.child(line.render(layout, cx));
                     if disclosure == Disclosure::Open {
                         has_details = true;
                         for original in originals {
-                            let weight =
-                                original.weight.map(|n| format!("Weight {n}×")).or_else(|| {
-                                    matches!(remaining, Remaining::WeightUnavailable)
-                                        .then(|| "Weight unavailable".to_owned())
-                                });
-                            details = details.child(original_row(
-                                format!("{id}-original-{}", original.index),
-                                &windows[original.index],
-                                weight,
-                                layout,
-                                cx,
-                            ));
+                            let window = &windows[original.index];
+                            let id = format!("{id}-original-{}", original.index);
+                            let mut line = Line::of(id, window);
+                            // The sum above has the bar.
+                            line.left = None;
+                            let weight = original.weight.map(|n| format!("{n}×"));
+                            let unknown = matches!(remaining, Remaining::WeightUnavailable)
+                                .then(|| "Weight unavailable".to_owned());
+                            line.notes.splice(0..0, weight.or(unknown));
+                            details = details.child(line.render(layout, cx));
                         }
                     }
                 }
@@ -199,139 +194,32 @@ impl Group {
     }
 }
 
-fn estimate(left: f64) -> String {
-    if left > 0. && left < 0.01 {
-        return "<0.01".into();
-    }
-    if left < 100. && left > 99.99 {
-        return ">99.99".into();
-    }
-    format!("{left:.2}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
-}
-
-enum Caption {
-    Reports(String),
-    Individual(String),
-}
-
-fn line(
-    id: String,
-    name: &str,
-    caption: Caption,
-    percent: Option<f64>,
-    amount: String,
-    layout: Layout,
-    cx: &App,
-) -> impl gpui_kit::IntoElement {
-    let compact = layout == Layout::Compact;
-    let (coverage, notes) = match caption {
-        Caption::Reports(count) => (Some(count), String::new()),
-        Caption::Individual(note) => (None, note),
-    };
-    let mut spoken = match &coverage {
-        Some(count) => format!("{name}: {amount} {count} reporting"),
-        None => format!("{name}: {amount}"),
-    };
-    if !notes.is_empty() {
-        spoken.push_str(", ");
-        spoken.push_str(&notes);
-    }
-    let bar = gpui_kit::hash(&(&id, &spoken));
-    h_flex()
-        .id(SharedString::from(id))
-        .test_support()
-        .aria_label(spoken)
-        .w_full()
-        .pl_6()
-        .gap_2()
-        .text_sm()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(name.to_owned())
-                .when(!notes.is_empty(), |g| g.child(detail(notes, cx))),
-        )
-        .when_some(coverage, |g, count| {
-            g.child(
-                detail(
-                    if compact {
-                        count
-                    } else {
-                        format!("{count} reporting")
-                    },
-                    cx,
-                )
-                .w(rems(if compact { 3. } else { 8. })),
-            )
-        })
-        .when_some(percent, |g, left| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::as_conversions,
-                reason = "Kit uses f32 for a bounded bar; text uses the original f64"
-            )]
-            let progress = left as f32;
-            g.child(
-                div().w(rems(if compact { 4. } else { 6. })).child(
-                    Progress::new(("subscription", bar))
-                        .xsmall()
-                        .value(progress)
-                        .accessibility_label(format!("{name} remaining")),
-                ),
-            )
-        })
-        .child(
-            div()
-                .w(rems(if percent.is_some() {
-                    7.
-                } else if compact {
-                    11.5
-                } else {
-                    13.5
-                }))
-                .text_right()
-                .font_weight(FontWeight::MEDIUM)
-                .child(amount),
-        )
-}
-
-fn original_row(
-    id: String,
-    original: &LimitsWindow,
-    weight: Option<String>,
-    layout: Layout,
-    cx: &App,
-) -> impl gpui_kit::IntoElement {
-    let mut notes = Vec::from_iter(weight);
-    notes.extend(window_times(original));
-    let (amount, notes) = window_text(original, notes, |p| format!("{p}% left"));
-    let spoken = if notes.is_empty() {
-        format!("{}: {amount}", original.label)
+/// `left`, worked out from several accounts.
+fn about(left: f64) -> String {
+    let left = percent(left);
+    if left.starts_with('<') {
+        left
     } else {
-        format!("{}: {amount}, {notes}", original.label)
-    };
-    h_flex()
-        .id(SharedString::from(id))
-        .test_support()
-        .aria_label(spoken)
-        .w_full()
-        .gap_2()
-        .text_sm()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(original.label.clone())
-                .when(layout == Layout::Compact && !notes.is_empty(), |g| {
-                    g.child(detail(notes.clone(), cx))
-                }),
-        )
-        .when(layout == Layout::Wide, |g| {
-            g.child(detail(notes, cx).w(rems(19.)))
-        })
-        .child(div().w(rems(7.)).text_right().child(amount))
+        format!("~{left}")
+    }
+}
+
+/// Whether some of `originals` have reset since they were read, and the day
+/// the first of the others does.
+fn resets(originals: &[Original], windows: &[LimitsWindow]) -> Vec<String> {
+    let now = time::now_unix();
+    let resets = originals
+        .iter()
+        .filter_map(|original| windows[original.index].resets_at_unix);
+    let (past, next): (Vec<_>, Vec<_>) = resets.partition(|at| *at <= now);
+    let next = next.into_iter().min();
+    let past = (!past.is_empty()).then(|| match next {
+        Some(_) => "Partly reset since".to_owned(),
+        None => HAS_RESET.to_owned(),
+    });
+    let next = next.and_then(|at| {
+        let day = time::day(DateTime::from_timestamp(at, 0)?, Local::now());
+        Some(format!("Next reset {day}"))
+    });
+    past.into_iter().chain(next).collect()
 }

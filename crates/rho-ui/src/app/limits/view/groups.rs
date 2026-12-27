@@ -15,6 +15,9 @@ pub(super) struct Provider<'a> {
 pub(super) struct Member<'a> {
     pub machine: &'a MachineId,
     pub label: SharedString,
+    /// Whether it needs no name: the page shows one machine, which reads it
+    /// once.
+    pub is_plain: bool,
     pub index: usize,
     pub source: &'a Source,
 }
