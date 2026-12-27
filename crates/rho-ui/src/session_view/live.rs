@@ -24,8 +24,7 @@ use crate::{
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
 /// when something in it changes, so a tick in it would draw the transcript.
-/// Cached, it isn't drawn for one beside it either; but in the right panel it
-/// is, as GPUI keeps no cached view while it draws another one anew.
+/// Cached, it isn't drawn for one beside it either.
 pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &App) -> Div {
     div()
         .relative()

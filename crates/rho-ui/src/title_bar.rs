@@ -46,7 +46,7 @@ use crate::{
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     right_panel::{self, PanelLayout},
-    window_chrome::{self, DragArea, MovesWindow as _},
+    window_chrome::{self, MovesWindow as _},
     window_fit::Room,
     workspaces::Workspace,
     GoBack,
@@ -526,7 +526,7 @@ impl Path {
                     .items_center()
                     .gap(space::SIBLING)
                     .font_medium()
-                    .moves_window(DragArea::SessionTitle, window, cx)
+                    .moves_window(window, cx)
                     .when(titled, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         let text = whole_on_hover(text, title).min_w(keeps.title);
@@ -676,7 +676,7 @@ impl StandIn {
         let caption = window_chrome::caption_room(window, cx).map_or(Rems(0.), |_| {
             space::SIBLING + rems(window_chrome::caption_room_rems(cx)) - PANE_INSET
         });
-        let shown = PanelLayout::shown(cx);
+        let shown = PanelLayout::shown(window, cx);
         Self {
             opacity: shown.stand_in(),
             kept: shown.room_kept(lead + toggle_width(window) + caption),

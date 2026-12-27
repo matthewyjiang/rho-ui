@@ -101,7 +101,7 @@ use crate::{
     title_bar::top_row_height,
     unsaved_files::UnsavedFiles,
     updates::{self, Updates},
-    window_chrome::{self, DragArea, MovesWindow as _},
+    window_chrome::{self, MovesWindow as _},
     window_fit::{Push, Room, Side},
     words::counted,
     workspaces::{Workspace, Workspaces},
@@ -1708,6 +1708,23 @@ impl SidebarView {
         }
     }
 
+    /// The pointer came to draft `id`'s row.
+    fn hover_draft(&mut self, id: EntityId, cx: &mut Context<'_, Self>) {
+        if self.draft_hover != Some(id) {
+            self.draft_hover = Some(id);
+            (self.key_card, self.clicked) = (KeyCard::None, None);
+            cx.notify();
+        }
+    }
+
+    /// Clears the hover unless another draft already took it.
+    fn unhover_draft(&mut self, id: EntityId, cx: &mut Context<'_, Self>) {
+        if self.draft_hover == Some(id) {
+            self.draft_hover = None;
+            cx.notify();
+        }
+    }
+
     fn start_snoozing(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(hover) = &mut self.hover {
             hover.snoozing = true;
@@ -1917,21 +1934,6 @@ impl SidebarView {
             .rounded(theme.radius_lg)
             .cursor_pointer()
             .map(|this| lit(this, state, theme))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                let hover = match (*hovered, this.draft_hover) {
-                    (true, _) => Some(id),
-                    // Unless another row already took it.
-                    (false, Some(other)) if other != id => Some(other),
-                    (false, _) => None,
-                };
-                if this.draft_hover != hover {
-                    this.draft_hover = hover;
-                    if *hovered {
-                        (this.key_card, this.clicked) = (KeyCard::None, None);
-                    }
-                    cx.notify();
-                }
-            }))
             .map(|this| Self::pressable(this, RowId::Draft(draft.id), cx))
             .map(|this| {
                 let on = row.clone();
@@ -2028,7 +2030,7 @@ impl SidebarView {
     }
 
     /// `row`, `height` tall, drawn as `inner`, which says `words`: its
-    /// accessible name, highlight, hover tracking, opening, menu and card.
+    /// accessible name, highlight, opening, menu and card.
     fn row_frame<E>(
         &self,
         row: &Row,
@@ -2044,7 +2046,6 @@ impl SidebarView {
         let theme = cx.theme();
         let list = self.cursor.focus_handle().clone();
         let menu = (cx.weak_entity(), MenuRow::new(row), list);
-        let hover_id = row.id.clone();
         let inner = inner
             .aria_label(words)
             .aria_selected(state.active)
@@ -2057,13 +2058,6 @@ impl SidebarView {
             .rounded(theme.radius_lg)
             .cursor_pointer()
             .map(|this| lit(this, state, theme))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.hover(&hover_id, cx);
-                } else {
-                    this.unhover(&hover_id, cx);
-                }
-            }))
             .map(|this| Self::pressable(this, RowId::Session(row.id.clone()), cx));
         // A row only another machine's daemon lists offers nothing: no
         // daemon rho-ui reaches has its session. In a narrow window its menu
@@ -2357,7 +2351,7 @@ impl SidebarView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .moves_window(DragArea::SidebarTitle, window, cx),
+                .moves_window(window, cx),
         )
         .child(
             h_flex()
@@ -2890,7 +2884,7 @@ impl Render for SidebarView {
         // GPUI fades each layer apart: the faded parts show it, not
         // what is behind.
         let (openness, heading) = self.layout.openness();
-        let shown = openness.shown(heading.toward);
+        let shown = openness.shown(heading.toward, window);
         if !shown.is_drawn() {
             return frame.child(self.render_rail(window, cx));
         }

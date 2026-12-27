@@ -5,10 +5,8 @@
 //!
 //! Icons are drawn cell by cell rather than through GPUI's `Font::fallbacks`:
 //! fallbacks would draw them at the code font's size, not fitted to the
-//! cell, would take every other glyph the code font lacks from
-//! [`SYMBOLS_FONT`] too, and on macOS name the family to CoreText, which
-//! doesn't see fonts GPUI loaded from memory (`gpui_platform_apple`'s
-//! `open_type.rs`).
+//! cell, and would take every other glyph the code font lacks from
+//! [`SYMBOLS_FONT`] too.
 
 use gpui_kit::{
     point, px, App, Bounds, Font, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString,
@@ -17,9 +15,9 @@ use gpui_kit::{
 
 /// The font icons the code font lacks come from: a patched mono font,
 /// whose icons Nerd Fonts fitted to its cell. Not Symbols Nerd Font Mono,
-/// which has every icon alone, as GPUI takes no font without an `m`, where
-/// it measures a cell (`load_family` in `gpui_renderer_wgpu`'s
-/// `cosmic_text_system.rs` and `gpui_platform_apple`'s `text_system.rs`).
+/// which has every icon alone, as on Linux GPUI takes no font without an
+/// `m`, where it measures a cell (`can_be_primary` in `gpui-fast-wgpu`'s
+/// `cosmic_text_system.rs`).
 pub(crate) const SYMBOLS_FONT: &str = "JetBrainsMono Nerd Font Mono";
 
 /// [`SYMBOLS_FONT`]'s file, from Nerd Fonts v3.5.1 unchanged: every icon
@@ -89,13 +87,17 @@ impl Symbol {
     }
 }
 
-/// Whether `font` draws `c` itself, for [`Symbol::of`]: whether shaping
-/// keeps it in `font` and finds it a glyph. Not `advance(..).is_ok()`,
-/// which on Windows succeeds for any character, with `.notdef`'s
-/// (`glyph_for_char` in `gpui_platform_windows`'s `direct_write.rs`).
+/// Whether `font` draws `c` itself, for [`Symbol::of`]. One it can't measure
+/// it lacks, and isn't shaped, as GPUI reports what shaping finds in no font
+/// (`App::on_missing_glyphs`). Any other is shaped, to see that it stays in
+/// `font` and has a glyph: Windows measures any character, with `.notdef`'s
+/// width (`glyph_for_char` in `gpui-fast-windows`'s `direct_write.rs`).
 pub(super) fn has_glyph(font: &Font, size: Pixels, c: char, window: &Window) -> bool {
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(font);
+    if text_system.advance(font_id, size, c).is_err() {
+        return false;
+    }
     let run = TextRun {
         len: c.len_utf8(),
         font: font.clone(),

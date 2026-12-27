@@ -13,9 +13,9 @@ use gpui_kit::component::{
     ThemeStyled as _,
 };
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _,
+    div, rems, Anchor, AnyElement, App, Context, EntityId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _,
 };
 use rho_ui_core::{InputRequest, Runtime, TurnInstant};
 
@@ -35,6 +35,8 @@ use crate::{
     workspaces::Workspace,
 };
 
+/// From a row to its card, past the sidebar's edge.
+const CARD_GAP: Rems = Rems(1.25);
 /// A card's width beside the sidebar.
 const WIDTH_REMS: f32 = 20.;
 /// Its width in a menu, within a phone's page.
@@ -133,7 +135,10 @@ impl Card {
 
 impl SidebarView {
     /// `row`, `height` tall and drawn as `inner`, with its card beside it
-    /// while the pointer rests on it or the arrow keys stopped there.
+    /// while the pointer rests on it or the arrow keys stopped there. The
+    /// element around both watches the pointer: without its card, `inner` is
+    /// another element to GPUI, which tells it that it is hovered and only
+    /// then the one it replaced that it isn't.
     pub(super) fn with_card(
         &self,
         element_id: &str,
@@ -142,10 +147,44 @@ impl SidebarView {
         inner: impl IntoElement + 'static,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let line = div().h(height).px_2().py(rems(GUTTER_REMS)).child(inner);
-        let slot = div().w_full().h(height);
+        let pointed = row.clone();
+        // As tall as the row, which the element a card hangs on doesn't fill.
+        let line = div()
+            .w_full()
+            .h(rems(height.0 - 2. * GUTTER_REMS))
+            .child(inner);
+        let hovering = div()
+            .id(SharedString::from(format!("{element_id}-hover")))
+            .size_full()
+            .on_hover(cx.listener(
+                move |this, hovered: &bool, _, cx| match (&pointed, *hovered) {
+                    (RowId::Session(id), true) => this.hover(id, cx),
+                    (RowId::Session(id), false) => this.unhover(id, cx),
+                    (RowId::Draft(id), true) => this.hover_draft(EntityId::from(*id), cx),
+                    (RowId::Draft(id), false) => this.unhover_draft(EntityId::from(*id), cx),
+                    (RowId::Section(_) | RowId::Part(_) | RowId::More(_), _) => {}
+                },
+            ))
+            .child(self.carded(element_id, row, line, cx));
+        div()
+            .w_full()
+            .h(height)
+            .px_2()
+            .py(rems(GUTTER_REMS))
+            .child(hovering)
+            .into_any_element()
+    }
+
+    /// `inner`, with the card of `row` while it shows one.
+    fn carded(
+        &self,
+        element_id: &str,
+        row: RowId,
+        inner: impl IntoElement + 'static,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         if self.layout.squeeze().is_page() {
-            return slot.child(line).into_any_element();
+            return inner.into_any_element();
         }
         let shown = match &self.key_card {
             KeyCard::Shown(on) if self.cursor.at() == Some(on) => Some(on),
@@ -153,37 +192,39 @@ impl SidebarView {
         };
         // One card at a time: the pointer may rest on another row.
         if shown.is_some_and(|on| *on != row) {
-            return slot.child(line).into_any_element();
+            return inner.into_any_element();
         }
         if shown.is_some() {
             let card = self.card(&row, cx).map(|card| card.render(WIDTH_REMS));
             let content = v_flex()
                 .id("content")
-                .ml_3()
+                .ml(CARD_GAP)
                 .popover_style(cx)
                 .p_3()
                 .children(card);
-            let popup = Popup::new(SharedString::from(format!("{element_id}-key-card")), line)
+            let popup = Popup::new(SharedString::from(format!("{element_id}-key-card")), inner)
+                .size_full()
                 .anchor(Anchor::LeftCenter)
                 .content(content);
-            return slot.child(popup).into_any_element();
+            return popup.into_any_element();
         }
         // What a click on the row opened is what the user looks at now.
         if self.clicked.as_ref() == Some(&row) || self.menu_row(cx) == Some(&row) {
-            return slot.child(line).into_any_element();
+            return inner.into_any_element();
         }
         let view = cx.weak_entity();
-        let hover = HoverCard::new(SharedString::from(element_id.to_owned()))
+        HoverCard::new(SharedString::from(element_id.to_owned()))
             .anchor(Anchor::LeftCenter)
             .trigger_style(StyleRefinement::default().size_full())
-            .ml_3()
+            .ml(CARD_GAP)
             .open_delay(CARD_DELAY)
             .content(move |_, _, cx| {
                 // Built only while it shows.
                 let card = (view.upgrade()).and_then(|view| view.read(cx).card(&row, cx));
                 div().children(card.map(|card| card.render(WIDTH_REMS)))
-            });
-        slot.child(hover.trigger(line)).into_any_element()
+            })
+            .trigger(inner)
+            .into_any_element()
     }
 
     /// `menu`, a menu on `row`, with the row's card first in a narrow window,

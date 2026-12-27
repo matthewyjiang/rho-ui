@@ -32,7 +32,7 @@ use crate::{
     machines::Machines,
     menus::DropdownMenu as _,
     time, title_bar,
-    window_chrome::{self, DragArea, MovesWindow as _},
+    window_chrome::{self, MovesWindow as _},
 };
 
 /// How wide the page's tabs, limits and usage get.
@@ -70,12 +70,7 @@ impl RhoApp {
                     .touch_area(window)
                     .on_click(cx.listener(|this, _, window, cx| this.close_limits(window, cx))),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .moves_window(DragArea::TopStrip, window, cx),
-            )
+            .child(div().flex_1().h_full().moves_window(window, cx))
             .children(window_chrome::caption_room(window, cx));
         let page = v_flex().flex_1().min_w_0().h_full().child(bar);
         let page = page.child(limits.usage.tabs(cx));

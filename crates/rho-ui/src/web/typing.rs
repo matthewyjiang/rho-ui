@@ -1,10 +1,10 @@
 //! Puts right what GPUI's web platform does with a key that also types in
 //! the hidden text box it takes text from. Delete this, `keys.rs`'s
-//! `browser_types` and `Composing`, the terminal's exception for Enter, and
-//! what `web/index.html` does to that text box, each once
-//! `gpui_platform_web` handles it itself; so too what
-//! `right_panel/browser/keyboard.rs` asks of that box, its stand-in text,
-//! `is_up`, `end_composing` and `refill_box`, and `drive.rs`'s `NAMELESS`.
+//! `browser_types` and `shortcut_amid_word`, the terminal's exception for Enter, and what
+//! `web/index.html` does to that text box, each once `gpui-fast-web` handles
+//! it itself; so too what `right_panel/browser/keyboard.rs` asks of that box,
+//! its stand-in text, `is_up`, `end_composing` and `refill_box`, and
+//! `drive.rs`'s `NAMELESS`.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -15,13 +15,16 @@ use gpui_kit::{
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
 
-use crate::keys::Composing;
+use crate::keys::shortcut_amid_word;
 
 pub(super) fn init(cx: &mut App) {
     let shift = Rc::new(Cell::new(false));
-    listen(Rc::clone(&shift));
+    let heard = Rc::new(Cell::new(false));
+    listen(Rc::clone(&shift), Rc::clone(&heard));
+    give_shortcuts(Rc::clone(&heard), cx);
     keep_ended_words(cx);
     cx.intercept_keystrokes(move |pressed, window, cx| {
+        heard.set(true);
         if pressed.keystroke.key == "enter" && pressed.keystroke.key_char.is_none() {
             let mut keystroke = pressed.keystroke.clone();
             keystroke.modifiers.shift |= shift.get();
@@ -135,32 +138,68 @@ fn enter(mut keystroke: Keystroke, window: &Window, cx: &mut App) {
     });
 }
 
-/// Keeps from the app the keys an input method takes, such as the Enter
-/// that picks a word, which would send the message as it stands; and keeps
-/// `shift` to whether a keyboard's Shift is held with the last key. An
-/// on-screen keyboard has no key for it, and may set it to start a
-/// sentence.
-fn listen(shift: Rc<Cell<bool>>) {
+/// Gives the app the shortcuts pressed while a word is composed, which GPUI
+/// takes for the input method's: those in its text box that the app hasn't
+/// `heard` once GPUI has had the key. A key elsewhere in the page, as in the
+/// box that says it stopped, isn't the app's.
+fn give_shortcuts(heard: Rc<Cell<bool>>, cx: &App) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let app = cx.to_async();
+    let on_key =
+        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            let pressed_in = event.target().and_then(|on| on.dyn_into().ok());
+            if pressed_in.is_none_or(|on: web_sys::Element| on.tag_name() != "TEXTAREA") {
+                return;
+            }
+            let held = Modifiers {
+                control: event.ctrl_key(),
+                alt: event.alt_key(),
+                shift: event.shift_key(),
+                platform: event.meta_key(),
+                function: false,
+            };
+            let shortcut = shortcut_amid_word(&event.key(), event.key_code(), held);
+            let Some(keystroke) = shortcut.filter(|_| !heard.get()) else {
+                return;
+            };
+            let pressed = KeyDownEvent {
+                keystroke,
+                is_held: event.repeat(),
+                prefer_character_input: false,
+            };
+            app.update(|cx| {
+                let Some(window) = cx.windows().first().copied() else {
+                    return;
+                };
+                let _ = window.update(cx, |_, window, cx| {
+                    if !(window.dispatch_event(PlatformInput::KeyDown(pressed), cx)).propagate {
+                        event.prevent_default();
+                    }
+                });
+            });
+        });
+    let on_key = on_key.into_js_value();
+    // As the event bubbles, so after GPUI's own listener.
+    let listening = document.add_event_listener_with_callback("keydown", on_key.unchecked_ref());
+    if let Err(error) = listening {
+        log::error!("rho-ui: shortcuts won't work amid a word: {error:?}");
+    }
+}
+
+/// Keeps `shift` to whether a keyboard's Shift is held with the last key, and
+/// `heard` to whether the app got that key. An on-screen keyboard has no key
+/// for Shift, and may set it to start a sentence.
+fn listen(shift: Rc<Cell<bool>>, heard: Rc<Cell<bool>>) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
     let on_key =
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            heard.set(false);
             let key = event.key();
             shift.set(event.shift_key() && (shift.get() || key == "Shift"));
-            let composing = Composing {
-                key: &key,
-                key_code: event.key_code(),
-                active: event.is_composing(),
-                held: Modifiers {
-                    control: event.ctrl_key(),
-                    platform: event.meta_key(),
-                    ..Modifiers::default()
-                },
-            };
-            if composing.takes_key() {
-                event.stop_propagation();
-            }
         });
     let on_key = on_key.into_js_value();
     // Ahead of GPUI's own listener, which is on an element inside.
@@ -171,6 +210,6 @@ fn listen(shift: Rc<Cell<bool>>) {
         ahead,
     );
     if let Err(error) = listening {
-        log::error!("rho-ui: input methods won't work: {error:?}");
+        log::error!("rho-ui: Shift+Enter won't start a line: {error:?}");
     }
 }

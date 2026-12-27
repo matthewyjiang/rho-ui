@@ -192,9 +192,9 @@ fn backspaces(text: &str) -> usize {
 }
 
 /// Has GPUI's web platform fill its text box again where that isn't right
-/// any more, as it does for the key with no name that Android's keyboards
-/// send: a keyboard could correct a word there that is forgotten, and a
-/// Backspace for it would delete something else in the page.
+/// any more, as it does after a key with no name: a keyboard could correct a
+/// word there that is forgotten, and a Backspace for it would delete
+/// something else in the page.
 #[cfg(target_family = "wasm")]
 fn refill_box() {
     use wasm_bindgen::{closure::Closure, JsCast as _};

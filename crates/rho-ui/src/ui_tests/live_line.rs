@@ -233,3 +233,38 @@ fn the_button_to_the_latest_says_what_the_turn_does() {
     end(&mut ui, StreamPart::Failed);
     assert_eq!(says(&mut ui), plain, "a failed turn isn't done");
 }
+
+/// The pixels of the square at the start of `id`, as tall as it is.
+fn start_of(ui: &mut Harness, id: &'static str) -> image::RgbaImage {
+    ui.frame();
+    let at = ui.bounds_of(id);
+    let scale = (ui.cx)
+        .update_window(ui.window, |_, window, _| window.scale_factor())
+        .expect("window is open");
+    let shown = (ui.cx)
+        .capture_screenshot(ui.window)
+        .expect("the window renders offscreen");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a length in the window is a small positive number"
+    )]
+    let device = |side: Pixels| (f32::from(side) * scale) as u32;
+    let side = device(at.size.height);
+    image::imageops::crop_imm(&shown, device(at.left()), device(at.top()), side, side).to_image()
+}
+
+/// The mark of a turn at work turns, in its line and on the button.
+#[test]
+fn the_mark_of_a_turn_at_work_turns() {
+    let mut ui = working("live-line-mark");
+    for id in ["live-line", "jump-to-latest"] {
+        let before = start_of(&mut ui, id);
+        // A quarter turn.
+        ui.cx.advance_clock(Duration::from_millis(350));
+        assert!(before != start_of(&mut ui, id), "{id}'s mark stands still");
+        wheel(&mut ui, 600.);
+        ui.settle();
+    }
+}

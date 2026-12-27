@@ -1055,7 +1055,9 @@ impl Transcript {
             move |_, hitbox, window, _| {
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase.capture() && hitbox.should_handle_scroll(window) {
-                        let delta = event.delta.pixel_delta(window.line_height());
+                        // As the list scrolls it: a wheel may turn by the page.
+                        let (line, page) = (window.line_height(), hitbox.bounds.size);
+                        let delta = event.delta.pixel_delta_for_viewport(line, page);
                         wheeled.wheeled(delta, event.touch_phase, cx);
                         on_wheel(WheelTurn::Begins, window, cx);
                         let before = wheeled.listed_above_end(cx);

@@ -5,9 +5,8 @@
 //!
 //! [`Live`] draws both over the session's view, in one beside it
 //! (`session_view/live.rs`). GPUI draws all of a view anew when something in
-//! it changes, so within it each second would draw the transcript. The mark
-//! turns in the scene ([`gpui_kit::Svg::with_timed_transformation`]), which
-//! draws no view; Kit's `Spinner` draws its own each frame.
+//! it changes, so within it each second, and each turn of the mark, would
+//! draw the transcript.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -20,10 +19,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
-    AppContext as _, AvailableSpace, Bounds, ClickEvent, ContentMask, Context, ElementId, Entity,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
+    canvas, div, font, percentage, point, rems, size, svg, Animation, AnimationExt as _,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, ContentMask, Context,
+    ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TextRun,
     Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
@@ -649,10 +648,12 @@ fn over(
 
 /// The mark of a turn at work, which turns; still under reduced motion.
 fn ring(color: Hsla) -> AnyElement {
-    let turn =
-        TimedTransformation::rotation(Duration::from_millis(1400), Transformation::default())
-            // Enough for something this small.
-            .with_max_fps(30.);
+    // Not `Svg::with_timed_transformation`, which would draw no view: GPUI Fast
+    // 0.1.24 leaves it still in a window that clips anything to round corners.
+    let turn = Animation::new(Duration::from_millis(1400))
+        .repeat_synced()
+        // Enough for something this small.
+        .with_max_fps(30.);
     div()
         .flex()
         .flex_shrink_0()
@@ -664,7 +665,9 @@ fn ring(color: Hsla) -> AnyElement {
                 .path(RING)
                 .size(rems(0.875))
                 .text_color(color)
-                .with_timed_transformation(turn),
+                .with_animation("ring", turn, |ring, turned| {
+                    ring.with_transformation(Transformation::rotate(percentage(turned)))
+                }),
         )
         .into_any_element()
 }

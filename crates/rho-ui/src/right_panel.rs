@@ -125,7 +125,7 @@ use crate::{
     store::{Key, StateDb},
     title_bar::top_row_height,
     unsaved_files::{Saved, UnsavedFiles},
-    window_chrome::{self, DragArea, MovesWindow as _},
+    window_chrome::{self, MovesWindow as _},
     window_fit::{Choice, Push, Room, Side, Squeeze},
     workspaces::Workspaces,
 };
@@ -479,10 +479,10 @@ impl PanelLayout {
         (openness, Heading { toward, pace })
     }
 
-    /// How far open the panel is drawn this frame.
-    pub(crate) fn shown(cx: &App) -> Shown {
+    /// How far open the panel is drawn this frame ([`Openness::shown`]).
+    pub(crate) fn shown(window: &Window, cx: &App) -> Shown {
         let (openness, heading) = Self::openness(cx);
-        openness.shown(heading.toward)
+        openness.shown(heading.toward, window)
     }
 
     /// The panel as [`crate::window_fit`] sees it: at its narrowest, as the
@@ -1372,7 +1372,8 @@ impl RightPanel {
                     .sets
                     .get(session)
                     .map_or_else(WeakEntity::new_invalid, |set| set.view.clone());
-                Tab::History(cx.new(|cx| HistorySurface::new(&view, cx)))
+                let sidebar = &self.sidebar;
+                Tab::History(cx.new(|cx| HistorySurface::new(&view, sidebar, cx)))
             }
             Surface::Agents => {
                 // A session's kind until it is decided, which corrects it.
@@ -2083,12 +2084,7 @@ impl RightPanel {
                                 Self::surface_menu(menu, &menu_view, &openable, owner)
                             })
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .moves_window(DragArea::PanelHeader, window, cx),
-                    ),
+                    .child(div().flex_1().h_full().moves_window(window, cx)),
             )
             .child(toggle_button(window, cx))
             // The title bar's inset, so the toggle doesn't move.
@@ -2322,7 +2318,7 @@ impl Render for RightPanel {
             // Its contents fade as it hides, and come in as it shows. The
             // whole panel fades, as it has no color of its own: what shows
             // through is the window's.
-            .when_some(PanelLayout::shown(cx).fade(), |panel, fade| {
+            .when_some(PanelLayout::shown(window, cx).fade(), |panel, fade| {
                 panel.opacity(fade)
             })
             .child(self.render_header(window, cx))

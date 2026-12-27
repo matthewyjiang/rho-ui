@@ -27,9 +27,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, list, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, ListAlignment,
-    ListState, ParentElement as _, Pixels, Render, SharedString, Styled, Subscription, WeakEntity,
-    Window,
+    div, list, rems, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled,
+    Subscription, WeakEntity, Window,
 };
 use std::rc::Rc;
 
@@ -41,6 +41,7 @@ use super::{message, message_with_action};
 use crate::design::{space, Pill as _, TOOL};
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
+use crate::sidebar::SidebarView;
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 use crate::updates::UpdateRho;
@@ -66,6 +67,9 @@ pub(super) struct HistorySurface {
     history: Option<HistoryShown>,
     /// Takes [`Self::history`] again each time the view changes.
     _watch: Option<Subscription>,
+    sidebar: Entity<SidebarView>,
+    /// Draws the rows' ages again as the sidebar does its own.
+    _ages: Subscription,
     /// The outline of the tree [`Self::history`] read, as the list draws
     /// it: built once for each tree, not for each frame.
     lines: Rc<[Line]>,
@@ -92,7 +96,11 @@ struct Line {
 }
 
 impl HistorySurface {
-    pub(super) fn new(view: &WeakEntity<SessionView>, cx: &mut Context<'_, Self>) -> Self {
+    pub(super) fn new(
+        view: &WeakEntity<SessionView>,
+        sidebar: &Entity<SidebarView>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let watched = view.upgrade();
         let mut this = Self {
             view: view.clone(),
@@ -106,6 +114,8 @@ impl HistorySurface {
                     }
                 })
             }),
+            sidebar: sidebar.clone(),
+            _ages: cx.observe(sidebar, |_, _, cx| cx.notify()),
             lines: Rc::from([]),
             summary: SharedString::default(),
             // Rows past the panel's edge aren't built: the outline's rows are
@@ -172,7 +182,7 @@ impl HistorySurface {
     /// session takes the last one's place.
     pub(super) fn follow(&mut self, view: &WeakEntity<SessionView>, cx: &mut Context<'_, Self>) {
         if self.view.entity_id() != view.entity_id() {
-            *self = Self::new(view, cx);
+            *self = Self::new(view, &self.sidebar.clone(), cx);
             cx.notify();
         }
     }

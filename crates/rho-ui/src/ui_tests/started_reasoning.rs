@@ -81,6 +81,16 @@ fn scrolls_to_the_mode_on_a_short_page(ui: &mut Harness) {
     scale_window(ui, 175, (720., 480.));
 }
 
+/// Another client renames the lead, which nothing here follows: the
+/// daemon's word has the list read again, and `source` shows the new title.
+fn retitle_lead(ui: &mut Harness, source: &'static str, title: &str) {
+    ui.fake().retitle("release", title);
+    ui.fake().say_sessions_changed();
+    advance_until(ui, crate::app::REREAD, "the new title", |ui| {
+        ui.label(source).as_deref() == Some(title)
+    });
+}
+
 /// A child follows a live choice until it changes one part. A refusal
 /// rolls back the override too. Removing it can bring back Bypass.
 #[test]
@@ -166,8 +176,7 @@ fn child_sessions_inherit_until_overridden() {
             .is_some_and(|source| !source.overridden)
     });
     let long = "Ship the release and publish the desktop update for all platforms";
-    ui.fake().retitle("release", long);
-    ui.wait_for_label(SOURCE, long);
+    retitle_lead(&mut ui, SOURCE, long);
     shots(&mut ui, "long-title");
     scale_window(&mut ui, 175, (720., 480.));
     let link = ui.bounds_of(SOURCE);
