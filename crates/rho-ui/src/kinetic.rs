@@ -187,13 +187,16 @@ fn fling_velocity(samples: &[(Instant, Point<Pixels>)]) -> Point<Pixels> {
 /// over the same distance.
 #[cfg(any(target_family = "wasm", test))]
 fn is_notch(delta: [f64; 2], wheel_delta: [f64; 2]) -> bool {
+    // Chromium cuts `wheelDelta` to a whole number: 0 for a touchpad's step
+    // under a pixel.
+    let moved = wheel_delta.iter().any(|turned| *turned != 0.);
     let whole = wheel_delta.iter().all(|turned| turned % 120. == 0.);
     let follows = delta
         .iter()
         .zip(wheel_delta)
         // `wheelDelta` is whole, and a touchpad's distance may not be.
         .all(|(delta, turned)| (turned + 3. * delta).abs() < 1.);
-    whole && !follows
+    moved && whole && !follows
 }
 
 /// Whether the browser is handing over a notch of a mouse wheel right now.
@@ -415,6 +418,7 @@ mod tests {
             ("two notches in one event", [0., -240.], [0., 240.], true),
             ("a wheel tilted, Linux", [120., 0.], [-120., 0.], true),
             ("a touchpad, Linux", [0., 57.563], [0., -57.], false),
+            ("a slow touchpad, Linux", [0., 0.8], [0., 0.], false),
             ("a fine wheel, Linux", [0., 15.], [0., -15.], false),
             ("a wheel, Windows", [0., 100.], [0., -120.], true),
             ("a touchpad, Windows", [0., 100.], [0., -100.], false),
