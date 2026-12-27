@@ -1,6 +1,7 @@
 //! The session's background work. What still runs is listed above the
 //! composer: the processes, workflow runs and subagents its turns left
-//! running, each with a button to stop it. Work leaves that list as it ends;
+//! running, each with a button to stop it. A bot's session lists them in the
+//! right panel alone. Work leaves that list as it ends;
 //! a button in the header opens what ended and how, as the daemon's turn
 //! that tells the model can be missed or scroll away. The right panel's
 //! Background surface ([`BackgroundSurface`]) shows both lists at once. A

@@ -875,8 +875,11 @@ fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
         ui.wait_until("the bot's session", |window, cx, app| {
             window.try_find("settings-view").is_none()
                 && app.active_session().is_some_and(|view| {
-                    let session = view.read(cx).session();
-                    Some(session.id()) != last.as_ref() && !session.is_replaying()
+                    let view = view.read(cx);
+                    let session = view.session();
+                    view.bot_session().is_some()
+                        && Some(session.id()) != last.as_ref()
+                        && !session.is_replaying()
                 })
         });
         let id = ui.session().id().clone();
