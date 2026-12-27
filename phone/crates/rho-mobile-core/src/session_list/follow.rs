@@ -92,6 +92,7 @@ async fn follow_lists(
     // before the first listing.
     let mut working = None;
     let mut saved_sessions = BTreeSet::new();
+    let mut awaited = AwaitedRead::default();
     loop {
         let read = read(
             daemon,
@@ -121,21 +122,43 @@ async fn follow_lists(
             },
             FeedWait::Changed(timer) => tokio::select! {
                 changed = feed.changed() => if changed.is_ok() { Woke::Changed } else { Woke::Closed },
-                () = sleep(timer) => Woke::Timer,
+                () = sleep(awaited.due_in(timer)) => Woke::Timer,
                 () = relist.notified() => Woke::Relist,
             },
         };
         match woke {
             Woke::Closed => return,
             Woke::Changed => {}
-            Woke::Timer => feed.elapsed(),
+            Woke::Timer => {
+                awaited = AwaitedRead::default();
+                feed.elapsed();
+            }
             // A relist restarts the wait, so what its timer would have
             // made due is due now too.
             Woke::Relist => {
+                awaited = AwaitedRead::default();
                 feed.elapsed();
                 working = None;
             }
         }
+    }
+}
+
+/// When the background work a session waits on is read again. The jobs'
+/// changes don't put it off: on a busy machine they come more often than it
+/// is due.
+#[derive(Debug, Default)]
+struct AwaitedRead {
+    due: Option<tokio::time::Instant>,
+}
+
+impl AwaitedRead {
+    /// How long until it is due, `wait` after it was first asked for; never
+    /// while the feed sets no `wait`.
+    fn due_in(&mut self, wait: Option<Duration>) -> Option<Duration> {
+        let now = tokio::time::Instant::now();
+        self.due = wait.map(|wait| self.due.unwrap_or(now + wait));
+        self.due.map(|due| due.saturating_duration_since(now))
     }
 }
 
@@ -321,5 +344,29 @@ async fn sleep(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changes that come more often than background work is read again don't
+    /// put that read off, and the next session to wait has its whole time.
+    #[tokio::test(start_paused = true)]
+    async fn changes_do_not_put_the_awaited_read_off() {
+        let secs = |secs| Some(Duration::from_secs(secs));
+        let mut awaited = AwaitedRead::default();
+        for (wait, left) in [
+            (secs(10), secs(10)),
+            (secs(10), secs(6)),
+            (secs(10), secs(2)),
+            (secs(10), secs(0)),
+            (None, None),
+            (secs(10), secs(10)),
+        ] {
+            assert_eq!(awaited.due_in(wait), left);
+            tokio::time::advance(Duration::from_secs(4)).await;
+        }
     }
 }

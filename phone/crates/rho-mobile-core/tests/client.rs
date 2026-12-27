@@ -392,6 +392,7 @@ fn a_failed_list_keeps_rows_then_turns_current() {
         Script {
             tui_job: TuiJob::Running,
             failed_job_reads: 1,
+            jobs: JobLists::PushedWithoutActivity,
             ..Script::default()
         },
     ] {

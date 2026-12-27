@@ -2,7 +2,10 @@
 //! with an orchestrator and two workers: a turn's end they wait on, and a
 //! request under the lead, as the lead's.
 
-use rho_ui_core::{fake_daemon::Pose, DaemonId, PromptedBy};
+use rho_ui_core::{
+    fake_daemon::{Pose, StreamPart},
+    DaemonId, PromptedBy,
+};
 
 use super::*;
 
@@ -163,6 +166,53 @@ fn a_turn_calls_who_waits_on_it() {
     });
     calls.push(call("Ship the parser", "lead"));
     assert_eq!(told(&mut ui), (1, calls), "the user prompted the lead");
+}
+
+/// The user's turn calls as it ends, Done or Failed, though Rho doesn't
+/// count the lead as settled while a session it started works. It calls too
+/// if the next turn follows before the lead settles.
+#[test]
+fn a_turn_calls_though_its_session_is_not_settled() {
+    let (mut ui, _home) = away_from_a_lead();
+    ui.fake().set_prompted_by("orch", PromptedBy::Agent);
+    ui.fake().set_prompted_by("lead", PromptedBy::Person);
+    let call = (
+        "Ship the parser".to_owned(),
+        "session-local-lead".to_owned(),
+    );
+    let ends = |ui: &mut Harness, status: &str| {
+        advance_until(ui, STEP, status, |ui| {
+            ui.label("session-local-lead-status").as_deref() == Some(status)
+        });
+    };
+    start_a_turn(&mut ui, "orch");
+
+    start_a_turn(&mut ui, "lead");
+    ui.fake().finish("lead");
+    ends(&mut ui, "Done");
+    let mut calls = vec![call.clone()];
+    assert_eq!(told(&mut ui), (1, calls.clone()), "Done");
+
+    start_a_turn(&mut ui, "lead");
+    let lead = SessionId::from("lead");
+    ui.fake().stream(&lead, StreamPart::Failed);
+    ends(&mut ui, "Failed");
+    calls.push(call.clone());
+    assert_eq!(told(&mut ui), (1, calls.clone()), "Failed");
+
+    // The test's clock stands still from the turn's end to the next.
+    start_a_turn(&mut ui, "lead");
+    ui.fake().finish("lead");
+    ui.wait_until("the turn's end", |window, _, _| {
+        says(window, "session-local-lead", "Done")
+    });
+    ui.fake().set_prompted_by("lead", PromptedBy::Agent);
+    ui.fake().pose("lead", Pose::Working);
+    ui.wait_until("the next turn", |window, _, _| {
+        says(window, "session-local-lead", "Working")
+    });
+    calls.push(call);
+    assert_eq!(told(&mut ui).1, calls, "overtaken");
 }
 
 /// A request under a lead that only the user can answer calls once, as the
