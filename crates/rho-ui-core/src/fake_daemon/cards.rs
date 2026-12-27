@@ -241,6 +241,22 @@ pub const CARDS: [FakeCard; 8] = [
     },
 ];
 
+/// A session "w1"'s report, to the one that messaged it.
+pub const REPORTED: FakeCard = FakeCard {
+    id: "n-scroll",
+    title: "Done · Fix laggy session scrolling",
+    subject: FakeSubject::Session("w1"),
+    items: &[(
+        NotificationOutcome::Reported,
+        NotificationUrgency::Notable,
+        NotificationTone::Success,
+        "Done · Fix laggy session scrolling",
+    )],
+    body: "Every row was measured again on each frame.\n\n\
+        - **Before:** 41 ms a frame\n- **After:** 6 ms a frame\n\n\
+        The fix is in `transcript/heights.rs`. Shall I open the pull request?",
+};
+
 /// The session of the work the bot was let start.
 pub(super) const WORK: &str = "work";
 

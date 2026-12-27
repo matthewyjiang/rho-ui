@@ -5,10 +5,13 @@
 //! the sessions it started, to deliver beside them.
 
 use rho_protocol::{
-    display::{NotificationOutcome, NotificationTone, NotificationUrgency, ToolFamily, ToolHeader},
-    methods::{MessageId, SessionId},
+    display::{
+        NotificationOutcome, NotificationTone, NotificationUrgency, ToolFact, ToolFamily,
+        ToolHeader,
+    },
+    methods::{MessageId, SessionCall, SessionId, SessionRef},
     BotAsker, BotChannelName, ContentBlock, MessageOrigin, SessionEvent, ToolCallId,
-    ToolCallUpdate, ToolKind, ToolStatus,
+    ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
 };
 
 use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, State, Turn};
@@ -20,8 +23,9 @@ use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 pub enum Delivered<'a> {
     /// A notification card, as a rho that types them sends it.
     Card(&'a FakeCard),
-    /// A sessions call naming the child it started.
-    Started(&'a str),
+    /// A `sessions` call with this action and message, to the session named
+    /// by its id and title: taken, or refused with why.
+    Tell(&'a str, (&'a str, &'a str), &'a str, Result<(), &'a str>),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
     /// A user message with this text, which the person wrote.
@@ -165,8 +169,10 @@ impl FakeSession {
         for (n, item) in delivered.iter().enumerate() {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
-                Delivered::Started(child) => {
-                    self.start_through_sessions(&format!("t-{id}-{n}"), child, "session");
+                Delivered::Tell(action, to, text, taken) => {
+                    self.tell(&format!("t-{id}-{n}"), action, *to, text, *taken);
+                    // Rho saves each step of a turn.
+                    self.save_and_mark();
                 }
                 Delivered::Post(to, text, posted) => {
                     let input = if to.is_empty() {
@@ -197,6 +203,49 @@ impl FakeSession {
             }
         }
         self.answer(&format!("m-{id}"), reply);
+    }
+
+    /// Call `id` of `sessions`, which says `text` to session `to`.
+    fn tell(
+        &mut self,
+        id: &str,
+        action: &str,
+        (to, title): (&str, &str),
+        text: &str,
+        taken: Result<(), &str>,
+    ) {
+        let (verb, call) = match action {
+            "new" => ("started", SessionCall::Started),
+            _ => ("prompted", SessionCall::Named),
+        };
+        let header = ToolHeader::status_first(verb, title);
+        let (status, facts, content) = match taken {
+            Ok(()) => {
+                let named = SessionRef::new(SessionId::new(to)).called(call);
+                let said = super::text(&format!("{{\"session\":\"{to}\"}}"));
+                let content = vec![said, ToolContent::Session(named)];
+                (ToolStatus::Completed, Vec::new(), content)
+            }
+            Err(why) => {
+                let fact = ToolFact::Error {
+                    text: why.to_owned(),
+                };
+                (ToolStatus::Failed, vec![fact], vec![super::text(why)])
+            }
+        };
+        let card = super::card(status, ToolFamily::Default, header).with_facts(facts);
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: ToolCallId::new(id),
+            title: Some(format!("{action} {title}")),
+            kind: Some(ToolKind::Other),
+            status: Some(status),
+            raw_input: Some(serde_json::json!({
+                "action": action, "session": to, "prompt": text,
+            })),
+            content: Some(content),
+            locations: None,
+            display: Some(card.into()),
+        }));
     }
 
     /// Call `id` of a tool that only a bot has.

@@ -286,6 +286,8 @@ pub(crate) enum Link {
     PullRequest { id: PullRequestId, url: String },
     /// Another session, such as one this one started.
     Session(SessionId),
+    /// What was said with another session, from the entry it was opened at.
+    Messages(SessionId, usize),
     /// A session on a linked machine.
     SessionOn(DaemonId, SessionId),
     /// A tab of the session's browser, to show in the panel.

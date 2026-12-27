@@ -161,6 +161,7 @@ mod mcp_sign_in;
 mod menu_room;
 mod message_enter;
 mod message_times;
+mod messages;
 mod model_groups;
 mod model_prompts;
 mod models;

@@ -611,10 +611,10 @@ fn a_link_opens_a_pr_nobody_has() {
         "https://github.com/acme/widgets/pull/98".to_owned(),
     );
     let app = ui.app.clone();
-    ui.act(|_, cx| {
+    ui.act(|window, cx| {
         let view = app.read(cx).active_session().expect("a session's view");
         let link = crate::rail::Link::PullRequest { id, url };
-        view.update(cx, |view, cx| view.open_link(link, cx));
+        view.update(cx, |view, cx| view.open_link(link, window, cx));
     });
     ui.wait_for_daemon("the card's", |daemon| {
         let read = daemon.pull_requests_read();

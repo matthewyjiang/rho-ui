@@ -165,6 +165,7 @@ impl SessionView {
                     for ix in self.session.take_joined() {
                         self.transcript.changed(self.session.entries(), ix, cx);
                     }
+                    self.sync_messages(cx);
                     self.surfaces.sync(&mut self.session, window, cx);
                     // Who wrote the page's messages, for what they offer.
                     self.show_marks(cx);

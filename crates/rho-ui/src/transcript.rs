@@ -33,6 +33,7 @@ mod handoff;
 mod heights;
 mod ix;
 mod keys;
+pub(crate) mod messaged;
 pub(crate) mod moves;
 mod older;
 mod outputs;
@@ -2037,6 +2038,20 @@ impl Transcript {
             &self.listed,
             &self.providers,
             previews::previews(cx),
+        )
+    }
+
+    /// `text`, said between this session and another as entry `ix` has it.
+    pub(crate) fn said_text(&self, text: &Entity<TextViewState>, ix: usize, cx: &App) -> TextView {
+        let style = message_style(small_text(cx), cx);
+        message_text(
+            text,
+            style,
+            ix,
+            None,
+            &self.pictures,
+            &self.links,
+            &self.find,
         )
     }
 

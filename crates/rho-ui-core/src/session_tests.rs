@@ -2308,6 +2308,129 @@ fn a_call_split_by_a_page_of_older_history_shows_once() {
     }
 }
 
+/// The input of a `sessions` call that prompts `to`.
+fn telling(to: &str, text: &str) -> serde_json::Value {
+    json!({"action": "prompt", "session": to, "prompt": text})
+}
+
+/// Call `id` of `sessions`, with `input`, which rho says went to `to`.
+fn told(id: &str, to: &str, input: &serde_json::Value) -> SessionUpdate {
+    update(
+        json!({"type": "tool_call", "id": id, "title": "sessions", "kind": "other",
+        "status": "completed", "raw_input": input,
+        "content": [{"type": "session", "session": to}]}),
+    )
+}
+
+/// A call whose opening, in older history, says that it sent another session a
+/// message stays the step it was, so no row changes under the reader. What
+/// was said has the message.
+#[test]
+fn a_message_opened_in_older_history_stays_a_step() {
+    let mut session = Session::new(SessionId::from("s1"));
+    let mut attach = attach_response(JobState::Idle, 0);
+    attach.answer.earlier = Some(EntryId::new("e0"));
+    session.attached(attach);
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e0")),
+        ..update(
+            json!({"type": "tool_call", "id": "a", "status": "completed",
+            "content": [{"type": "session", "session": "w1"}]}),
+        )
+    });
+    session.take_removed();
+    let page = [
+        json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "go"}]}),
+        json!({"type": "tool_call", "id": "a", "title": "sessions", "kind": "other",
+            "status": "in_progress", "raw_input": telling("w1", "Go on.")}),
+    ];
+    let page = page.map(|event| HistoryEvent::new(serde_json::from_value(event).unwrap()));
+    let through = session.earlier().cloned().expect("a page is left");
+    let page = SessionHistoryResponse::new(page.into(), None);
+    session
+        .prepend_history(HistoryPage::from_wire(through, page))
+        .expect("the page joins");
+    assert!(session.entries()[1].as_step().is_some());
+    assert_eq!(session.take_removed(), None);
+    let said = said_with(session.entries(), &"w1".into());
+    let said: Vec<_> = said.iter().map(|said| (said.entry, said.text)).collect();
+    assert_eq!(said, [(1, "Go on.")]);
+}
+
+/// What was said with a session is the messages to it and from it, under
+/// either name a session on another machine has, and the answer of a turn it
+/// asked for, which a steer goes on with; nothing said to anyone else.
+#[test]
+fn what_was_said_with_a_session_leaves_out_the_rest() {
+    let mut session = session();
+    let answered = |turn: &str| {
+        update(json!({"type": "turn_ended", "turn": turn,
+            "outcome": {"type": "answered", "text": "", "stop": "end_turn"}}))
+    };
+    let says = |id: &str, text: &str| {
+        update(json!({"type": "agent_message_chunk", "message": id, "text": text}))
+    };
+    let from = |id: &str| {
+        Some(Origin::Session {
+            id: SessionId::from(id),
+            on: None,
+            title: None,
+        })
+    };
+    let subject = json!({"kind": "session", "id": "mac:w1"});
+    let stopped = SessionUpdate {
+        notification: Some(
+            serde_json::from_value(json!({"id": "n1", "urgency": "notable", "subject": subject,
+                "items": [{"outcome": "cancelled", "subject": subject, "text": "Cancelled"}]}))
+            .expect("a valid notification"),
+        ),
+        ..update(
+            json!({"type": "card", "title": "Cancelled", "markdown": "", "plain": "",
+            "tone": "neutral"}),
+        )
+    };
+    let waits = json!({"action": "wait", "session": "mac:w1"});
+    let starts = json!({"action": "new", "prompt": "Port it."});
+    for event in [
+        turn_starts("t1"),
+        asked("u1", "mine"),
+        told("c1", "mac:w1", &starts),
+        told("c2", "mac:w1", &waits),
+        told("c3", "w2", &telling("w2", "not this")),
+        says("m1", "for the person"),
+        answered("t1"),
+        turn_starts("t2"),
+        SessionUpdate {
+            origin: from("w1"),
+            ..asked("u2", "Which branch?")
+        },
+        says("m2", "Let me look."),
+        asked("u3", "and be quick"),
+        says("m3", "On main."),
+        answered("t2"),
+        turn_starts("t3"),
+        SessionUpdate {
+            origin: from("w2"),
+            ..asked("u4", "someone else")
+        },
+        says("m4", "for someone else"),
+        answered("t3"),
+        stopped,
+    ] {
+        session.apply(event);
+    }
+    let said = said_with(session.entries(), &SessionId::from("mac:w1"));
+    let said: Vec<_> = said.iter().map(|said| (said.side, said.text)).collect();
+    let want = [
+        (Side::Ours, "Port it."),
+        (Side::Theirs, "Which branch?"),
+        (Side::Ours, "On main."),
+        (Side::Rho, "Cancelled"),
+    ];
+    assert_eq!(said, want);
+}
+
 /// A window that starts in rho's own turn, after the result card that
 /// woke it or at it, opens that turn with its wake once older history comes,
 /// as a whole replay does: its work isn't the prompt's turn before.
