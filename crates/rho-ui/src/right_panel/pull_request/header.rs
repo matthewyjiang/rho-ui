@@ -35,7 +35,7 @@ use crate::{
     machines::SessionKey,
     menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
-    pull_requests::{site_name, Reading, Seen, Which},
+    pull_requests::{every_post, site_name, Reading, Seen, Which},
 };
 
 /// A session that links the PR on screen, which Unlink can unlink it from.
@@ -244,10 +244,14 @@ impl PullRequestSurface {
             .filter(|detail| !detail.author.is_empty())
             .filter(|detail| detail.viewer.as_ref() != Some(&detail.author))
             .map(|detail| {
+                // The forge gives a picture only with what its person posts.
+                let picture = every_post(detail)
+                    .find(|post| post.author == detail.author)
+                    .and_then(|post| post.avatar_url.as_deref());
                 div()
                     .id("pull-request-author")
                     .test_support()
-                    .child(quiet(format!("By @{}", detail.author), cx))
+                    .child(self.author(&detail.author, picture, cx))
             });
         let identity = v_flex()
             .gap_2()

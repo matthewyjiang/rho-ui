@@ -11,7 +11,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, TextareaState},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -234,32 +234,18 @@ impl PullRequestSurface {
         let open = SharedString::from(format!("Open on {site}"));
         let muted = theme.muted_foreground;
         let foreground = theme.foreground;
-        // The author's picture once it is fetched, their initials until
-        // then.
-        let mut avatar = Avatar::new().name(post.author.clone()).xsmall();
-        let picture = post.avatar_url.as_ref();
-        if let Some(picture) = picture.and_then(|at| self.prs.read(cx).avatar(at)) {
-            avatar = avatar.src(crate::decoded::source(&picture));
-        }
         // Not by its place, which a newer post or a deleted one changes, and
         // the keyboard would move to another.
         let id = fragment(&post.url).unwrap_or_else(|| post.url.clone());
         let said = v_flex()
             .id(SharedString::from(format!("pull-request-post-{id}")))
             .test_support()
-            .gap_2()
+            .gap_1()
             .child(
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(avatar)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(foreground)
-                            .child(post.author.clone()),
-                    )
+                    .child(self.author(&post.author, post.avatar_url.as_deref(), cx))
                     .children(verdict.map(|(verdict, color)| {
                         div().flex_shrink_0().text_color(color).child(verdict)
                     }))
@@ -281,6 +267,34 @@ impl PullRequestSurface {
             )
             .children(self.post_text(post, cx));
         self.page.part(said, &post.url)
+    }
+
+    /// Who wrote something: their picture, once it is fetched from `picture`,
+    /// or their initials, and their name.
+    pub(super) fn author(
+        &self,
+        name: &str,
+        picture: Option<&str>,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let picture = picture.and_then(|at| self.prs.read(cx).avatar(at));
+        // Kit's own sizes don't grow with the UI scale, but the initials do.
+        let avatar = Avatar::new()
+            .name(name.to_owned())
+            .xsmall()
+            .size_6()
+            .when_some(picture, |avatar, picture| {
+                avatar.src(crate::decoded::source(&picture))
+            });
+        h_flex().min_w_0().gap_2().child(avatar).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(name.to_owned()),
+        )
     }
 
     /// What `post` says: its first words if it is long, as those of bots are,
