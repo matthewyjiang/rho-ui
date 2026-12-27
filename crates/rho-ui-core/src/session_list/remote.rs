@@ -280,7 +280,15 @@ impl SessionList {
             if !placed.insert(id.clone()) {
                 continue;
             }
-            let own = rowed.get(&id);
+            // Of two entries of one machine, the latest may not have it yet.
+            let own = self
+                .machines_of(&remote.address.machine)
+                .rev()
+                .find_map(|on| {
+                    rowed
+                        .get(&SessionKey::new(on.clone(), id.id.clone()))
+                        .copied()
+                });
             if own.is_none() && self.listed_whole(&remote.address.machine) {
                 continue;
             }
@@ -302,7 +310,7 @@ impl SessionList {
                 detached_since: remote.detached_since,
                 only: false,
             };
-            if let Some(&ix) = own {
+            if let Some(ix) = own {
                 let row = &mut self.rows[ix];
                 row.heard = Some(heard);
                 row.parent.get_or_insert(parent);
@@ -710,7 +718,7 @@ mod tests {
 
     /// Two entries of one machine share a daemon: what either listed counts,
     /// whichever connected last, and once the other is removed. A session
-    /// that one lists keeps its row, and gets no second.
+    /// that one lists keeps its row and its MCP client, and gets no second.
     #[test]
     fn a_whole_list_counts_through_every_entry_of_its_machine() {
         let mut list = SessionList::default();
@@ -719,23 +727,30 @@ mod tests {
         list.set_saved(&workstation(), vec![lead()]);
         list.set_remote(
             &workstation(),
-            vec![heard_worker(None), held("gone", "Run", 15)],
+            vec![
+                heard_worker(None),
+                held("w1", "Run", 15),
+                held("gone", "Build", 15),
+            ],
         );
         list.set_daemon(&mac(), Some(&daemon(2)));
-        list.set_saved(&mac(), vec![worker()]);
+        list.set_saved(&mac(), vec![worker(), started_for_grok("w1", "Run", 15)]);
         let family = [on(&workstation(), "lead"), on(&mac(), "worker")];
+        let group = holder_key(&workstation(), "grok");
 
         assert!(list.set_daemon(&again, Some(&daemon(2))));
         assert_eq!(list.machine_of(&daemon(2)), again);
         rebuild(&mut list, 30);
-        assert_eq!(list.rows().count(), 2);
+        assert_eq!(list.rows().count(), 3);
         assert_eq!(list.family(&family[0]), family);
+        assert_eq!(list.family(&group), [on(&mac(), "w1")]);
 
         list.remove_machine(&again);
         assert_eq!(list.machine_of(&daemon(2)), mac());
         rebuild(&mut list, 30);
-        assert_eq!(list.rows().count(), 2);
+        assert_eq!(list.rows().count(), 3);
         assert_eq!(list.family(&family[0]), family);
+        assert_eq!(list.family(&group), [on(&mac(), "w1")]);
     }
 
     /// Once the two machines are unlinked, the lead's daemon hears no more
