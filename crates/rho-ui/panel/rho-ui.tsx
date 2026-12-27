@@ -2,7 +2,7 @@
 export { signal } from "nsh";
 export { Button, Menu, MenuItem, MenuLine } from "rho-ui/button";
 export { Segmented, Select, Tabs } from "rho-ui/choices";
-export { act, computed, data, now, read } from "rho-ui/core";
+export { act, computed, copy, data, now, openLink, read, saved } from "rho-ui/core";
 export { Dialog } from "rho-ui/dialog";
 export { Checkbox, Field, Search, Switch } from "rho-ui/fields";
 export { Notice } from "rho-ui/notice";
