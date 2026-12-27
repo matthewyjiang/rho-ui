@@ -10106,7 +10106,7 @@ fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
     assert_eq!(ui.fake().attaches("sub-1"), 0);
 }
 
-/// A message the session's turn can't take waits above the composer and
+/// A message the session's turn can't take waits under the conversation and
 /// goes as a prompt once the turn ends, with no error: one sent while the
 /// turn waits on an approval, and one the daemon refused because it had
 /// just begun a turn of its own. A busy refusal with no turn behind it is
