@@ -1,0 +1,62 @@
+"""The gallery's program: a few made-up builds, which it really changes.
+
+Rho UI runs it once for each call, with what it is asked for as the last
+argument and one line of JSON on stdin. The answer goes to stdout.
+"""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+FILE = Path(__file__).with_name("gallery.json")
+
+START = {
+    "settings": {"name": "nightly", "notes": "", "branch": "main", "deploy": True},
+    "next": 5,
+    "builds": [
+        {"id": 4, "title": "Fix the login page", "state": "failed", "took": "48 s"},
+        {"id": 3, "title": "Teach the parser about tabs", "state": "passed", "took": "2 min"},
+        {"id": 2, "title": "Update the icons", "state": "passed", "took": "1 min"},
+        {"id": 1, "title": "First light", "state": "waiting", "took": ""},
+    ],
+}
+
+
+def act(state, name, args):
+    """Changes `state`, or raises a `ValueError` for the person to read."""
+    builds = state["builds"]
+    if name == "run":
+        time.sleep(2)
+        for build in builds:
+            if build["id"] == args["id"]:
+                build.update(state="passed", took="2 s")
+    elif name == "publish":
+        time.sleep(1)
+        raise ValueError("The registry didn't take the build: it wants a version number.")
+    elif name == "delete":
+        time.sleep(1)
+        state["builds"] = [build for build in builds if build["id"] != args["id"]]
+    elif name == "add":
+        time.sleep(1)
+        if any(build["title"] == args["title"] for build in builds):
+            raise ValueError(f"There is a build called “{args['title']}” already.")
+        builds.insert(0, {"id": state["next"], "title": args["title"], "state": "waiting", "took": ""})
+        state["next"] += 1
+    elif name == "save":
+        time.sleep(1)
+        state["settings"] = args
+    else:
+        raise ValueError(f"This panel can't {name}.")
+
+
+state = json.loads(FILE.read_text()) if FILE.exists() else START
+verb, asked = sys.argv[-1], json.load(sys.stdin)
+try:
+    if verb == "act":
+        act(state, asked["name"], asked["args"])
+        FILE.write_text(json.dumps(state))
+    answer = {"data": state}
+except ValueError as error:
+    answer = {"error": str(error)}
+print(json.dumps(answer))

@@ -1,0 +1,70 @@
+// One of several choices.
+import { Text, View, type JSX } from "nsh";
+import { Radio, RadioGroup, Select as BaseSelect, Tab, Tabs as BaseTabs } from "nsh/base";
+import { inBar, InLine, self } from "./bars";
+import { RING } from "./button";
+import { Labelled } from "./fields";
+import { Icon } from "./core";
+import type * as Panels from "rho-ui";
+
+type Props = Parameters<typeof Panels.Select<string>>[0];
+
+const choices = (props: Props) => props.choices.map((choice) => (typeof choice === "string" ? { value: choice, label: choice } : choice));
+
+function Named(props: { label?: string; children: JSX.Element }) {
+  return InLine() || !props.label ? <>{props.children}</> : <Labelled label={props.label}>{props.children}</Labelled>;
+}
+
+export const Segmented = (props: Props) => (
+  <Named label={props.label}>
+    <RadioGroup axis="horizontal" accessibilityLabel={props.label} class={`max-w-full shrink-0 flex-row items-center ${self()}`}>
+      {choices(props).map(({ value, label }, at, all) => (
+        <Radio checked={props.value === value} onChange={() => props.onChange(value)}
+          class={`h-8 min-h-(--finger) min-w-8 ${label.length > 6 ? "shrink" : "shrink-0"} items-center justify-center border-y border-r border-border bg-background px-2 cursor-default transition-colors duration-150
+            hover:bg-picked-hover checked:bg-picked checked:shadow-[inset_0_-2px_0_var(--ring)] focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]
+            ${at === 0 ? "rounded-l-(--radius) border-l" : ""} ${at === all.length - 1 ? "rounded-r-(--radius)" : ""}`}>
+          <Text class="min-w-0 max-w-full text-sm leading-[1.25] text-foreground" style={{ numberOfLines: 1 }}>{label}</Text>
+        </Radio>
+      ))}
+    </RadioGroup>
+  </Named>
+);
+
+export function Select(props: Props) {
+  const wide = !InLine();
+  return (
+    <Named label={props.label}>
+      <BaseSelect
+        items={choices(props).map(({ value, label }) => ({ value, title: label }))} value={props.value}
+        onChange={({ value }) => { if (value !== null) props.onChange(value); }}
+        accessibilityLabel={props.label} presentation="popover" cover={false} align="start" offset={4} margin={4}
+        popupClass="rounded-(--radius) bg-popover p-1 ring-1 ring-popover-ring shadow-md" listClass="max-h-80"
+        itemClass="group min-h-(--finger) justify-center rounded-(--radius-item) px-[7px] py-1 cursor-default focus:bg-accent hover:bg-accent"
+        renderItem={(item) => (
+          <View class="flex-row items-center gap-1">
+            <Text class="min-w-0 flex-1 text-sm text-foreground group-focus:text-accent-foreground" style={{ numberOfLines: 1 }}>{item.title}</Text>
+            <View class="size-3 shrink-0 opacity-0 group-selected:opacity-100"><Icon name="check" size={12} class="tint-foreground" /></View>
+          </View>
+        )}
+        trigger={
+          <View class={`h-8 min-h-(--finger) min-w-0 flex-row items-center justify-between gap-1 rounded-(--radius) border border-input bg-field px-(--field-side) cursor-default
+            aria-expanded:border-ring aria-expanded:ring-3 aria-expanded:ring-focus ${wide ? "" : "max-w-48 shrink"} ${RING}`}>
+            <Text class="min-w-0 shrink text-sm leading-5 text-foreground" style={{ numberOfLines: 1 }}>{choices(props).find(({ value }) => value === props.value)?.label ?? props.value}</Text>
+            <Icon name="chevron-down" class="tint-muted-foreground" />
+          </View>
+        }
+      />
+    </Named>
+  );
+}
+
+export const Tabs = (props: Props) => inBar("top", () => (
+  <View class="shrink-0 px-3 pt-1"><BaseTabs orientation="horizontal" accessibilityLabel={props.label} class="max-w-full shrink-0 flex-row gap-4 self-start" indicatorClass="bottom-0 h-0.5 bg-check">
+    {choices(props).map(({ value, label }) => (
+      <Tab selected={props.value === value} onPress={() => props.onChange(value)}
+        class="group h-9 min-h-(--finger) min-w-0 shrink justify-center rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
+        <Text class="text-sm leading-[1.25] text-tab group-selected:text-tab-active" style={{ numberOfLines: 1 }}>{label}</Text>
+      </Tab>
+    ))}
+  </BaseTabs></View>
+));

@@ -1,0 +1,36 @@
+// One line of a list, which may open.
+import { computed, Text, View } from "nsh";
+import { place, put, Where } from "./action";
+import { Bars, InLine } from "./bars";
+import { Menu, Small } from "./button";
+import { Icon } from "./core";
+import { shown } from "./words";
+import type * as Panels from "rho-ui";
+
+const TONE = { muted: "tint-muted-foreground", success: "tint-success", danger: "tint-destructive" };
+
+export function Row(props: Parameters<typeof Panels.Row>[0]) {
+  const where = Where() ?? place();
+  const opens = "children" in props;
+  const open = computed(() => where.open().has(where.id()));
+  // `end` and `menu` are built when they are read, so they are read once, where they go.
+  return (
+    <View class={`-mx-1 shrink-0 rounded-(--radius) ${opens ? (open() ? "bg-row-selected" : "hover:bg-row-hover") : ""}`}>
+      <View onPress={opens ? () => put(where.open, where.id(), !open()) : undefined} role={opens ? "button" : undefined}
+        accessibilityLabel={opens ? [props.title, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
+        class="h-8 min-h-(--finger) flex-row items-center gap-2 rounded-(--radius) px-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
+        {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}
+        <View class="h-5.5 min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 overflow-hidden">
+          <Text class="min-w-0 shrink text-sm leading-[1.618] text-foreground" style={{ numberOfLines: 1 }}>{props.title}</Text>
+          {props.detail && <Text class="min-w-0 flex-1 basis-20 text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}
+        </View>
+        {props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
+        <InLine.Provider value={true}><Small.Provider value={true}>
+          {"end" in props && <View class="shrink-0 flex-row items-center gap-1">{shown(props.end)}</View>}
+          {"menu" in props && <Menu icon="ellipsis" name="More">{props.menu}</Menu>}
+        </Small.Provider></InLine.Provider>
+      </View>
+      {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Bars.Provider value={null}>{shown(props.children)}</Bars.Provider></View>}
+    </View>
+  );
+}

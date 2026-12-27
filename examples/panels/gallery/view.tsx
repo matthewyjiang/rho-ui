@@ -1,0 +1,152 @@
+// Every component of `rho-ui`, in one small panel that works.
+import {
+  act, Button, Checkbox, computed, data, Dialog, Field, Footer, List, Menu, MenuItem, MenuLine, Notice, now, Panel, Row, Search,
+  Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
+} from "rho-ui";
+
+type Build = { id: number; title: string; state: "passed" | "failed" | "waiting"; took: string };
+type Setup = { name: string; notes: string; branch: string; deploy: boolean };
+
+const program = data<{ builds: Build[]; settings: Setup }>();
+
+const part = signal("builds");
+const search = signal("");
+const state = signal("all");
+const order = signal("newest");
+const adding = signal(false);
+const title = signal("");
+const added = signal("");
+/** The build that the user is asked about. */
+const deleting = signal<Build | null>(null);
+
+const builds = computed(() => {
+  const found = program().builds.filter(
+    (build) => (state() === "all" || build.state === state()) && build.title.toLowerCase().includes(search().toLowerCase()),
+  );
+  return order() === "newest" ? found : [...found].reverse();
+});
+
+const LOOK = {
+  passed: { icon: "circle-check", tone: "success" },
+  failed: { icon: "circle-x", tone: "danger" },
+  waiting: { icon: "circle-dashed", tone: "muted" },
+} as const;
+
+async function add() {
+  await act("add", { title: title() });
+  added.set(title());
+  title.set("");
+}
+
+const Builds = () => (
+  <>
+    <Toolbar end={<Button look="primary" icon="plus" label="New…" onPress={() => adding.set(true)} />}>
+      <Search value={search()} placeholder="Search builds" onChange={search.set} />
+      <Segmented
+        label="State"
+        choices={[{ value: "all", label: "All" }, { value: "failed", label: "Failed" }, { value: "waiting", label: "Waiting" }]}
+        value={state()}
+        onChange={state.set}
+      />
+      <Select
+        label="Order"
+        choices={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]}
+        value={order()}
+        onChange={order.set}
+      />
+    </Toolbar>
+    {added() && <Notice tone="success" onClose={() => added.set("")}>{`“${added()}” waits for its turn.`}</Notice>}
+    <List items={builds()} empty={search() ? "No build matches." : "No builds."}>
+      {(build) => (
+        <Row
+          {...LOOK[build().state]}
+          title={build().title}
+          detail={`#${build().id}`}
+          note={build().took}
+          end={<Button look="ghost" icon="play" name="Run" onPress={() => act("run", { id: build().id })} />}
+          menu={
+            <>
+              <MenuItem icon="play" label="Run" onPress={() => act("run", { id: build().id })} />
+              <MenuItem icon="upload" label="Publish" onPress={() => act("publish", { id: build().id })} />
+              <MenuItem icon="download" label="Download" disabled onPress={() => {}} />
+              <MenuLine />
+              <MenuItem icon="trash" label="Delete…" danger onPress={() => deleting.set(build())} />
+            </>
+          }
+        >
+          <Text muted>{build().state === "passed" ? "All tests passed." : build().state === "failed" ? "One test failed." : "Nothing ran yet."}</Text>
+        </Row>
+      )}
+    </List>
+    <Dialog
+      open={adding()}
+      title="New build"
+      onClose={() => adding.set(false)}
+      confirm={{ label: "Add", disabled: !title(), onPress: add }}
+    >
+      <Field label="Title" value={title()} onChange={title.set} />
+    </Dialog>
+    <Dialog
+      open={!!deleting()}
+      title="Delete this build?"
+      onClose={() => deleting.set(null)}
+      confirm={{ label: "Delete", danger: true, onPress: () => act("delete", { id: deleting()?.id }) }}
+    >
+      <Text>{`“${deleting()?.title}” and its logs are gone for good.`}</Text>
+    </Dialog>
+  </>
+);
+
+const Settings = () => {
+  const { name, notes, branch, deploy } = program().settings;
+  const form = { name: signal(name), notes: signal(notes), branch: signal(branch), deploy: signal(deploy) };
+  const sure = signal(false);
+  const spaced = () => form.name().includes(" ");
+  return (
+    <>
+      <Field label="Name" value={form.name()} onChange={form.name.set} error={spaced() ? "A name has no spaces." : undefined} />
+      <Field label="Notes" lines={3} placeholder="For whoever is on call" value={form.notes()} onChange={form.notes.set} />
+      <Field label="Machine" value="build-1" disabled onChange={() => {}} />
+      <Select label="Branch" choices={["main", "next", "stable"]} value={form.branch()} onChange={form.branch.set} />
+      <Switch label="Deploy when it passes" checked={form.deploy()} onChange={form.deploy.set} />
+      <Checkbox label="I told the others" checked={sure()} onChange={sure.set} />
+      <Button
+        look="primary"
+        label="Save"
+        disabled={!sure() || spaced()}
+        onPress={() => act("save", { name: form.name(), notes: form.notes(), branch: form.branch(), deploy: form.deploy() })}
+      />
+    </>
+  );
+};
+
+const Buttons = () => {
+  const wide = signal(false);
+  return (
+    <>
+      <Text strong>What a button can be</Text>
+      <Button look="primary" label="Primary" onPress={() => act("run", { id: 1 })} />
+      <Button label="Outline" onPress={() => act("run", { id: 1 })} />
+      <Button look="ghost" label="Ghost" onPress={() => act("run", { id: 1 })} />
+      <Button look="danger" icon="trash" label="Danger" onPress={() => act("run", { id: 1 })} />
+      <Button label="Disabled" disabled onPress={() => {}} />
+      <Button label="Fails" onPress={() => act("publish", { id: 1 })} />
+      <Menu label="View">
+        <MenuItem label="Wide" checked={wide()} onPress={() => wide.set(!wide())} />
+        <MenuItem label="Refresh" icon="refresh-cw" onPress={() => act("run", { id: 1 })} />
+      </Menu>
+    </>
+  );
+};
+
+export default () => (
+  <Panel>
+    <Tabs
+      choices={[{ value: "builds", label: "Builds" }, { value: "settings", label: "Settings" }, { value: "buttons", label: "Buttons" }]}
+      value={part()}
+      onChange={part.set}
+    />
+    {part() === "builds" ? <Builds /> : part() === "settings" ? <Settings /> : <Buttons />}
+    <Footer>{`${program().builds.length} builds · ${new Date(now() * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}</Footer>
+  </Panel>
+);
