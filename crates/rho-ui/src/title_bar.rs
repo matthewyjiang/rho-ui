@@ -28,7 +28,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -108,8 +108,9 @@ const RUNTIME_MARK: Size = Size::Small;
 const GIVES_WAY_HARDER: f32 = 4.;
 
 /// How much harder than a bot's name its machine gives way: so much that
-/// the name is cut only once the machine has no room left.
-const GIVES_WAY_FIRST: f32 = 1000.;
+/// the name's share of a shortfall rounds to nothing in an `f32`, as a name
+/// a fraction of a pixel short already ends in an ellipsis.
+const GIVES_WAY_FIRST: f32 = 1e9;
 
 /// Shows what a step links to.
 type Go = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -418,7 +419,6 @@ impl Path {
         project.map_or(Pixels::ZERO, |project| project.least(keeps, window))
             + self.bot.as_ref().map_or(Pixels::ZERO, |_| face)
             + keeps.bot
-            + self.bot_machine.as_ref().map_or(Pixels::ZERO, |_| gap)
             + slash * slashes
             + self.title_least(keeps, window)
     }
@@ -462,14 +462,8 @@ impl Path {
                 .on_icon_line(line)
                 .child("/")
         };
-        // Short of room, it gives way before the bot's name does.
-        let mut bot_machine = bot_machine.filter(|_| shown).map(|machine| {
-            machine
-                .element("title-machine".into(), None, theme)
-                .font_normal()
-                .flex_shrink(GIVES_WAY_FIRST)
-                .overflow_hidden()
-        });
+        let bot_machine = bot_machine.filter(|_| shown);
+        let mut bot_machine = bot_machine.map(|machine| machine_mark(machine, theme));
         let parents = parents
             .into_iter()
             .enumerate()
@@ -508,11 +502,12 @@ impl Path {
                 .child(slash())
             })
             .when_some(bot.filter(|_| shown), |bar, (of, name)| {
-                bar.child(face(of, FACE)).when_some(name, |bar, name| {
-                    bar.child(bot_step(name, keeps, line).text_color(muted))
-                        .children(bot_machine.take())
-                        .child(slash())
-                })
+                let step = name.map(|name| {
+                    let step = bot_step(name, bot_machine.take(), keeps, line);
+                    [step.text_color(muted), slash()]
+                });
+                bar.child(face(of, FACE))
+                    .children(step.into_iter().flatten())
             })
             .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
@@ -534,18 +529,11 @@ impl Path {
                     .moves_window(DragArea::SessionTitle, window, cx)
                     .when(titled, |row| {
                         let text = div().id("title-text").on_icon_line(line);
-                        row.child(
-                            whole_on_hover(text, title)
-                                .min_w(keeps.title)
-                                .test_support(),
-                        )
-                        .children(bot_machine)
-                        .children(logos::runtime_mark(
-                            "title",
-                            runtime,
-                            RUNTIME_MARK,
-                            cx,
-                        ))
+                        let text = whole_on_hover(text, title).min_w(keeps.title);
+                        let mark = logos::runtime_mark("title", runtime, RUNTIME_MARK, cx);
+                        row.child(text.test_support())
+                            .children(bot_machine)
+                            .children(mark)
                     }),
             )
     }
@@ -564,13 +552,28 @@ fn parent_step(ix: usize, label: &SharedString, go: Go, line: IconLine) -> State
         .child(shorten(label))
 }
 
-/// The name of the bot that answers in the channel the title names.
-fn bot_step(bot: SharedString, keeps: &Keeps, line: IconLine) -> Div {
+/// The name of the bot that answers in the channel the title names, and
+/// the `machine` it is on ([`machine_mark`]).
+fn bot_step(bot: SharedString, machine: Option<Div>, keeps: &Keeps, line: IconLine) -> Div {
     let name = div().id("title-bot").on_icon_line(line);
     h_flex()
         .flex_shrink(GIVES_WAY_HARDER)
         .min_w(keeps.bot)
+        .gap(space::SIBLING)
         .child(whole_on_hover(name, bot).min_w(keeps.bot).test_support())
+        .children(machine)
+}
+
+/// `machine` after a bot's name, in a line with a [`space::SIBLING`] gap.
+/// Short of room, it goes before the name is cut, and that gap with it.
+fn machine_mark(machine: MachineTag, theme: &Theme) -> Div {
+    let tag = machine.element("title-machine".into(), None, theme);
+    h_flex()
+        .flex_shrink(GIVES_WAY_FIRST)
+        .min_w_0()
+        .overflow_hidden()
+        .ml(-space::SIBLING)
+        .child(tag.pl(space::SIBLING).font_normal())
 }
 
 /// What measures the bar into its [`TitleFit`] each frame, as it is laid
