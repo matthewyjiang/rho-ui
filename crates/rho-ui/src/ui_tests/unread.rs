@@ -162,6 +162,7 @@ fn a_steer_read_under_a_conversation_moves_nothing() {
         user_texts(session).iter().any(|said| said == LONG)
     });
     ui.settle();
+    assert_eq!(ui.label("live-line"), None, "the live line is under it");
     shots(&mut ui, "over");
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the transcript", |window, _, _| {
