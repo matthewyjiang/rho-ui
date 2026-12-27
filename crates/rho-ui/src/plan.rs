@@ -1,7 +1,7 @@
 //! The agent's checklist, above the composer while any step of it is left:
 //! "Todo 2 of 5", which a click opens to each step, done ones struck
-//! through. It starts folded. The daemon sends the whole list each time it
-//! changes.
+//! through. It starts folded, and a bot's sessions leave it out. The daemon
+//! sends the whole list each time it changes.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;

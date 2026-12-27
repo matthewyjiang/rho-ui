@@ -1139,6 +1139,23 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
     assert_eq!(copied(&mut ui), messages[0].3);
 }
 
+/// The bot's checklist is left out of its chat, where an ordinary session
+/// shows it.
+#[test]
+fn a_chat_leaves_out_the_bots_checklist() {
+    let (mut ui, _) = open_chat("bot-todo");
+    ui.send("flaky");
+    ui.wait_for_session("its checklist", |session| !session.plan().is_empty());
+    ui.settle();
+    shots(&mut ui, "chat");
+    ui.act(|window, _| assert!(window.try_find("plan").is_none()));
+
+    new_session_with(&mut ui, "flaky");
+    ui.wait_until("an ordinary session's checklist", |window, _, _| {
+        is_visible(window, "plan")
+    });
+}
+
 /// On a phone, how a turn ended stands clear of the line with the time and the
 /// menu under the turn's last message.
 #[test]

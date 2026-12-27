@@ -4333,7 +4333,8 @@ impl SessionView {
                             });
                         }
                     })
-                    .filter(|_| !self.is_crowded(window)),
+                    // A bot's is its own notes, not for who reads its chats.
+                    .filter(|_| self.bot_session().is_none() && !self.is_crowded(window)),
                 )
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
