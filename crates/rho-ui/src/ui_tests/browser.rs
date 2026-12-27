@@ -900,6 +900,46 @@ fn the_page_shows_its_cursor_under_the_persons_pointer() {
     wait_for_cursor(&mut ui, None);
 }
 
+/// Firefox reports a wheel in lines, which the agent's browser takes as
+/// farther than the app's own lists do: in a page, a notch's glide still goes
+/// as far as the notch.
+#[test]
+fn a_wheel_in_lines_glides_its_distance_in_a_page() {
+    let (mut ui, _key) = browse("browser-lines");
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    widen_panel(&mut ui);
+    take_over(&mut ui);
+    ui.act(|window, cx| {
+        window.scroll("browser-frame", ScrollDelta::Lines(point(0., -3.)), cx);
+    });
+    let steps = |ui: &Harness| -> Vec<f64> {
+        let wheel = |input| match input {
+            BrowserInput::Wheel { dy, .. } => Some(dy),
+            _ => None,
+        };
+        inputs(ui.fake()).into_iter().filter_map(wheel).collect()
+    };
+    ui.poll(
+        WAIT,
+        "the whole notch",
+        |ui| {
+            // 40 px a line, as Chromium has it.
+            if (steps(ui).iter().sum::<f64>() - 120.).abs() < 0.01 {
+                return true;
+            }
+            ui.cx
+                .update_window(ui.window, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                })
+                .expect("window is open");
+            false
+        },
+        |ui| format!("{:?}", steps(ui)),
+    );
+    assert!(steps(&ui).len() > 1, "it glides");
+}
+
 /// While the agent drives, a click on the page sends nothing. Take over
 /// hands the page to the person: the pointer's moves go no faster than the
 /// page takes them, the latest only, and before any other input; their

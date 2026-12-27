@@ -227,9 +227,10 @@ pub(crate) struct Kinetic {
     glide: RefCell<Glide>,
     replaying: Cell<bool>,
     ticking: Cell<bool>,
-    /// Firefox reports a wheel in lines, which scroll areas make pixels of in
-    /// their own ways: a glide in a page leaves that to them, so it goes as
-    /// far as the notch would have.
+    /// Firefox reports a wheel in lines. Scroll areas make pixels of those in
+    /// their own ways, and a picture zooms by lines but pans by pixels
+    /// ([`crate::lightbox`]): in a page a glide stays in lines, so it does
+    /// what the notch would have.
     in_lines: Cell<bool>,
 }
 
@@ -278,17 +279,19 @@ impl Kinetic {
         }
         let delta = event.delta.pixel_delta(window.line_height());
         let in_lines = matches!(event.delta, ScrollDelta::Lines(_));
-        let in_page = in_page(cx);
+        let page = in_page(cx);
         // Wheels report lines: a notch is 3, a high-resolution wheel's step
         // a fraction. Touchpads report pixels on Wayland. X11 reports them in
         // lines too, so there they glide instead of flinging.
-        if in_lines || in_page && browser_has_notch() {
-            self.in_lines.set(in_page && in_lines);
+        let wheel = in_lines || browser_has_notch();
+        if page && !wheel {
+            return;
+        }
+        if wheel {
+            self.in_lines.set(page && in_lines);
             self.glide.borrow_mut().wheel(delta);
             // The glide delivers it instead.
             cx.stop_propagation();
-        } else if in_page {
-            return;
         } else {
             self.glide.borrow_mut().touchpad(delta, Instant::now());
         }

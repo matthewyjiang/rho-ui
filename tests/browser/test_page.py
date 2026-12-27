@@ -544,8 +544,8 @@ WATCH = """text => {
 
 
 def test_a_wheel_glides_and_a_touchpad_scrolls_as_sent(page):
-    """Chromium takes a wheel of 120 pixels for a mouse's notch, and any that
-    isn't a multiple of it for a touchpad's."""
+    """This wheel's `wheelDelta` is as many as its pixels, so 120 pass for a
+    mouse's notch and 37 for a touchpad's (`kinetic::is_notch`)."""
     page.click("toggle-settled")
     page.click("session-local-old")
     end = page.wait_still("the last reply", lambda: page.says("Answer 19"))
