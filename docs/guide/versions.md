@@ -19,7 +19,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.25 | [Conversation exports](./sessions#conversation-exports). |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |
 | 3.27 | [Guest links](./guest-links) hosted by the session machine. |
-| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system no longer keeps the machine's other projects from showing their names, branches and icons. [Copying settings](./machines#copying-settings) copies an MCP server's stored secrets with it. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
+| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system no longer keeps the machine's other projects from showing their names, branches and icons. [Copying settings](./machines#copying-settings) copies an MCP server's stored secrets. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [copying settings](./machines#copying-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
@@ -28,7 +28,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.34 | [Automatic compaction](./settings#rho). [Suggested next message](./suggested-message). |
 | 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). |
 | 3.36 | [Multiple bots](./sessions#private-bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). |
-| 3.37 | [Discord post approval and web access](./settings#work-requests-in-discord). |
+| 3.37 | [Discord post approval, web access and Auto work](./settings#work-requests-in-discord). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 
