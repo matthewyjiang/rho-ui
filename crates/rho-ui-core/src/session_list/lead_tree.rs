@@ -129,8 +129,7 @@ pub enum Progress {
 /// What a session's row in an Agents tab says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Says {
-    /// What its row in the sidebar says, but for Done
-    /// ([`Row::status_for_starter`]).
+    /// What its row in the sidebar says, but never Done.
     Status(Status),
     /// How its pull request stands, where the sidebar's row says only its
     /// age.
@@ -158,8 +157,7 @@ pub struct Rollup {
     /// What it does; at rest, how its pull request stands, unless it is an
     /// orchestrator or has `under` to say.
     pub says: Option<Says>,
-    /// What it says of the sessions under its own
-    /// ([`SessionList::counts_shown`]).
+    /// What it says of the sessions under its own, if anything.
     pub under: Option<Counts>,
 }
 
