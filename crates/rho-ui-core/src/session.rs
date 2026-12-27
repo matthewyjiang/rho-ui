@@ -3481,7 +3481,7 @@ fn opening(event: &SessionEvent) -> Option<Opening> {
 
 /// A turn's ID, from [`crate::Daemon::prompt`]; pass it to
 /// [`Session::turn_began`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TurnId(String);
 
 impl TurnId {

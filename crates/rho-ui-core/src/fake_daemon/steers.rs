@@ -88,6 +88,25 @@ impl FakeDaemon {
         self.service.lock().steers.no_queue = true;
     }
 
+    /// Has the model of session `id` read `text`, its first unread steer.
+    ///
+    /// # Panics
+    ///
+    /// If it has none.
+    pub fn read_steer(&self, id: &str, text: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a test session");
+        let turn = session.turn.as_mut().expect("a turn");
+        let steer = turn.queued.remove(0);
+        session.publish(rho_protocol::SessionEvent::UserMessage {
+            message: rho_protocol::MessageId::new(format!("u-{steer}")),
+            content: vec![ContentBlock::Text {
+                text: text.to_owned(),
+            }],
+            steer: Some(steer),
+        });
+    }
+
     /// What each steer of session `id` carried, refused or not, oldest
     /// first.
     pub fn steers(&self, id: &str) -> Vec<Prompt> {

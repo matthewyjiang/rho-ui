@@ -802,7 +802,7 @@ fn the_restart_waits_for_a_held_message() {
         composer_attachments(window).len() == 1
     });
     ui.send("look at this");
-    ui.wait_until("it held", |window, _, _| is_visible(window, "held"));
+    ui.wait_until("it held", |window, _, _| is_visible(window, "unread-0"));
 
     let (installs, restarts) = offer_app_update(&mut ui, None);
     ui.wait_until("the update out", |_, cx, app| {

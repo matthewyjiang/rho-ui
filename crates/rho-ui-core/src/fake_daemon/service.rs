@@ -96,8 +96,8 @@ use super::{
     started::{StartedChange, StartedInheritance, StartedRuntimes},
     steers, surface,
     worktrees::WorktreeMethods,
-    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Started,
-    State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Stamp,
+    Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 /// The features every fake daemon names, whatever its script.
@@ -516,6 +516,10 @@ impl super::FakeDaemon {
                 }));
             }
             StreamPart::Tool => session.move_file(&format!("move-{turn}")),
+            StreamPart::Tell(to, text) => {
+                let call = format!("tell-{}-{turn}", to.0);
+                session.tell(&call, "prompt", to, text, Ok(()));
+            }
             StreamPart::Surface(call, surface, messages) => session.ui(
                 &super::ToolCallId::new(call),
                 ToolStatus::Completed,
@@ -560,6 +564,8 @@ pub enum StreamPart<'a> {
     CancelRead,
     /// Hand off to a file edit.
     Tool,
+    /// Message the session with this id and title.
+    Tell((&'a str, &'a str), &'a str),
     /// Show a surface: the call ID, surface ID and A2UI messages.
     Surface(&'a str, &'a str, &'a [serde_json::Value]),
     /// End with the complete answer.
@@ -1051,7 +1057,9 @@ impl FakeSession {
             ..turn
         });
         self.state(JobState::Running);
-        self.publish(echo(&turn_id, params));
+        self.left_queue();
+        let writer = self.messages.writer(&turn_id);
+        self.publish_as(echo(&turn_id, params), Stamp::Timed(None), writer);
         if runs_ls {
             self.tool(
                 &tool,
@@ -1760,7 +1768,7 @@ impl Service for Fake {
         if let Some(key) = query.idempotency_key {
             session.staged.insert(key, id.clone());
         }
-        if params.text == "wait" {
+        if params.text == "wait" || params.text.starts_with("Wait ") {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });
         }

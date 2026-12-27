@@ -79,7 +79,7 @@ pub const LEAD_CARDS: [FakeCard; 2] = [
 ];
 
 /// `origin` as the daemon sends it.
-fn wire(origin: &Origin) -> MessageOrigin {
+pub(super) fn wire(origin: &Origin) -> MessageOrigin {
     match origin {
         Origin::Session {
             id, on: Some(on), ..
@@ -206,7 +206,7 @@ impl FakeSession {
     }
 
     /// Call `id` of `sessions`, which says `text` to session `to`.
-    fn tell(
+    pub(super) fn tell(
         &mut self,
         id: &str,
         action: &str,

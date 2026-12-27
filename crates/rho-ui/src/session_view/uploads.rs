@@ -6,10 +6,11 @@ use futures::{
     StreamExt as _,
 };
 use rho_ui_core::{
-    PreparedUpload, Prompted, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+    PreparedUpload, Prompted, QueuedMessage, RemoteSendError, UploadAction, UploadProgress,
+    UploadReceipt,
 };
 
-use super::*;
+use super::{unread::names, *};
 use crate::{composer::paths, unsent::Message, workspaces::reads_here};
 
 pub(super) struct Upload {
@@ -38,6 +39,10 @@ enum Phase {
     },
     Sending {
         previous: Option<TurnId>,
+        /// The newest message of the conversation then, by its ID.
+        after: Option<String>,
+        /// Whether the queue lists it, before the answer.
+        listed: bool,
     },
     Unconfirmed(Arc<PreparedUpload>),
 }
@@ -217,11 +222,14 @@ impl SessionView {
             self.cancel_upload(window, cx);
             return;
         }
+        let after = self.newest_message();
         let Some(Outgoing::Upload(upload)) = &mut self.outgoing else {
             return;
         };
         upload.phase = Phase::Sending {
             previous: self.session.ended_turn().cloned(),
+            after,
+            listed: false,
         };
         let prompt = upload.action == UploadAction::Prompt;
         cx.notify();
@@ -345,7 +353,7 @@ impl SessionView {
             return;
         };
         // Its turn failed before it began, unless none ever ran.
-        if let (Phase::Sending { previous }, Err(RemoteSendError::Refused)) =
+        if let (Phase::Sending { previous, .. }, Err(RemoteSendError::Refused)) =
             (&upload.phase, &result)
         {
             let ran =
@@ -367,10 +375,15 @@ impl SessionView {
         match result {
             Ok(UploadReceipt::Prompt(prompted)) => {
                 // A historical receipt proves delivery, not which turn is live.
-                if let (Phase::Sending { previous }, Prompted::Began(turn)) =
-                    (&upload.phase, &prompted)
+                if let Phase::Sending {
+                    previous, after, ..
+                } = &upload.phase
                 {
-                    self.session.turn_began(turn, previous.as_ref());
+                    let (Prompted::Began(turn) | Prompted::Queued(turn)) = &prompted;
+                    if matches!(prompted, Prompted::Began(_)) {
+                        self.session.turn_began(turn, previous.as_ref());
+                    }
+                    self.uploaded_early(&upload.original, turn, after.clone());
                 }
                 self.mark_saved(cx);
             }
@@ -398,6 +411,28 @@ impl SessionView {
         });
     }
 
+    /// The message being sent with its files, if the queue lists it as
+    /// `message`: it shows there from now on.
+    pub(super) fn upload_listed(
+        outgoing: &mut Option<Outgoing>,
+        message: &QueuedMessage,
+    ) -> Option<Prompt> {
+        let Some(Outgoing::Upload(Upload {
+            original,
+            action: UploadAction::Prompt,
+            phase: Phase::Sending { listed, .. },
+            ..
+        })) = outgoing
+        else {
+            return None;
+        };
+        if *listed || !names(message, original) {
+            return None;
+        }
+        *listed = true;
+        Some(original.clone())
+    }
+
     /// The message `upload` sends, and how far it is; `None` once it is
     /// back in the composer, its delivery unconfirmed.
     pub(super) fn uploading<'a>(
@@ -410,7 +445,11 @@ impl SessionView {
         }
         let progress = match &upload.phase {
             Phase::Preparing { progress, .. } => progress,
-            Phase::Sending { .. } => return Some((&upload.original, "Sending…".into())),
+            // Its entry may come before the answer.
+            Phase::Sending { after, listed, .. } => {
+                let waits = !listed && !self.has_message(&upload.original, after.as_deref());
+                return waits.then(|| (&upload.original, "Sending…".into()));
+            }
             Phase::Unconfirmed(_) => return None,
         };
         let count = paths(&upload.original).count();

@@ -130,8 +130,10 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
 impl SessionView {
     pub(crate) fn live_state(&self, cx: &App) -> State {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        // What was said with another session covers the transcript.
+        let covered = self.messages.is_some();
         let now = match self.activity() {
-            _ if entries.is_empty() || !self.follows_turn() => None,
+            _ if covered || entries.is_empty() || !self.follows_turn() => None,
             Activity::Working(_) | Activity::Queued(_) => Some(match self.bot_session() {
                 Some(bot) => Now::Bot(BotActivity {
                     face: bot.face,
@@ -152,7 +154,7 @@ impl SessionView {
             now,
             since: self.transcript.running_since(),
             ended_above: self.ended_above,
-            scrolled_up: self.transcript.scroller().read(cx).is_scrolled_up(),
+            scrolled_up: !covered && self.transcript.scroller().read(cx).is_scrolled_up(),
             foot: self.transcript.foot(),
         }
     }

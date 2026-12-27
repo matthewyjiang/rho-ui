@@ -343,12 +343,34 @@ pub(crate) struct Items {
     lead: usize,
     /// Per row, the item after its last.
     ends: Vec<usize>,
+    /// How many items come after the last row's: of a message whose turn
+    /// starts, and under it of those that wait.
+    going: usize,
+    waiting: usize,
 }
 
 impl Items {
-    /// How many items there are, the lead's included.
+    /// How many items there are, the lead's and the tail's included.
     pub(crate) fn len(&self) -> usize {
+        self.rows_end() + self.going + self.waiting
+    }
+
+    /// The item after the last row's.
+    pub(crate) fn rows_end(&self) -> usize {
         self.ends.last().copied().unwrap_or(self.lead)
+    }
+
+    /// Whether the last item is of messages that wait.
+    pub(crate) fn has_waiting(&self) -> bool {
+        self.waiting > 0
+    }
+
+    /// Puts `going` and then `waiting` items after the last row's.
+    pub(crate) fn set_tail(&mut self, going: usize, waiting: usize) -> Edit {
+        let old = self.rows_end()..self.len();
+        (self.going, self.waiting) = (going, waiting);
+        let count = going + waiting;
+        Edit { old, count }
     }
 
     /// How many items come before the first row's.
@@ -397,22 +419,22 @@ impl Items {
 
     /// Adds rows at the end, each of as many items as `counts` says.
     pub(crate) fn extend(&mut self, counts: impl IntoIterator<Item = usize>) -> Edit {
-        let before = self.len();
+        let before = self.rows_end();
         for count in counts {
-            self.ends.push(self.len() + count);
+            self.ends.push(self.rows_end() + count);
         }
         Edit {
             old: before..before,
-            count: self.len() - before,
+            count: self.rows_end() - before,
         }
     }
 
     /// Forgets the rows from `rows` on.
     pub(crate) fn truncate(&mut self, rows: usize) -> Edit {
-        let before = self.len();
+        let before = self.rows_end();
         self.ends.truncate(rows);
         Edit {
-            old: self.len()..before,
+            old: self.rows_end()..before,
             count: 0,
         }
     }
@@ -434,7 +456,7 @@ impl Items {
     /// The items `rows` take. Rows there are none of take none.
     pub(crate) fn of(&self, rows: Range<usize>) -> Range<usize> {
         let before = |row: usize| match row.checked_sub(1) {
-            Some(last) => self.ends.get(last).copied().unwrap_or(self.len()),
+            Some(last) => self.ends.get(last).copied().unwrap_or(self.rows_end()),
             None => self.lead,
         };
         before(rows.start)..before(rows.end)

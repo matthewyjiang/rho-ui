@@ -42,6 +42,7 @@ mod scroll;
 mod scrollbar;
 pub(crate) mod session_links;
 pub(crate) mod streaming;
+pub(crate) mod tail;
 mod texts;
 pub(crate) mod turn_rail;
 mod video;
@@ -577,6 +578,10 @@ pub(crate) struct Transcript {
     /// The newest user message this client saw arrive, by its ID, and when
     /// on the app's clock: it rises into place as it comes.
     entered: Option<(String, Instant)>,
+    /// The messages the conversation doesn't have yet.
+    tail: tail::Tail,
+    /// The user messages that stood in the tail as they came, by ID.
+    stood: HashMap<String, tail::Stood>,
     /// How the entries of the last [`Self::sync`] came, or `Replay` since a
     /// rebuild ([`Self::truncate`]).
     feed: Feed,
@@ -663,6 +668,8 @@ impl Transcript {
             read: TreeRead::Stale,
             older: Older::None,
             entered: None,
+            tail: tail::Tail::default(),
+            stood: HashMap::new(),
             feed: Feed::Replay,
             models: None,
             listed: Rc::from([]),
@@ -1094,8 +1101,14 @@ impl Transcript {
         for (ix, entry) in entries.iter().enumerate().skip(seen_entries) {
             match entry {
                 Entry::User(message) if live => {
-                    let now = cx.background_executor().now();
-                    self.entered = Some((message.id().to_owned(), now));
+                    let id = message.id().to_owned();
+                    if let Some(stood) = self.tail.stands(message.text()) {
+                        // It is on screen already.
+                        self.stood.insert(id, stood);
+                    } else {
+                        let now = cx.background_executor().now();
+                        self.entered = Some((id, now));
+                    }
                 }
                 _ => {}
             }
@@ -1126,7 +1139,7 @@ impl Transcript {
             let opener = self.timeline.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
             if steer || matches!(opener, Some(Entry::Wake(_))) {
-                self.split(turn, entries, cx);
+                self.split(turn, steer.then_some(Working::Joined), entries, cx);
             }
         }
         // A finished turn that grows, as history replays, folds more rows.
@@ -1366,14 +1379,30 @@ impl Transcript {
         let sources = self.shown_parts(ix, entry, cx);
         let parts = sources.into_iter().enumerate();
         parts
-            .map(|(part, source)| self.part(row, part, source, cx))
+            .map(|(part, source)| {
+                // One that stood in the tail is parsed already.
+                let parsed = match entry {
+                    Entry::User(message) if source == message.text() => {
+                        (self.stood.get(message.id())).and_then(|stood| stood.text.clone())
+                    }
+                    _ => None,
+                };
+                self.part(row, part, source, parsed, cx)
+            })
             .collect()
     }
 
-    /// Part `part` of the Markdown of `row`'s entry, parsing `source` from
-    /// now.
-    fn part(&self, row: usize, part: usize, source: String, cx: &mut App) -> Markdown {
-        let text = cx.new(|cx| TextViewState::markdown(&source, cx));
+    /// Part `part` of the Markdown of `row`'s entry: `parsed`, or `source`,
+    /// parsing from now.
+    fn part(
+        &self,
+        row: usize,
+        part: usize,
+        source: String,
+        parsed: Option<Entity<TextViewState>>,
+        cx: &mut App,
+    ) -> Markdown {
+        let text = parsed.unwrap_or_else(|| cx.new(|cx| TextViewState::markdown(&source, cx)));
         let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let row = Rc::new(Cell::new(row));
@@ -1425,7 +1454,7 @@ impl Transcript {
             }
         }
         for (part, source) in (shown..).zip(sources) {
-            let markdown = self.part(row, part, source, cx);
+            let markdown = self.part(row, part, source, None, cx);
             self.markdown[ix].push(markdown);
         }
         self.markdown[ix].truncate(count);
@@ -1629,11 +1658,18 @@ impl Transcript {
     /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
     /// once caught up, the steer's runs, counted from the turn's start. So
     /// does an earlier steer's once the session is attached again.
-    fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
+    ///
+    /// The daemon's turn goes on past a steer, so what came before it shows
+    /// as `shows` says until that ends, rather than fold as the agent reads
+    /// the message.
+    fn split(&mut self, turn: usize, shows: Option<Working>, entries: &[Entry], cx: &mut App) {
         if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
             // With those that came and went since, as a replay may bring.
             for ended in joined..turn {
-                self.finish(ended, entries, cx);
+                match shows {
+                    Some(shows) => self.worked[ended] = shows,
+                    None => self.finish(ended, entries, cx),
+                }
             }
         }
     }
@@ -1848,7 +1884,9 @@ impl Transcript {
         measure
             // Sets its turn apart from the last. The first has it too, as
             // older turns may come above it.
-            .when(opened.is_some() && row_content.is_some(), Styled::pt_4)
+            .when(opened.is_some() && row_content.is_some(), |this| {
+                this.pt(self.prompt_gap(row, entries))
+            })
             .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
             .children(opened.map(|turn| {
@@ -1860,6 +1898,18 @@ impl Transcript {
             }))
             .children(ending)
             .into_any_element()
+    }
+
+    /// How far the prompt or wake at `row` is from what is above it.
+    fn prompt_gap(&self, row: usize, entries: &[Entry]) -> Rems {
+        let stood = match self.timeline.rows().get(row) {
+            Some(Row::Message(entry)) => match &entries[*entry] {
+                Entry::User(message) => self.stood.get(message.id()),
+                _ => None,
+            },
+            _ => None,
+        };
+        stood.map_or(PROMPT_GAP, |stood| stood.gap)
     }
 
     /// The row of `message`, which rises into place if it is the user's
@@ -1909,6 +1959,23 @@ impl Transcript {
         child_card::render(ix, call, linked, excerpt, stretch, &handlers.open, cx)
     }
 
+    /// Whether the last item of `row` is what a turn does now.
+    fn phase(&self, row: usize) -> Phase {
+        let turn = self.timeline.turn_of(row);
+        let running = turn.is_some() && turn == self.clock.running_turn();
+        // The last steps before a steer stay as they were too.
+        let joined = turn.filter(|&turn| self.worked[turn] == Working::Joined);
+        let last = match joined {
+            Some(turn) => self.timeline.turn_rows(turn).end,
+            None => self.timeline.rows().len(),
+        };
+        if (running || joined.is_some()) && row + 1 == last {
+            Phase::Live
+        } else {
+            Phase::Settled
+        }
+    }
+
     /// The content of the scroller's item at `place`: a message, a part of
     /// a long reply, or a run of work.
     pub(crate) fn render_content(
@@ -1931,10 +1998,8 @@ impl Transcript {
             return said;
         }
         let room = Room::of(window);
-        let turn = self.timeline.turn_of(row);
-        let running = turn.is_some() && turn == self.clock.running_turn();
-        let phase = if running && ends_row && row + 1 == self.timeline.rows().len() {
-            Phase::Live
+        let phase = if ends_row {
+            self.phase(row)
         } else {
             Phase::Settled
         };
@@ -2545,6 +2610,9 @@ fn reply_part(
         .child(lane);
     reach.row(id, row).into_any_element()
 }
+
+/// From a prompt's or a wake's row to what is above it.
+const PROMPT_GAP: Rems = Rems(1.);
 
 /// The least height of a [`reach_line`]: its buttons', and a little more to
 /// set them off from the text above.
