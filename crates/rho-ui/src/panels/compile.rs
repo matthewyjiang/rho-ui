@@ -1,6 +1,8 @@
 //! Compiles a panel's `view.tsx`, and Rho UI's own modules that it imports, to
 //! the JavaScript nsh runs: here for a page too, which has no compiler.
 
+mod conditions;
+
 use std::sync::LazyLock;
 
 use nsh_base::parts;
@@ -52,5 +54,7 @@ pub(crate) fn compile(source: &str) -> Result<PanelCode, String> {
 }
 
 fn module(name: &str, source: &str) -> Result<String, String> {
-    nsh_bundler::compile_module(name, source, &[controls().into()])
+    let compile = |source: &str| nsh_bundler::compile_module(name, source, &[controls().into()]);
+    // What is wrong is said of the author's own words.
+    compile(&conditions::keep(source)).or_else(|_| compile(source))
 }

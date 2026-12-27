@@ -17,7 +17,7 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _,
 };
 use rho_ui_core::panel::PanelCall;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{
     custom_panel::{alone, drawn, open},
@@ -373,9 +373,9 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             return new Promise(() => {});
         };
         export default () => <Panel>
-            {presses() >= 0 && <Toolbar>
+            {[presses()].map(() => <Toolbar>
                 <Button label=\"Barred\" onPress={() => press(\"barred\")} />
-            </Toolbar>}
+            </Toolbar>)}
             <Button label=\"Free\" onPress={() => { frees.set(frees() + 1); act(\"free\"); }} />
             {shown() && <Button label={`Alone ${frees()}`} onPress={() => press(\"alone\")} />}
             {shown() && <List items={[{ id: 1 }]} empty=\"None\">
@@ -413,6 +413,107 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             // Heard after the one before it.
             press(&mut ui, 64., "free");
             assert_eq!(count(name), 1, "{name} was sent again");
+        }
+    });
+}
+
+/// What stands behind a condition is made once while that holds, however often
+/// what it reads changes, and follows what it reads itself.
+#[test]
+fn what_stands_behind_a_condition_stays_while_it_holds() {
+    let view = r#"import { act, List, Panel, Row, signal, Text, Toolbar } from "rho-ui";
+        const program = signal({ count: 0, ready: true, item: { name: "one" } });
+        const made = {};
+        const Part = (props) => {
+            made[props.name] = (made[props.name] ?? 0) + 1;
+            return <Text>{props.name}</Text>;
+        };
+        const ready = () => program().ready;
+        const many = () => program().count >= 0;
+        const Returned = () => { return ready() ? <Part name="returned" /> : null; };
+        const Arrow = () => ready() && <Part name="arrow" />;
+        const said = [];
+        const Item = (props) => <Text>{say(props.name)}</Text>;
+        const say = (name) => { if (said.at(-1) !== name) said.push(name); return name; };
+        export default () => <Panel>
+            <Toolbar end={ready() && <Part name="prop" />} />
+            {ready() && <Part name="child" />}
+            <>{ready() && <Part name="fragment" />}</>
+            {ready() && many() && <Part name="chained" />}
+            {(ready() && (many() && (<Part name="brackets" />)))}
+            {!ready() ? null : <Part name="null" />}
+            {!many() ? "words" : ready() ? <Part name="ternary" /> : <Text>No</Text>}
+            {ready() /* not && */ && /* nor ? */ called()}
+            {ready() && <>{many() ? <Part name="nested" /> : "words"}</>}
+            <Returned /><Arrow />
+            {program().item && <Item name={program().item.name} />}
+            {ready() ? "" : act("gone", said)}
+            <Row title="Row" end={ready() && <Part name="row" />} />
+            <List items={[{ id: 1 }]}>{() => ready() ? <Part name="list" /> : <Row title="No" />}</List>
+        </Panel>;
+        const called = () => <Part name="called" />;
+        const steps = [
+            { count: 1 }, { count: 2 }, { item: { name: "two" } }, { item: null }, { count: 3 },
+        ];
+        steps.forEach((step, at) => setTimeout(() => program.set({ ...program(), ...step }), 100 * (at + 1)));
+        const kept = signal(null);
+        const keep = () => ready() && kept.set(<Text>Not drawn here</Text>);
+        keep();
+        setTimeout(() => { act("made", made); act("kept", !!kept()); program.set({ ...program(), ready: false }); }, 700);"#;
+    alone(|| {
+        let (mut ui, program) = open("panel-conditions", view, Ok(json!({})));
+        let act = |name: &str| {
+            program.asked.borrow().iter().find_map(|call| match call {
+                PanelCall::Act { name: act, args } if act == name => Some(args.clone()),
+                _ => None,
+            })
+        };
+        let done = |ui: &mut Harness| {
+            ui.cx.advance_clock(Duration::from_millis(50));
+            ui.frame();
+            act("gone").is_some()
+        };
+        ui.poll(WAIT, "the condition to end", done, Harness::labels_seen);
+        let once = [
+            "prop", "child", "fragment", "chained", "brackets", "null", "ternary", "called",
+            "nested", "returned", "arrow", "row", "list",
+        ];
+        let once: Value = once.map(|name| (name, 1)).into_iter().collect();
+        assert_eq!(act("made"), Some(once));
+        assert_eq!(
+            act("kept"),
+            Some(json!(true)),
+            "what draws nothing still runs"
+        );
+        assert_eq!(act("gone"), Some(json!(["one", "two"])));
+        assert!(
+            ui.label("panel-failed").is_none(),
+            "{:?}",
+            ui.label("panel-failed")
+        );
+    });
+}
+
+/// A view can ask whether a function or a prop of its own gave anything to
+/// draw.
+#[test]
+fn a_view_can_draw_something_else_for_nothing() {
+    let view = r#"import { act, Panel, signal, Text } from "rho-ui";
+        const failed = signal(false);
+        const said = () => failed() && <Text>It failed.</Text>;
+        const Other = () => <Text>{(act("other"), "All is well.")}</Text>;
+        const Card = (props) => <>{props.note ? <Text>Note</Text> : <Text>{(act("bare"), "Bare")}</Text>}</>;
+        export default () => <Panel>
+            {said() || <Other />}
+            <Card note={failed() && <Text>It failed.</Text>} />
+        </Panel>;"#;
+    alone(|| {
+        let (mut ui, program) = open("panel-nothing", view, Ok(json!({})));
+        for part in ["other", "bare"] {
+            let drawn =
+                move |call: &PanelCall| matches!(call, PanelCall::Act { name, .. } if name == part);
+            let asked = Rc::clone(&program.asked);
+            ui.wait_until(part, move |_, _, _| asked.borrow().iter().any(drawn));
         }
     });
 }

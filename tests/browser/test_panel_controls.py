@@ -126,6 +126,141 @@ def test_a_control_is_as_high_wherever_it_stands(page, machine):
     assert heights() == pytest.approx(alone, abs=1), "but for how a half pixel is rounded"
 
 
+COUNTING = """
+import { act, Button, data, Dialog, Field, Panel, Segmented, signal, Text } from "rho-ui";
+const program = data();
+const note = signal("");
+const asking = signal("");
+const Ask = (props) => (
+  <Dialog open={props.open} title={`${props.verb} it?`} onClose={() => asking.set("")}
+    confirm={{ label: props.verb, onPress: () => act(props.verb) }}>
+    <Text>It starts again.</Text>
+  </Dialog>
+);
+const Step = (props) => (
+  <Dialog open={props.open} title={props.name} onClose={() => asking.set("")} confirm={{ label: "Go on", onPress: () => { if (props.next) asking.set(props.next); } }} />
+);
+const Opens = (props) => <Button label={`${props.verb}…`} onPress={() => asking.set(props.verb)} />;
+const kinds = ["All", "Bugs", "Ideas", "Questions", "Waiting", "Closed"].map((name) => ({ value: name, label: `${name} 334` }));
+export default () => (
+  <Panel>
+    <Text>{`Count ${program().count}`}</Text>
+    <Segmented label="Kind" choices={kinds} value="All" onChange={() => {}} />
+    {program().ready && <Field label="Note" value={note()} onChange={note.set} />}
+    <Opens verb="Reset" />
+    <Ask verb="Reset" open={asking() === "Reset"} />
+    <Opens verb="Clear" />
+    {asking() === "Clear" && <Ask verb="Clear" open />}
+    <Opens verb="Bare" />
+    {asking() === "Bare 2" && <Step open name="Bare 2" next="" />}
+    {asking() === "Bare" && <Step open name="Bare" next="Bare 2" />}
+    <Opens verb="Same" />
+    <Step open={asking() === "Same"} name="Same" next="Same 2" />
+    <Step open={asking() === "Same 2"} name="Same 2" next="Same 3" />
+    <Step open={asking() === "Same 3"} name="Same 3" next="Same 1" />
+    <Step open={asking() === "Same 1"} name="Same 1" next="" />
+    <Opens verb="Redraw" />
+    {[program().count].map(() => <Ask verb="Redraw" open={asking() === "Redraw"} />)}
+  </Panel>
+);
+"""
+# Counts how often it is asked. An act goes on until the file "go" is there.
+COUNTER = """
+import json, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+count = here / "count"
+if sys.argv[-1] == "act":
+    while not (here / "go").exists():
+        time.sleep(0.05)
+else:
+    count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
+print(json.dumps({"data": {"count": int(count.read_text()), "ready": True}}))
+"""
+
+
+def open_counting(page, machine):
+    """The panel of `COUNTING`, its folder, and a wait for its next data."""
+    folder = Folder(machine, COUNTING).at
+    (folder / "rows.py").write_text(COUNTER)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+
+    def next_data():
+        seen = panel.get_by_text(re.compile("^Count")).inner_text()
+        expect(panel.get_by_text(seen, exact=True)).to_have_count(0)
+
+    expect(panel.get_by_role("textbox", name="Note")).to_be_visible()
+    return panel, folder, next_data
+
+
+def test_typing_goes_on_as_data_comes(page, machine):
+    """In a field behind a condition that reads the data and stays true."""
+    panel, _, next_data = open_counting(page, machine)
+    note = panel.get_by_role("textbox", name="Note")
+    note.click()
+    for part in ("one ", "two ", "three"):
+        page.tab.keyboard.type(part)
+        next_data()
+    expect(note).to_have_value("one two three")
+
+
+def test_a_dialog_closes_after_its_own_action(page, machine):
+    """Also when new data drew it anew meanwhile, but not one that was opened
+    since the user closed it."""
+    panel, folder, next_data = open_counting(page, machine)
+    dialog = panel.get_by_role("alertdialog")
+
+    def ask(verb):
+        panel.get_by_role("button", name=f"{verb}…").click()
+        dialog.get_by_role("button", name=verb, exact=True).click()
+
+    ask("Redraw")
+    next_data()
+    (folder / "go").touch()
+    expect(dialog).to_have_count(0)
+
+    for verb in ("Reset", "Clear"):
+        (folder / "go").unlink()
+        ask(verb)
+        page.press("Escape")
+        expect(dialog).to_have_count(0)
+        panel.get_by_role("button", name=f"{verb}…").click()
+        again = dialog.get_by_role("button", name=verb, exact=True)
+        expect(again).to_have_attribute("aria-busy", "true")
+        (folder / "go").touch()
+        expect(again).not_to_have_attribute("aria-busy", "true")
+        # One that closes is there for a moment more, and the act itself brings data.
+        next_data()
+        next_data()
+        expect(dialog).to_be_visible()
+        page.press("Escape")
+        expect(dialog).to_have_count(0)
+
+
+def test_a_dialogs_action_can_open_the_next(page, machine):
+    """Whichever of them comes first in the view."""
+    panel, _, _ = open_counting(page, machine)
+    dialog = panel.get_by_role("alertdialog")
+    for steps in (["Bare", "Bare 2"], ["Same", "Same 2", "Same 3", "Same 1"]):
+        panel.get_by_role("button", name=f"{steps[0]}…").click()
+        for step in steps:
+            expect(dialog).to_have_count(1)
+            expect(dialog).to_have_accessible_name(step)
+            dialog.get_by_role("button", name="Go on").click()
+        expect(dialog).to_have_count(0)
+
+
+def test_segments_show_all_their_words(page, machine):
+    panel, _, _ = open_counting(page, machine)
+    cut = panel.get_by_role("radio").evaluate_all(
+        "all => all.flatMap(one => [one, ...one.querySelectorAll('*')]).filter(one => one.scrollWidth > one.clientWidth + 1).map(one => one.innerText)"
+    )
+    assert cut == []
+
+
 @on_a_phone
 def test_a_panels_dialog_stays_above_a_phones_keyboard(page, machine):
     """With the keyboard up, all of a dialog is in what is left of the panel,

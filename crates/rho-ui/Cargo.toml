@@ -115,6 +115,9 @@ nsh-bundler = { version = "=0.11.1", default-features = false }
 nsh-core = { version = "=0.11.1", default-features = false }
 nsh-engine = { version = "=0.11.1", default-features = false }
 nsh-platform-gpui = { version = "=0.11.1", default-features = false, features = ["js", "svg"] }
+# The parser nsh-bundler reads TSX with, for what panels/compile/conditions.rs
+# writes differently first. The version nsh-bundler has: move both together.
+oxc = { version = "=0.153.0", features = ["ast_visit"] }
 # An error that a panel's view leaves in a promise comes from nsh only as a line
 # of its log.
 log = "0.4"
