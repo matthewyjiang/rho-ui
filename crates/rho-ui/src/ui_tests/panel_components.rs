@@ -252,10 +252,11 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
 }
 
 /// How much of what is drawn of a control may look other than Kit's: a share
-/// of its pixels, each off by more than [`OFF`] of 255 in a color. The edges of
-/// icons are smoothed otherwise: that was 3.3 % at the most.
-const SHARE: f64 = 0.06;
-const OFF: u8 = 24;
+/// of its pixels. All that are right have none; a checkbox without its round
+/// corners has 7 %.
+const SHARE: f64 = 0.02;
+/// How far a color may be off, of 255. Fills are the same to 1.
+const OFF: u8 = 8;
 
 /// Every component of a panel is drawn as Kit draws the control it is named
 /// for: as large, in the same place, with the same colors.
@@ -326,38 +327,55 @@ fn differences(
             .find(|pixel| f64::from(*pixel) >= at)
             .unwrap_or(0)
     };
-    let left = device(panel.left());
-    let top = device(panel.top());
+    let (left, top) = (device(panel.left()), device(panel.top()));
     let blank = kits.get_pixel(0, 0).0;
-    let off = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > OFF);
     // nsh makes a line of text a whole number of pixels high, which Kit
-    // doesn't, so each control may stand a device pixel further down.
+    // doesn't, so a control may stand a little further down than the last.
     let mut lower = 0;
     let mut wrong = Vec::new();
     for (name, at) in rows {
+        let (columns, lines) = (
+            device(at.left())..device(at.right()),
+            device(at.top())..device(at.bottom()),
+        );
         let share = |lower: u32| {
+            let our = |x: u32, y: u32| ours.get_pixel(left + x, top + y + lower).0;
+            let kit = |x: u32, y: u32| kits.get_pixel(x, y).0;
             let (mut other, mut drawn) = (0_u32, 0_u32);
-            for y in device(at.top())..device(at.bottom()) {
-                for x in device(at.left())..device(at.right()) {
-                    let kit = kits.get_pixel(x, y).0;
-                    let mut ours = (0..3).map(|near| {
-                        let y = (top + y + lower + near).saturating_sub(1);
-                        ours.get_pixel(left + x, y).0
-                    });
-                    if off(kit, blank) || ours.clone().nth(1).is_some_and(|our| off(our, blank)) {
-                        drawn += 1;
-                        other += u32::from(ours.all(|our| off(kit, our)));
-                    }
+            for y in lines.clone() {
+                for x in columns.clone() {
+                    let (a, b) = (our(x, y), kit(x, y));
+                    drawn += u32::from(!same(a, blank) || !same(b, blank));
+                    let right = same(a, b) || (among(a, kit, x, y) && among(b, our, x, y));
+                    other += u32::from(!right);
                 }
             }
             f64::from(other) / f64::from(drawn.max(1))
         };
-        let (here, below) = (share(lower), share(lower + 1));
-        lower += u32::from(below < here);
-        let share = here.min(below);
+        let shares = (lower..lower + 3).map(|lower| (share(lower), lower));
+        let least = shares.min_by(|a, b| a.0.total_cmp(&b.0));
+        let (share, at) = least.expect("three places");
+        lower = at;
         if share > SHARE {
             wrong.push(format!("{name}: {:.1} % of its pixels", share * 100.));
         }
     }
     wrong
+}
+
+fn same(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= OFF)
+}
+
+/// Whether `color` is between those of `picture` right around `x` and `y`:
+/// the two smooth their edges differently.
+fn among(color: [u8; 4], picture: impl Fn(u32, u32) -> [u8; 4], x: u32, y: u32) -> bool {
+    let near = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)));
+    let near: Vec<_> = near.map(|(x, y)| picture(x, y)).collect();
+    color.iter().enumerate().all(|(part, color)| {
+        let parts = || near.iter().map(|near| near[part]);
+        let (least, most) = (parts().min(), parts().max());
+        least.is_some_and(|least| color.saturating_add(OFF) >= least)
+            && most.is_some_and(|most| color.saturating_sub(OFF) <= most)
+    })
 }

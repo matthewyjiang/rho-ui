@@ -21,7 +21,7 @@ export const Segmented = (props: Props) => (
       {choices(props).map(({ value, label }, at, all) => (
         <Radio checked={props.value === value} onChange={() => props.onChange(value)}
           class={`h-8 min-h-(--finger) ${touch() ? "min-w-(--finger)" : "min-w-8"} ${label.length > 6 ? "shrink" : "shrink-0"} items-center justify-center border-y border-r border-border bg-background px-2 cursor-default transition-colors duration-150
-            hover:bg-picked-hover checked:bg-picked checked:shadow-[inset_0_-2px_0_var(--ring)] focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]
+            hover:bg-picked-hover checked:bg-picked checked:shadow-[inset_0_-1px_0_var(--ring)] focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]
             ${at === 0 ? "rounded-l-(--radius) border-l" : ""} ${at === all.length - 1 ? "rounded-r-(--radius)" : ""}`}>
           <Text class="min-w-0 max-w-full text-sm leading-[1.25] text-foreground" style={{ numberOfLines: 1 }}>{label}</Text>
         </Radio>
