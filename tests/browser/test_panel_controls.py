@@ -63,7 +63,7 @@ def test_a_panels_actions_say_how_they_went(page, machine):
 
 EVERYWHERE = """
 import {
-  Button, Checkbox, Dialog, Field, Menu, MenuItem, Panel, Row, Search, Segmented, Select, signal, Switch, Tabs,
+  Button, Checkbox, Dialog, Field, Menu, MenuItem, Panel, Row, Search, Segmented, Select, signal, Switch, Tabs, Toolbar,
 } from "rho-ui";
 const no = () => {};
 const where = signal("Panel");
@@ -87,15 +87,15 @@ export default () => (
     {where() === "Row" && <Row title="Open"><All /></Row>}
     <Button label="In a row" onPress={() => where.set("Row")} />
     <Button label="In a dialog" onPress={() => where.set("Dialog")} />
-    <Dialog open={where() === "Dialog"} title="Dialog" onClose={() => where.set("")}><All /></Dialog>
+    <Toolbar><Dialog open={where() === "Dialog"} title="Dialog" onClose={() => where.set("")}><All /></Dialog></Toolbar>
   </Panel>
 );
 """
 
 
 def test_a_control_is_as_high_wherever_it_stands(page, machine):
-    """Right in a panel, in what a row opens to and in a dialog. A panel's
-    column has height to spare, which none of them takes."""
+    """Right in a panel, whose column has height to spare, in what a row opens
+    to and in a dialog, also one that is written in a toolbar."""
     Folder(machine, EVERYWHERE)
     open_session(page)
     page.click("toggle-right-panel")
@@ -110,7 +110,7 @@ def test_a_control_is_as_high_wherever_it_stands(page, machine):
         for role, those in names.items():
             for name in those:
                 control = panel.get_by_role(role, name=name, exact=True)
-                control = control.locator("..") if role == "textbox" else control
+                control = control.locator("../..") if role == "textbox" else control
                 found[name] = round(control.bounding_box()["height"])
         return found
 

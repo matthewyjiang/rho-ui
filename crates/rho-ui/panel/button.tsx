@@ -2,7 +2,7 @@
 import { computed, context, signal, Text, View, type JSX } from "nsh";
 import { Button as Base, Menu as BaseMenu, MenuItem as BaseItem, MenuSeparator, Tooltip } from "nsh/base";
 import { action, runs, Where, within } from "rho-ui/action";
-import { self } from "rho-ui/bars";
+import { Bars, InLine, self } from "rho-ui/bars";
 import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 import type { Icon as IconName } from "rho-ui";
@@ -12,6 +12,11 @@ type Look = NonNullable<Props<typeof Panels.Button>["look"]>;
 
 /** Whether the buttons below it are of the small size, as in a list's row. */
 export const Small = context(false);
+
+/** A column of its own, such as a dialog's, wherever it is written: also in a bar or at a row's end. */
+export const Column = (props: { children: JSX.Element }) => (
+  <Bars.Provider value={null}><InLine.Provider value={false}><Small.Provider value={false}>{props.children}</Small.Provider></InLine.Provider></Bars.Provider>
+);
 
 export const RING = "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-focus";
 

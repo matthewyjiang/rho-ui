@@ -1,8 +1,8 @@
 // One line of a list, which may open.
 import { computed, Text, View } from "nsh";
 import { Where, within } from "rho-ui/action";
-import { Bars, InLine } from "rho-ui/bars";
-import { Menu, Small } from "rho-ui/button";
+import { InLine } from "rho-ui/bars";
+import { Column, Menu, Small } from "rho-ui/button";
 import { Icon } from "rho-ui/core";
 import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
@@ -39,7 +39,7 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
           {"menu" in props && <Menu icon="ellipsis" name="More">{props.menu}</Menu>}
         </Where.Provider></Small.Provider></InLine.Provider>
       </View>
-      {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Bars.Provider value={null}><Where.Provider value={within(() => "in", where)}>{shown(props.children)}</Where.Provider></Bars.Provider></View>}
+      {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Column><Where.Provider value={within(() => "in", where)}>{shown(props.children)}</Where.Provider></Column></View>}
     </View>
   );
 }

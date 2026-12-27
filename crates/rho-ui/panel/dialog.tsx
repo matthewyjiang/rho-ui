@@ -2,8 +2,7 @@
 import { cleanup, context, Scroll, signal, Text, View } from "nsh";
 import { Dialog as Base } from "nsh/base";
 import { action, Trouble, Where, within, type Place } from "rho-ui/action";
-import { Bars } from "rho-ui/bars";
-import { Drawing } from "rho-ui/button";
+import { Column, Drawing } from "rho-ui/button";
 import { Cross, Notice } from "rho-ui/notice";
 import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
@@ -19,7 +18,7 @@ export function Dialog(props: Props) {
     <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) props.onClose(); }}
       accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}
       class="flex-1 px-4 pt-4" style={{ paddingBottom: "calc(env(keyboard-inset-height) + 16px)" }}>
-      <Opened {...props} where={where} />
+      <Column><Opened {...props} where={where} /></Column>
     </Base>
   );
 }
@@ -49,7 +48,7 @@ function Opened(props: Props & { where: Place }) {
             <Asking.Provider value={{ confirm: props.confirm && confirm, close: () => props.onClose() }}>
               {/* The padding leaves a control's focus ring its room. */}
               <Scroll class="-my-1 shrink" contentClass="gap-3 px-4 py-1">
-                <Bars.Provider value={null}>{shown(props.children)}</Bars.Provider>
+                {shown(props.children)}
               </Scroll>
             </Asking.Provider>
           </Where.Provider>
