@@ -87,11 +87,11 @@ fn a_reply_links_the_sessions_it_mentions() {
 
     let active = |ui: &mut Harness| ui.session().id().clone();
     let gone = links(&mut ui, "an old one")[0].bounds().center();
-    press(&mut ui, gone, MouseButton::Left);
+    link_menu::press(&mut ui, gone, MouseButton::Left);
     assert_eq!(link_menu::notices(&mut ui), 1);
     assert_eq!(active(&mut ui), session);
     let menu = links(&mut ui, "Menu")[0].bounds().center();
-    press(&mut ui, menu, MouseButton::Left);
+    link_menu::press(&mut ui, menu, MouseButton::Left);
     ui.wait_for_session("the session", |session| session.id().as_str() == "w2");
 }
 
