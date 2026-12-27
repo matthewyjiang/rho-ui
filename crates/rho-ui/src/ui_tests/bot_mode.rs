@@ -43,6 +43,8 @@ fn a_channels_default_mode_asks_before_bypass() {
     let [first, second] = [(); 2].map(|()| local.add_bot(approval_bot()));
     let mut ui = open_bots("bot-mode", &local, &[], StateDb::in_memory());
     ui.wait_until("the bot", |window, _, _| is_usable(window, FOLD));
+    // The mode is below the switches, out of sight in a lower window.
+    scale_window(&mut ui, 100, (1200., 1000.));
     ui.click(FOLD);
     ui.wait_until("an older Rho", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
@@ -103,6 +105,8 @@ fn a_refused_default_mode_leaves_the_one_before() {
     local.fail_default_mode(Some("The bot's file can't be written."));
     let mut ui = open_bots("bot-mode-refused", &local, &[], StateDb::in_memory());
     ui.wait_until("the bot", |window, _, _| is_usable(window, FOLD));
+    // The mode is below the switches, out of sight in a lower window.
+    scale_window(&mut ui, 100, (1200., 1000.));
     ui.click(FOLD);
     wait_for_mode(&mut ui, "Auto");
     local.hold(Answers::BotCalls);

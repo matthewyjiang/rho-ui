@@ -225,7 +225,16 @@ impl ChannelRow {
             on: allowed,
             change: BotChannelChange::WebAccess(!allowed),
         });
-        let switches = [work, posts, web].into_iter().flatten();
+        let shell = self.channel.shell_access.map(|allowed| Toggle {
+            id: "shell-access",
+            label: "Shell access",
+            help: "Anyone who can ask here can read all the Git history of the shared projects: \
+                   also deleted files, stashes and anything ever staged.",
+            what: "shell access",
+            on: allowed,
+            change: BotChannelChange::ShellAccess(!allowed),
+        });
+        let switches = [work, posts, web, shell].into_iter().flatten();
         switches.filter(|_| self.key.id.is_some())
     }
 

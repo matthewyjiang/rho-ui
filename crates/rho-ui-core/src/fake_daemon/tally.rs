@@ -100,6 +100,7 @@ impl FakeDaemon {
         channel.work_approval = Some(BotWorkApproval::new(true, "first".into()));
         channel.post_approval = Some(BotWorkApproval::new(true, "first".into()));
         channel.web_access = Some(false);
+        channel.shell_access = Some(false);
         channel.default_mode = Some(PermissionMode::Auto);
         channel.accounts = vec![BotAccount::new("u-john", "john", BotLevel::Ask)];
         let mut discord = BotDiscord::new("app-1", "matt", "https://discord.com/x");
