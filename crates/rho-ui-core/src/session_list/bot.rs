@@ -171,6 +171,17 @@ fn is_chat_folder(cwd: &Path) -> bool {
     }
 }
 
+/// Whether `cwd`, on a machine of any system, is in a bot's folder, its
+/// private chat's or a channel's, where Rho lets no one start a session.
+/// As for the chat's, only a Rho home named `.rho` is known.
+pub fn is_in_bot_folder(cwd: &Path) -> bool {
+    let cwd = cwd.to_string_lossy();
+    let parts: Vec<&str> = cwd.split(['/', '\\']).collect();
+    parts
+        .windows(2)
+        .any(|pair| matches!(pair, [".rho", "bot" | "bots"]))
+}
+
 fn element_id(session: &SessionKey) -> Arc<str> {
     format!("session-{session}").into()
 }

@@ -57,10 +57,10 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs,
-    Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing,
-    Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
+    server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
+    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached,
+    Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId,
+    SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -2732,7 +2732,11 @@ impl RhoApp {
             }
             Pane::Empty => None,
         };
-        on_screen.or_else(|| self.last_project.clone())
+        // A session whose bot its machine has yet to name, or a draft an
+        // earlier run left, may be in a bot's folder.
+        on_screen
+            .filter(|place| !session_list::is_in_bot_folder(&place.path))
+            .or_else(|| self.last_project.clone())
     }
 
     /// Where a new session starts: in [`Self::current_project`], else in

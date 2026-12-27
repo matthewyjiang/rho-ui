@@ -36,7 +36,7 @@ use crate::{
 };
 
 mod bot;
-pub use bot::BotSeat;
+pub use bot::{is_in_bot_folder, BotSeat};
 mod family;
 mod headline;
 mod lead_tree;

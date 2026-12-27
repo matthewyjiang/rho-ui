@@ -1803,3 +1803,43 @@ fn start_outside(ui: &mut Harness, what: &'static str) {
     });
     close_project_window(ui);
 }
+
+/// After a restart, a new session starts outside the bot's folder also
+/// while its machine has yet to say that the session on screen is its
+/// bot's.
+#[test]
+fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
+    let home = tempfile::tempdir().expect("a home");
+    let rho_home = home.path().join(".rho");
+    let machines = || Machines {
+        dir: Some(LaunchDir::Default(None)),
+        rho_home: Some(rho_home.clone()),
+        ..Machines::default()
+    };
+    let daemon = FakeDaemon::start(Script {
+        bot: BotMethods::Served,
+        // Names the daemon, so the app reopens its last session.
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let target = daemon.target();
+    let mut ui = Harness::open_with("bot-unknown", target, Some(daemon), machines());
+    ui.wait_until("the bot", |window, _, _| is_visible(window, "bot-local"));
+    ui.click("bot-local");
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let chat = ui.session().id().clone();
+
+    ui.fake().hold(Answers::BotCalls);
+    let mut ui = ui.reopen_on("bot-unknown-restart", machines());
+    ui.wait_for_session("the chat again", |session| {
+        *session.id() == chat && !session.is_replaying()
+    });
+    ui.click("new-session");
+    ui.wait_until("a draft in no project", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.session_key().is_some()
+        })
+    });
+}
