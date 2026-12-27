@@ -203,7 +203,7 @@ export type Icon =
   | "folder-git-2" | "folder-open" | "folder-plus" | "frame" | "gallery-vertical-end" | "gamepad-2" | "gauge"
   | "git-branch" | "git-commit-horizontal" | "git-fork" | "git-merge" | "git-pull-request"
   | "git-pull-request-closed" | "git-pull-request-draft" | "github" | "globe" | "gpu" | "graduation-cap"
-  | "hard-drive" | "hash" | "heart" | "heart-off" | "hexagon" | "hourglass" | "house" | "image" | "image-off"
+  | "hammer" | "hard-drive" | "hash" | "heart" | "heart-off" | "hexagon" | "hourglass" | "house" | "image" | "image-off"
   | "inbox" | "info" | "inspector" | "key-round" | "keyboard" | "laptop" | "layers" | "layout-dashboard"
   | "layout-list" | "link" | "list-checks" | "list-filter" | "list-tree" | "loader" | "loader-circle" | "lock"
   | "lock-open" | "log-in" | "mail" | "map" | "map-pin" | "maximize" | "memory-stick" | "menu"

@@ -332,6 +332,8 @@ gpui_kit::assets::icon_assets!(
         Terminal,
         Brain,
         Wrench,
+        // A panel's own icon.
+        Hammer,
         Shield,
         Zap,
         CornerDownRight,

@@ -253,7 +253,7 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
 
 /// How much of what is drawn of a control may look other than Kit's: a share
 /// of its pixels. All that are right have none; a checkbox without its round
-/// corners has 7 %.
+/// corners has 3 %.
 const SHARE: f64 = 0.02;
 /// How far a color may be off, of 255. Fills are the same to 1.
 const OFF: u8 = 8;
