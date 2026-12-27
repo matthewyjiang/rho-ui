@@ -355,7 +355,7 @@ fn stopped_a_while(cut: CutShort) -> String {
         _ => " Background processes stop too.",
     };
     format!(
-        "{}{cuts} The service there starts Rho again within a minute.",
+        "{}{cuts} Rho's service starts it again within a minute.",
         cut.sentence()
     )
 }
