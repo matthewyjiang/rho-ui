@@ -37,7 +37,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, navigation::add_button, outdated_item, status_mark,
+    described, machine_picker, navigation::add_button, nothing, outdated_item, status_mark,
     unreachable_section, value, Mark, SettingsView, Tone,
 };
 use crate::{
@@ -169,6 +169,8 @@ impl SettingsView {
             };
             forge_section(host, forge, entry, standing, &target)
         };
+        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
+        let none = none.then(|| Section::new().item(nothing("No forges")));
         // Those rho lists, then the entries it doesn't: one just added, or
         // every new one while it can't use the file.
         let listed = listed.unwrap_or_default();
@@ -177,7 +179,8 @@ impl SettingsView {
             .filter(|entry| !listed.iter().any(|forge| forge.host == entry.key));
         page.groups(
             (listed.iter().map(|forge| section(&forge.host, Some(forge))))
-                .chain(unlisted.map(|entry| section(&entry.key, None))),
+                .chain(unlisted.map(|entry| section(&entry.key, None)))
+                .chain(none),
         )
     }
 
