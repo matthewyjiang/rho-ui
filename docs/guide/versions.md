@@ -28,7 +28,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.34 | [Automatic compaction](./settings#rho). [Suggested next message](./suggested-message). |
 | 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). |
 | 3.36 | [Multiple bots](./sessions#private-bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). |
-| 3.37 | [Discord post approval, web access and Auto work](./settings#work-requests-in-discord). |
+| 3.37 | [Discord post approval, web access and default mode](./settings#work-requests-in-discord). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 

@@ -13,7 +13,7 @@ use std::{
 use gpui_kit::{Context, SharedString, Task, Window};
 use rho_ui_core::{
     Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
-    DaemonError, DaemonId, SessionId, WorkAsker,
+    DaemonError, DaemonId, PermissionMode, SessionId, WorkAsker,
 };
 
 use crate::{
@@ -555,6 +555,14 @@ impl Bots {
     ) -> Option<BotLevel> {
         self.asked_of(key, channel).find_map(|asked| match asked {
             BotChannelChange::Level { account: of, level } if of == account => Some(*level),
+            _ => None,
+        })
+    }
+
+    /// The default mode asked for in `channel`, until its answer comes.
+    pub(crate) fn asked_mode(&self, key: &BotKey, channel: &str) -> Option<PermissionMode> {
+        self.asked_of(key, channel).find_map(|asked| match asked {
+            BotChannelChange::DefaultMode(mode) => Some(*mode),
             _ => None,
         })
     }

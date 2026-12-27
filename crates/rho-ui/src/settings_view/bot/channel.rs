@@ -1,9 +1,11 @@
 //! A channel's row on the Bot page: its name, which opens its session, and
-//! who may do something there; unfolded, what each account may do, the lead
-//! that gets its work and what the bot may read, each with what changes it.
+//! who may do something there; unfolded, what each account may do, the mode
+//! its work runs in, the lead that gets it and what the bot may read, each
+//! with what changes it.
 
 mod folders;
 mod lead;
+mod mode;
 
 use std::rc::Rc;
 
@@ -39,7 +41,8 @@ use crate::{
     workspaces::Workspaces,
 };
 
-/// How wide the level's column is: "Can start work" and its caret.
+/// How wide the level's column is, and the default mode's button: "Can start
+/// work" and its caret.
 const LEVEL_WIDTH: Rems = rems(9.);
 
 /// How wide the names of the parts are beside them.
@@ -172,6 +175,7 @@ impl ChannelRow {
                     self.switches()
                         .map(|toggle| self.switch(toggle, options, cx)),
                 )
+                .children(self.default_mode(options, cx))
                 .children(self.lead(options, cx))
                 .child(part("Folders", self.can_read(options, cx), options, cx))
         });
@@ -243,20 +247,7 @@ impl ChannelRow {
             .disabled(pending)
             .with_size(options.size())
             .on_click(move |_, window, cx| submit(window, cx));
-        let text = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(space::PART)
-            .child(label)
-            .child(hint(help, cx));
-        h_flex()
-            .items_start()
-            .gap(space::GROUP)
-            .when(!options.layout().is_vertical(), |row| {
-                row.pl(PART_WIDTH + space::GROUP)
-            })
-            .child(text)
-            .child(switch)
+        setting(label, help, switch, options, cx)
     }
 
     fn chevron(&self) -> Button {
@@ -567,6 +558,29 @@ fn part(name: &'static str, content: Div, options: &RenderOptions, cx: &App) -> 
             .child(name.w(PART_WIDTH).h(LIST_ROW))
             .child(content.flex_1().min_w_0())
     }
+}
+
+/// The setting `label` with `control` at the end of its line and `help`
+/// under both, in line with what the parts hold.
+fn setting(
+    label: &'static str,
+    help: &'static str,
+    control: impl IntoElement,
+    options: &RenderOptions,
+    cx: &App,
+) -> Div {
+    let line = h_flex()
+        .items_start()
+        .gap(space::GROUP)
+        .child(div().flex_1().min_w_0().child(label))
+        .child(control);
+    v_flex()
+        .gap(space::PART)
+        .when(!options.layout().is_vertical(), |setting| {
+            setting.pl(PART_WIDTH + space::GROUP)
+        })
+        .child(line)
+        .child(hint(help, cx))
 }
 
 /// `rows` in a border, a line between each two, which is no part of a row's

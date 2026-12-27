@@ -7,13 +7,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
-    BotChannelLeadParams, BotChannelLeadResponse, BotChannelLevelParams, BotChannelOpenResponse,
-    BotChannelParams, BotChannelWebAccessParams, BotChannelWorkApprovalParams,
-    BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord,
-    BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder, BotGetParams, BotId,
-    BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval, BotRemovalParams,
-    BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse, BotState,
-    BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity, ErrorCode, RpcError, SessionId,
+    BotChannelDefaultModeParams, BotChannelLeadParams, BotChannelLeadResponse,
+    BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWebAccessParams,
+    BotChannelWorkApprovalParams, BotChannelWritersResponse, BotChannelsParams,
+    BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams, BotDiscordRemoveParams,
+    BotEntry, BotFolder, BotGetParams, BotId, BotLevel, BotOpenParams, BotOpenResponse, BotPart,
+    BotRemoval, BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams,
+    BotSetResponse, BotState, BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity,
+    ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -23,6 +24,7 @@ use super::{
     service::Fake,
     FakeDaemon, FakeSession, State,
 };
+use crate::PermissionMode;
 
 /// The token the fake daemon's Discord refuses.
 pub const REFUSED_BOT_TOKEN: &str = "refused-token";
@@ -71,6 +73,8 @@ pub(super) struct FakeBot {
     leads: BTreeMap<(BotId, String), SessionId>,
     /// Why no work starts, if a test says so.
     pub(super) work_fails: Option<&'static str>,
+    /// Why no channel's default mode changes, if a test says so.
+    mode_fails: Option<&'static str>,
 }
 
 impl FakeBot {
@@ -81,6 +85,7 @@ impl FakeBot {
             next_id: 1,
             leads: BTreeMap::new(),
             work_fails: None,
+            mode_fails: None,
         }
     }
 
@@ -592,6 +597,24 @@ impl BotService for Fake {
         Ok(BotChangeResponse::default())
     }
 
+    async fn set_default_mode(
+        &self,
+        params: BotChannelDefaultModeParams,
+    ) -> Result<BotChangeResponse, RpcError> {
+        self.bot_call().await?;
+        let state = self.lock();
+        if let Some(why) = state.bot.mode_fails {
+            return Err(failed(why));
+        }
+        state
+            .bot
+            .change(Some(&params.bot_id), &params.channel, |channel| {
+                channel.default_mode = Some(params.mode);
+                Ok(())
+            })?;
+        Ok(BotChangeResponse::default())
+    }
+
     async fn channel_lead(
         &self,
         params: BotChannelLeadParams,
@@ -745,6 +768,33 @@ impl FakeDaemon {
     pub fn set_channel_lead(&self, bot: &BotId, channel: &str, lead: Option<&str>) {
         let mut state = self.service.lock();
         let set = state.bot.set_lead(bot, channel, lead.map(SessionId::new));
+        set.expect("a channel of the bot's");
+    }
+
+    /// Refuses each change of a channel's default mode for `why`, or takes
+    /// them again.
+    pub fn fail_default_mode(&self, why: Option<&'static str>) {
+        self.service.lock().bot.mode_fails = why;
+    }
+
+    /// Sets the default mode of `channel` of this bot, as `rho bot mode` in a
+    /// terminal does; `None` is one only a newer rho knows.
+    ///
+    /// # Panics
+    /// If the bot doesn't answer in the channel.
+    pub fn set_channel_mode(&self, bot: &BotId, channel: &str, mode: Option<PermissionMode>) {
+        let mode = mode.map_or(
+            rho_protocol::PermissionMode::Unknown,
+            PermissionMode::to_wire,
+        );
+        let set = self
+            .service
+            .lock()
+            .bot
+            .change(Some(bot), channel, |channel| {
+                channel.default_mode = Some(mode);
+                Ok(())
+            });
         set.expect("a channel of the bot's");
     }
 
