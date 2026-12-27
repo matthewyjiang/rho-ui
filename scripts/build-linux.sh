@@ -6,10 +6,10 @@
 # what it built.
 #
 # Its GCC links what an old libstdc++ lacks into the program. GCC 13, not the
-# image's own 14, which made QuickJS, the engine that draws Mermaid diagrams,
-# up to 2.5 times slower (run 51176605543), on Ubuntu 24.04 too. Rust, Zig,
-# cargo's downloads and Ghostty's source are this machine's, mounted where
-# they are here.
+# image's own 14, which made QuickJS (rquickjs 0.11), the engine that draws
+# Mermaid diagrams, up to 2.5 times slower (run 51176605543), on Ubuntu 24.04
+# too. Rust, Zig, cargo's downloads and Ghostty's source are this machine's,
+# mounted where they are here.
 set -euo pipefail
 
 # 2026.12.19-1. To move it, take a newer tag's digest from
