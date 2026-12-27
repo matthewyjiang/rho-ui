@@ -346,20 +346,25 @@ fn escape_in_a_field_closes_its_dialog() {
     });
 }
 
-/// A control whose action runs is busy still when it was out of view, so that
-/// nothing is sent twice.
+/// A control whose action runs is busy still when it was out of view or drawn
+/// anew, so that nothing is sent twice.
 #[test]
 fn a_control_that_was_out_of_view_is_busy_still() {
-    let view = "import { act, Button, List, Panel, signal } from \"rho-ui\";
+    let view = "import { act, Button, List, Panel, signal, Toolbar } from \"rho-ui\";
         const shown = signal(true);
+        const presses = signal(0);
         const press = (name) => {
             act(name);
+            presses.set(presses() + 1);
             shown.set(false);
             setTimeout(() => shown.set(true), 100);
             setTimeout(() => act(\"back\"), 200);
             return new Promise(() => {});
         };
         export default () => <Panel>
+            {presses() >= 0 && <Toolbar>
+                <Button label=\"Barred\" onPress={() => press(\"barred\")} />
+            </Toolbar>}
             <Button label=\"Free\" onPress={() => { act(\"free\"); }} />
             {shown() && <Button label=\"Alone\" onPress={() => press(\"alone\")} />}
             {shown() && <List items={[{ id: 1 }]} empty=\"None\">
@@ -391,11 +396,11 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             };
             ui.poll(WAIT, said, heard, Harness::labels_seen);
         };
-        for (name, down) in [("alone", 64.), ("listed", 104.)] {
+        for (name, down) in [("barred", 24.), ("alone", 104.), ("listed", 144.)] {
             press(&mut ui, down, "back");
             click(&mut ui, down);
             // Heard after the one before it.
-            press(&mut ui, 24., "free");
+            press(&mut ui, 64., "free");
             assert_eq!(count(name), 1, "{name} was sent again");
         }
     });

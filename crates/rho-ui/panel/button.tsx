@@ -1,7 +1,7 @@
 // Rho UI's button, and the `Menu` that opens from one.
 import { computed, context, signal, Text, View, type JSX } from "nsh";
 import { Button as Base, Menu as BaseMenu, MenuItem as BaseItem, MenuSeparator, Tooltip } from "nsh/base";
-import { action, Where, within } from "rho-ui/action";
+import { action, runs, Where, within } from "rho-ui/action";
 import { self } from "rho-ui/bars";
 import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
@@ -88,9 +88,9 @@ export function Button(props: Props<typeof Panels.Button>) {
 const Chosen = context<(run: () => void) => void>((run) => run());
 
 export function Menu(props: Props<typeof Panels.Menu>) {
-  // The items are made anew each time it opens, so what they do is kept here, and shows on the button once it is shut.
+  // The items are made anew each time it opens. What they do shows on the button once it is shut.
   const where = within(() => props.name ?? props.label ?? "");
-  const busy = computed(() => [...where.busy()].some((name) => name.startsWith(`${where.id()}/`)));
+  const busy = computed(() => runs(where, (id) => id.startsWith(`${where.id()}/`)));
   const open = signal(false);
   let chosen: (() => void) | undefined;
   return (

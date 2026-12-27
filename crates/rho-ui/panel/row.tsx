@@ -1,6 +1,6 @@
 // One line of a list, which may open.
 import { computed, Text, View } from "nsh";
-import { place, put, Where } from "rho-ui/action";
+import { put, Where, within } from "rho-ui/action";
 import { Bars, InLine } from "rho-ui/bars";
 import { Menu, Small } from "rho-ui/button";
 import { Icon } from "rho-ui/core";
@@ -10,17 +10,16 @@ import type * as Panels from "rho-ui";
 const TONE = { muted: "tint-muted-foreground", success: "tint-success", warning: "tint-warning", danger: "tint-destructive" };
 
 export function Row(props: Parameters<typeof Panels.Row>[0]) {
-  const shared = Where();
-  const where = shared ?? place(props.title);
-  // A row within another's content, which shares its item with that one.
-  const id = () => (!shared || shared.item ? where.id() : `${where.id()}/${props.title}`);
+  const around = Where();
+  // Right in a list's item, the row is that item.
+  const where = around?.item ? around : within(() => props.title, around);
   const opens = "children" in props;
-  const open = computed(() => where.open().has(id()));
+  const open = computed(() => where.open().has(where.id()));
   // `end` and `menu` are built when they are read, so they are read once, where they go.
   return (
     <View class={`-mx-1 shrink-0 rounded-(--radius) ${opens ? (open() ? "bg-row-selected" : "hover:bg-row-hover") : ""}`}>
       <View class="h-8 min-h-(--finger) flex-row items-center gap-2 pr-2">
-        <View onPress={opens ? () => put(where.open, id(), !open()) : undefined} role={opens ? "button" : undefined}
+        <View onPress={opens ? () => put(where.open, where.id(), !open()) : undefined} role={opens ? "button" : undefined}
           accessibilityLabel={opens ? [props.title, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
           class="self-stretch min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) pl-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
           {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}
@@ -30,12 +29,12 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
           </View>
           {!!props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
         </View>
-        <InLine.Provider value={true}><Small.Provider value={true}><Where.Provider value={{ ...where, id, item: false }}>
+        <InLine.Provider value={true}><Small.Provider value={true}><Where.Provider value={{ ...where, item: false }}>
           {"end" in props && <View class="shrink-0 flex-row items-center gap-1">{shown(props.end)}</View>}
           {"menu" in props && <Menu icon="ellipsis" name="More">{props.menu}</Menu>}
         </Where.Provider></Small.Provider></InLine.Provider>
       </View>
-      {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Bars.Provider value={null}><Where.Provider value={{ ...where, id: () => `${id()}/in`, item: false }}>{shown(props.children)}</Where.Provider></Bars.Provider></View>}
+      {opens && open() && <View class={`gap-2 pr-2 pb-2 ${props.icon ? "pl-7" : "pl-2"}`}><Bars.Provider value={null}><Where.Provider value={within(() => "in", where)}>{shown(props.children)}</Where.Provider></Bars.Provider></View>}
     </View>
   );
 }

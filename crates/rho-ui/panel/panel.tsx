@@ -1,7 +1,7 @@
 // The panel itself, with the bars around what scrolls, and its lists.
 import { List as Rows, Scroll, signal, Text as Line, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
-import { place, Trouble, Where } from "rho-ui/action";
+import { Trouble, Where, within } from "rho-ui/action";
 import { Bars, inBar, InLine, side } from "rho-ui/bars";
 import { touch } from "rho-ui/core";
 import { Notice } from "rho-ui/notice";
@@ -65,14 +65,14 @@ export const Text = (props: Props<typeof Panels.Text>) => (
 );
 
 export function List<T>(props: Parameters<typeof Panels.List<T>>[0]) {
-  const where = place();
+  const where = within(() => "list");
   const id = (item: T) => String(props.id ? props.id(item) : (item as { id: string | number }).id);
   return (
     <Rows
       each={props.items} keyExtractor={id} viewport="parent" estimatedItemSize={touch() ? 44 : 32} class="shrink-0"
       empty={<View class="items-center justify-center p-6"><Line class="text-center text-sm text-muted-foreground">{props.empty}</Line></View>}
     >
-      {(item) => <Where.Provider value={{ ...where, id: () => `#${id(item())}`, item: true }}>{shown(props.children(item))}</Where.Provider>}
+      {(item) => <Where.Provider value={{ ...where, id: () => `${where.id()}/${id(item())}`, item: true }}>{shown(props.children(item))}</Where.Provider>}
     </Rows>
   );
 }
