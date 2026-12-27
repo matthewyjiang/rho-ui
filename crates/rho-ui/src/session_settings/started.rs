@@ -167,7 +167,7 @@ pub(super) fn source_row(
 }
 
 /// The scope switch's name for them.
-pub(super) const TAB: &str = "Child Sessions";
+pub(super) const TAB: &str = "Child sessions";
 
 /// `model` by its label among `offered`, else its id.
 pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedString {

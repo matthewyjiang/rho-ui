@@ -197,7 +197,7 @@ impl HistorySurface {
 impl Render for HistorySurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(history) = &self.history else {
-            return empty(message("No session open.", None));
+            return empty(message("No session open", None));
         };
         let icon = || Some(Icon::new(Lucide::ListTree).into_any_element());
         match history {
@@ -238,7 +238,7 @@ impl HistorySurface {
     fn render_tree(&self, cx: &Context<'_, Self>) -> AnyElement {
         if self.lines.is_empty() {
             return empty(message(
-                "No history yet.",
+                "No history yet",
                 Some(Icon::new(Lucide::ListTree).into_any_element()),
             ));
         }

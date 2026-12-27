@@ -543,7 +543,7 @@ fn heading(kind: Kind) -> &'static str {
 
 /// What the list says with none.
 fn empty_text(_: Kind) -> &'static str {
-    "None yet."
+    "None yet"
 }
 
 /// A part of the popover: a small heading over `body`.

@@ -241,11 +241,11 @@ impl DiffSurface {
                     message_with_action(text, None, refresh())
                 }
                 [one] if one.group.name.is_none() => {
-                    message_with_action("No uncommitted changes.", None, refresh())
+                    message_with_action("No uncommitted changes", None, refresh())
                 }
                 several => {
                     let several = repositories(several.len());
-                    let text = format!("No uncommitted changes in {several}.");
+                    let text = format!("No uncommitted changes in {several}");
                     message_with_action(text, None, refresh())
                 }
             },

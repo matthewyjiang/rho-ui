@@ -1324,7 +1324,6 @@ impl RhoApp {
         });
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
-            pid: info.pid(),
             fit: Fit::of(info),
             serves: Serves::of(info),
             updates_rho: info.updates_rho(),

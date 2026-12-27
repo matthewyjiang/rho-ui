@@ -144,7 +144,7 @@ impl RenderOnce for OutputView {
         let empty = match followed.done() {
             Some(Done::Gone) => "The session no longer keeps this process's output.",
             Some(Done::Ended) => "It wrote no output.",
-            None => "No output yet.",
+            None => "No output yet",
         };
         let body = render_lines(&self.processes, scroller, lines, empty);
         v_flex()

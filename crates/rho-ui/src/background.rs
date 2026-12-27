@@ -749,7 +749,7 @@ impl RenderOnce for BackgroundSurface {
                 .test_support()
                 .size_full()
                 .child(Empty::new().h_full().header(EmptyHeader::new().description(
-                    EmptyDescription::new().child("No background work in this session yet."),
+                    EmptyDescription::new().child("No background work in this session yet"),
                 )))
                 .into_any_element();
         }

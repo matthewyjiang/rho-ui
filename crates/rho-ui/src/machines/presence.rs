@@ -298,7 +298,6 @@ mod tests {
             &workstation,
             MachineStatus::Ready {
                 version: "3.16.0".into(),
-                pid: 7,
                 fit: super::super::Fit::Fits,
                 serves: Serves::Host,
                 updates_rho: true,

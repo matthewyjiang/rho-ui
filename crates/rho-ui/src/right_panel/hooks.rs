@@ -453,7 +453,7 @@ impl Render for HooksSurface {
         if report.hooks.is_empty() && report.invalid.is_none() && report.skipped_untrusted.is_none()
         {
             let icon = Icon::new(Lucide::Webhook).into_any_element();
-            return empty(message("No hooks.", Some(icon)));
+            return empty(message("No hooks", Some(icon)));
         }
         let runs = recent_runs(&report.recent_activity, cx);
         // Kit's scrollbar takes the scrolled element's ID: the page's, which

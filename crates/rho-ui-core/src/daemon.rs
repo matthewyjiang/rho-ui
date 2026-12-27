@@ -510,7 +510,6 @@ impl std::fmt::Display for SessionId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonInfo {
     version: String,
-    pid: u32,
     skew: Option<RestartCost>,
     home: Option<PathBuf>,
     paths: crate::HostPathStyle,
@@ -525,12 +524,6 @@ impl DaemonInfo {
     /// rho's version, such as `3.0.0`.
     pub fn version(&self) -> &str {
         &self.version
-    }
-
-    /// The daemon's process ID, on its machine. A restart in place keeps
-    /// it.
-    pub fn pid(&self) -> u32 {
-        self.pid
     }
 
     /// Set when the daemon speaks this client's protocol version but is
@@ -1528,7 +1521,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let info = DaemonInfo {
         features: client.daemon_features().clone(),
         version: hello.daemon.version,
-        pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
         home: machine.home,
         paths: machine.paths,

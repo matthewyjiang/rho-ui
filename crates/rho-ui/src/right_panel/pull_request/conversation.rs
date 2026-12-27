@@ -203,7 +203,7 @@ impl PullRequestSurface {
         v_flex()
             .gap_6()
             .when(posts.is_empty() && detail.older_posts == 0, |this| {
-                this.child(quiet("No comments yet.", cx))
+                this.child(quiet("No comments yet", cx))
             })
             .when(detail.older_posts > 0, |this| {
                 this.child(quiet(format!("{} older on {site}", detail.older_posts), cx))

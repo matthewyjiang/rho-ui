@@ -120,7 +120,7 @@ fn rows(size: Size, cx: &App) -> AnyElement {
             .text_sm()
             .text_color(muted)
             .child(Icon::new(Lucide::File).small().flex_shrink_0())
-            .child("No custom themes.")
+            .child("No custom themes")
             .into_any_element();
     }
     let rows = files.iter().flat_map(|file| match &file.problem {

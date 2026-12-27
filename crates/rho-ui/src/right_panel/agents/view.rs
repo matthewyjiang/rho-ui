@@ -540,9 +540,9 @@ impl AgentsSurface {
         if parts.is_empty() {
             return message(
                 if lead && self.filters.active() {
-                    "No matching agents."
+                    "No matching agents"
                 } else {
-                    "No agents yet."
+                    "No agents yet"
                 },
                 None,
             );

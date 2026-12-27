@@ -472,7 +472,7 @@ impl SettingsView {
             notes.push(models_failed(why));
         }
         if categories.is_empty() && notes.is_empty() {
-            notes.push(Note::Status(format!("No supported settings on {label}.")));
+            notes.push(Note::Status(format!("No supported settings on {label}")));
         }
         if self.rho.shared.read(cx).settings(&scope).is_some() {
             notes.insert(

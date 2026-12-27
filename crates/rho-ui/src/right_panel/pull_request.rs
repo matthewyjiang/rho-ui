@@ -759,7 +759,7 @@ impl PullRequestSurface {
             PrTab::Overview => {
                 let description = self
                     .text(DESCRIPTION)
-                    .map_or_else(|| quiet("No description.", cx), prose);
+                    .map_or_else(|| quiet("No description", cx), prose);
                 let now = v_flex()
                     .gap_4()
                     .children(self.next_step(detail, cx))

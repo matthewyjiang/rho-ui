@@ -1719,7 +1719,7 @@ impl ListDelegate for ModelList {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let heading = if self.query.is_empty() {
-            "No models to pick.".to_owned()
+            "No models to pick".to_owned()
         } else {
             format!("No model matches “{}”.", self.query)
         };

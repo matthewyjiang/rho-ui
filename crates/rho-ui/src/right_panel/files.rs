@@ -750,7 +750,7 @@ impl FilesSurface {
             Some(Ok(Read::Gone)) => message("This file isn't there anymore.", None),
             Some(Ok(Read::PdfInPage)) => message_with_action(Gap::Pdf.why(), None, offer),
             Some(Ok(Read::Binary)) => {
-                message_with_action("No preview for this file type.", None, offer)
+                message_with_action("No preview for this file type", None, offer)
             }
             Some(Ok(Read::TooLarge)) => message_with_action(
                 format!(

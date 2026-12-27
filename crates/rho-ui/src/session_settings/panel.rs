@@ -331,8 +331,8 @@ fn scope_switch(
 ) -> impl IntoElement {
     let settings = settings.clone();
     let own = match kind {
-        Kind::Lead => "Lead Session",
-        Kind::Session => "This Session",
+        Kind::Lead => "Lead session",
+        Kind::Session => "This session",
     };
     let halves = [
         ("config-scope-own", own, Picking::Own),

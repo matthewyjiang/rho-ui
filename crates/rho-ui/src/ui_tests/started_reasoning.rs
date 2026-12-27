@@ -188,7 +188,7 @@ fn child_sessions_inherit_until_overridden() {
     ui.wait_for_session("the source", |s| *s.id() == SessionId::from("release"));
 }
 
-/// On the Child Sessions tab, the reasoning row offers `Default` and the
+/// On the Child sessions tab, the reasoning row offers `Default` and the
 /// levels the sessions' model takes: the config's model's while none is
 /// chosen for them, then the chosen one's. A level picked is theirs; on a
 /// model that doesn't take it, the row checks the nearest one it does,

@@ -1,9 +1,9 @@
 //! The About page: rho-ui's version, how its and every Rho's updates are
 //! doing, with the Updates dialog a click away, its source and license,
-//! then Rho on each machine: its daemon's version and process ID, with
-//! Restart and Stop, or why there is none to show yet, with what would fix
-//! it, and under it an install of rho it needs; then whether the sidebar
-//! warns of a development build.
+//! then Rho on each machine: its daemon's version, with Restart and Stop, or
+//! why there is none to show yet, with what would fix it, and under it an
+//! install of rho it needs; then whether the sidebar warns of a development
+//! build.
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -78,9 +78,7 @@ pub(super) fn about_page(
                 action: DaemonAction::Restart(id.clone()),
             };
             let item = match machines_read.status(id) {
-                Some(MachineStatus::Ready {
-                    version, pid, fit, ..
-                }) => {
+                Some(MachineStatus::Ready { version, fit, .. }) => {
                     let stop = DaemonButton {
                         name: "stop",
                         label: "Stop…",
@@ -94,7 +92,7 @@ pub(super) fn about_page(
                         Fit::NewerMajor => format!("Rho {version}, newer than Rho UI"),
                         Fit::Unordered => format!("Rho {version}, another build than Rho UI's"),
                     };
-                    row(field, Some(format!("{rho} · Process {pid}").into()))
+                    row(field, Some(rho.into()))
                 }
                 Some(MachineStatus::Stopped) => {
                     let start = DaemonButton {
