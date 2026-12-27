@@ -5,7 +5,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use rho_protocol::{ClientEnvironment, VersionFix, VersionMismatch, PROTOCOL_VERSION};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     daemon::{DaemonError, Start},
@@ -32,16 +32,34 @@ const ENV_MARKER: &str = "rho-ui-login-environment-4f1c9a";
 /// ssh command, zsh reads `.zshenv`) is skipped.
 const SETUP_MARKER: &str = "rho-ui-setup-7d2e40";
 
-/// What the setup script reported.
-#[derive(Clone, Debug)]
-pub(crate) struct Setup {
+/// What the setup script reported, or a server says of itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Setup {
     /// The daemon's Unix socket on the host, as its own `rho daemon
     /// status` says: a path there, whatever this machine's paths are like.
     pub(crate) socket: String,
     /// The host's `HOME`.
     pub(crate) home: PathBuf,
-    /// The login environment, for sessions to run in.
+    /// The login environment, for sessions to run in; from
+    /// [`Setup::here`], this process's.
     pub(crate) environment: ClientEnvironment,
+}
+
+#[cfg(local)]
+impl Setup {
+    /// This process's own: where its rho home's daemon listens, and what the
+    /// setup script would start from. `None` with no home, or one no daemon
+    /// ran in yet.
+    #[must_use]
+    pub fn here() -> Option<Self> {
+        let daemon = rho_protocol::LocalDaemon::new(crate::platform::rho_home()?);
+        let socket = daemon.endpoint().ok()??.socket;
+        Some(Self {
+            socket: socket.to_str()?.to_owned(),
+            home: crate::platform::home_dir()?,
+            environment: for_sessions(ClientEnvironment::of_this_process()),
+        })
+    }
 }
 
 /// Runs [`setup_script`] on `link`'s machine, starting the daemon through
@@ -286,6 +304,11 @@ fn parse_env(output: &str) -> ClientEnvironment {
             }
         }
     }
+    for_sessions(vars)
+}
+
+/// The variables of `vars` a session may have.
+fn for_sessions(vars: impl IntoIterator<Item = (String, String)>) -> ClientEnvironment {
     vars.into_iter()
         .filter(|(name, _)| is_name(name) && !SETUP_SESSION_VARS.contains(&name.as_str()))
         .collect()

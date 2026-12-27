@@ -54,8 +54,9 @@ use axum::{
     Router,
 };
 use rho_ui_core::{
-    platform, server::wire, AppOffer, DaemonError, Keychain, Network, SshLink, SshTarget,
-    MCP_CALLBACK_PATH,
+    platform,
+    server::{wire, Setup},
+    AppOffer, DaemonError, Keychain, Network, SshLink, SshTarget, MCP_CALLBACK_PATH,
 };
 use serde::Deserialize;
 
@@ -176,6 +177,21 @@ async fn add_ssh(
     })
 }
 
+/// Says how to reach the daemon here, which takes no script.
+async fn own_setup(upgrade: axum::extract::WebSocketUpgrade) -> axum::response::Response {
+    use axum::extract::ws::Message;
+
+    upgrade.on_upgrade(async move |mut socket| {
+        if socket.recv().await.is_none() {
+            return;
+        }
+        let setup = tokio::task::spawn_blocking(Setup::here).await;
+        if let Ok(json) = serde_json::to_string(&setup.ok().flatten()) {
+            let _ = socket.send(Message::Text(json.into())).await;
+        }
+    })
+}
+
 /// How long the server's work may take to stop once it stops itself: a
 /// write to the state database takes about 10 ms.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
@@ -252,6 +268,7 @@ fn router(
     let (own, adding) = (panels.clone(), updates.scripts.clone());
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
+        .route(wire::SETUP, get(own_setup))
         .route(
             wire::SCRIPT,
             get(async move |Query(asked), upgrade| script::open(asked, upgrade, scripts)),
