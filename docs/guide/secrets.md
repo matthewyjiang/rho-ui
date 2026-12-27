@@ -12,4 +12,4 @@ The agent can ask you for a secret, such as an API key or a token, that the sess
 - **Only you can answer, and it never times out.** <kbd>Escape</kbd> in the request declines it. It doesn't stop the turn.
 - **If the request closes while you type**, as when another window answers it, your keys go nowhere rather than into the message box.
 
-Sessions on Claude Code or Antigravity can't ask for a secret. An [older Rho](./versions) asks only for an [MCP server key](./mcp-keys).
+Sessions on Claude Code or Antigravity can't ask for a secret. An [older Rho](./versions-older) asks only for an [MCP server key](./mcp-keys).

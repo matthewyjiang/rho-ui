@@ -208,7 +208,7 @@ impl ChannelRow {
         let posts = self.channel.post_approval.as_ref().map(|approval| Toggle {
             id: "post-approval",
             label: "Require approval for posts",
-            help: "Ask me before the bot sends a post I asked for in its private chat.",
+            help: "Ask me before the bot sends a post I asked for in its Rho chat.",
             what: "post approval",
             on: approval.required,
             change: BotChannelChange::PostApproval {

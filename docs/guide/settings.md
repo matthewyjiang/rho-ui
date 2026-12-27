@@ -23,7 +23,7 @@ Rho asks by default. Turning off **Require approval for work requests** skips in
 
 Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in the channel's **Default mode**, or Supervised where Auto can't run. Stricter modes refuse earlier requests. The lead keeps its own mode.
 
-Without **Require approval for posts**, posts you ask for in the private chat go out unseen. Pages can try to steer a bot with **Web access**. **Shell access** needs a Linux machine.
+Without **Require approval for posts**, posts you ask for in the [Rho chat](./bots) go out unseen. Pages can try to steer a bot with **Web access**. **Shell access** needs a Linux machine.
 
 A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Leads under **Folders** only share their notes: they get no work, and choosing a lead shares no files.
 
