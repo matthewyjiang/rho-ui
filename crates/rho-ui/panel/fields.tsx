@@ -1,5 +1,5 @@
 // What the user types and ticks.
-import { cleanup, keymap, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
 import { self } from "rho-ui/bars";
 import { RING } from "rho-ui/button";
@@ -17,13 +17,7 @@ const TYPED = "selection:bg-selection min-w-0 flex-1 text-(length:--field-text) 
 /** For a field in a dialog. nsh's desktop only takes the focus from a field at Escape, so the dialog closes from here. */
 function escapes() {
   const asking = Asking();
-  let unbind: (() => void) | undefined;
-  const onBlur = () => { unbind?.(); unbind = undefined; };
-  cleanup(onBlur);
-  return {
-    onBlur,
-    onFocus: () => { onBlur(); if (asking) unbind = keymap.bind("escape", asking.close, { when: "always" }); },
-  };
+  return { onKeyPress: ({ key }: { key: string }) => { if (key === "Escape") asking?.close(); } };
 }
 
 /** `control` under its label. */
