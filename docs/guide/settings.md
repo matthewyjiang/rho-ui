@@ -15,7 +15,7 @@ Rho's own settings on each machine. Depending on the setting, a change applies a
 
 While both compaction percentages are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. Reset both to go back.
 
-A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
+A model setting lists the models that machine's Rho can run with its sign-ins, following each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 
 ## Work requests in Discord
 
@@ -23,9 +23,9 @@ Rho asks by default. Turning off **Require approval for work requests** skips in
 
 Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in the channel's **Default mode**, or Supervised where Auto can't run. Stricter modes refuse earlier requests. The lead keeps its own mode.
 
-Without **Require approval for posts**, posts you ask for in the private chat go out unseen. Pages can try to steer a bot with **Web access**.
+Without **Require approval for posts**, posts you ask for in the private chat go out unseen. Pages can try to steer a bot with **Web access**. **Shell access** needs a Linux machine.
 
-A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Leads under **Folders** only share their notes: that hands them no work, and choosing a lead shares no files.
+A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Leads under **Folders** only share their notes: they get no work, and choosing a lead shares no files.
 
 ## Experimental
 

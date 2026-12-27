@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use rho_protocol::{
     methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
-    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
-    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotDiscordRemoveParams,
-    BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
-    BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
-    SecretValue,
+    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelShellAccessParams,
+    BotChannelWebAccessParams, BotChannelWorkApprovalParams, BotChannelsParams,
+    BotDiscordAddParams, BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel,
+    BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState,
+    BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -65,6 +65,9 @@ pub enum BotChannelChange {
     },
     /// Whether the bot may search the web and read public pages there.
     WebAccess(bool),
+    /// Whether the bot may run commands there, in a sandbox. Allowing it is
+    /// refused where Rho's machine can't run one, with the reason.
+    ShellAccess(bool),
     /// Set the mode new work from it runs in, any but Plan.
     DefaultMode(PermissionMode),
     /// Have the bot hand work to this session, a lead of its own machine, or
@@ -355,6 +358,14 @@ impl BotClient {
                 client
                     .request::<methods::BotChannelSetWebAccess>(&params)
                     .await?
+            }
+            BotChannelChange::ShellAccess(allowed) => {
+                let mut params = BotChannelShellAccessParams::new(self.named()?, channel);
+                params.allowed = Some(allowed);
+                client
+                    .request::<methods::BotChannelSetShellAccess>(&params)
+                    .await?;
+                return Ok(());
             }
             BotChannelChange::DefaultMode(mode) => {
                 let params = BotChannelDefaultModeParams::new(
