@@ -295,6 +295,18 @@ impl State {
         Ok(root.join("bots").join(entry.id.as_str()))
     }
 
+    /// Refuses a client's new session in a bot's `folder`, as rho does.
+    pub(super) fn check_bot_folder(&self, folder: &std::path::Path) -> Result<(), RpcError> {
+        let home = &self.host.rho_home;
+        if folder.starts_with(home.join("bot")) || folder.starts_with(home.join("bots")) {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "That folder is the bot's. `rho bot chat` opens its one session.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The session of the bot's private chat, saved now if there is none.
     pub(super) fn open_chat(
         &mut self,

@@ -2715,8 +2715,8 @@ impl RhoApp {
     }
 
     /// The project of the session or draft on screen, else where the last
-    /// new session started. A session or draft in no project, a lead's or
-    /// a scratch one, counts as none.
+    /// new session started. A session or draft in no project, a lead's, a
+    /// scratch one or a bot's, counts as none.
     fn current_project(&self, cx: &App) -> Option<Place> {
         let on_screen = match &self.pane {
             Pane::Session(view) => {
