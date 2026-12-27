@@ -227,16 +227,12 @@ pub(crate) fn render(
                 CallLink::Started(session) => Some(Link::Messages(session.clone(), 0)),
                 CallLink::Named(_) | CallLink::Subagent { .. } => None,
             };
-            let button =
-                |part, icon, label, target| card_button(&id, part, icon, label, target, open);
             line.child(
                 h_flex()
                     .flex_shrink_0()
                     .ml(space::SIBLING)
-                    .children(messages.map(|messages| {
-                        button("messages", Lucide::MessageSquare, "Messages", messages)
-                    }))
-                    .child(button("open", Lucide::PanelLeftOpen, open_label, target)),
+                    .children(messages.map(|link| card_button(&id, "Messages", link, open)))
+                    .child(card_button(&id, open_label, target, open)),
             )
         });
     let glyph = lead(&id, call.link(), theme);
@@ -435,15 +431,12 @@ pub(crate) fn excerpt(call: &ChildCall) -> Option<SharedString> {
 
 /// Opens `target`: the child, as a click anywhere on its card does, so the
 /// keyboard reaches it too, or what was said with it. `label` says what for.
-fn card_button(
-    id: &SharedString,
-    part: &str,
-    icon: Lucide,
-    label: &'static str,
-    target: Link,
-    open: &OpenHandler,
-) -> Button {
+fn card_button(id: &SharedString, label: &'static str, target: Link, open: &OpenHandler) -> Button {
     let open = Rc::clone(open);
+    let (part, icon) = match target {
+        Link::Messages(..) => ("messages", Lucide::MessageSquare),
+        _ => ("open", Lucide::PanelLeftOpen),
+    };
     Button::new(SharedString::from(format!("{id}-{part}")))
         .ghost()
         .xsmall()

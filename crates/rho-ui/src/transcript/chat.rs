@@ -463,7 +463,7 @@ impl Transcript {
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
             entry if self.messaged(entry).is_some() => {
-                Some(self.render_messaged(row, ix, entries, &handlers.open, window, cx))
+                Some(self.render_messaged(row, ix, entries, &handlers.open, cx))
             }
             Entry::Tool(tool) => Some(match tool.sent() {
                 Some(SentMessage::Failed(to)) => self.render_undelivered(ix, tool, to, cx),

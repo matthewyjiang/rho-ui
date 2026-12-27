@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -21,7 +21,7 @@ use rho_ui_core::{CallLink, Entry, Row as Drawn, SessionId, ToolCall, ToolFact};
 use super::Transcript;
 use crate::{
     design::{self, space},
-    menus::fit,
+    menus::DropdownMenu as _,
     path_links::PathLinks,
     rail::{Link, OpenHandler},
     session_list::{Row, Status},
@@ -124,7 +124,6 @@ impl Transcript {
         ix: usize,
         entries: &[Entry],
         open: &OpenHandler,
-        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let id = SharedString::from(format!("messaged-{}", self.ix(ix)));
@@ -162,7 +161,7 @@ impl Transcript {
         let marks: Vec<_> = (marks.take(MARKS).enumerate())
             .map(|(n, to)| mark(format!("{id}-mark-{n}"), to, SMALL, &self.links, cx))
             .collect();
-        let button = Button::new(id.clone())
+        let button = Button::new(id)
             .custom(design::quiet(cx))
             .small()
             .max_w_full()
@@ -185,10 +184,12 @@ impl Transcript {
         } else {
             let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
             let (open, links) = (Rc::clone(open), self.links.clone());
-            let list = move |menu: PopupMenu, window: &mut Window, _: &mut Context<'_, _>| {
-                parties.iter().cloned().enumerate().fold(
-                    fit(menu, window),
-                    |menu, (n, (session, party))| {
+            let list = move |menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
+                parties
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .fold(menu, |menu, (n, (session, party))| {
                         let (open, links) = (Rc::clone(&open), links.clone());
                         let (name, link) =
                             (party.name.clone(), Link::Messages(session.clone(), ix));
@@ -203,8 +204,7 @@ impl Transcript {
                                     window.defer(cx, move |window, cx| open(&link, window, cx));
                                 }),
                         )
-                    },
-                )
+                    })
             };
             button
                 .dropdown_menu_with_anchor(Anchor::BottomCenter, list)

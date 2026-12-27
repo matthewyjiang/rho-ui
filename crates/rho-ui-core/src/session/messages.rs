@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 use serde::Deserialize;
 
-use super::{Entry, Notice, Origin, ToolCall, ToolStatus};
+use super::{Entry, Origin, ToolCall, ToolStatus};
 use crate::SessionId;
 
 /// The input of a `sessions` call that says something to another session. Its
