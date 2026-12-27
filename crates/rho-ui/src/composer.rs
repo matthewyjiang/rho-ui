@@ -1675,6 +1675,16 @@ impl Composer {
         }
     }
 
+    /// Whether the text goes in its controls' row, for which the page must be as
+    /// wide as `labeled`: in a strip, and on a short page that an open request
+    /// needs the height of.
+    fn takes_one_row(&self, labeled: Rems, window: &Window) -> bool {
+        let under_request = self.page_share < PAGE_SHARE;
+        let is_low =
+            window_fit::is_strip(window) || (under_request && window_fit::is_short(window));
+        is_low && window.viewport_size().width >= labeled.to_pixels(window.rem_size())
+    }
+
     /// An open request is over the box, which leaves it more of a phone's page.
     pub(crate) fn under_request(mut self) -> Self {
         self.page_share = SHARE_UNDER_REQUEST;
@@ -1992,9 +2002,7 @@ impl RenderOnce for Composer {
         let steer = self.render_steer(cx).map(|send| send.touch_area(window));
         let action = self.render_action(cx).touch_area(window);
         let labeled = labeled_from(steer.as_ref());
-        // A strip that is wide enough has the text in its controls' row.
-        let one_row = window_fit::is_strip(window)
-            && window.viewport_size().width >= labeled.to_pixels(window.rem_size());
+        let one_row = self.takes_one_row(labeled, window);
         let drop_into = self.state.clone();
         let room = Room::of(window);
         // Kit's remove control rides 6px, 0.375 rem at the default rem,

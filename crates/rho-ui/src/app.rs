@@ -92,7 +92,7 @@ pub(crate) mod views;
 use attention::Attention;
 use relist::relist_after;
 #[cfg(test)]
-pub(crate) use relist::RELIST;
+pub(crate) use relist::{RELIST, REREAD};
 
 use self::link::Redialing;
 use crate::machines::{token::GoneBy, RemoteMachine};
@@ -310,6 +310,11 @@ struct Connection {
     sessions_task: Task<()>,
     /// Where that read stands.
     sessions_read: SessionsRead,
+    /// When the saved sessions were last asked for.
+    sessions_asked: Option<Instant>,
+    /// Reads them again a little later, as the daemon said they changed;
+    /// `None` once a read has begun since ([`RhoApp::sessions_changed`]).
+    reread: Option<Task<()>>,
     /// The sessions the user renamed or marked since that read's list was
     /// asked for, which it may show as they were.
     changed: HashSet<SessionKey>,
@@ -496,6 +501,8 @@ impl Connection {
             children: HashMap::new(),
             sessions_task: Task::ready(()),
             sessions_read: SessionsRead::Idle,
+            sessions_asked: None,
+            reread: None,
             changed: HashSet::new(),
             deleted: HashSet::new(),
             listed: None,
@@ -1260,6 +1267,8 @@ impl RhoApp {
         // It goes on reading from the daemon it began with.
         connection.sessions_task = Task::ready(());
         connection.sessions_read = SessionsRead::Idle;
+        connection.sessions_asked = None;
+        connection.reread = None;
         connection.jobs = None;
         connection.saving = 0;
         connection.daemon = None;
@@ -1418,6 +1427,8 @@ impl RhoApp {
             connection.links_task = Task::ready(());
             connection.sessions_task = Task::ready(());
             connection.sessions_read = SessionsRead::Idle;
+            connection.sessions_asked = None;
+            connection.reread = None;
             let then = connection.awaited.take().map(|awaited| awaited.then);
             if then == Some(Unanswered::Stopped) {
                 connection.ending = Ending::Stop;
@@ -1788,6 +1799,7 @@ impl RhoApp {
                 }
             }
             DaemonEvent::SharedSetupChanged => SharedSetup::changed(machine, cx),
+            DaemonEvent::SessionsChanged => self.sessions_changed(machine, cx),
             DaemonEvent::LoginPrompt { login, prompt } => {
                 self.auths.update(cx, |auths, cx| {
                     auths.login_prompt(machine, login, prompt, cx);
@@ -2495,9 +2507,11 @@ impl RhoApp {
 
     /// `machine`'s saved sessions are asked for now: the list has what
     /// changed until now, but for changes still being saved.
-    fn sessions_asked(&mut self, machine: &MachineId) {
+    fn sessions_asked(&mut self, machine: &MachineId, cx: &App) {
         if let Some(connection) = self.connection_mut(machine) {
             connection.sessions_read = SessionsRead::Reading;
+            connection.sessions_asked = Some(cx.background_executor().now());
+            connection.reread = None;
             if connection.saving == 0 {
                 connection.changed.clear();
                 connection.deleted.clear();
@@ -2517,7 +2531,10 @@ impl RhoApp {
         };
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
+            if this
+                .update(cx, |this, cx| this.sessions_asked(&id, cx))
+                .is_err()
+            {
                 return;
             }
             // On the executor's clock, which tests move.
@@ -2529,7 +2546,10 @@ impl RhoApp {
                 .await;
             if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
                 cx.background_executor().timer(SESSIONS_RETRY).await;
-                if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
+                if this
+                    .update(cx, |this, cx| this.sessions_asked(&id, cx))
+                    .is_err()
+                {
                     return;
                 }
                 began = cx.background_executor().now();

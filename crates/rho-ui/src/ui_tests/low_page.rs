@@ -3,14 +3,14 @@
 
 use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 
-use rho_ui_core::fake_daemon::Pose;
+use rho_ui_core::fake_daemon::{FakeControl, Pose};
 
 use super::{
     composer_footer::{footer_fits, full_footer},
     history::tap,
     *,
 };
-use crate::{design::FINGER, keys::AsPage};
+use crate::{design::FINGER, keys::AsPage, window_fit::on_phone::OnPhone};
 
 const PAGE: (f32, f32) = (402., 731.);
 
@@ -117,6 +117,107 @@ fn a_request_can_be_answered_over_a_phones_keyboard() {
         });
         assert_eq!(ui.composer_text(), "half a message");
     }
+}
+
+/// Running work leaves an open request its room on a phone's short page: it
+/// covers neither the request's header, where the tap that opens the request
+/// would stop it, nor the command to approve. All of it is back once the
+/// request is answered.
+#[test]
+fn running_work_leaves_a_request_its_room() {
+    let mut ui = start("phone-low-work");
+    let _phone = OnPhone::new();
+    for (ix, work) in ["subagent", "background"].into_iter().enumerate() {
+        ui.send(work);
+        ui.wait_for_session("the work", |session| {
+            session.state() == &RunState::Idle && session.background().len() == ix + 1
+        });
+    }
+    ui.send("list the files");
+    ui.type_in("half a message");
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-header")
+    });
+    assert_whole(&mut ui, &["background-0", "background-1"]);
+
+    for size in [(750., 149.), (320., 228.)] {
+        let shot = |what: &str| format!("{}x{}-{what}", size.0, size.1);
+        scale_window(&mut ui, 100, size);
+        ui.shot(&shot("writing"));
+        assert_whole(&mut ui, &["input-header", "composer"]);
+        tap(&mut ui, &"questions-toggle".into());
+        ui.settle();
+        ui.shot(&shot("opened"));
+        assert_reached_in_card(&mut ui, "approval-allow-once");
+        tap(&mut ui, &"questions-toggle".into());
+        ui.settle();
+        assert_eq!(ui.composer_text(), "half a message");
+    }
+
+    assert_eq!(running(&mut ui), 2, "opening the request stopped work");
+
+    scale_window(&mut ui, 100, (750., 320.));
+    ui.shot("command");
+    assert_command_shows(&mut ui);
+
+    // Each Stop is reached, and one scrolled away takes no tap.
+    let first = ui.bounds_of("background-stop-0");
+    scroll_at(&mut ui, "background", px(-1000.));
+    ui.shot("second-row");
+    assert_eq!(ui.bounds_of("background-stop-1"), first, "in its place");
+    ui.act(|window, _| assert!(!is_visible(window, "background-stop-0")));
+    tap(&mut ui, &"background-stop-0".into());
+    scroll_at(&mut ui, "background", px(1000.));
+    ui.settle();
+    assert_eq!(running(&mut ui), 2, "a Stop out of sight stops");
+    tap(&mut ui, &"background-stop-0".into());
+    ui.wait_for_session("the first stopped", |session| {
+        session.background()[0].status() == BackgroundStatus::Cancelled
+    });
+    assert_eq!(running(&mut ui), 1);
+
+    ui.click("approval-allow-once");
+    scale_window(&mut ui, 100, (750., 149.));
+    ui.wait_until("the row again", |window, _, _| {
+        is_visible(window, "background-stop-0")
+    });
+}
+
+/// An open plan would take all of a request's middle on a phone's side: the
+/// command it asks to run shows instead, and the plan again on a taller page.
+#[test]
+fn a_plan_gives_way_to_a_request() {
+    let mut ui = start("phone-low-plan");
+    let _phone = OnPhone::new();
+    ui.send("flaky");
+    ui.wait_until("the plan", |window, _, _| is_visible(window, "plan"));
+    ui.click("plan-toggle");
+    let id = active_key(&mut ui).id;
+    ui.fake().pose(id.as_str(), Pose::Approval("ls"));
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-card-body")
+    });
+    scale_window(&mut ui, 100, (750., 320.));
+    ui.shot("command");
+    assert_command_shows(&mut ui);
+    scale_window(&mut ui, 100, PAGE);
+    assert_whole(&mut ui, &["plan-0"]);
+}
+
+/// A line of the command to approve can be read, over whole answers.
+#[track_caller]
+fn assert_command_shows(ui: &mut Harness) {
+    let middle = ui.bounds_of("input-card-body").size.height;
+    assert!(middle >= px(24.), "{middle:?} is under a line");
+    assert_reached_in_card(ui, "approval-subject");
+    assert_whole(ui, &["approval-allow-once", "approval-deny"]);
+}
+
+/// How many pieces of the session's work run.
+fn running(ui: &mut Harness) -> usize {
+    (ui.session().background().iter())
+        .filter(|work| work.status() == BackgroundStatus::Running)
+        .count()
 }
 
 /// A field that takes the keyboard before it is drawn is drawn: a request that
@@ -292,6 +393,153 @@ fn what_is_added_to_a_message_gives_way_in_a_low_page() {
     });
 }
 
+/// A phone on its side shows a line of the command to approve, whatever else
+/// stands over the message, which takes one row meanwhile and loses nothing.
+#[test]
+fn a_message_takes_one_row_under_a_request_on_a_phones_side() {
+    const DRAFT: &str = "one line\ntwo lines\nthree lines";
+    for beside in ["notice", "work", "nothing"] {
+        let mut ui = if beside == "notice" {
+            let mut ui =
+                super::hooks_notice::open_with("phone-side-notice", &[super::hooks_notice::GUARD]);
+            ui.cx.update(|cx| cx.set_global(AsPage));
+            ui
+        } else {
+            start("phone-side")
+        };
+        let _phone = crate::window_fit::on_phone::OnPhone::new();
+        ui.act(|window, _| window.activate_window());
+        if beside == "work" {
+            ui.send("background");
+            ui.wait_for_session("the work", |session| {
+                session.state() == &RunState::Idle && !session.background().is_empty()
+            });
+        }
+        scale_window(&mut ui, 100, PAGE);
+        ui.send("list the files");
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "input-card-body")
+        });
+        ui.settle();
+        for size in [(750., 320.), (667., 320.)] {
+            scale_window(&mut ui, 100, size);
+            ui.settle();
+            ui.shot(&format!("{beside}-{}x{}", size.0, size.1));
+            let (command, middle) = (
+                ui.bounds_of("approval-subject"),
+                ui.bounds_of("input-card-body"),
+            );
+            let shown = middle.intersect(&command).size.height;
+            assert!(
+                shown >= px(20.),
+                "{shown:?} of the command beside {beside} at {size:?}"
+            );
+            assert_whole(
+                &mut ui,
+                &["approval-allow-once", "composer", "composer-stop"],
+            );
+        }
+
+        ui.type_in(DRAFT);
+        ui.paste(pasted_png(320, 180, RED));
+        ui.wait_until("the image", |window, _, _| {
+            window.try_find("composer-attach").is_some_and(|attach| {
+                (attach.label()).is_some_and(|label| label.contains("1 added"))
+            })
+        });
+        assert_takes(&mut ui, &format!("{beside}-draft"), 5., 1.);
+        assert_whole(&mut ui, &["composer-stop"]);
+        let low = ui.bounds_of("composer").size.height;
+
+        ui.click("approval-allow-once");
+        ui.wait_until("the request answered", |window, _, _| {
+            window.try_find("input-card").is_none()
+        });
+        ui.settle();
+        ui.shot(&format!("{beside}-answered"));
+        assert!(ui.bounds_of("composer").size.height > low, "its usual box");
+        ui.act(|window, _| {
+            assert_eq!(composer_attachments(window).len(), 1, "the image again");
+        });
+        assert_eq!(ui.composer_text(), DRAFT);
+    }
+}
+
+/// What an agent would send another session, however long, leaves its answers on
+/// the page of a phone on its side.
+#[test]
+fn an_agents_prompt_leaves_its_answers_on_a_phones_side() {
+    let mut ui = start("phone-side-prompt");
+    let _phone = crate::window_fit::on_phone::OnPhone::new();
+    let id = active_key(&mut ui).id;
+    let prompt = "Port the importer to the new store. ".repeat(40);
+    ui.fake().pose(
+        id.as_str(),
+        Pose::Control(FakeControl {
+            action: "prompt",
+            session: Some("importer"),
+            workspace: "/w/atlas",
+            text: Some(&prompt),
+            reason: "prompts another session, which acts with its own permissions",
+        }),
+    );
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-card-body")
+    });
+    for size in [(750., 320.), (667., 320.)] {
+        scale_window(&mut ui, 100, size);
+        ui.settle();
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        let middle = ui.bounds_of("input-card-body");
+        for id in ["approval-allow-once", "approval-deny"] {
+            let answer = ui.bounds_of(id);
+            assert!(
+                middle.top() <= answer.top() && answer.bottom() <= middle.bottom(),
+                "{id} at {answer:?} leaves {middle:?} at {size:?}"
+            );
+        }
+        assert_whole(&mut ui, &["composer", "composer-stop"]);
+    }
+}
+
+/// A questionnaire on a phone's side that folds gives the message its usual box
+/// back. Opened again, it leaves the conversation where it was.
+#[test]
+fn a_folded_questionnaire_gives_the_message_its_box_back() {
+    let mut ui = start("phone-side-questions");
+    let _phone = crate::window_fit::on_phone::OnPhone::new();
+    let id = active_key(&mut ui).id;
+    ui.fake().pose(id.as_str(), Pose::Question("Another"));
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.wait_until("the questions", |window, _, _| {
+        is_visible(window, "questions-toggle")
+    });
+    ui.type_in("half a message");
+    ui.settle();
+    ui.shot("open");
+    let low = ui.bounds_of("composer").size.height;
+    let app = ui.app.clone();
+    let reading_at = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    let conversation = reading_at(&mut ui);
+    tap(&mut ui, &"questions-toggle".into());
+    ui.settle();
+    ui.shot("folded");
+    assert!(
+        ui.bounds_of("composer").size.height > low,
+        "beside a header"
+    );
+    tap(&mut ui, &"questions-toggle".into());
+    ui.settle();
+    assert_eq!(ui.bounds_of("composer").size.height, low, "opened again");
+    assert_eq!(reading_at(&mut ui), conversation, "back in its place");
+    assert_eq!(ui.composer_text(), "half a message");
+}
+
 /// The message takes one part in `share` of the page at most, and shows `lines`
 /// of its text and its caret.
 #[track_caller]
@@ -371,9 +619,13 @@ fn assert_reached_in_card(ui: &mut Harness, id: &'static str) {
 }
 
 fn scroll_card(ui: &mut Harness, by: Pixels) {
+    scroll_at(ui, "input-card-body", by);
+}
+
+fn scroll_at(ui: &mut Harness, id: &'static str, by: Pixels) {
     ui.act(|window, cx| {
         let scroll = ScrollEvent {
-            position: window.find("input-card-body").bounds().center(),
+            position: window.find(id).bounds().center(),
             delta: ScrollDelta::Pixels(point(px(0.), by)),
             ..Default::default()
         };

@@ -1593,3 +1593,28 @@ fn a_change_for_all_that_is_refused_says_so() {
         );
     }
 }
+
+/// A machine that hangs as it is to publish a change for all ends it: the
+/// setting says so, though the others only lack what it was to pass on, and
+/// the next change to that setting goes out.
+#[test]
+fn a_machine_that_hangs_during_a_change_lets_the_next_one_out() {
+    let (local, node0) = two_that_sync();
+    let mut ui = open("shared-stuck", local, &[("node0", Some(&node0))]);
+    open_all(&mut ui);
+    ui.fake().hold(Answers::SharedWrites);
+    ui.click(PLAN);
+    ui.wait_for_daemon("workstation asked", |fake| {
+        fake.waiting(Answers::SharedWrites) == 1
+    });
+    ui.settle();
+    ui.cx.advance_clock(ANSWER_LIMIT);
+    ui.wait_until("why it wasn't saved", |window, _, _| {
+        is_visible(window, MODE_PROBLEM)
+    });
+    shots(&mut ui, "problem");
+
+    show_machine(&mut ui, "node0");
+    ui.click(PLAN);
+    wait_for_mode(&mut ui, &node0, "plan");
+}

@@ -5,8 +5,10 @@
 //! daemon of a starting machine lists what it last heard of the sessions
 //! its own started elsewhere ([`SessionList::set_remote`]); those merge
 //! with the rows of their own machine's daemon by address, the live row
-//! winning, and give a row of their own to a session no daemon rho-ui
-//! reaches lists, as one on a machine asleep or seen only through a link.
+//! winning, and give a row of their own to a session whose own daemon
+//! hasn't listed its sessions to rho-ui, as one on a machine asleep or seen
+//! only through a link. Once that daemon listed them all, one it lacks is
+//! gone, whatever its starter's still names.
 //!
 //! An outside agent of a machine's, such as an MCP client of its `rho mcp
 //! serve`, starts sessions on linked machines with no session of its own:
@@ -20,7 +22,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Parent, Row, SessionList, Shelf};
+use super::{Listed, Parent, Row, SessionList, Shelf};
 use crate::{Child, DaemonId, MachineId, SessionAddress, SessionKey};
 
 /// A session of another machine that a session or an outside agent of the
@@ -84,7 +86,7 @@ pub struct Heard {
     /// it, as the two machines were unlinked; `None` while they are linked.
     pub detached_since: Option<i64>,
     /// Only the starting machine lists it: rho-ui doesn't reach the
-    /// session's own machine, or that one hasn't listed it. Its row is that
+    /// session's own machine, or that one hasn't listed all its own. Its row is that
     /// listing alone, unsaved ([`Row::saved`]), so it offers no move, and
     /// what follows a session's own row passes it by
     /// ([`SessionList::own_row`]).
@@ -92,13 +94,31 @@ pub struct Heard {
 }
 
 impl SessionList {
-    /// The machine rho-ui knows daemon `daemon` as: one it reaches, else
-    /// one seen through a link ([`MachineId::linked`]).
+    /// The machine rho-ui knows daemon `daemon` as: the one it reached it
+    /// as last, else one seen through a link ([`MachineId::linked`]).
     pub fn machine_of(&self, daemon: &DaemonId) -> MachineId {
-        self.daemons
-            .get(daemon)
+        self.machines_of(daemon)
+            .next_back()
             .cloned()
             .unwrap_or_else(|| MachineId::linked(daemon))
+    }
+
+    /// Every machine that is daemon `daemon`, the one named last at the end.
+    fn machines_of<'a>(
+        &'a self,
+        daemon: &'a DaemonId,
+    ) -> impl DoubleEndedIterator<Item = &'a MachineId> {
+        self.daemons
+            .iter()
+            .filter(move |(_, known)| known == daemon)
+            .map(|(machine, _)| machine)
+    }
+
+    /// Whether daemon `daemon` listed all its saved sessions, as any of its
+    /// machines.
+    fn listed_whole(&self, daemon: &DaemonId) -> bool {
+        self.machines_of(daemon)
+            .any(|machine| self.listed.get(machine) == Some(&Listed::Whole))
     }
 
     /// The MCP client that started `row`, as its holder's daemon names it
@@ -173,22 +193,23 @@ impl SessionList {
 
     /// Records that `machine`'s daemon is `daemon`, as its hello named it,
     /// or none, as before rho 3.16: a session another machine's sessions
-    /// name by its address is then this machine's. Returns whether that
-    /// changed; the list needs a rebuild after one.
+    /// name by its address is then this machine's. What another daemon
+    /// listed as `machine` no longer counts as its list. Returns whether
+    /// that changed; the list needs a rebuild after one.
     pub fn set_daemon(&mut self, machine: &MachineId, daemon: Option<&DaemonId>) -> bool {
         let was = self
             .daemons
             .iter()
-            .find(|(_, known)| *known == machine)
-            .map(|(id, _)| id.clone());
-        if was.as_ref() == daemon {
+            .find(|(known, _)| known == machine)
+            .map(|(_, id)| id.clone());
+        if was.as_ref() != daemon {
+            self.listed.remove(machine);
+        } else if daemon.is_none_or(|daemon| self.machine_of(daemon) == *machine) {
             return false;
         }
-        if let Some(was) = was {
-            self.daemons.remove(&was);
-        }
+        self.daemons.retain(|(known, _)| known != machine);
         if let Some(daemon) = daemon {
-            self.daemons.insert(daemon.clone(), machine.clone());
+            self.daemons.push((machine.clone(), daemon.clone()));
         }
         // Relink sessions started on other machines.
         for ix in 0..self.rows.len() {
@@ -206,7 +227,8 @@ impl SessionList {
     /// Replaces the sessions `machine`'s sessions started on other
     /// machines, as its daemon listed them. Each joins the family of the
     /// session that started it: as its own daemon's row where rho-ui
-    /// reaches that one and it lists the session, else as this listing.
+    /// reaches that one and it lists the session, else as this listing,
+    /// unless that one listed all its sessions without it.
     /// They stay while the machine's connection is gone, as its saved
     /// sessions do. The list needs a rebuild after it.
     pub fn set_remote(&mut self, machine: &MachineId, remote: Vec<RemoteSession>) {
@@ -219,9 +241,10 @@ impl SessionList {
 
     /// Lays each listed remote session ([`Self::set_remote`]) over its own
     /// machine's row, which rho-ui follows live and which wins, under its
-    /// starter if that row names none, or gives it a row of what its
-    /// starter heard, newest among the saved rows: idle, as what a machine
-    /// rho-ui doesn't reach was last heard doing may be long over. Two
+    /// starter if that row names none. One without gets a row of what its
+    /// starter heard, unless its own daemon's whole list lacks it: newest
+    /// among the saved rows, and idle, as what a machine rho-ui doesn't
+    /// reach was last heard doing may be long over. Two
     /// machines that are one daemon list it twice; it gets one row, as the
     /// latest heard. Holders stay separate for lookup and group moves.
     pub(super) fn merge_remote(&mut self) {
@@ -257,6 +280,18 @@ impl SessionList {
             if !placed.insert(id.clone()) {
                 continue;
             }
+            // Of two entries of one machine, the latest may not have it yet.
+            let own = self
+                .machines_of(&remote.address.machine)
+                .rev()
+                .find_map(|on| {
+                    rowed
+                        .get(&SessionKey::new(on.clone(), id.id.clone()))
+                        .copied()
+                });
+            if own.is_none() && self.listed_whole(&remote.address.machine) {
+                continue;
+            }
             let starter = match &remote.by {
                 StartedBy::Session(parent) => parent.clone(),
                 StartedBy::Holder(name) => {
@@ -275,7 +310,7 @@ impl SessionList {
                 detached_since: remote.detached_since,
                 only: false,
             };
-            if let Some(&ix) = rowed.get(&id) {
+            if let Some(ix) = own {
                 let row = &mut self.rows[ix];
                 row.heard = Some(heard);
                 row.parent.get_or_insert(parent);
@@ -523,9 +558,10 @@ mod tests {
         assert_eq!(ids, [on(&mac(), "worker")]);
     }
 
-    /// An older list of its own daemon's says nothing of a deleted worker
-    /// that its starter's daemon still names. It keeps one renamed or
-    /// marked that only that daemon names, as it is.
+    /// An older list of its own daemon's keeps a worker renamed or marked
+    /// that only its starter's daemon names, as it is. Once that daemon
+    /// listed all, a deleted worker goes at once, though still named, and
+    /// an older list doesn't bring it back.
     #[test]
     fn an_older_list_keeps_a_worker_another_machine_names_unless_deleted() {
         use crate::SessionMark;
@@ -534,12 +570,7 @@ mod tests {
         list.set_daemon(&mac(), Some(&daemon(2)));
         list.set_saved(&workstation(), vec![lead()]);
         list.set_remote(&workstation(), vec![heard_worker(None)]);
-        list.set_saved(&mac(), vec![worker()]);
         let id = on(&mac(), "worker");
-        list.remove(&id);
-        rebuild(&mut list, 30);
-        assert!(list.row(&id).expect("still named").only_heard());
-
         let pinned = Some(SessionMark::Pinned { at: 11 });
         let before = || {
             vec![SavedSession {
@@ -547,15 +578,22 @@ mod tests {
                 ..worker()
             }]
         };
-        let (this, none) = (HashSet::from([id]), HashSet::new());
-        let mut saved = before();
-        list.keep_changed(&none, &this, &mut saved);
-        assert!(saved.is_empty(), "deleted");
+        let (this, none) = (HashSet::from([id.clone()]), HashSet::new());
 
+        rebuild(&mut list, 30);
+        assert!(list.row(&id).expect("named").only_heard());
         let mut saved = before();
         list.keep_changed(&this, &none, &mut saved);
         let said = (saved[0].title.as_deref(), saved[0].mark);
         assert_eq!(said, (Some("Build the Swift app"), pinned));
+
+        list.set_saved(&mac(), vec![worker()]);
+        list.remove(&id);
+        rebuild(&mut list, 30);
+        assert!(list.row(&id).is_none(), "gone at once, though still named");
+        let mut saved = before();
+        list.keep_changed(&none, &this, &mut saved);
+        assert!(saved.is_empty(), "deleted");
     }
 
     /// The lead's daemon lists its worker on the mac while rho-ui can't
@@ -617,6 +655,104 @@ mod tests {
         );
     }
 
+    /// Only a whole list of the mac's own says that a session its starter
+    /// still names is gone, and says so until the mac is another daemon or
+    /// is removed: a page, a refusal or a lost connection changes nothing.
+    /// One started since shows by its job.
+    #[test]
+    fn a_whole_list_drops_what_only_a_starter_names() {
+        use crate::session_list::{tests::job, JobSession};
+        use crate::{JobActivity, TurnInstant};
+
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&workstation(), vec![lead()]);
+        let named = || vec![heard_worker(None), held("w1", "Run", 15)];
+        list.set_remote(&workstation(), named());
+        let id = on(&mac(), "worker");
+        let holder = holder_key(&workstation(), "grok");
+        let shows = |list: &mut SessionList| {
+            rebuild(list, 30);
+            let row = list.row(&id).is_some();
+            assert_eq!(list.shelf_row(&holder).is_some(), row, "no empty group");
+            row
+        };
+        assert!(shows(&mut list), "the mac never answered");
+        assert!(list.list_refused(&mac()));
+        assert!(shows(&mut list), "refused");
+        list.add_saved(vec![SavedSession {
+            id: on(&mac(), "other"),
+            ..worker()
+        }]);
+        assert!(shows(&mut list), "a first page");
+
+        list.set_saved(&mac(), Vec::new());
+        assert!(!shows(&mut list), "the whole list lacks it");
+        list.clear_live(&mac());
+        assert!(!list.list_refused(&mac()));
+        list.set_remote(&workstation(), named());
+        assert!(!shows(&mut list), "the mac's last whole list still counts");
+
+        let run = JobSession {
+            id: id.clone(),
+            parent_address: worker().parent_address,
+            ..job("worker", JobActivity::Working, None)
+        };
+        list.set_jobs(&mac(), vec![run], TurnInstant::now(), 30);
+        rebuild(&mut list, 30);
+        let row = list.row(&id).expect("started again");
+        assert!(!row.only_heard());
+        assert_eq!(row.parent_id(), Some(&on(&workstation(), "lead")));
+        list.clear_live(&mac());
+
+        list.set_daemon(&mac(), Some(&daemon(3)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        assert!(shows(&mut list), "another daemon answered there since");
+        list.set_saved(&mac(), Vec::new());
+        assert!(!shows(&mut list));
+        list.remove_machine(&mac());
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        assert!(shows(&mut list), "added anew");
+    }
+
+    /// Two entries of one machine share a daemon: what either listed counts,
+    /// whichever connected last, and once the other is removed. A session
+    /// that one lists keeps its row and its MCP client, and gets no second.
+    #[test]
+    fn a_whole_list_counts_through_every_entry_of_its_machine() {
+        let mut list = SessionList::default();
+        let again = MachineId::remote("mac-bridge");
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_saved(&workstation(), vec![lead()]);
+        list.set_remote(
+            &workstation(),
+            vec![
+                heard_worker(None),
+                held("w1", "Run", 15),
+                held("gone", "Build", 15),
+            ],
+        );
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&mac(), vec![worker(), started_for_grok("w1", "Run", 15)]);
+        let family = [on(&workstation(), "lead"), on(&mac(), "worker")];
+        let group = holder_key(&workstation(), "grok");
+
+        assert!(list.set_daemon(&again, Some(&daemon(2))));
+        assert_eq!(list.machine_of(&daemon(2)), again);
+        rebuild(&mut list, 30);
+        assert_eq!(list.rows().count(), 3);
+        assert_eq!(list.family(&family[0]), family);
+        assert_eq!(list.family(&group), [on(&mac(), "w1")]);
+
+        list.remove_machine(&again);
+        assert_eq!(list.machine_of(&daemon(2)), mac());
+        rebuild(&mut list, 30);
+        assert_eq!(list.rows().count(), 3);
+        assert_eq!(list.family(&family[0]), family);
+        assert_eq!(list.family(&group), [on(&mac(), "w1")]);
+    }
+
     /// Once the two machines are unlinked, the lead's daemon hears no more
     /// of its worker, and says since when.
     #[test]
@@ -671,7 +807,8 @@ mod tests {
         let mut list = SessionList::default();
         list.set_daemon(&workstation(), Some(&daemon(1)));
         list.set_daemon(&mac(), Some(&daemon(2)));
-        list.set_saved(&mac(), vec![started_for_grok("w1", "Run the e2e", 20)]);
+        // Of the mac's list, only the first page came yet.
+        list.add_saved(vec![started_for_grok("w1", "Run the e2e", 20)]);
         list.set_saved(
             &workstation(),
             vec![SavedSession {
