@@ -229,6 +229,81 @@ fn running_work_leaves_the_message_its_room() {
     }
 }
 
+/// Much running work gives way before the message leaves a phone's page: its
+/// rows scroll, and the conversation stays where it is. Where all fits, all
+/// shows.
+#[test]
+fn much_running_work_gives_way_to_the_message() {
+    const ROWS: usize = 9;
+    let mut ui = start("phone-much-work");
+    let _phone = OnPhone::new();
+    for ix in 0..ROWS {
+        ui.send("background");
+        ui.wait_for_session("the work", |session| {
+            session.state() == &RunState::Idle && session.background().len() == ix + 1
+        });
+    }
+    ui.type_in("one line\ntwo lines\nthree lines");
+    ui.settle();
+    let all = ui.bounds_of("background").size.height;
+    let last = ui.bounds_of("background-stop-8");
+    for size in [(750., 320.), TYPING] {
+        scale_window(&mut ui, 100, size);
+        let conversation = conversation_at(&mut ui);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "background-0"]);
+        assert!(!is_whole(&mut ui, "background-stop-8"), "at {size:?}");
+        scroll_at(&mut ui, "background", px(-1000.));
+        ui.shot(&format!("{}x{}-end", size.0, size.1));
+        let (rows, stop) = (
+            ui.bounds_of("background"),
+            ui.bounds_of("background-stop-8"),
+        );
+        assert_eq!(conversation_at(&mut ui), conversation, "at {size:?}");
+        assert!(stop.top() >= rows.top() && stop.bottom() <= rows.bottom() + px(1.));
+        scroll_at(&mut ui, "background", px(1000.));
+    }
+    scale_window(&mut ui, 100, PAGE);
+    assert_eq!(ui.bounds_of("background").size.height, all);
+    assert_eq!(ui.bounds_of("background-stop-8"), last);
+}
+
+/// Where the conversation is scrolled to.
+fn conversation_at(ui: &mut Harness) -> (usize, f32) {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).scroll_top(cx)
+    })
+}
+
+/// An open plan gives way to the message too, down to its heading.
+#[test]
+fn an_open_plan_gives_way_to_the_message() {
+    let mut ui = start("phone-plan-gives-way");
+    let _phone = OnPhone::new();
+    ui.send("flaky");
+    ui.wait_until("the plan", |window, _, _| is_visible(window, "plan"));
+    ui.click("plan-toggle");
+    ui.type_in("half a message");
+    ui.settle();
+    let all = ui.bounds_of("plan").size.height;
+    for size in [STRIP, (320., 228.)] {
+        scale_window(&mut ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "plan-toggle"]);
+    }
+    scroll_at(&mut ui, "plan-0", px(-1000.));
+    ui.shot("end");
+    let (plan, step) = (ui.bounds_of("plan"), ui.bounds_of("plan-2"));
+    assert!(
+        step.bottom() <= plan.bottom() + px(1.),
+        "{step:?} in {plan:?}"
+    );
+    scale_window(&mut ui, 100, PAGE);
+    assert_eq!(ui.bounds_of("plan").size.height, all);
+}
+
 /// An open plan would take all of a request's middle on a phone's side: the
 /// command it asks to run shows instead, and the plan again on a taller page.
 #[test]

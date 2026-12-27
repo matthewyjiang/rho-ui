@@ -12,10 +12,11 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::base::spring;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     relative, size, AnyElement, App, AvailableSpace, Bounds, ContentMask, Display, Element,
     ElementId, FlexDirection, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    ParentElement as _, Pixels, RenderOnce, Style, Styled as _, Window,
+    ParentElement as _, Pixels, RenderOnce, Style, Styled, Window,
 };
 
 use crate::work::Disclosure;
@@ -32,6 +33,7 @@ pub(crate) struct Folding {
     shows: Disclosure,
     at_once: bool,
     moving: Option<Rc<Cell<bool>>>,
+    shrinks: bool,
     content: Content,
 }
 
@@ -46,6 +48,7 @@ impl Folding {
             shows,
             at_once: false,
             moving: None,
+            shrinks: false,
             content: Box::new(content),
         }
     }
@@ -62,6 +65,13 @@ impl Folding {
     /// another height.
     pub(crate) fn tells(mut self, moving: Rc<Cell<bool>>) -> Self {
         self.moving = Some(moving);
+        self
+    }
+
+    /// Gives up height where its parent has too little, for content that
+    /// scrolls.
+    pub(crate) fn shrinks(mut self) -> Self {
+        self.shrinks = true;
         self
     }
 }
@@ -86,6 +96,7 @@ impl RenderOnce for Folding {
         let child = (shown > 0.).then(|| {
             v_flex()
                 .w_full()
+                .when(self.shrinks, Styled::min_h_0)
                 .opacity(shown * shown)
                 .child((self.content)(window, cx))
                 .into_any_element()
@@ -93,6 +104,7 @@ impl RenderOnce for Folding {
         Reveal {
             id: self.id,
             shown,
+            shrinks: self.shrinks,
             child,
         }
     }
@@ -107,6 +119,7 @@ struct Reveal {
     id: ElementId,
     /// From 0, hidden, to 1, laid out as if unwrapped.
     shown: f32,
+    shrinks: bool,
     child: Option<AnyElement>,
 }
 
@@ -141,6 +154,9 @@ impl Element for Reveal {
             ..Style::default()
         };
         style.size.width = relative(1.).into();
+        if self.shrinks {
+            style.min_size.height = Pixels::ZERO.into();
+        }
         if self.is_whole() {
             if let Some(child) = &mut self.child {
                 let child = child.request_layout(window, cx);

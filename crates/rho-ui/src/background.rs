@@ -36,9 +36,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, rems, Anchor, AnyElement, App, Div, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     presentation, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ProcessState,
@@ -393,6 +393,7 @@ pub(crate) struct BackgroundList {
     nest: Nest,
     /// Whether it is one row high, and scrolls to the others.
     is_low: bool,
+    gives_way: bool,
 }
 
 impl BackgroundList {
@@ -421,6 +422,7 @@ impl BackgroundList {
             ids: "background",
             nest: Nest::None,
             is_low: false,
+            gives_way: false,
         })
     }
 
@@ -446,10 +448,17 @@ impl BackgroundList {
         self.is_low = true;
         self
     }
+
+    /// Shrinks where the view is too short for all rows and the message, down
+    /// to one row, and scrolls to the others.
+    pub(crate) fn gives_way(mut self) -> Self {
+        self.gives_way = true;
+        self
+    }
 }
 
 impl RenderOnce for BackgroundList {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (stop, on_open, ids) = (self.stop, self.on_open, self.ids);
         // Keeps the status in the lane of the rows that can stop: the size
         // of a TOOL icon button (Kit's small, `size_6`).
@@ -490,6 +499,20 @@ impl RenderOnce for BackgroundList {
             .gap_1()
             .children(rows);
         let more = (self.put_off.len() + self.running.len()).saturating_sub(1);
+        if more > 0 && self.gives_way {
+            let scroll = window
+                .use_keyed_state((ElementId::from(ids), "scroll"), cx, |_, _| {
+                    ScrollHandle::new()
+                })
+                .read(cx)
+                .clone();
+            return v_flex()
+                .relative()
+                .min_h(rems(ROW_REMS))
+                .child(list.min_h_0().overflow_y_scroll().track_scroll(&scroll))
+                .vertical_scrollbar(&scroll)
+                .into_any_element();
+        }
         if !self.is_low || more == 0 {
             return list.into_any_element();
         }

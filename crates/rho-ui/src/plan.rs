@@ -25,6 +25,9 @@ use crate::work::Disclosure;
 /// seven steps, so a long plan leaves the transcript most of the window.
 const MAX_HEIGHT_REMS: f32 = 10.;
 
+/// The heading's height, a small button's, with the gap under it.
+const HEADING_REMS: f32 = 1.5 + 0.25;
+
 /// What a click on the heading does: open or fold the list.
 type Toggle = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -34,6 +37,7 @@ pub(crate) struct PlanList {
     steps: Vec<(SharedString, PlanStatus)>,
     disclosure: Disclosure,
     on_toggle: Toggle,
+    gives_way: bool,
 }
 
 impl PlanList {
@@ -53,7 +57,15 @@ impl PlanList {
                     .collect(),
                 disclosure,
                 on_toggle: Box::new(on_toggle),
+                gives_way: false,
             })
+    }
+
+    /// Shrinks where the view is too short for it and the message, down to its
+    /// heading, and scrolls to the steps.
+    pub(crate) fn gives_way(mut self) -> Self {
+        self.gives_way = true;
+        self
     }
 }
 
@@ -74,12 +86,13 @@ impl RenderOnce for PlanList {
             .test_support()
             .aria_label(heading.clone())
             .w_full()
+            .when(self.gives_way, |this| this.min_h(rems(HEADING_REMS)))
             .gap_1()
             .px_3()
             .text_sm()
             .text_color(muted)
             .child(
-                h_flex().child(
+                h_flex().flex_shrink_0().child(
                     Button::new("plan-toggle")
                         .ghost()
                         .small()
@@ -102,9 +115,12 @@ impl RenderOnce for PlanList {
                 ),
             )
             // Folded steps aren't built at all.
-            .child(Folding::new("plan-fold", self.disclosure, move |_, _| {
-                steps(self.steps, foreground).into_any_element()
-            }))
+            .child(
+                Folding::new("plan-fold", self.disclosure, move |_, _| {
+                    steps(self.steps, foreground).into_any_element()
+                })
+                .when(self.gives_way, Folding::shrinks),
+            )
     }
 }
 
@@ -113,6 +129,7 @@ fn steps(steps: Vec<(SharedString, PlanStatus)>, foreground: Hsla) -> impl IntoE
     v_flex()
         .id("plan-steps")
         .gap_0p5()
+        .min_h_0()
         .max_h(rems(MAX_HEIGHT_REMS))
         .overflow_y_scrollbar()
         .children(steps.into_iter().enumerate().map(|(ix, (text, status))| {

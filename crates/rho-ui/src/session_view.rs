@@ -4249,7 +4249,14 @@ impl SessionView {
                             });
                         }
                     })
-                    .filter(|_| !self.is_crowded(window)),
+                    .filter(|_| !self.is_crowded(window))
+                    .map(|plan| {
+                        if self.gives_way(window) {
+                            plan.gives_way()
+                        } else {
+                            plan
+                        }
+                    }),
                 )
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
@@ -4479,9 +4486,17 @@ impl SessionView {
         }
         Some(if window_fit::is_low(window) {
             list.one_row()
+        } else if self.gives_way(window) {
+            list.gives_way()
         } else {
             list
         })
+    }
+
+    /// Whether what stands over the message on a phone's page shrinks before
+    /// the message leaves it. A request shrinks itself, and before them.
+    fn gives_way(&self, window: &Window) -> bool {
+        self.card.is_none() && Room::of(window) == Room::Page
     }
 
     /// What the rows of the session's background work read besides the
