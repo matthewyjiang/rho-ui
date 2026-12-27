@@ -114,6 +114,70 @@ fn a_message_joins_the_conversation_where_it_showed() {
     }
 }
 
+/// A steer read while what was said with another session covers the
+/// transcript leaves the steps above it, that session's line among them, and
+/// itself where they were. So does the next message to a session.
+#[test]
+fn a_steer_read_under_a_conversation_moves_nothing() {
+    let mut ui = Harness::start("unread-covered", Script::default());
+    open_session(&mut ui);
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    let id = SessionId::from("s1");
+    for part in [
+        StreamPart::Reply("I'll ask about the parser."),
+        StreamPart::Read,
+        StreamPart::Tell(("w1", "Port the parser"), "Is the old API gone?"),
+    ] {
+        ui.fake().stream(&id, part);
+    }
+    ui.wait_for_session("the message", |session| session.entries().len() == 4);
+    ui.send(LONG);
+    ui.type_in("Then open a pull request.");
+    ui.act(|window, cx| window.press("alt-enter", cx));
+    ui.wait_until("both waiting", |window, _, _| {
+        is_visible(window, "edit-unread-0") && is_visible(window, "edit-unread-1")
+    });
+    ui.settle();
+    let (step, line) = (ui.entry_id("step", 2), ui.entry_id("messaged", 3));
+    let stand = |ui: &mut Harness| {
+        ui.settle();
+        let steer = places(ui, LONG);
+        (
+            steer,
+            ui.bounds_of(step.clone()),
+            ui.bounds_of(line.clone()),
+        )
+    };
+    let before = stand(&mut ui);
+    assert_eq!(before.0.len(), 1);
+
+    let opens: &'static str = line.to_string().leak();
+    ui.click(opens);
+    ui.wait_until("the conversation", |window, _, _| {
+        is_usable(window, "messages-close")
+    });
+    ui.fake().read_steer("s1", LONG);
+    ui.wait_for_session("the steer read", |session| {
+        user_texts(session).iter().any(|said| said == LONG)
+    });
+    ui.settle();
+    shots(&mut ui, "over");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("the transcript", |window, _, _| {
+        window.try_find("messages").is_none() && is_visible(window, "edit-unread-0")
+    });
+    assert_eq!(stand(&mut ui), before);
+
+    let tell = StreamPart::Tell(("w2", "Write the guide"), "The API stays.");
+    ui.fake().stream(&id, tell);
+    ui.wait_for_session("the next message", |session| {
+        matches!(session.entries().last(), Some(Entry::Tool(tool)) if tool.sent().is_some())
+    });
+    assert_eq!(stand(&mut ui), before);
+    shots(&mut ui, "told");
+}
+
 /// Another session's queued message says who it is from, and shows once as
 /// its turn starts.
 #[test]

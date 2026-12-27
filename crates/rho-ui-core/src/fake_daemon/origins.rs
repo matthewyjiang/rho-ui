@@ -206,7 +206,7 @@ impl FakeSession {
     }
 
     /// Call `id` of `sessions`, which says `text` to session `to`.
-    fn tell(
+    pub(super) fn tell(
         &mut self,
         id: &str,
         action: &str,
