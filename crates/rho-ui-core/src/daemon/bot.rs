@@ -285,19 +285,6 @@ impl BotClient {
         self.id.clone().ok_or_else(missing)
     }
 
-    /// Params to change what needs approval in `channel`, work or posts.
-    fn approval(
-        &self,
-        channel: &str,
-        revision: String,
-        required: bool,
-    ) -> Result<BotChannelWorkApprovalParams, DaemonError> {
-        let (bot, channel) = (self.named()?, channel.to_owned());
-        Ok(BotChannelWorkApprovalParams::new(
-            bot, channel, revision, required,
-        ))
-    }
-
     /// Makes `change` to `channel`, by its id.
     ///
     /// # Errors
@@ -329,13 +316,15 @@ impl BotClient {
                     .await?
             }
             BotChannelChange::WorkApproval { revision, required } => {
-                let params = self.approval(channel, revision, required)?;
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
                     .await?
             }
             BotChannelChange::PostApproval { revision, required } => {
-                let params = self.approval(channel, revision, required)?;
+                let (bot, channel) = (self.named()?, channel.to_owned());
+                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetPostApproval>(&params)
                     .await?
