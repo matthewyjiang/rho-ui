@@ -1088,10 +1088,7 @@ fn a_change_from_another_machine_can_be_turned_down() {
     ui.click(REVIEW);
     let asked = question(&mut ui);
     assert!(asked.starts_with("From workstation\n"), "{asked}");
-    assert_eq!(
-        ui.label("confirm-other").as_deref(),
-        Some("Keep Supervised")
-    );
+    assert!(asked.contains("Supervised → Bypass"), "{asked}");
     ui.click("confirm-other");
     ui.wait_until("node0's override", |window, _, _| {
         is_usable(window, "remove-override-behavior.permission_mode-node0")
