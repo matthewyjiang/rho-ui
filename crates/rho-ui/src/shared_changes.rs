@@ -134,6 +134,15 @@ struct Outcome {
     refused: Vec<MachineId>,
 }
 
+/// Whether the value isn't on this machine: it refused, or only lacks what
+/// one that didn't answer was to pass on.
+fn lacks_it(settled: &Settled) -> bool {
+    matches!(
+        settled.left,
+        Some(Left::Refused(_) | Left::Pending(Pending::NotThere))
+    )
+}
+
 /// The machines of `settled` that refused.
 fn refused(settled: &[Settled]) -> Vec<MachineId> {
     let refused = settled
@@ -1480,7 +1489,7 @@ impl Outcome {
     /// that waits for approval.
     fn of_pick(settled: Vec<Settled>, seen: &Overview, wanted: &Wanted) -> Self {
         let refused = refused(&settled);
-        if refused.len() == settled.len() {
+        if settled.iter().all(lacks_it) {
             // Nobody has it, so also none that keeps a value of its own.
             return Self::of_all(settled, None);
         }
@@ -1525,17 +1534,19 @@ impl Outcome {
     /// don't yet. One made for the machine `asked` is made once that has it.
     fn of_all(settled: Vec<Settled>, asked: Option<&MachineId>) -> Self {
         let all_refused = refused(&settled);
-        let counts = settled
+        let mut counts = settled
             .iter()
             .filter(|settled| asked.is_none_or(|asked| settled.machine == *asked));
-        let refused = counts.map(|settled| match &settled.left {
+        let why = counts.clone().find_map(|settled| match &settled.left {
             Some(Left::Refused(why)) => Some(why),
             _ => None,
         });
-        let failed = match refused.collect::<Option<Vec<_>>>().as_deref() {
-            None => None,
-            Some([]) => return Self::failed(&plain(&DaemonError::Closed.to_string())),
-            Some([why, ..]) => Some(not_saved(&refusal_words(why))),
+        let failed = match why {
+            _ if counts.clone().next().is_none() => {
+                return Self::failed(&plain(&DaemonError::Closed.to_string()))
+            }
+            Some(why) if counts.all(lacks_it) => Some(not_saved(&refusal_words(why))),
+            _ => None,
         };
         let items = settled
             .into_iter()
