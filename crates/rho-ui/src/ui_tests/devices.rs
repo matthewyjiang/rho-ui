@@ -6,7 +6,7 @@
 use rho_ui_core::{
     fake_bridge::{FakeBridge, DEVICE},
     fake_daemon::{DeviceMethods, MeshMethods},
-    redeem, BridgePaste, BridgeRoute, ListenRefusal,
+    redeem, BridgePaste, BridgeRoute, ListenRefusal, ServiceState,
 };
 
 use super::*;
@@ -325,6 +325,52 @@ fn turning_on_the_bridge_asks_then_pairs() {
     ui.wait_until("the phone, and the daemon's note kept", |window, _, _| {
         is_visible(window, "device-local=Pixel-7") && is_visible(window, "bridge-note-local=0")
     });
+}
+
+/// A machine with a bridge whose service doesn't keep its Rho running says
+/// what to run there, and says nothing of one that does, that it doesn't
+/// know, or whose Rho predates saying so.
+#[test]
+fn a_bridge_without_its_service_says_what_to_run() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    local.set_stopped_bridge("ws://100.64.0.7:8766/ws");
+    local.set_service(Some(ServiceState::Off));
+    let mut ui = open_linking("bridge-service", local);
+    let line = |ui: &mut Harness| {
+        let line = ui.cx.update_window(ui.window, |_, window, _| {
+            window
+                .try_find("bridge-service-local")
+                .and_then(|line| line.label().map(str::to_owned))
+        });
+        line.expect("window is open")
+    };
+    for (service, says) in [
+        (ServiceState::Off, "doesn't start by itself"),
+        (ServiceState::ProgramGone, "is no longer there"),
+        (ServiceState::EarlierBridge, "is from an older Rho"),
+    ] {
+        ui.fake().set_service(Some(service));
+        advance_until(&mut ui, UPGRADE_STEP, says, |ui| {
+            line(ui).is_some_and(|line| {
+                line.contains(says) && line.ends_with("run `rho daemon service on` there.")
+            })
+        });
+        if service == ServiceState::Off {
+            shots(&mut ui, "off");
+            scale_window(&mut ui, 100, (390., 844.));
+            shots(&mut ui, "off-phone");
+            scale_window(&mut ui, 100, (1200., 900.));
+        }
+    }
+    for quiet in [Some(ServiceState::On), Some(ServiceState::Unknown), None] {
+        ui.fake().set_service(Some(ServiceState::Off));
+        advance_until(&mut ui, UPGRADE_STEP, "the line", |ui| line(ui).is_some());
+        ui.fake().set_service(quiet);
+        advance_until(&mut ui, UPGRADE_STEP, "no line", |ui| line(ui).is_none());
+    }
 }
 
 /// A machine that can't turn its bridge on says what to enable there.

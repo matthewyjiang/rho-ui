@@ -58,9 +58,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
-    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached,
-    Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId,
-    SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
+    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
+    DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime,
+    ServiceState, Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
+    RESTART_DEADLINE,
 };
 
 mod attention;
@@ -73,6 +74,8 @@ pub(crate) mod export;
 mod jobs;
 mod limits;
 mod link;
+#[cfg(test)]
+pub(crate) use link::SERVICE_WAIT;
 mod links;
 #[cfg(test)]
 pub(crate) use links::LINKS_POLL;
@@ -376,7 +379,8 @@ enum Ending {
     /// starting one, then taken as stopped.
     Unknown,
     /// The daemon stopped, as the user asked here or it said: no failure,
-    /// and nothing connects again until the user asks.
+    /// and nothing connects again until the user asks, or Rho's service
+    /// there has started it.
     Stop,
 }
 
@@ -1565,6 +1569,32 @@ impl RhoApp {
         true
     }
 
+    /// Records what `machine`'s daemon said of itself in its status.
+    fn told_status(
+        &mut self,
+        machine: &MachineId,
+        status: DaemonStatus,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_service(machine, status.service, cx);
+        self.set_upgrade(machine, status.upgrade, cx);
+    }
+
+    /// Records whether a service keeps `machine`'s daemon running, for the
+    /// views, and for what follows a stop ([`Self::keep_trying`]).
+    fn set_service(
+        &self,
+        machine: &MachineId,
+        service: Option<ServiceState>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.machines.update(cx, |machines, cx| {
+            if machines.set_service(machine, service) {
+                cx.notify();
+            }
+        });
+    }
+
     /// Records the upgrade `machine`'s daemon waits to run, from its
     /// status. While one waits, the daemon may restart at any moment.
     fn set_upgrade(
@@ -1594,7 +1624,7 @@ impl RhoApp {
             }
             if let Ok(status) = daemon.status().await {
                 let _ = this.update(cx, |this, cx| {
-                    this.set_upgrade(&machine, status.upgrade, cx);
+                    this.told_status(&machine, status, cx);
                 });
             }
         })

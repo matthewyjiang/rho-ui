@@ -63,7 +63,7 @@ impl RhoApp {
                     asked_upgrade = Some(now);
                     if let Ok(status) = daemon.status().await {
                         let set = this.update(cx, |this, cx| {
-                            this.set_upgrade(&machine, status.upgrade, cx);
+                            this.told_status(&machine, status, cx);
                         });
                         if set.is_err() {
                             return;

@@ -123,6 +123,25 @@ impl DaemonError {
             Self::Bridge(_) => Redial::Cut,
         }
     }
+
+    /// As [`Self::redial`], of a daemon that something else starts: one that
+    /// doesn't answer yet is tried again later.
+    pub fn redial_awaited(&self) -> Redial {
+        match self {
+            // As a Rho newer than the app sent it, so the next will too.
+            Self::Unreachable(why) if why == UNREADABLE => Redial::Stop,
+            Self::Unreachable(_)
+            | Self::NotRunning(_)
+            | Self::Closed
+            | Self::Stopping(_)
+            | Self::Busy(_)
+                if self.redial() == Redial::Stop =>
+            {
+                Redial::Later
+            }
+            _ => self.redial(),
+        }
+    }
 }
 
 /// What prevented an SSH connection and what would let it through.
@@ -191,22 +210,12 @@ impl DaemonTarget {
 
     /// What a redial of this machine does after a try fails with `error`:
     /// as the error says ([`DaemonError::redial`]), but where
-    /// [`Self::is_tried_on`], a daemon that doesn't answer yet is tried
-    /// again later.
+    /// [`Self::is_tried_on`], as [`DaemonError::redial_awaited`] does.
     pub fn redial(&self, error: &DaemonError) -> Redial {
-        match error {
-            // As a Rho newer than the app sent it, so the next will too.
-            DaemonError::Unreachable(why) if why == UNREADABLE => Redial::Stop,
-            DaemonError::Unreachable(_)
-            | DaemonError::NotRunning(_)
-            | DaemonError::Closed
-            | DaemonError::Stopping(_)
-            | DaemonError::Busy(_)
-                if self.is_tried_on() && error.redial() == Redial::Stop =>
-            {
-                Redial::Later
-            }
-            _ => error.redial(),
+        if self.is_tried_on() {
+            error.redial_awaited()
+        } else {
+            error.redial()
         }
     }
 }

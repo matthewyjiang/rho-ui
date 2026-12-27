@@ -2,9 +2,9 @@
 //! (`RhoApp::disconnected`), which a daemon from rho 3.8 on says before it
 //! closes the connection, though no open session would hear it.
 
-use rho_ui_core::RESTART_DEADLINE;
+use rho_ui_core::{ServiceState, REDIAL_WAIT, RESTART_DEADLINE};
 
-use crate::app::{EXITED, REPLACE_WAIT, RESTART_RETRY};
+use crate::app::{EXITED, REPLACE_WAIT, RESTART_RETRY, SERVICE_WAIT};
 
 use super::*;
 
@@ -112,4 +112,76 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
             )
     });
     stays_down(&mut ui, hellos);
+}
+
+/// Where Rho's service keeps the daemon running, Stop says it starts again,
+/// the machine shows as stopped until it has, and rho-ui then connects by
+/// itself. One that doesn't come back is given up on.
+#[test]
+fn a_stopped_daemon_its_service_starts_connects_by_itself() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.set_service(Some(ServiceState::On));
+    fake.set_in_progress(1);
+    let mut ui = Harness::open(
+        "stop-service",
+        fake.target(),
+        Some(fake),
+        Projects::default(),
+    );
+    let local = MachineId::local();
+    connected(&mut ui, &local);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "About");
+    ui.wait_until("the daemon's controls", |window, _, _| {
+        is_visible(window, "about-stop-local")
+    });
+    ui.click("about-stop-local");
+    shot_dialog(&mut ui, "Stop", "confirm");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("confirm-phone");
+    // Only in a short window does a dialog name what it says.
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.wait_until("what Stop says", |window, _, _| {
+        window
+            .try_find("confirm-says")
+            .and_then(|says| says.label().map(|says| says.contains("within a minute")))
+            .unwrap_or(false)
+    });
+
+    let hellos = ui.fake().hellos();
+    let tries = 3;
+    ui.fake().turn_away(tries);
+    ui.click("confirm-ok");
+    let stopped = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx
+            .update(|cx| app.read(cx).machine_status(&MachineId::local(), cx))
+            == Some(MachineStatus::Stopped)
+    };
+    ui.wait_until("the stop", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
+    });
+    advance_until(&mut ui, REDIAL_WAIT, "a try while it is down", |ui| {
+        ui.fake().turning_away() < tries
+    });
+    assert!(stopped(&mut ui), "it says so until the service started it");
+    advance_until(&mut ui, REDIAL_WAIT, "the service's daemon", |ui| {
+        ui.fake().hellos() == hellos + 1
+    });
+    connected(&mut ui, &local);
+
+    // As where the service was turned off since rho-ui last asked.
+    ui.fake().turn_away(usize::MAX);
+    ui.fake().stop();
+    ui.wait_until("the stop", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
+    });
+    let waited_for = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| app.read(cx).is_tried_again(&local))
+    };
+    assert!(waited_for(&mut ui), "it is waited for");
+    ui.cx.advance_clock(SERVICE_WAIT);
+    advance_until(&mut ui, REDIAL_WAIT, "the last try", |ui| !waited_for(ui));
+    assert!(stopped(&mut ui), "it stays stopped until started");
 }
