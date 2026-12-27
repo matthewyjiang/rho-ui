@@ -9,10 +9,11 @@
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
-//! the column the rail's times make, and a user message left of its
-//! bubble. On a phone's page ([`Room::Page`]) that column would take a fifth
-//! of the text's width for what a finger can't hover, so what a message
-//! shows when reached for is on a line under it ([`reach_line`]).
+//! the column the rail's times make, and a user message or a bot's beside
+//! its bubble. In a bot's chat a ⋯ menu shows with it ([`more`]). On a
+//! phone's page ([`Room::Page`]) that column would take a fifth of the
+//! text's width for what a finger can't hover, so what a message shows when
+//! reached for is on a line under it ([`reach_line`]).
 //!
 //! A prompt's message also offers what the session's tree lets it do, to
 //! ask it again, rewind to before it, or show its other versions, and the
@@ -76,6 +77,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
+    menu::PopupMenuItem,
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
@@ -101,7 +103,9 @@ use crate::{
     attachments::Preview,
     decoded, figures,
     fold::Folding,
-    lightbox, link_menu, motion,
+    lightbox, link_menu,
+    menus::DropdownMenu as _,
+    motion,
     on_reach::{OnReach, Reach},
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
@@ -365,12 +369,45 @@ pub(crate) fn code_actions(
 }
 
 /// Copies reply `ix` whole, beside its time, in `reach`'s row.
-fn copy_reply(ix: Ix, reach: &Reach, text: ReplyText) -> OnReach {
+fn copy_reply(ix: Ix, reach: &Reach, text: CopyText) -> OnReach {
     let copy = Clipboard::new("copy-reply")
         .tooltip("Copy reply")
         .accessibility_label("Copy reply")
         .value_fn(move |_, cx| text(ix.now, cx));
     OnReach::new(format!("reply-{ix}-copy"), reach, copy)
+}
+
+/// The ⋯ button of `kind` message `ix`, whose menu holds what can be done with
+/// the message, and the time it `arrived`. Both show once `reach`'s row is
+/// reached for, and while the menu is open, as it has the keyboard then.
+fn more(
+    kind: &str,
+    ix: Ix,
+    reach: &Reach,
+    copy_text: &CopyText,
+    arrived: Option<chrono::DateTime<chrono::Utc>>,
+    cx: &App,
+) -> AnyElement {
+    let copy_text = Rc::clone(copy_text);
+    let button =
+        Button::new(SharedString::from(format!("{kind}-{ix}-menu")))
+            .ghost()
+            .xsmall()
+            .icon(Lucide::Ellipsis)
+            .accessibility_label("More")
+            .tooltip("More")
+            .dropdown_menu(move |menu, _, _| {
+                let copy_text = Rc::clone(&copy_text);
+                menu.item(PopupMenuItem::new("Copy").icon(Lucide::Copy).on_click(
+                    move |_, _, cx| {
+                        let text = copy_text(ix.now, cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+                    },
+                ))
+            });
+    let time = arrived.map(|at| rail::time_label(format!("{kind}-{ix}-time"), Some(at), cx));
+    let shown = h_flex().gap(space::SIBLING).child(button).children(time);
+    OnReach::new(format!("{kind}-{ix}-more"), reach, shown).into_any_element()
 }
 
 /// What a click in the transcript asks for.
@@ -390,8 +427,8 @@ pub(crate) enum Action {
 /// Carries out an [`Action`]; the session view owns the transcript.
 pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
-/// The Markdown of the reply at an entry, for its Copy.
-pub(crate) type ReplyText = Rc<dyn Fn(usize, &App) -> SharedString>;
+/// What the Copy of the message at an entry takes ([`Transcript::copied`]).
+pub(crate) type CopyText = Rc<dyn Fn(usize, &App) -> SharedString>;
 
 /// What a click in the transcript calls: `act` for what changes the
 /// transcript, `open` for what a card on the rail is about, which the
@@ -400,7 +437,7 @@ pub(crate) type ReplyText = Rc<dyn Fn(usize, &App) -> SharedString>;
 pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
     pub(crate) open: rail::OpenHandler,
-    pub(crate) reply_text: ReplyText,
+    pub(crate) copy_text: CopyText,
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
     pub(crate) retry_older: RetryHandler,
@@ -1910,13 +1947,14 @@ impl Transcript {
                         part,
                         ends_message: ends_row,
                         attachments,
+                        in_chat: self.chat.is_some(),
                         search: &self.find,
                         pictures: &self.pictures,
                         links: &self.links,
                         phase,
                         room,
                     };
-                    let text = &handlers.reply_text;
+                    let text = &handlers.copy_text;
                     let reactions = self.render_reaction(*entry, entries, window, cx);
                     let ix = self.ix(*entry);
                     let row = render_message(message, ix, &shown, reactions, text, cx);
@@ -1963,6 +2001,15 @@ impl Transcript {
 }
 
 impl Transcript {
+    /// What `entry`'s Copy takes: the message as it was written, Markdown.
+    pub(crate) fn copied(&self, entry: &Entry) -> Option<String> {
+        match entry {
+            Entry::User(message) => Some(message.text().to_owned()),
+            Entry::Agent(message) => Some(message.text().to_owned()),
+            entry => chat::post(entry).map(|post| self.posted(post)),
+        }
+    }
+
     /// The names and marks its handoffs give the models they move between.
     pub(crate) fn model_labels(&self, cx: &App) -> ModelLabels<'_> {
         ModelLabels::new(
@@ -2243,6 +2290,8 @@ struct Shown<'a> {
     ends_message: bool,
     /// A user message's attachments.
     attachments: &'a [Preview],
+    /// Whether it is in a bot's chat, where a user message has [`more`].
+    in_chat: bool,
     search: &'a Find,
     pictures: &'a Entity<Pictures>,
     links: &'a Entity<PathLinks>,
@@ -2384,7 +2433,7 @@ fn reply_part(
     ix: Ix,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
-    reply_text: &ReplyText,
+    copy_text: &CopyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2394,6 +2443,7 @@ fn reply_part(
         ends_message,
         videos,
         attachments: _,
+        in_chat: _,
         search,
         pictures,
         links,
@@ -2427,7 +2477,7 @@ fn reply_part(
         Room::Page => ends_message,
     };
     let arrived = arrived.filter(|_| holds);
-    let copy = holds.then(|| copy_reply(ix, &reach, Rc::clone(reply_text)));
+    let copy = holds.then(|| copy_reply(ix, &reach, Rc::clone(copy_text)));
     let continues = offer
         .filter(|_| holds)
         .map(|offer| moves::continue_button(ix, &reach, offer));
@@ -2543,8 +2593,9 @@ fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyE
         .into_any_element()
 }
 
-/// User message `ix`'s `bubble`, with its moves and its time, which show once
-/// it is reached for. They sit left of the bubble, where the row is empty: a
+/// User message `ix`'s `bubble`, with what shows once it is reached for: its
+/// moves and its time, or with `copy_text`, as in a bot's chat, its ⋯ menu and
+/// its time ([`more`]). They sit left of the bubble, where the row is empty: a
 /// bubble is at most 80% of it wide. (`MessageContent::bubble` only marks a
 /// ghost bubble; this one is muted.) On a phone's page, where that leaves
 /// them no room, they are on a [`reach_line`], under the `switcher`.
@@ -2553,12 +2604,19 @@ fn user_bubble(
     message: &UserMessage,
     (bubble, switcher): (Bubble, Option<AnyElement>),
     offer: Option<&Offer<'_>>,
+    copy_text: Option<&CopyText>,
     room: Room,
     cx: &App,
 ) -> AnyElement {
     let reach = Reach::new(MESSAGE_GROUP);
-    let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
     let arrived = message.arrived();
+    let (actions, arrived) = match copy_text {
+        Some(text) => (Some(more("user", ix, &reach, text, arrived, cx)), None),
+        None => {
+            let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
+            (actions, arrived)
+        }
+    };
     let row = match room {
         Room::Sides => h_flex()
             .justify_end()
@@ -2590,14 +2648,14 @@ fn user_bubble(
 
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
-/// session's tree; `reply_text` is what a reply's Copy takes. Tool calls and thoughts are drawn
-/// by [`crate::work`].
+/// session's tree; `copy_text` is what its Copy takes. Tool calls and thoughts
+/// are drawn by [`crate::work`].
 fn render_message(
     entry: &Entry,
     ix: Ix,
     shown: &Shown<'_>,
     mut reactions: Option<BubbleReactions>,
-    reply_text: &ReplyText,
+    copy_text: &CopyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2606,6 +2664,7 @@ fn render_message(
         part: _,
         ends_message: _,
         attachments,
+        in_chat,
         search,
         pictures,
         links,
@@ -2653,7 +2712,8 @@ fn render_message(
             let text = text.map(|bubble| {
                 let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
                 let under = (room == Room::Page).then(|| switcher.take()).flatten();
-                user_bubble(ix, message, (bubble, under), offer, room, cx)
+                let copy_text = in_chat.then_some(copy_text);
+                user_bubble(ix, message, (bubble, under), offer, copy_text, room, cx)
             });
             let content = MessageContent::new()
                 .children(images)
@@ -2668,7 +2728,7 @@ fn render_message(
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, reply_text, cx),
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, copy_text, cx),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, room, cx),
         // The timeline puts thoughts and tools in work rows, never message
         // rows, and the transcript draws a bot's posts, notices, handoffs,
