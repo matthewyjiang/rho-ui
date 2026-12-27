@@ -39,6 +39,7 @@ use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 const WIDTH_REMS: f32 = 34.;
 
 /// Where the dialog installs: the page's machine and project.
+#[derive(Clone)]
 pub(super) struct Target {
     pub(super) machine: MachineId,
     pub(super) workspace: Option<PathBuf>,

@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Rems, SharedString, Stateful, StyleRefinement, Styled as _, Window,
+    ParentElement as _, Pixels, Rems, SharedString, Stateful, StyleRefinement, Styled, Window,
 };
 
 use super::{dialog_size, page_header, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
@@ -232,12 +232,12 @@ pub(super) fn header_over_tools() -> StyleRefinement {
 }
 
 /// The line of a page's title, `name`, with `beside` right after it and
-/// `action` at its end. Kit gives what is beside a title no more room than
-/// it needs, so this lies over the title.
+/// `action`, if it has one, at its end. Kit gives what is beside a title no
+/// more room than it needs, so this lies over the title.
 pub(super) fn title_line(
     name: &'static str,
     beside: Div,
-    action: Button,
+    action: Option<Div>,
     front: Front,
     window: &Window,
     cx: &App,
@@ -252,8 +252,9 @@ pub(super) fn title_line(
         .left_0()
         .w(rems(across))
         .child(div().invisible().child(name))
-        .child(beside.flex_1())
-        .child(div().font_weight(FontWeight::NORMAL).child(action))
+        .child(beside.flex_1().min_w_0())
+        // `beside` takes no room here where it lies under the title.
+        .children(action.map(Styled::ml_auto))
 }
 
 /// `tools`, a page's machine, project and the like, in a row of their own

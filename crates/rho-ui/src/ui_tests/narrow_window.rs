@@ -398,7 +398,12 @@ fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
     open_settings_page(&mut ui, "Plugins");
     ui.settle();
     ui.act(|window, _| {
-        for id in ["settings-scope", "configured-project"] {
+        for id in [
+            "settings-scope",
+            "configured-project",
+            "plugins-update-all",
+            "plugins-add",
+        ] {
             assert!(is_in_settings(window, id), "{id} leaves the dialog");
         }
     });
@@ -447,6 +452,50 @@ fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
         assert!(is_in_settings(window, "configured-project"));
     });
     shots(&mut ui, "agents");
+}
+
+/// Beside the list of pages, a page's machine, project, Refresh and its own
+/// buttons share its title's line, down to the narrowest window with both.
+#[test]
+fn a_settings_page_keeps_its_tools_on_its_titles_line() {
+    let (local, remote) = (
+        FakeDaemon::start(Script::default()),
+        FakeDaemon::start(Script::default()),
+    );
+    let mut ui = super::machine_links::open_machines(
+        "settings-title-line",
+        &local,
+        &[("box", Some(&remote))],
+        size(px(1200.), px(800.)),
+        StateDb::in_memory(),
+    );
+    open_settings_page(&mut ui, "Plugins");
+    ui.wait_until("the plugins", |window, _, _| {
+        is_visible(window, "plugins-update-all")
+    });
+    for width in [1200., 864., 760.] {
+        scale_window(&mut ui, 100, (width, 800.));
+        shots(&mut ui, &format!("plugins-{width}"));
+        ui.act(|window, _| {
+            let line = [
+                "machine-picker-machine",
+                "configured-project",
+                "configured-refresh",
+                "plugins-update-all",
+                "plugins-add",
+            ];
+            let bounds = line.map(|id| window.find(id).bounds());
+            for (pair, ids) in bounds.windows(2).zip(line.windows(2)) {
+                assert!(
+                    pair[0].right() <= pair[1].left(),
+                    "{ids:?} at {width}: {pair:?}"
+                );
+                let apart = (pair[0].center().y - pair[1].center().y).abs();
+                assert!(apart < px(4.), "{ids:?} at {width}: {pair:?}");
+            }
+            assert!(is_in_settings(window, "plugins-add"), "at {width}");
+        });
+    }
 }
 
 /// The field and every button of the find bar and of a request for a secret

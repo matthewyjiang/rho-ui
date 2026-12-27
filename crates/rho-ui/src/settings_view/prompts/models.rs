@@ -7,17 +7,11 @@
 mod dialog;
 mod offers;
 
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{
-    button::Button,
-    setting::{SettingField, SettingItem},
-    Sizable as _,
-};
-use rho_ui_core::{
-    ModelPrompt, ModelPromptMode, ModelPromptStatus, ModelPromptsListResponse, ModelRef,
-};
+use gpui_kit::component::{button::Button, setting::SettingItem};
+use gpui_kit::{App, Window};
+use rho_ui_core::{ModelPrompt, ModelPromptMode, ModelPromptStatus, ModelPromptsListResponse};
 
 use super::{delete::Deletion, Rows};
 use crate::{
@@ -25,43 +19,30 @@ use crate::{
     settings_view::{
         controls::{Controls, Open, Opens},
         detailed::DetailedRow,
-        Mark,
+        navigation::add_button,
+        nothing, Mark,
     },
     workspaces::tilde,
 };
 
 impl Rows<'_> {
-    /// The per-model prompts, under how many models they name.
+    /// The per-model prompts.
     pub(super) fn model_prompts(&self, listed: &ModelPromptsListResponse) -> Vec<SettingItem> {
-        let models: HashSet<ModelRef> = listed.prompts.iter().filter_map(named_model).collect();
-        std::iter::once(self.add_model_prompt(models.len()))
-            .chain(
-                listed
-                    .prompts
-                    .iter()
-                    .map(|prompt| self.model_prompt(prompt)),
-            )
-            .collect()
+        if listed.prompts.is_empty() {
+            return vec![nothing("No prompts")];
+        }
+        let prompts = listed.prompts.iter();
+        prompts.map(|prompt| self.model_prompt(prompt)).collect()
     }
 
-    /// How many models have a prompt, with Add prompt….
-    fn add_model_prompt(&self, count: usize) -> SettingItem {
+    /// What adds a per-model prompt.
+    pub(super) fn add_model_prompt(&self) -> impl Fn(&Window, &App) -> Button + 'static {
         let open = self.opens_model_prompt(None);
-        let field = SettingField::render(move |options, _, _| {
+        move |window, cx| {
             let open = Rc::clone(&open);
-            Button::new("model-prompt-add")
-                .outline()
-                .with_size(options.size())
-                .icon(Lucide::Plus)
-                .label("Add prompt…")
+            add_button("model-prompt-add", "Add prompt…", window, cx)
                 .on_click(move |_, window, cx| open(window, cx))
-        });
-        let title = match count {
-            0 => "No models".to_owned(),
-            1 => "1 model".to_owned(),
-            count => format!("{count} models"),
-        };
-        SettingItem::new(title, field).keywords(["Per-model prompts", "Add"])
+        }
     }
 
     fn opens_model_prompt(&self, prompt: Option<&ModelPrompt>) -> Open {

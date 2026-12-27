@@ -14,15 +14,12 @@ use std::cell::Cell;
 
 use gpui_kit::component::{
     button::Button,
-    h_flex,
     input::{InputEvent, InputState},
     select::{SearchableVec, SelectEvent, SelectItem, SelectState},
-    setting::{SettingField, SettingItem},
-    Disableable as _, IndexPath, Sizable as _,
+    Disableable as _, IndexPath,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
 };
 use rho_ui_core::{
     suggested_hook_id, Became, HookConfigEntry, HookDraft, HookEditError, HookEvent, HookProblem,
@@ -33,6 +30,7 @@ use rho_ui_core::{
 use super::{HooksPage, EVENTS};
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
+use crate::settings_view::navigation::add_button;
 use crate::settings_view::settle::{self, Reading, Saves, Settles, Trouble, DISCONNECTED};
 use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
@@ -116,28 +114,21 @@ impl Where {
     }
 }
 
-/// The row heading the group, with Add hook….
-pub(super) fn item(target: Where) -> SettingItem {
-    let field = SettingField::render(move |options, _, cx| {
+/// What adds a hook.
+pub(super) fn add(target: Where) -> impl Fn(&Window, &App) -> Button + 'static {
+    move |window, cx| {
         let held = target.configured.read(cx).hooks_busy(&target.machine);
         let target = target.clone();
-        h_flex().child(
-            Button::new("hooks-add")
-                .outline()
-                .with_size(options.size())
-                .icon(gpui_kit::assets::IconName::Plus)
-                .label("Add hook…")
-                .disabled(held)
-                .on_click(move |_, window, cx| {
-                    let opened = Opened {
-                        draft: HookDraft::default(),
-                        file: HooksConfigScope::User,
-                    };
-                    open(target.clone(), opened, window, cx);
-                }),
-        )
-    });
-    SettingItem::new("Hook files", field).keywords(["Add a hook", "hooks.toml"])
+        add_button("hooks-add", "Add hook…", window, cx)
+            .disabled(held)
+            .on_click(move |_, window, cx| {
+                let opened = Opened {
+                    draft: HookDraft::default(),
+                    file: HooksConfigScope::User,
+                };
+                open(target.clone(), opened, window, cx);
+            })
+    }
 }
 
 /// What the dialog opens on: a new draft adds a hook, one read from its

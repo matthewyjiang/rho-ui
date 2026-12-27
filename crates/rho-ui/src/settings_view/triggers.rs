@@ -16,7 +16,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SettingField, SettingItem},
+    setting::{RenderOptions, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -29,8 +29,8 @@ use gpui_kit::{
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::more_button, machine_picker, outdated_item, unreachable_section, value, AppState,
-    Destination, Section, SettingsView, Tone,
+    controls::more_button, machine_picker, navigation::add_button, nothing, outdated_item,
+    unreachable_section, value, AppState, Destination, Section, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -42,7 +42,6 @@ use crate::{
     repo::folder_name,
     sidebar::SidebarView,
     triggers::{ask_to_delete, last_ran, next_runs, when, Ask, Listing, Standing, Triggers},
-    words::counted,
     workspaces::Workspaces,
 };
 
@@ -131,47 +130,42 @@ impl SettingsView {
         let said = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        page.group(match state.listing(&machine) {
-            Some(Listing::Reading) | None => said("Loading…".to_owned()).reading(),
-            Some(Listing::Failed(why)) => said(format!("Couldn't read: {why}")),
+        match state.listing(&machine) {
+            Some(Listing::Reading) | None => page.group(said("Loading…".to_owned()).reading()),
+            Some(Listing::Failed(why)) => page.group(said(format!("Couldn't read: {why}"))),
             Some(Listing::TooOld) => {
                 let on = pull_requests::on(&machine);
                 let text = format!("Update Rho on {on} to see its triggers here.");
-                Section::new().item(outdated_item("triggers-too-old", text, &machine))
+                page.group(Section::new().item(outdated_item("triggers-too-old", text, &machine)))
             }
             Some(Listing::Listed(listed)) => {
                 let view = cx.entity().downgrade();
-                let add = add_item(listed.len(), &machine, view.clone());
-                Section::new().item(add).items(listed.iter().map(|listed| {
+                let rows = listed.iter().map(|listed| {
                     let place = fields.place(&machine, listed, cx);
                     Row::new(fields, &machine, listed, place, view.clone(), cx).item()
-                }))
+                });
+                let none = listed.is_empty().then(|| nothing("No triggers"));
+                page.group(Section::new().items(rows.chain(none)))
+                    .action(&["Add a trigger", "Schedule"], add(&machine, view.clone()))
             }
-        })
+        }
     }
 }
 
-/// How many triggers there are, with Add trigger….
-fn add_item(count: usize, machine: &MachineId, view: WeakEntity<SettingsView>) -> SettingItem {
+/// What adds a trigger on `machine`.
+fn add(
+    machine: &MachineId,
+    view: WeakEntity<SettingsView>,
+) -> impl Fn(&Window, &App) -> Button + 'static {
     let machine = machine.clone();
-    let field = SettingField::render(move |options, _, _| {
+    move |window, cx| {
         let (machine, view) = (machine.clone(), view.clone());
-        Button::new("trigger-add")
-            .outline()
-            .with_size(options.size())
-            .icon(Lucide::Plus)
-            .label("Add trigger…")
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    form::open(&this.triggers, &machine, None, window, cx);
-                });
-            })
-    });
-    let title = match count {
-        0 => "No triggers".to_owned(),
-        count => counted(count, "trigger"),
-    };
-    SettingItem::new(title, field).keywords(["Add a trigger", "Schedule"])
+        add_button("trigger-add", "Add trigger…", window, cx).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                form::open(&this.triggers, &machine, None, window, cx);
+            });
+        })
+    }
 }
 
 /// A run of a trigger, which keeps another from being asked for.

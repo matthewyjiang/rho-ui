@@ -31,6 +31,7 @@ use crate::settings_view::Section;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{setting::SettingItem, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Entity, FontWeight, InteractiveElement as _, ParentElement as _, Styled as _};
 use rho_ui_core::{
     ConfiguredMcpServer, McpConfigGetResponse, McpListResponse, McpServerDraft, McpServerSource,
@@ -98,7 +99,11 @@ pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx
     if list.servers.is_empty() {
         return group.item(empty(&page.shown.place(), target));
     }
-    let group = group.items(target.clone().map(actions::item));
+    let group = group.when_some(target.clone(), |group, target| {
+        group.action(actions::KEYWORDS, move |window, cx| {
+            actions::on_title(&target, window, cx)
+        })
+    });
     let live = page.session.map(|session| session.read(cx).servers());
     let mut items = Vec::new();
     for server in &list.servers {
@@ -161,10 +166,10 @@ fn empty(machine: &str, target: Option<edit::Where>) -> SettingItem {
             .children(
                 target
                     .as_ref()
-                    .map(|target| actions::buttons(target, options.size()).justify_center()),
+                    .map(|target| actions::buttons(target, options.size())),
             )
     })
-    .keywords(keywords.into_iter().flatten())
+    .keywords(keywords.into_iter().flatten().copied())
 }
 
 /// How a session reaches `server`, as one line: where it comes from when

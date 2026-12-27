@@ -74,8 +74,6 @@ pub(super) enum Reveal {
 /// Refresh, over the read the page shows.
 pub(super) struct Head<'a> {
     page: Destination,
-    /// Its first group: the pickers, then what the page adds.
-    pub(super) items: Vec<SettingItem>,
     pub(super) spot: Spot,
     label: SharedString,
     home: Option<PathBuf>,
@@ -92,10 +90,9 @@ impl Head<'_> {
         }
     }
 
-    /// The page: its first group, then `groups`.
+    /// The page, of `groups`.
     pub(super) fn page(self, groups: impl IntoIterator<Item = Section>) -> Destination {
-        let actions = (!self.items.is_empty()).then(|| Section::new().items(self.items));
-        self.page.groups(actions).groups(groups)
+        self.page.groups(groups)
     }
 
     /// The page of a rho that couldn't list `what` (`unread`), saying why.
@@ -310,7 +307,6 @@ impl SettingsView {
         };
         Ok(Head {
             page,
-            items: Vec::new(),
             label: machines.label(&spot.machine),
             home,
             spot,
@@ -438,8 +434,8 @@ struct ProjectPicker {
     _subscription: Subscription,
 }
 
-/// The project picker's width in a narrow window before it grows: enough for
-/// "No project" and its caret.
+/// The project picker's width before it grows: enough for "No project" and its
+/// caret.
 const PROJECT_REMS: f32 = 7.;
 
 /// The picker of the project to read for, among `machine`'s projects,
@@ -530,10 +526,11 @@ fn project_picker(
         }
         div()
             .min_w_0()
-            .map(|this| match Room::of(window) {
-                Room::Sides => this.w(rems(CONTROL_REMS)).max_w_full(),
-                // On the machine's line, it takes the room the name leaves.
-                Room::Page => this.flex_basis(rems(PROJECT_REMS)).flex_grow(1.),
+            // On the machine's line, it takes the room the name leaves.
+            .flex_basis(rems(PROJECT_REMS))
+            .flex_grow(1.)
+            .when(Room::of(window) == Room::Sides, |this| {
+                this.max_w(rems(CONTROL_REMS))
             })
             .child(
                 Select::new(&state)

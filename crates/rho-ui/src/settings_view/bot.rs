@@ -34,8 +34,8 @@ use gpui_kit::{
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord};
 
 use super::{
-    controls::more_button, outdated_item, unreachable_section, value, Destination, Section,
-    SettingsView, Tone,
+    controls::more_button, navigation::add_button, outdated_item, unreachable_section, value,
+    Destination, Section, SettingsView, Tone,
 };
 use crate::{
     bot::{BotKey, Bots, KnownBot, Listing},
@@ -169,7 +169,7 @@ impl SettingsView {
         if !shown.is_empty() {
             page = shown.into_iter().fold(page, Destination::group);
             if !can.is_empty() {
-                page = page.action(self.add_bot(can));
+                page = page.action(&["Add a bot"], self.add_bot(can));
             }
             return Some(if held.is_empty() {
                 page
@@ -201,7 +201,7 @@ impl SettingsView {
             one(said(format!("Couldn't read: {why}")))
         } else if !can.is_empty() || !held.is_empty() {
             if !can.is_empty() {
-                page = page.action(self.add_bot(can));
+                page = page.action(&["Add a bot"], self.add_bot(can));
             }
             one(said("No bot".to_owned()))
         } else if let Some((machine, _)) = listings.first() {
@@ -300,16 +300,12 @@ impl SettingsView {
     }
 
     /// What adds a bot, on one of the machines that `can` keep it now.
-    fn add_bot(&self, can: Vec<MachineId>) -> impl Fn() -> Button + 'static {
+    fn add_bot(&self, can: Vec<MachineId>) -> impl Fn(&Window, &App) -> Button + 'static {
         let (bots, machines) = (self.bot.bots.clone(), self.machine_list.clone());
         let can = Rc::<[_]>::from(can);
-        move || {
+        move |window, cx| {
             let (bots, machines, can) = (bots.clone(), machines.clone(), Rc::clone(&can));
-            Button::new("bot-add")
-                .outline()
-                .with_size(TOOL)
-                .icon(Lucide::Plus)
-                .label("Add bot…")
+            add_button("bot-add", "Add bot…", window, cx)
                 .on_click(move |_, window, cx| add::open(&bots, &machines, &can, window, cx))
         }
     }
