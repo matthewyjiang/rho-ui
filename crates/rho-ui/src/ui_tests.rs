@@ -2762,7 +2762,10 @@ fn a_draft_opened_while_connecting_waits_for_the_daemon() {
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, _| {
-        assert!(!is_visible(window, "draft-error"), "it waits, not fails");
+        assert!(
+            !is_visible(window, "draft-error-notice"),
+            "it waits, not fails"
+        );
     });
     drop(open);
     ui.wait_until("the draft's session", |window, cx, app| {

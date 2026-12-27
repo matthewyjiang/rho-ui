@@ -18,14 +18,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
+    div, rems, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{Daemon, Runtime, RuntimeInfo};
 
 use super::install::{Attempt, Failure, InstallChanged, InstallFocus, Offer, RuntimeInstalls};
 use super::{Availability, Fetched};
-use crate::design::{problem_line, space, TOOL};
+use crate::design::{problem_line, space, Notice, TOOL};
 use crate::machines::MachineId;
 use crate::previews;
 use crate::updates::control_name;
@@ -155,25 +155,22 @@ impl InstallNotice {
         (self.installs.read(cx)).attempt(&self.daemon, self.runtime)
     }
 
-    /// The way on from the message: Install, how it goes, or what is
-    /// missing still, with `beside`, the message's own buttons.
-    pub(crate) fn render(
+    /// `notice` with the way on: Install, how it goes, or what is missing
+    /// still, with `beside`, the notice's own buttons.
+    pub(crate) fn add_to(
         &self,
+        notice: Notice,
         beside: Vec<Button>,
         availability: Availability,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Notice {
         match &self.found {
-            Found::Nothing => way_on(beside),
+            Found::Nothing => notice.ways(beside),
             Found::Lacks(why) => {
                 let id = SharedString::from(format!("{}-install-lacks", self.place));
-                Some(
-                    v_flex()
-                        .gap(space::PART)
-                        .child(problem_line(id, why.clone(), cx))
-                        .children(way_on(beside))
-                        .into_any_element(),
-                )
+                notice
+                    .trouble(problem_line(id, why.clone(), cx))
+                    .ways(beside)
             }
             Found::Install(command) => {
                 let (installs, daemon) = (self.installs.clone(), self.daemon.clone());
@@ -189,27 +186,23 @@ impl InstallNotice {
                     availability,
                     focus: self.focus.clone(),
                 };
-                Some(row.render(
-                    beside,
-                    move |_, _, cx| {
-                        installs.update(cx, |installs, cx| {
-                            installs.start(runtime, daemon.clone(), cx);
-                        });
-                    },
-                    cx,
-                ))
+                let notice = match row.trouble(cx) {
+                    Some(trouble) => notice.trouble(trouble),
+                    None => notice,
+                };
+                let start = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    installs.update(cx, |installs, cx| {
+                        installs.start(runtime, daemon.clone(), cx);
+                    });
+                };
+                notice.ways([row.buttons(beside, start, cx)])
             }
         }
     }
 }
 
-/// A message's own buttons, if any, at the end of the row under it.
-pub(crate) fn way_on(buttons: Vec<Button>) -> Option<AnyElement> {
-    let row = h_flex().flex_wrap().justify_end().gap(space::PART);
-    (!buttons.is_empty()).then(|| row.children(buttons).into_any_element())
-}
-
-/// The row under a message that installs the program it says is missing.
+/// What installs the program a message says is missing: in its notice, or
+/// a row under it.
 pub(super) struct InstallRow {
     /// Starts the IDs of its elements.
     pub(super) place: &'static str,
@@ -222,14 +215,32 @@ pub(super) struct InstallRow {
 }
 
 impl InstallRow {
-    /// The row, whose button does `start`, with `beside` at its end, and
-    /// over it why the last try failed.
+    /// Why the last try failed, over the button, which does `start`.
     pub(super) fn render(
+        &self,
+        start: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> impl IntoElement {
+        v_flex()
+            .gap(space::PART)
+            .children(self.trouble(cx))
+            .child(self.buttons(Vec::new(), start, cx))
+    }
+
+    /// Why the last try failed, if it did.
+    fn trouble(&self, cx: &App) -> Option<impl IntoElement> {
+        let failure = self.offer.failure()?;
+        let id = SharedString::from(format!("{}-install-failed", self.place));
+        Some(problem_line(id, failure.why.clone(), cx))
+    }
+
+    /// The button that does `start`, with `beside` at its end.
+    fn buttons(
         &self,
         beside: Vec<Button>,
         start: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
-    ) -> AnyElement {
+    ) -> impl IntoElement {
         let Self {
             place,
             offer,
@@ -252,37 +263,27 @@ impl InstallRow {
             .start_button(id, whole, availability, focus)
             .when(tells_apart, |button| button.label(says))
             .on_click(start);
-        v_flex()
-            .gap(space::PART)
-            .children(failure.map(|failure| {
-                let id = SharedString::from(format!("{place}-install-failed"));
-                problem_line(id, failure.why.clone(), cx)
-            }))
+        h_flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(space::SIBLING)
             .child(
+                // The buttons an install takes away: `beside` stays,
+                // and keeps the keyboard.
                 h_flex()
+                    .track_focus(&focus.row)
+                    // A press beside them leaves the keyboard where
+                    // it is.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .flex_wrap()
                     .justify_end()
-                    .gap(space::PART)
-                    .child(
-                        // The buttons an install takes away: `beside` stays,
-                        // and keeps the keyboard.
-                        h_flex()
-                            .track_focus(&focus.row)
-                            // A press beside them leaves the keyboard where
-                            // it is.
-                            .on_any_mouse_down(|_, window, _| window.prevent_default())
-                            .flex_wrap()
-                            .justify_end()
-                            .gap(space::PART)
-                            .child(start)
-                            .children(
-                                failure
-                                    .map(|failure| failure_buttons(place, &offer.command, failure)),
-                            ),
-                    )
-                    .children(beside),
+                    .gap(space::SIBLING)
+                    .child(start)
+                    .children(
+                        failure.map(|failure| failure_buttons(place, &offer.command, failure)),
+                    ),
             )
-            .into_any_element()
+            .children(beside)
     }
 }
 

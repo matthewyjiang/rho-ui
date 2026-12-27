@@ -64,7 +64,6 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::InputEvent,
@@ -83,7 +82,7 @@ use rho_ui_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
+use crate::design::{problem_line, quiet, space, Notice, Tone, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{self, Composer, ComposerMode, ComposerState},
@@ -99,7 +98,7 @@ use crate::{
     rho_settings::{LeadsRunOn, Model, RhoSettings},
     session_list::{NEW_LEAD, NEW_SESSION},
     session_settings::{
-        way_on, Asker, Availability, InstallNotice, Installed, NeedsBypass, Scope, SessionSettings,
+        Asker, Availability, InstallNotice, Installed, NeedsBypass, Scope, SessionSettings,
         SettingsEvent,
     },
     sign_in::SignInSlot,
@@ -1955,26 +1954,20 @@ impl Render for DraftView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DraftEvent::OpenSetup)))
             });
             let beside = bypass.into_iter().chain(setup).collect();
-            let buttons = match &trouble.install {
+            let notice = Notice::new(
+                "draft-error-notice",
+                Tone::Error,
+                trouble.why.message.clone(),
+            )
+            .title("Couldn't start the session");
+            let notice = match &trouble.install {
                 Some(install) => {
-                    (install.notice.read(cx)).render(beside, Availability::Enabled, cx)
+                    let install = install.notice.read(cx);
+                    install.add_to(notice, beside, Availability::Enabled, cx)
                 }
-                None => way_on(beside),
+                None => notice.ways(beside),
             };
-            v_flex()
-                .id("draft-error-notice")
-                .test_support()
-                .gap(space::SIBLING)
-                .child(
-                    Alert::error(
-                        "draft-error",
-                        SharedString::from(trouble.why.message.clone()),
-                    )
-                    .title("Couldn't start the session")
-                    .small(),
-                )
-                .children(buttons)
-                .into_any_element()
+            notice.into_any_element()
         });
         let missing =
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);

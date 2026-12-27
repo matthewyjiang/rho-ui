@@ -442,7 +442,8 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     wait_gone(&mut ui, "agent-sign-in");
     ui.wait_until("Retry alone", |window, _, _| {
         !is_visible(window, "turn-sign-in")
-            && is_visible(window, "turn-signed-in")
+            && label_of(window, "turn-error")
+                .is_some_and(|label| label.ends_with("It is signed in now."))
             && is_usable(window, "turn-retry")
     });
     shots(&mut ui, "signed-in");

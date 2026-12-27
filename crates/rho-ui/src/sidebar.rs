@@ -49,7 +49,6 @@ use web_time::SystemTime;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
@@ -77,7 +76,7 @@ use crate::{
     badge::{Badge, Mark},
     bot::{BotKey, Bots},
     bot_face::face,
-    design::{space, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, Notice, Tone, CHROME, FIELD, PANE_INSET, TOOL},
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
     machines::{
@@ -2542,12 +2541,7 @@ impl SidebarView {
                 action,
             )
         };
-        let alert_with = |kind: &str, alert, buttons| machine_alert(kind, machine, alert, buttons);
-        // An error under `title`, saying `why`.
-        let error = |kind: &str, title: String, why: SharedString, buttons: Vec<Button>| {
-            let id = SharedString::from(format!("machine-error-{machine}"));
-            alert_with(kind, Alert::error(id, why).title(title), buttons)
-        };
+        let id = |kind: &str| SharedString::from(format!("{kind}-{machine}"));
         let shown = match status {
             // The Updates entry says what isn't right with the rest, and
             // its dialog what to do.
@@ -2568,30 +2562,40 @@ impl SidebarView {
                 ..
             } => {
                 let restart_runs = restart_runs.filter(|installed| fit::is_enough(installed));
-                let buttons = restart_runs.map(|_| restart()).into_iter().collect();
                 let why = skew_note(version, restart_runs);
-                alert_with("skew", skew_alert(machine, on, why), buttons)
+                // Closing it turns the warning off for every machine, until
+                // Settings → About turns it back on.
+                let close = Button::new(id("skew-close")).on_click(|_, _, cx| {
+                    settings::update(cx, |settings| settings.warn_other_builds = false);
+                });
+                footer_notice(
+                    Notice::new(id("skew"), Tone::Warning, why)
+                        .title(format!("Rho{on} is another build"))
+                        .close(close)
+                        .ways(restart_runs.map(|_| restart())),
+                )
             }
             // Only an update of rho-ui helps, so it can't be closed.
             MachineStatus::Ready {
                 fit: Fit::NewerMajor,
                 ..
             } => {
-                let id = SharedString::from(format!("machine-newer-{machine}"));
-                let alert = Alert::warning(id, "Requests may fail. Update Rho UI.")
-                    .title(format!("Rho{on} is newer than Rho UI"));
-                alert_with("newer", alert, Vec::new())
+                let text = "Requests may fail. Update Rho UI.";
+                footer_notice(
+                    Notice::new(id("newer"), Tone::Warning, text)
+                        .title(format!("Rho{on} is newer than Rho UI")),
+                )
             }
             // Only a new link or a reload helps, not another try.
             MachineStatus::Failed(crate::machines::Failure { why, .. })
                 if server::refused_page(why) =>
             {
-                let id = SharedString::from(format!("machine-error-{machine}"));
-                alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
+                footer_notice(Notice::new(id("unreachable"), Tone::Error, why.clone()))
             }
             MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
                 let Unreached { title, why } = self.machines.read(cx).unreached(machine, cx)?;
-                error("unreachable", title, why.into(), vec![reconnect()])
+                let notice = Notice::new(id("unreachable"), Tone::Error, why).title(title);
+                footer_notice(notice.ways([reconnect()]))
             }
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
@@ -2750,7 +2754,7 @@ impl SidebarView {
                 .tag(machine)
                 .map_or_default(|_| format!(" on {label}"));
             for (listing, error) in refused {
-                troubles.push(footer_alert(
+                troubles.push(footer_error(
                     format!("{}-error-{machine}", listing.name()),
                     format!("{}{on}", listing.failed()),
                     error.clone(),
@@ -2771,7 +2775,7 @@ impl SidebarView {
             let on = machines
                 .tag(&machine.id)
                 .map_or_default(|tag| format!(" on {}", tag.label));
-            troubles.push(footer_alert(
+            troubles.push(footer_error(
                 format!("repos-error-{}", machine.id),
                 format!("Couldn't read repositories{on}"),
                 why.clone(),
@@ -2801,34 +2805,15 @@ impl SidebarView {
     }
 }
 
-/// `alert` about `machine`, registered as `{kind}-{machine}`, which Kit's
-/// Alert isn't, with `buttons` under it.
-fn machine_alert(
-    kind: &str,
-    machine: &MachineId,
-    alert: Alert,
-    buttons: Vec<Button>,
-) -> AnyElement {
-    let id = SharedString::from(format!("{kind}-{machine}"));
-    v_flex()
-        .px(PANE_INSET)
-        .gap(space::PART)
-        .child(div().id(id).test_support().child(alert.small()))
-        .when(!buttons.is_empty(), |this| {
-            this.child(h_flex().justify_end().gap(space::PART).children(buttons))
-        })
-        .into_any_element()
+/// The footer's error `id`: `title`, and `why`.
+fn footer_error(id: String, title: String, why: SharedString) -> AnyElement {
+    let id = SharedString::from(id);
+    footer_notice(Notice::new(id, Tone::Error, why).title(title))
 }
 
-/// The warning that `machine`'s daemon is another build, saying `why`; `on`
-/// is as in [`SidebarView::render_status`]. Its X turns the warning off for
-/// every machine, until Settings → About turns it back on.
-fn skew_alert(machine: &MachineId, on: &str, why: String) -> Alert {
-    Alert::warning(SharedString::from(format!("machine-skew-{machine}")), why)
-        .title(format!("Rho{on} is another build"))
-        .on_close(|_, _, cx| {
-            settings::update(cx, |settings| settings.warn_other_builds = false);
-        })
+/// `notice` in the footer, as wide as its rows.
+fn footer_notice(notice: Notice) -> AnyElement {
+    div().px(PANE_INSET).child(notice).into_any_element()
 }
 
 /// What the footer says of a daemon of another build than rho-ui's with no
@@ -2882,21 +2867,6 @@ fn quiet_line(
                 .child(div().min_w_0().truncate().child(text)),
         )
         .children(button.map(Styled::flex_shrink_0))
-        .into_any_element()
-}
-
-/// A small error in the footer, with element ID `id`.
-fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
-    let id = SharedString::from(id);
-    div()
-        .px(PANE_INSET)
-        .child(
-            div().id(id.clone()).test_support().child(
-                Alert::error(SharedString::from(format!("{id}-alert")), why)
-                    .title(title)
-                    .small(),
-            ),
-        )
         .into_any_element()
 }
 
