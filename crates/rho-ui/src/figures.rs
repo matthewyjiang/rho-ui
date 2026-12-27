@@ -556,12 +556,13 @@ impl MarkdownPlugin for InlineMath {
 /// Whether `source`, an inline math span with its dollar signs, followed by
 /// `next`, reads as a formula rather than prices. Pandoc's rule: the
 /// opening `$` has no space after it, the closing one none before it and no
-/// digit after it, so "costs $5 and $10" stays prose and `$x^2$` is math.
+/// digit after it, so "costs $5 and $10" stays prose and `$x^2$` is math. Nor
+/// does it open a shell's `$(…)` or `${…}`.
 fn is_formula(source: &str, next: Option<char>) -> bool {
     let inner = source.trim_matches('$');
     let starts = inner.chars().next().is_some_and(|c| !c.is_whitespace());
     let ends = inner.chars().last().is_some_and(|c| !c.is_whitespace());
-    starts && ends && !next.is_some_and(|c| c.is_ascii_digit())
+    starts && ends && !next.is_some_and(|c| c.is_ascii_digit() || matches!(c, '(' | '{'))
 }
 
 #[cfg(test)]
@@ -573,13 +574,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dollar_amounts_stay_prose() {
+    fn dollar_amounts_and_shell_stay_prose() {
         assert!(!is_formula("$5 and $", Some('1')));
         assert!(!is_formula("$ 5 $", None));
         assert!(
             !is_formula("$5 and $", Some(' ')),
             "a space before the closing $"
         );
+        assert!(
+            !is_formula("$n -ge 5 ]; n=$", Some('(')),
+            "[ $n -ge 5 ]; n=$((n+1))"
+        );
+        assert!(!is_formula("$HOME/$", Some('{')), "$HOME/${{name}}");
         assert!(is_formula("$x^2$", Some('.')));
         assert!(is_formula("$$\\frac{a}{b}$$", None));
     }
