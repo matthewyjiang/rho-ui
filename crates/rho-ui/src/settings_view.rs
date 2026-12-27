@@ -1031,11 +1031,15 @@ impl SettingsView {
                     ],
                 ),
             )
-            .group({
-                let scrolling = SmoothScroll::applies(cx).then(scrolling_item);
-                let items = [streaming_item(cx)].into_iter().chain(scrolling);
-                front.group(page, items.chain([send_key_item(), turn_ticks_item()]))
-            })
+            .group(front.group(
+                page,
+                [
+                    streaming_item(cx),
+                    scrolling_item(),
+                    send_key_item(),
+                    turn_ticks_item(),
+                ],
+            ))
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 front

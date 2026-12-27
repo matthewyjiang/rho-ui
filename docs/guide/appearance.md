@@ -22,3 +22,4 @@ With **Send with** set to <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Enter</kbd> sta
 - **Dark by default**, not System. On Linux, Rho UI starts before the desktop says light or dark, and a desktop without a settings portal, such as bare sway or i3, never says.
 - **Your own themes** are files: see [Custom themes](./custom-themes).
 - **Smooth scrolling** set to **System**, the default, follows your desktop's animation setting. On Windows that's **Settings → Accessibility → Visual effects → Animation effects**. With it off, scrolling jumps until you set Smooth scrolling to **On**.
+- **In a browser**, Smooth scrolling is for a mouse wheel; a touchpad scrolls as your browser and system have it. **System** follows the computer the browser is on. A wheel still jumps in Safari and while the browser's zoom isn't 100%.

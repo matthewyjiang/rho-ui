@@ -17,7 +17,7 @@ use std::io;
 use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
+use gpui_kit::{px, App, Global, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
 use rho_ui_core::server::settings::with_changes;
@@ -181,14 +181,15 @@ impl From<ThemeMode> for Appearance {
 }
 
 /// Whether a wheel notch glides and a touchpad swipe carries on
-/// ([`crate::kinetic`]).
+/// ([`crate::kinetic`]). A page shares it with the desktop app on the server's
+/// machine, as it does the other settings, but System is each one's own.
 ///
 /// A setting of its own because the desktop's switch says more than this:
 /// on Windows it is "Animation effects", which people turn off for speed,
 /// and which then stops scrolling from gliding in rho-ui too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SmoothScroll {
-    /// On, unless the desktop asks for reduced motion.
+    /// On, unless the desktop, or the page's browser, asks for reduced motion.
     #[default]
     System,
     On,
@@ -223,18 +224,8 @@ impl SmoothScroll {
             .find(|choice| choice.name() == name)
     }
 
-    /// Whether there is anything to choose: a page scrolls as its browser
-    /// and system do, whatever the desktop app on the server's machine,
-    /// which shares the setting, chose.
-    pub(crate) fn applies(cx: &App) -> bool {
-        cx.platform_info().target != PlatformTarget::Web
-    }
-
     /// Whether scrolling glides now.
     pub(crate) fn glides(self, cx: &App) -> bool {
-        if !Self::applies(cx) {
-            return false;
-        }
         match self {
             SmoothScroll::System => !cx.reduce_motion(),
             SmoothScroll::On => true,
@@ -1173,24 +1164,7 @@ fn write_line(text: &mut String, key: &str, value: &dyn Display) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{PlatformInfo, TestAppContext};
-
     use super::*;
-
-    /// A page's browser scrolls smoothly itself, so nothing glides on top,
-    /// even when the desktop app sharing the setting chose to.
-    #[test]
-    fn nothing_glides_in_a_page() {
-        let mut cx = TestAppContext::single();
-        assert!(cx.update(|cx| SmoothScroll::On.glides(cx)), "on a desktop");
-
-        let os = cx.update(|cx| cx.platform_info().os);
-        cx.set_platform_info(PlatformInfo {
-            os,
-            target: PlatformTarget::Web,
-        });
-        assert!(!cx.update(|cx| SmoothScroll::On.glides(cx)), "in a page");
-    }
 
     /// A change that finds a file an editor just blanked, and so changes
     /// nothing, doesn't tell other apps that every machine is gone.
