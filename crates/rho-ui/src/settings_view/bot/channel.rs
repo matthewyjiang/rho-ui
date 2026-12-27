@@ -228,8 +228,9 @@ impl ChannelRow {
         let shell = self.channel.shell_access.map(|allowed| Toggle {
             id: "shell-access",
             label: "Shell access",
-            help: "Anyone who can ask here can read all the Git history of the shared projects: \
-                   also deleted files, stashes and anything ever staged.",
+            help: "Let the bot run commands in an offline sandbox. Anyone who can ask here can \
+                   then read the shared projects' whole Git history: also deleted files, \
+                   stashes and anything ever staged.",
             what: "shell access",
             on: allowed,
             change: BotChannelChange::ShellAccess(!allowed),
