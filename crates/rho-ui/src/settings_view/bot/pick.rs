@@ -10,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     spinner::Spinner,
     tag::Tag,
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, AsyncWindowContext, Context, Entity, InteractiveElement as _,
@@ -57,23 +57,30 @@ enum Offers {
     Read(Vec<Choice>),
 }
 
+/// What the palette says.
+#[derive(Clone, Copy)]
+pub(super) struct Words {
+    pub(super) placeholder: &'static str,
+    /// With nothing to offer.
+    pub(super) nothing: &'static str,
+    /// What to know before picking, under the list.
+    pub(super) note: Option<&'static str>,
+}
+
 struct Picker {
     state: Entity<CommandState>,
     bots: Entity<Bots>,
     key: BotKey,
     revision: std::rc::Weak<()>,
     offers: Offers,
-    placeholder: &'static str,
-    /// What it says with nothing to offer.
-    nothing: &'static str,
+    words: Words,
 }
 
 /// Opens the palette for what `read` offers of `machine`'s bot.
 pub(super) fn open(
     bots: &Entity<Bots>,
     machine: &BotKey,
-    placeholder: &'static str,
-    nothing: &'static str,
+    words: Words,
     window: &mut Window,
     cx: &mut App,
     read: impl AsyncFnOnce(BotClient, &mut AsyncWindowContext) -> Result<Vec<Choice>, DaemonError>
@@ -101,8 +108,7 @@ pub(super) fn open(
             key: machine.clone(),
             revision: bots.read(cx).revision(machine),
             offers: Offers::Reading,
-            placeholder,
-            nothing,
+            words,
         }
     });
     let state = view.read(cx).state.clone();
@@ -132,7 +138,8 @@ impl Picker {
             return;
         }
         let failed = match choice.change {
-            BotChannelChange::Lead(_) => format!("Couldn't make {} the lead", choice.label),
+            BotChannelChange::Lead(None) => "Couldn't remove the lead".to_owned(),
+            BotChannelChange::Lead(Some(_)) => format!("Couldn't make {} the lead", choice.label),
             _ => format!("Couldn't add {}", choice.label),
         };
         self.bots.update(cx, |bots, cx| {
@@ -196,7 +203,9 @@ impl Render for Picker {
         let (items, said, reading) = match &self.offers {
             Offers::Reading => (Vec::new(), "Loading…".into(), true),
             Offers::Failed(why) => (Vec::new(), why.clone(), false),
-            Offers::Read(choices) if choices.is_empty() => (Vec::new(), self.nothing.into(), false),
+            Offers::Read(choices) if choices.is_empty() => {
+                (Vec::new(), self.words.nothing.into(), false)
+            }
             Offers::Read(choices) => (
                 choices.iter().map(item).collect(),
                 "No matches".into(),
@@ -205,9 +214,9 @@ impl Render for Picker {
         };
         // Weak: Kit's state keeps this callback, and this view keeps it.
         let view = cx.weak_entity();
-        Command::new(&self.state)
+        let command = Command::new(&self.state)
             .bordered(false)
-            .placeholder(self.placeholder)
+            .placeholder(self.words.placeholder)
             .max_h(rems(20.))
             .items(items)
             .empty(move |_, _, cx| {
@@ -227,6 +236,17 @@ impl Render for Picker {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| this.add(index.row, window, cx));
                 }
-            })
+            });
+        let note = self.words.note.map(|note| {
+            div()
+                .px_4()
+                .py_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(note)
+        });
+        v_flex().child(command).children(note)
     }
 }

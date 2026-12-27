@@ -1,6 +1,5 @@
 //! The folders the bot may read for a channel: those of its own machine and
-//! of the machines linked with it, in one list, each with its machine where
-//! there are several.
+//! of the machines linked with it, in one list, these with their machine.
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -27,36 +26,31 @@ impl ChannelRow {
                 name,
                 told_by: None,
                 tag,
-                machine: tag_of,
+                // The bot's own needs no saying.
+                machine: tag_of.filter(|_| on.is_some()),
                 unusable: on.and_then(|on| self.unusable(&on.id, &folder.path, cx)),
             }
             .render(control, options, cx)
         });
-        let none = self.channel.can_read.is_empty();
         let row = self.clone();
-        v_flex()
-            .items_start()
-            .gap(space::SIBLING)
-            .children((!none).then(|| table(rows, cx)))
-            // With no row to name, the part's name is on the button's line.
-            .child(
-                h_flex().when(none, |line| line.h(LIST_ROW)).child(
-                    add_button(self.id("add-folder"))
-                        .accessibility_label(format!("Add a folder for {}", self.name))
-                        .on_click(move |_, window, cx| {
-                            let choices = row.folders(cx);
-                            pick::open(
-                                &row.bots,
-                                &row.key,
-                                "Search projects and leads' notes",
-                                "No projects or notes to add",
-                                window,
-                                cx,
-                                async move |_, _| Ok(choices),
-                            );
-                        }),
-                ),
-            )
+        let add = add_button(self.id("add-folder"), "Add folder…")
+            .accessibility_label(format!("Add folder for {}", self.name))
+            .on_click(move |_, window, cx| {
+                let choices = row.folders(cx);
+                pick::open(
+                    &row.bots,
+                    &row.key,
+                    pick::Words {
+                        placeholder: "Search projects and leads' notes",
+                        nothing: "No projects or notes to add",
+                        note: None,
+                    },
+                    window,
+                    cx,
+                    async move |_, _| Ok(choices),
+                );
+            });
+        part("Folders", add, cx).children(rows)
     }
 
     /// The machine a folder is on, `on` as the bot's names a linked one, and

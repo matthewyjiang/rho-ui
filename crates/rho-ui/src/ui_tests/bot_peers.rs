@@ -261,6 +261,8 @@ fn a_pending_level_never_moves_to_the_surviving_bot() {
     let first = local.add_bot(on_discord("Robin"));
     let second = local.add_bot(on_discord("Robin"));
     let mut ui = open_bots("bot-level-peers", &local, &[], StateDb::in_memory());
+    // Both bots' channels are in view, unfolded.
+    scale_window(&mut ui, 100, (1200., 1000.));
     ui.wait_until("both channels", |window, _, _| {
         is_usable(window, "bot-channel-fold-c-agents-local-fake-2")
     });

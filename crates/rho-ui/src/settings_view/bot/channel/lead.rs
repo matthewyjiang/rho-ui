@@ -4,132 +4,90 @@
 
 use super::*;
 
-use crate::{machines::SessionKey, workspaces::tilde};
-use rho_ui_core::{Kind, Runtime, SessionId};
+use gpui_kit::relative;
+
+use crate::{design::problem_line, machines::SessionKey, workspaces::tilde};
+use rho_ui_core::{Kind, Runtime};
+
+/// The most of its row that the lead takes, which leaves the label whole.
+const LEAD_SHARE: f32 = 0.6;
 
 impl ChannelRow {
-    /// The lead, or that there is none, with what changes it. `None` for a
-    /// Rho from before designated leads: 3.36 brought them together with
-    /// the work approval setting, which the channel itself reports.
-    pub(super) fn lead(&self, options: &RenderOptions, cx: &App) -> Option<Div> {
+    /// The lead, or that there is none, in the button that changes it.
+    /// `None` for a Rho from before designated leads: 3.36 brought them
+    /// together with the work approval setting, which the channel itself
+    /// reports.
+    pub(super) fn lead(&self, cx: &App) -> Option<Div> {
+        const LABEL: &str = "Lead";
         self.key.id.as_ref()?;
         self.channel.work_approval.as_ref()?;
         let bots = self.bots.read(cx);
         let asked = bots.asked_lead(&self.key, &self.channel.id);
         let read = bots.lead(&self.key, &self.channel.id);
+        let waits = asked.is_some() || read.is_none();
         let lead = match (asked, read) {
             (Some(asked), _) => Ok(asked.as_ref()),
             (None, Some(Ok(lead))) => Ok(lead.as_ref()),
-            (None, Some(Err(why))) => Err(format!("Couldn't read: {why}").into()),
-            (None, None) => Err(SharedString::from("Loading…")),
+            (None, Some(Err(why))) => Err(("Choose a lead", Some(format!("Couldn't read: {why}")))),
+            (None, None) => Err(("Loading…", None)),
         };
-        let (said, row, help) = match lead {
+        let (shown, trouble) = match lead {
+            Ok(None) => ("None".into(), None),
             Ok(Some(lead)) => {
-                let (name, line) = self.lead_line(lead, options, cx);
-                let help = "Changing or removing the lead cancels requests waiting for it.";
-                (name, line, Some(help))
+                let key = SessionKey::new(self.key.machine.clone(), lead.clone());
+                let row = self.sidebar.read(cx).list().row(&key);
+                let title = row.map(|row| SharedString::from(row.display_title().to_string()));
+                // Rho keeps a lead that was deleted since.
+                let gone = title.is_none().then(|| "Not in your sessions".to_owned());
+                (title.unwrap_or_else(|| lead.to_string().into()), gone)
             }
-            Ok(None) => {
-                let help = "The bot can hand work to one lead. \
-                            Sharing a lead's notes below doesn't choose it.";
-                let said = SharedString::from("No designated lead");
-                (said.clone(), self.no_lead(said, cx), Some(help))
-            }
-            Err(said) => (said.clone(), self.no_lead(said, cx), None),
+            Err((shown, trouble)) => (shown.into(), trouble),
         };
-        let row = div()
-            .id(self.id("lead"))
-            .test_support()
-            .aria_label(said)
-            .w_full()
-            .child(row);
-        let content = v_flex()
-            .gap(space::PART)
-            .child(row)
-            .children(help.map(|help| hint(help, cx)));
-        Some(part("Lead", content, options, cx))
-    }
-
-    /// Whether the lead is still being read or changed.
-    fn lead_waits(&self, cx: &App) -> bool {
-        let bots = self.bots.read(cx);
-        let asked = bots.asked_lead(&self.key, &self.channel.id);
-        asked.is_some() || bots.lead(&self.key, &self.channel.id).is_none()
-    }
-
-    /// What it says without a lead to show, and the button to choose one.
-    fn no_lead(&self, said: SharedString, cx: &App) -> AnyElement {
-        h_flex()
-            .min_h(LIST_ROW)
-            .gap(space::GROUP)
-            .child(div().min_w_0().child(said))
-            .child(self.choose_lead("Choose…", cx))
-            .into_any_element()
-    }
-
-    /// `lead`'s name, and its row.
-    fn lead_line(
-        &self,
-        lead: &SessionId,
-        options: &RenderOptions,
-        cx: &App,
-    ) -> (SharedString, AnyElement) {
-        let key = SessionKey::new(self.key.machine.clone(), lead.clone());
-        let title = self.sidebar.read(cx).list().row(&key);
-        let title = title.map(|row| row.display_title().to_string());
-        // Rho keeps a lead that was deleted since.
-        let unusable = title.is_none().then_some("Not in your sessions");
-        let name = title.unwrap_or_else(|| lead.to_string());
-        let remove = self.changes(
-            BotChannelChange::Lead(None),
-            format!("Couldn't remove the lead of {}", self.name),
-        );
-        let remove = Button::new(self.id("remove-lead"))
-            .ghost()
-            .with_size(TOOL)
-            .icon(Lucide::X)
-            .accessibility_label(format!("Remove {name} as the lead of {}", self.name))
-            .disabled(self.lead_waits(cx))
-            .on_click(move |_, window, cx| remove(window, cx));
-        let control = h_flex()
-            .flex_shrink_0()
-            .gap(space::PART)
-            .child(self.choose_lead("Change…", cx))
-            .child(remove);
-        let line = Line {
-            id: self.id("lead-line").to_string(),
-            icon: Lucide::Network,
-            name: name.clone(),
-            told_by: None,
-            tag: None,
-            machine: None,
-            unusable,
-        };
-        let row = line.render(control, options, cx);
-        let row = table([row].into_iter(), cx).into_any_element();
-        (name.into(), row)
-    }
-
-    fn choose_lead(&self, label: &'static str, cx: &App) -> Button {
         let row = self.clone();
-        Button::new(self.id("choose-lead"))
+        let button = Button::new(self.id("lead"))
             .outline()
             .with_size(TOOL)
-            .label(label)
-            .accessibility_label(format!("Choose the lead of {}", self.name))
-            .disabled(self.lead_waits(cx))
-            .on_click(move |_, window, cx| {
-                let choices = row.leads(cx);
-                pick::open(
-                    &row.bots,
-                    &row.key,
-                    "Search leads",
-                    "No leads to choose on the bot's machine",
-                    window,
-                    cx,
-                    async move |_, _| Ok(choices),
-                );
-            })
+            .min_w(LEVEL_WIDTH)
+            .max_w(relative(LEAD_SHARE))
+            .justify_between()
+            .accessibility_label(format!("{LABEL} in {}: {shown}", self.name))
+            .child(whole_on_hover(div().id(self.id("lead-name")), shown))
+            .dropdown_caret(true)
+            .disabled(waits)
+            .on_click(move |_, window, cx| row.choose_lead(window, cx));
+        let trouble =
+            trouble.map(|trouble| problem_line(self.id("lead-trouble"), trouble.into(), cx));
+        Some(setting(LABEL, button, None, cx).children(trouble))
+    }
+
+    fn choose_lead(&self, window: &mut Window, cx: &mut App) {
+        let read = self.bots.read(cx).lead(&self.key, &self.channel.id);
+        // Last, so that Enter alone doesn't take the lead away.
+        // It may have one also where that couldn't be read.
+        let has_one = !matches!(read, Some(Ok(None)));
+        let none = has_one.then(|| Choice {
+            icon: Lucide::Ban,
+            label: "None".into(),
+            detail: None,
+            tag: None,
+            machine: None,
+            id: "none".to_owned(),
+            channel: self.channel.id.clone(),
+            change: BotChannelChange::Lead(None),
+        });
+        let choices: Vec<_> = self.leads(cx).into_iter().chain(none).collect();
+        pick::open(
+            &self.bots,
+            &self.key,
+            pick::Words {
+                placeholder: "Search leads",
+                nothing: "No leads to choose on the bot's machine",
+                note: has_one.then_some("A change cancels requests waiting for the lead."),
+            },
+            window,
+            cx,
+            async move |_, _| Ok(choices),
+        );
     }
 
     /// The leads to pick from. Rho hands work only to those of the bot's own

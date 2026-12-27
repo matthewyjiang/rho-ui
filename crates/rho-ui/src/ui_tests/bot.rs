@@ -194,7 +194,8 @@ fn a_bot_is_added_and_then_put_on_discord() {
     // Only the new one is sent, so the box was empty.
     put_on_discord(&mut ui, TOKEN);
     ui.wait_until("it on Discord", |window, _, _| {
-        label_of(window, "bot-status").as_deref() == Some("Discord · Connected")
+        is_usable(window, "bot-add-channel")
+            && window.try_find("bot-status").is_none()
             && window.try_find("bot-token").is_none()
     });
     assert_eq!(ui.fake().bot().expect("the bot").name, "helper");
