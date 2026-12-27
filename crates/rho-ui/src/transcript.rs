@@ -533,6 +533,8 @@ pub(crate) struct Transcript {
     avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
+    /// Discord channels and accounts, by id; see [`Self::name_discord`].
+    discord: HashMap<String, String>,
     /// The machines whose sessions open here; see [`Self::set_reached`].
     reached: Vec<DaemonId>,
 }
@@ -604,6 +606,7 @@ impl Transcript {
             arrivals: Vec::new(),
             avatars: Rc::new(chat::Avatars::new(&cwd.machine, workspaces)),
             bots: Vec::new(),
+            discord: HashMap::new(),
             reached: Vec::new(),
         }
     }

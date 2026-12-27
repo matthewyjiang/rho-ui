@@ -841,7 +841,7 @@ impl Transcript {
             found(Field::Card(n, CardPart::Text), &message.text);
         }
         if let Some(post) = chat::post(shown) {
-            found(Field::Card(0, CardPart::Chip), &post.mentions);
+            found(Field::Card(0, CardPart::Chip), &self.mentions(post));
         }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
         for (n, markdown) in parts.iter().enumerate() {
