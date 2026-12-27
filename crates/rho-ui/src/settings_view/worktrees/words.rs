@@ -4,11 +4,12 @@
 
 use std::path::Path;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::SharedString;
 use rho_ui_core::WorktreeRefusal;
 
 use crate::{
-    confirm::{ListedLoss, ListedLosses},
+    confirm::{Confirmation, ListedLoss, ListedLosses, Stakes},
     time,
     words::{counted, listed, size},
     worktrees::{Deletable, Files, Kept, Loss, WhyKept},
@@ -17,6 +18,19 @@ use crate::{
 /// What a delete can't avoid taking, or give back.
 const NOTE: &str = "Files git ignores, such as build output and .env files, are deleted too. \
     Reopening a session makes its worktree again from its branch, without what was lost.";
+
+/// The question whether to remove the `merged` worktrees that are merged.
+pub(super) fn prune(merged: usize) -> Confirmation {
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Remove {}?", counted(merged, "merged worktree")).into(),
+        consequence: "Files git ignores, such as build output and .env files, are deleted too. \
+            Branches stay."
+            .into(),
+        confirm: "Remove".into(),
+    }
+}
 
 /// Why the dialog asks.
 #[derive(Clone, Copy)]
@@ -184,24 +198,18 @@ fn keeps(loss: &Loss) -> String {
 }
 
 /// What a leftover folder is.
-pub(super) const NO_WORKTREE: &str = "No longer a git worktree";
+const NO_WORKTREE: &str = "No longer a git worktree";
 
-/// The line under a row saying what `loss` is, if there is anything to say.
+/// What a row says of `loss`: the commits that deleting it takes for good,
+/// which nobody expects of a worktree.
 pub(super) fn row_line(loss: &Loss) -> Option<String> {
-    let (files, commits) = match loss {
-        Loss::Branch { files, commits, .. } => (files_of(*files), (*commits, "only on its branch")),
-        Loss::Detached { files, lost, .. } => (files_of(*files), (*lost, "on no branch")),
-        Loss::Leftover { files } => {
-            let files = (*files > 0).then(|| counted(*files, "file"));
-            (files, (0, ""))
-        }
-    };
-    let commits = match commits {
-        (0, _) => None,
-        (count, place) => Some(format!("{} {place}", counted(count, "commit"))),
-    };
-    let parts: Vec<String> = files.into_iter().chain(commits).collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    match loss {
+        Loss::Detached {
+            lost: commits @ 1..,
+            ..
+        } => Some(format!("{} on no branch", counted(*commits, "commit"))),
+        Loss::Branch { .. } | Loss::Detached { .. } | Loss::Leftover { .. } => None,
+    }
 }
 
 /// `files` in a few words: "3 changed and 2 untracked files".
@@ -260,7 +268,7 @@ pub(super) fn used_ago(at: u64, now: i64) -> String {
 }
 
 /// `commit` as short as git shows one in a big repository.
-pub(super) fn short(commit: &str) -> &str {
+fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
@@ -286,32 +294,32 @@ mod tests {
         for (loss, row, loses_, keeps_) in [
             (
                 branch(files(3, 2), 4),
-                Some("3 changed and 2 untracked files · 4 commits only on its branch"),
+                None,
                 Some("Loses 3 changed and 2 untracked files"),
                 "Keeps branch rho/a, with 4 commits found nowhere else",
             ),
             (
                 branch(files(0, 0), 1),
-                Some("1 commit only on its branch"),
+                None,
                 None,
                 "Keeps branch rho/a, with 1 commit found nowhere else",
             ),
             (branch(files(0, 0), 0), None, None, "Keeps branch rho/a"),
             (
                 detached(files(1, 0), 2),
-                Some("1 changed file · 2 commits on no branch"),
+                Some("2 commits on no branch"),
                 Some("Loses 1 changed file and 2 commits that are on no branch"),
                 "Detached, so there is no branch to keep them",
             ),
             (
                 detached(files(1, 1), 1),
-                Some("1 changed and 1 untracked file · 1 commit on no branch"),
+                Some("1 commit on no branch"),
                 Some("Loses 1 changed file, 1 untracked file and 1 commit that is on no branch"),
                 "Detached, so there is no branch to keep it",
             ),
             (
                 detached(files(0, 5), 0),
-                Some("5 untracked files"),
+                None,
                 Some("Loses 5 untracked files"),
                 "Detached at 7e02c4b91d55",
             ),

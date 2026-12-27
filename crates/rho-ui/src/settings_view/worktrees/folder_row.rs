@@ -1,5 +1,5 @@
-//! One folder's row, where Rho deletes worktrees one by one: a checkbox,
-//! what it is and holds, its status, and Delete…. One that can't be deleted
+//! One folder's row, where Rho deletes worktrees one by one: a checkbox, its
+//! age and size, its status, and Delete…. One that can't be deleted
 //! has neither control, and its status says why.
 
 use std::path::Path;
@@ -128,6 +128,7 @@ impl Status {
 pub(super) struct FolderRow {
     name: String,
     path: SharedString,
+    branch: Option<SharedString>,
     title: SharedString,
     lines: Vec<SharedString>,
     status: Status,
@@ -154,41 +155,29 @@ impl FolderRow {
     ) -> Self {
         let deletable = Deletable::of(folder);
         let status = Status::of(folder, deletable.as_ref());
-        let (what, used) = match &folder.contents {
-            WorktreeContents::Worktree { head, .. } => {
-                let head = match head {
-                    WorktreeHead::Branch { name } => Some(name.clone()),
-                    WorktreeHead::Detached { commit } => {
-                        Some(format!("detached at {}", words::short(commit)))
-                    }
-                    _ => None,
-                };
-                (head.filter(|head| **head != *title), "used")
-            }
-            WorktreeContents::Leftover => (Some(words::NO_WORKTREE.to_owned()), "changed"),
-            _ => (None, "changed"),
-        };
-        let used = folder
-            .used_at
-            .map(|at| format!("{used} {}", words::used_ago(at, now)));
-        let facts: Vec<String> = what
+        let facts: Vec<String> = (folder.used_at)
+            .map(|at| words::used_ago(at, now))
             .into_iter()
-            .chain(used)
             .chain(folder.bytes.filter(|bytes| *bytes > 0).map(size))
+            .chain(deletable.as_ref().and_then(|it| words::row_line(&it.loss)))
             .collect();
-        let holds = deletable
-            .as_ref()
-            .and_then(|folder| words::row_line(&folder.loss));
         let lines = (!facts.is_empty())
             .then(|| facts.join(" · "))
             .into_iter()
-            .chain(holds)
             .chain(status.detail.clone())
             .map(SharedString::from)
             .collect();
+        let branch = match &folder.contents {
+            WorktreeContents::Worktree {
+                head: WorktreeHead::Branch { name },
+                ..
+            } => Some(name.clone().into()),
+            _ => None,
+        };
         Self {
             name: folder.name.clone(),
             path: folder.path.display().to_string().into(),
+            branch,
             title,
             lines,
             status,
@@ -196,14 +185,14 @@ impl FolderRow {
         }
     }
 
-    /// The row on `view`'s page, which its path and lines find in search.
+    /// The row on `view`'s page, which its path, branch and lines find in search.
     pub(super) fn item(self, view: WeakEntity<SettingsView>) -> SettingItem {
         let mut keywords = vec![
             self.title.clone(),
             self.path.clone(),
             self.status.text.clone().into(),
         ];
-        keywords.extend(self.lines.iter().cloned());
+        keywords.extend(self.branch.iter().chain(&self.lines).cloned());
         let id = SharedString::from(format!("worktree-item-{}", self.name));
         SettingItem::render(move |options, _, cx| self.render(options, &view, cx))
             .id(id)

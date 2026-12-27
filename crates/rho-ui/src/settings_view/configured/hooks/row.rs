@@ -86,13 +86,10 @@ pub(super) fn hook_item(
             .hook_change_state(page.shown.machine, key)
     });
     let standing = standing(hook, change.as_ref());
-    let warnings: Vec<String> = hook.warnings.iter().filter_map(warning_line).collect();
-    let lines: Vec<String> = standing
-        .why
-        .clone()
-        .into_iter()
-        .chain([whose(file, target.as_ref().map(|(_, draft)| draft), hook)])
+    let warnings: Vec<String> = (standing.why.clone().into_iter())
+        .chain(hook.warnings.iter().filter_map(warning_line))
         .collect();
+    let lines = [whose(file, target.as_ref().map(|(_, draft)| draft), hook)];
     let label = format!("{}: {}", hook.id, standing.text);
     let id = |part: &str| SharedString::from(format!("hook-{part}{}", hook.id));
     let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
@@ -203,9 +200,8 @@ pub(super) fn missing_item(
             busy: false,
         },
     };
-    let lines: Vec<String> = (standing.why.clone().into_iter())
-        .chain([owner(file).to_owned()])
-        .collect();
+    let wrong = (standing.why.clone().into_iter()).chain([problem(hook).to_owned()]);
+    let wrong: Vec<String> = wrong.collect();
     let label = format!("{title}: {}", standing.text);
     let (status_id, edit_id, menu_id) = (id("status-"), id("edit-"), id("menu-"));
     let edit_label = format!("Edit {title}");
@@ -247,7 +243,7 @@ pub(super) fn missing_item(
             .child(status)
             .children(controls)
     };
-    let wrong = [problem(hook).to_owned()];
+    let lines = [owner(file).to_owned()];
     DetailedRow::new(id(""), title, wrong, lines, controls).item()
 }
 

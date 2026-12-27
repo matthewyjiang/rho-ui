@@ -259,7 +259,7 @@ impl Rows<'_> {
         };
         let by_hand = (skill.model_invocation == Some(false))
             .then(|| format!("Only when you type ${}", skill.name));
-        // On one line, so that a long one leaves room for where it is.
+        // On one line: the row shows only the first.
         let description = skill.description.as_deref();
         let description =
             description.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));

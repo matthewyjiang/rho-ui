@@ -215,9 +215,15 @@ impl Rows<'_> {
     fn template(&self, template: &PromptTemplate) -> SettingItem {
         let command = format!("/prompt:{}", template.name);
         let start = template.text.as_deref().and_then(first_line);
-        let overridden = match &template.status {
-            PromptTemplateStatus::Overridden { by } => Some(self.overridden(by, &command)),
-            _ => None,
+        let (status, unused) = match &template.status {
+            PromptTemplateStatus::Overridden { by } => (
+                Some((Mark::Warn, "Overridden")),
+                Some(self.overridden(by, &command)),
+            ),
+            PromptTemplateStatus::Skipped { message } => {
+                (Some((Mark::Bad, "Skipped")), Some(message.clone()))
+            }
+            _ => (None, None),
         };
         let (ids, title, controls) = if let PromptTemplateSource::File {
             file,
@@ -257,23 +263,10 @@ impl Rows<'_> {
         let (deleting, failed) = deletion
             .as_ref()
             .map_or((false, None), |deletion| self.deletion(&deletion.file));
-        let (status, skipped) = match &template.status {
-            PromptTemplateStatus::Overridden { .. } => (Some((Mark::Warn, "Overridden")), None),
-            PromptTemplateStatus::Skipped { message } => {
-                (Some((Mark::Bad, "Skipped")), Some(message.clone()))
-            }
-            _ => (None, None),
-        };
         let in_config = matches!(template.source, PromptTemplateSource::Config)
             .then(|| "In config.toml".to_owned());
-        // What rho says of a skipped file matters more than how it starts.
-        let warnings: Vec<String> = failed.into_iter().chain(skipped).collect();
-        let start = start.filter(|_| warnings.is_empty());
-        let lines: Vec<String> = start
-            .into_iter()
-            .chain(overridden)
-            .chain(in_config)
-            .collect();
+        let warnings: Vec<String> = failed.into_iter().chain(unused).collect();
+        let lines: Vec<String> = start.into_iter().chain(in_config).collect();
         let details = format!("{ids}/details");
         let controls = Controls {
             ids: ids.into(),
