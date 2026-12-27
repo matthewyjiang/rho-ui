@@ -1124,6 +1124,7 @@ impl SessionView {
     ) -> Self {
         let sync = cx.observe_in(&sidebar, window, |this, _, window, cx| {
             this.sync_sessions(cx);
+            this.transcript.sync_session_links(cx);
             this.sync_runtime(cx);
             this.sync_listed(cx);
             this.sync_bot(window, cx);
@@ -1361,7 +1362,6 @@ impl SessionView {
         {
             cx.notify();
         }
-        self.transcript.sync_session_links(cx);
     }
 
     fn on_composer_input(

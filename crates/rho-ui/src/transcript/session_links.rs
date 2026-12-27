@@ -7,13 +7,17 @@ use gpui_kit::component::text::{
     markdown_ast as mdast, InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
 };
-use gpui_kit::{App, Entity, Rems, SharedString, Window};
+use gpui_kit::{App, Entity, Rems, SharedString, TruncateFrom, Window};
 
-use super::web_icons::icon_link;
+use super::web_icons::IconLink;
 use crate::path_links::PathLinks;
 
 /// Starts such a link's destination: the session's ID follows it.
 const SCHEME: &str = "rho:session/";
+
+/// How wide a title gets: with its icon, it fits a list in a bot's message on
+/// a phone 390 px wide.
+const WIDEST: Rems = Rems(15.);
 
 /// The ID of the session `url` links to. An agent may write it as its tools
 /// name another machine's session, after the machine's name and a `:`.
@@ -75,16 +79,26 @@ impl MarkdownPlugin for Plugin {
             let side = Rems(context.font_size() / context.rem_size());
             sidebar.inline_mark(format!("{id}-mark"), row, side, cx)
         });
-        Some(icon_link(
+        let link = IconLink {
             id,
             icon,
-            title.clone(),
-            url,
-            title,
-            &self.links,
-            context,
-            window,
-            cx,
-        ))
+            text: cut(&title, context, window),
+            name: title.clone(),
+            url: url.clone(),
+            tip: title,
+        };
+        Some(link.draw(&self.links, context, cx))
     }
+}
+
+/// `title` as much as a line on a phone holds beside its icon, since a link
+/// can't wrap.
+fn cut(title: &SharedString, context: &InlineRenderContext, window: &Window) -> SharedString {
+    // The interface can be scaled past what a phone's width holds.
+    let room = WIDEST.to_pixels(context.rem_size());
+    let room = room.min(window.viewport_size().width * 0.55);
+    let font = context.text_style().font();
+    let mut line = window.text_system().line_wrapper(font, context.font_size());
+    line.truncate_line(title.clone(), room, "…", &[], TruncateFrom::End)
+        .0
 }

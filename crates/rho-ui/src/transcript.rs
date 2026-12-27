@@ -521,9 +521,9 @@ pub(crate) struct Transcript {
     /// The sessions its steps and children's cards link to, as the
     /// sidebar says or last said them ([`Self::set_sessions`]).
     sessions: HashMap<SessionId, Linked>,
-    /// Each session its messages link to, by ID, with the title its links
-    /// show, if the sidebar lists it ([`Self::sync_session_links`]).
-    linked_titles: HashMap<String, Option<Arc<str>>>,
+    /// The titles of the sessions its messages link to, by ID, of those the
+    /// sidebar lists ([`Self::sync_session_links`]).
+    linked_titles: HashMap<String, Arc<str>>,
     /// Titles for messages sent without one from a linked machine, by message id.
     senders: HashMap<String, SharedString>,
     /// Per entry: a message's text, or a card's body, with one for each
@@ -889,21 +889,18 @@ impl Transcript {
     }
 
     /// Draws and measures again the messages whose links to sessions show
-    /// another title than when this last ran, as it can take another line.
+    /// another title than when this last ran, as it can take another line. For
+    /// when the sidebar changes: a new message draws with the titles of then.
     pub(crate) fn sync_session_links(&mut self, cx: &mut App) {
-        let mut titles = HashMap::new();
-        for markdown in self.markdown.iter().flatten() {
-            for id in &markdown.sessions {
-                titles.entry(id.clone()).or_insert_with(|| {
-                    let row = self.links.read(cx).session(id, cx);
-                    row.map(|(_, row)| row.title())
-                });
-            }
-        }
-        for markdown in self.markdown.iter().flatten() {
+        let messages = || self.markdown.iter().flatten();
+        let ids: HashSet<&str> = messages()
+            .flat_map(|markdown| markdown.sessions.iter().map(String::as_str))
+            .collect();
+        let titles = self.links.read(cx).session_titles(&ids, cx);
+        for markdown in messages() {
             let mut ids = markdown.sessions.iter();
             if ids.any(|id| titles.get(id) != self.linked_titles.get(id)) {
-                markdown.text.update(cx, |_, cx| cx.notify());
+                (markdown.text).update(cx, |text, cx| text.invalidate_inline_layout(cx));
             }
         }
         self.linked_titles = titles;

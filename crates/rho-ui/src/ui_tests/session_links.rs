@@ -54,7 +54,7 @@ fn a_reply_links_the_sessions_it_mentions() {
     daemon.start_session("s1", "w2", "Menu", Started::Idle);
     let reply = "[the fold worker](rho:session/w1) waits for [the menu worker](rho:session/w2), \
         and [an old one](rho:session/gone) is over.\n\n\
-        - [the fold worker](rho:session/laptop:w1) is ready for review\n\n\
+        - [x] **[the fold worker](rho:session/laptop:w1)** is ready for review\n\n\
         | Session | State |\n|---|---|\n| [the fold worker](rho:session/w1) | Ready |\n";
     let session = "s1".into();
     daemon.deliver_messages(&session, &[Delivered::Prompt("How is it going?")], reply);

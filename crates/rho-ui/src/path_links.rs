@@ -23,6 +23,7 @@ use std::{
     num::NonZeroU32,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui_kit::base::TestSupportExt as _;
@@ -175,6 +176,21 @@ impl PathLinks {
         let sidebar = self.sidebar.as_ref()?.read(cx);
         let row = sidebar.list().mentioned(self.machine(), id)?;
         Some((sidebar, row))
+    }
+
+    /// The titles of the sessions `ids`, as [`Self::session`] finds each.
+    pub(crate) fn session_titles(
+        &self,
+        ids: &HashSet<&str>,
+        cx: &App,
+    ) -> HashMap<String, Arc<str>> {
+        let Some(sidebar) = self.sidebar.as_ref().filter(|_| !ids.is_empty()) else {
+            return HashMap::new();
+        };
+        let list = sidebar.read(cx).list();
+        (list.all_mentioned(self.machine(), ids).into_iter())
+            .map(|(id, row)| (id.to_owned(), row.title()))
+            .collect()
     }
 
     /// Finds paths in `dirs` too, the session's added directories as it

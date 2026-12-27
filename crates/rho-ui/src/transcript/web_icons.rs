@@ -9,8 +9,8 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    div, AnyElement, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 enum LinkIcon {
@@ -96,7 +96,7 @@ impl MarkdownPlugin for Plugin {
         &self,
         node: &MarkdownNode,
         context: &InlineRenderContext,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let resource = node.data::<Resource>()?;
@@ -109,73 +109,72 @@ impl MarkdownPlugin for Plugin {
             .flex_shrink_0()
             .into_any_element();
         let url = resource.url.clone();
-        Some(icon_link(
-            format!("web-icon-{}", node.source_range()?.start),
-            Some(icon),
-            node.as_text().to_owned().into(),
-            &url,
-            url.clone(),
-            &self.links,
-            context,
-            window,
-            cx,
-        ))
+        let text = SharedString::from(node.as_text().to_owned());
+        let link = IconLink {
+            id: format!("web-icon-{}", node.source_range()?.start),
+            icon: Some(icon),
+            name: text.clone(),
+            text,
+            tip: url.clone(),
+            url,
+        };
+        Some(link.draw(&self.links, context, cx))
     }
 }
 
-/// How wide a link that can't wrap gets: it fits a list in a bot's message
-/// on a phone 390 px wide.
-const WIDEST: Rems = Rems(16.);
+/// A link in a line of text, with an icon before it.
+pub(super) struct IconLink {
+    pub(super) id: String,
+    pub(super) icon: Option<AnyElement>,
+    /// What it shows.
+    pub(super) text: SharedString,
+    /// What a screen reader calls it.
+    pub(super) name: SharedString,
+    pub(super) url: SharedString,
+    /// What hovering shows.
+    pub(super) tip: SharedString,
+}
 
-/// A link to `url` in a line of text, `icon` before its `label`, which is cut
-/// where it is too long for a line. Hovering shows `tip`.
-#[expect(clippy::too_many_arguments, reason = "two plugins draw it")]
-pub(super) fn icon_link(
-    id: String,
-    icon: Option<AnyElement>,
-    label: SharedString,
-    url: &SharedString,
-    tip: SharedString,
-    links: &Entity<PathLinks>,
-    context: &InlineRenderContext,
-    window: &Window,
-    cx: &App,
-) -> InlineElement {
-    let size = context.font_size();
-    // The interface can be scaled past what a phone's width holds.
-    let widest = (WIDEST.to_pixels(context.rem_size())).min(window.viewport_size().width * 0.6);
-    let open = link_menu::on_url_click(links);
-    let aux = link_menu::on_url_click(links);
-    let (url, aux_url) = (url.clone(), url.clone());
-    let color = cx.theme().link;
-    let link = gpui_kit::base::Link::new(SharedString::from(id))
-        .accessibility_label(label.clone())
-        .tooltip(crate::tooltip::unless_menu(move || {
-            Tooltip::new(tip.clone())
-        }))
-        .text_size(size)
-        .text_color(color)
-        .cursor_pointer()
-        .hover(move |this| this.text_decoration_1().text_decoration_color(color))
-        .on_aux_click(move |event, window, cx| {
-            cx.stop_propagation();
-            aux(&aux_url, event, window, cx);
-        })
-        .on_activate(move |event, window, cx| {
-            cx.stop_propagation();
-            if event.click_count() <= 1 {
-                open(&url, event, window, cx);
-            }
-        })
-        .child(
-            h_flex()
-                .id("content")
-                .test_support()
-                .aria_label(label.clone())
-                .max_w(widest)
-                .gap(size * 0.2)
-                .children(icon)
-                .child(div().min_w_0().truncate().child(label)),
-        );
-    InlineElement::new(link)
+impl IconLink {
+    pub(super) fn draw(
+        self,
+        links: &Entity<PathLinks>,
+        context: &InlineRenderContext,
+        cx: &App,
+    ) -> InlineElement {
+        let size = context.font_size();
+        let open = link_menu::on_url_click(links);
+        let aux = link_menu::on_url_click(links);
+        let (url, aux_url, tip) = (self.url.clone(), self.url, self.tip);
+        let color = cx.theme().link;
+        let link = gpui_kit::base::Link::new(SharedString::from(self.id))
+            .accessibility_label(self.name.clone())
+            .tooltip(crate::tooltip::unless_menu(move || {
+                Tooltip::new(tip.clone())
+            }))
+            .text_size(size)
+            .text_color(color)
+            .cursor_pointer()
+            .hover(move |this| this.text_decoration_1().text_decoration_color(color))
+            .on_aux_click(move |event, window, cx| {
+                cx.stop_propagation();
+                aux(&aux_url, event, window, cx);
+            })
+            .on_activate(move |event, window, cx| {
+                cx.stop_propagation();
+                if event.click_count() <= 1 {
+                    open(&url, event, window, cx);
+                }
+            })
+            .child(
+                h_flex()
+                    .id("content")
+                    .test_support()
+                    .aria_label(self.name)
+                    .gap(size * 0.2)
+                    .children(self.icon)
+                    .child(self.text),
+            );
+        InlineElement::new(link)
+    }
 }
