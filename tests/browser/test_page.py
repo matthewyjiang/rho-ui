@@ -618,8 +618,8 @@ def test_two_tabs_keep_each_others_settings(page, second_page, machine):
     second_page.click("open-settings")
     page.click("appearance-light")
     page.wait("the first change", lambda: settings.exists() and "appearance = light" in settings.read_text())
-    second_page.click("send-mod_enter")
-    page.wait("the second change", lambda: "send_key = mod_enter" in settings.read_text())
+    second_page.click("stream-Off")
+    page.wait("the second change", lambda: "output_streaming = off" in settings.read_text())
     assert "appearance = light" in settings.read_text()
 
 
