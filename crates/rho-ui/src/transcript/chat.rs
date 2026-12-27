@@ -584,11 +584,12 @@ impl Transcript {
                     .on_click(move |_, window, cx| act(Action::Card { entry: ix }, window, cx)),
             )
         });
-        let left_out =
-            (*older_left_out && (open || opens == 0)).then(|| "Older messages left out".to_owned());
+        let left_out = (*older_left_out && (open || opens == 0))
+            .then(|| ("left-out", "Older messages left out".to_owned()));
         let whose = is_task.then(|| {
             let approved = if *approved { ", approved by you" } else { "" };
-            format!("Asked for by {name} in #{channel}{approved}")
+            let said = format!("Asked for by {name} in #{channel}{approved}");
+            ("asked-for", said)
         });
         let mut reactions = self.render_reaction(ix, entries, window, cx);
         let lines = (messages.iter().enumerate())
@@ -644,13 +645,13 @@ impl Transcript {
             })
             .collect::<Vec<_>>();
         v_flex()
-            .id(key)
+            .id(key.clone())
             .gap(space::GROUP)
             .children(toggle.map(aside))
-            .children(left_out.into_iter().chain(whose).map(|said| {
+            .children(left_out.into_iter().chain(whose).map(|(id, said)| {
                 aside(
                     div()
-                        .id(SharedString::from(said.clone()))
+                        .id(SharedString::from(format!("{key}-{id}")))
                         .aria_label(said.clone())
                         .test_support()
                         .min_w_0()

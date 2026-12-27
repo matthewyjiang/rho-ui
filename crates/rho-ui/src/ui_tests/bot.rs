@@ -854,8 +854,7 @@ fn a_task_is_told_from_what_a_bot_asked() {
     let task = told("john", "helper", "Find the **red** nightly.");
     ui.fake().deliver_messages(&id, &[task], "Looking.");
     ui.wait_until("who asked", |window, _, _| {
-        let line = window.try_find_by_label("Asked for by john in #agents");
-        line.is_some()
+        window.try_find("asked-0-asked-for").is_some()
     });
     ui.wait_for_session("its end", |session| !session.state().is_busy());
     let asked = told("robot", "robot", "Is **it** red?");
@@ -863,8 +862,12 @@ fn a_task_is_told_from_what_a_bot_asked() {
     ui.wait_until("what the bot asked", |window, _, _| {
         (window.try_find_by_label("robot (bot): Is **it** red?")).is_some()
     });
-    let seen = ui.labels_seen();
-    assert!(!seen.contains("Asked for by robot"));
+    let session = ui.session();
+    let from_user = |entry: &Entry| matches!(entry, Entry::User(_));
+    let ix = session.entries().iter().rposition(from_user);
+    let ix = ix.expect("what the bot asked");
+    let line = SharedString::from(format!("asked-{ix}-asked-for"));
+    ui.act(|window, _| assert!(window.try_find(line).is_none()));
     ui.act(|window, cx| window.press("secondary-f", cx));
     // Each as it is drawn: the task without its marks, the question with them.
     for (text, count) in [("the red nightly", "1 of 1"), ("**it**", "1 of 1")] {
