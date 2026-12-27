@@ -1806,7 +1806,9 @@ impl SessionView {
     /// ([`ViewFocus::for_message`]), or the view itself when there
     /// is no composer.
     pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
-        if self.has_composer() {
+        if let Some(messages) = &self.messages {
+            messages.focus.clone()
+        } else if self.has_composer() {
             self.focus.for_message(window, cx)
         } else {
             self.focus.quiet().clone()
@@ -4648,12 +4650,7 @@ impl SessionView {
         let open: rail::OpenHandler = {
             let view = view.clone();
             Rc::new(move |link, window, cx| {
-                let _ = view.update(cx, |this, cx| match link {
-                    rail::Link::Messages(other, at) => {
-                        this.open_messages(other.clone(), *at, window, cx);
-                    }
-                    link => this.open_link(link.clone(), cx),
-                });
+                let _ = view.update(cx, |this, cx| this.open_link(link.clone(), window, cx));
             })
         };
         let copy_text: CopyText = {
@@ -4722,9 +4719,15 @@ impl SessionView {
     }
 
     /// Opens what a card on the rail or a transcript step links: a session,
+    /// what was said with one,
     /// a tab of the session's browser in the right panel, or a pull request
     /// in the right panel if that shows it, else in the system's browser.
-    pub(crate) fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_link(
+        &mut self,
+        link: rail::Link,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
                 let Some(link) = self
@@ -4736,8 +4739,7 @@ impl SessionView {
                 };
                 SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
-            // Opened here, by the transcript's own handler.
-            rail::Link::Messages(..) => return,
+            rail::Link::Messages(other, at) => return self.open_messages(other, at, window, cx),
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
@@ -5018,6 +5020,7 @@ impl SessionView {
     /// Opens the find bar, or puts the keyboard back in it with its text
     /// selected.
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_messages(window, cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.prepare_find(drawn);
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
@@ -5035,6 +5038,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_messages(window, cx);
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
         bar.set_query(query, window, cx);
         if keys::raises_keyboard(window, cx) {

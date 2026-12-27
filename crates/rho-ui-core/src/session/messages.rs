@@ -23,13 +23,13 @@ enum Input {
     #[serde(alias = "steer")]
     Prompt {
         session: String,
+        #[serde(alias = "text")]
         prompt: String,
     },
     Answer {
         session: String,
         /// By question, what was picked or written.
-        #[serde(default)]
-        answers: BTreeMap<String, Vec<String>>,
+        answers: Option<BTreeMap<String, Vec<String>>>,
     },
 }
 
@@ -39,6 +39,9 @@ pub(super) struct Sending {
     /// The session it names; none for one it starts.
     to: Option<SessionId>,
     text: String,
+    /// Whether it shows as a step, as it did before older history told what
+    /// it sent.
+    pub(super) is_step: bool,
 }
 
 impl Sending {
@@ -47,7 +50,10 @@ impl Sending {
             Input::New { prompt } => (None, prompt),
             Input::Prompt { session, prompt } => (Some(session), prompt),
             Input::Answer { session, answers } => {
-                let picked = answers.into_values().map(|picked| picked.join(", "));
+                let picked = answers
+                    .unwrap_or_default()
+                    .into_values()
+                    .map(|picked| picked.join(", "));
                 let text = picked.collect::<Vec<_>>().join("\n\n");
                 let declined = text.is_empty().then(|| "Declined to answer".to_owned());
                 (Some(session), declined.unwrap_or(text))
@@ -56,6 +62,7 @@ impl Sending {
         Some(Self {
             to: to.map(|to| SessionId::from(to.as_str())),
             text,
+            is_step: false,
         })
     }
 }
@@ -81,7 +88,8 @@ impl ToolCall {
     /// ended; `None` for a call that sends none, and for one that started a
     /// session, which has a card ([`Entry::Child`]).
     pub fn sent(&self) -> Option<Sent<'_>> {
-        let to = self.sending.as_ref()?.to.as_ref();
+        let sending = self.sending.as_ref().filter(|sending| !sending.is_step)?;
+        let to = sending.to.as_ref();
         if self.status == ToolStatus::Failed {
             return Some(Sent::Failed(to));
         }
@@ -93,7 +101,10 @@ impl Entry {
     /// The session a message went to with this entry, if one did.
     pub fn sent_to(&self) -> Option<&SessionId> {
         match self {
-            Self::Tool(tool) => tool.reached().filter(|_| tool.sent().is_some()),
+            Self::Tool(tool) => match tool.sent()? {
+                Sent::To(session) => Some(session),
+                Sent::Failed(_) => None,
+            },
             _ => None,
         }
     }

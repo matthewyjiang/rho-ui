@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{said_with, Entry, SessionId, Side};
@@ -46,7 +46,7 @@ pub(super) struct Messages {
     other: SessionId,
     parts: Vec<Part>,
     scroller: Entity<MessageScrollerState>,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// What had the keyboard before: the line, which gets it back.
     before: Option<FocusHandle>,
 }
@@ -55,32 +55,40 @@ impl Messages {
     /// Takes what was said since, and keeps what is laid out.
     fn sync(&mut self, entries: &[Entry], cx: &mut App) {
         let said = said_with(entries, &self.other);
-        let mut kept = 0;
-        for (n, said) in said.iter().enumerate() {
-            if let Some(part) = self.parts.get_mut(n) {
-                if part.side == said.side && part.source == said.text {
-                    part.entry = said.entry;
-                    kept = n + 1;
-                    continue;
-                }
-                self.parts.truncate(n);
-            }
-            self.parts.push(Part {
-                entry: said.entry,
-                side: said.side,
-                at: said.at,
-                source: said.text.to_owned().into(),
-                text: cx.new(|cx| TextViewState::markdown(said.text, cx)),
-            });
+        let kept = (self.parts.iter().zip(&said))
+            .take_while(|(part, said)| part.side == said.side && part.source == said.text)
+            .count();
+        self.parts.truncate(kept);
+        for (part, said) in self.parts.iter_mut().zip(&said) {
+            part.entry = said.entry;
         }
-        self.parts.truncate(said.len());
+        self.parts.extend(said[kept..].iter().map(|said| Part {
+            entry: said.entry,
+            side: said.side,
+            at: said.at,
+            source: said.text.to_owned().into(),
+            text: cx.new(|cx| TextViewState::markdown(said.text, cx)),
+        }));
         let (count, shown) = (self.parts.len(), self.scroller.read(cx).item_count());
         // The last item is what the other session does now.
         if count + 1 != shown || kept < count {
             self.scroller.update(cx, |scroller, cx| {
-                scroller.splice(kept..shown.max(1), count + 1 - kept, cx);
+                scroller.splice(kept..shown, count + 1 - kept, cx);
             });
         }
+    }
+
+    /// Scrolls `distance` down, or up: from a message's top, to the one
+    /// before it.
+    pub(super) fn scroll(&self, distance: Pixels, cx: &mut App) {
+        self.scroller.update(cx, |scroller, cx| {
+            let mut top = scroller.logical_scroll_top();
+            if top.offset_in_item == Pixels::ZERO && distance < Pixels::ZERO {
+                top.item_ix = top.item_ix.saturating_sub(1);
+            }
+            top.offset_in_item = (top.offset_in_item + distance).max(Pixels::ZERO);
+            scroller.scroll_to_offset(top, cx);
+        });
     }
 }
 

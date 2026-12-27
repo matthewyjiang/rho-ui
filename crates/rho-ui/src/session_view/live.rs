@@ -73,7 +73,6 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
         )
         .on_action(
             window.listener_for(session, |this, _: &FindInTranscript, window, cx| {
-                this.close_messages(window, cx);
                 this.open_find(window, cx);
             }),
         )

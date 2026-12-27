@@ -270,9 +270,9 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
         url: url.clone(),
     };
     let app = ui.app.clone();
-    ui.cx.update(|cx| {
+    ui.act(|window, cx| {
         let view = app.read(cx).active_session().expect("the PR's session");
-        view.update(cx, |view, cx| view.open_link(link, cx));
+        view.update(cx, |view, cx| view.open_link(link, window, cx));
     });
     assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
     // Nor does that rho read a PR no session has.

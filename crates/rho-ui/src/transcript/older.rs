@@ -159,10 +159,12 @@ impl Transcript {
         let read = read.and_then(|(item, down, _)| Some((edit.moved(item)?, down)));
         self.splice(edit, cx);
         // Rows that came before any prompt are the newest new turn's now,
-        // and fold with its working if it finished.
-        if let Some(joined) = joined_turn {
-            self.remeasure(self.timeline.turn_rows(joined), cx);
-        }
+        // and fold with its working if it finished. A message among them may
+        // have an earlier one's line.
+        let first = self.timeline.turns().first();
+        let first = 0..first.map_or(self.timeline.rows().len(), |first| *first);
+        let joined = joined_turn.map_or(first, |joined| self.timeline.turn_rows(joined));
+        self.remeasure(joined, cx);
         if let Some((item, down)) = read {
             self.scroll.keep(item, down, cx);
         }

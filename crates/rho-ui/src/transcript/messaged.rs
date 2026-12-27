@@ -107,14 +107,14 @@ impl Transcript {
         }
     }
 
-    /// Whether `row`, which has a message to another session, is the first
-    /// of its turn that does, and so the line of them all.
-    pub(super) fn leads_messages(&self, row: usize, entries: &[Entry]) -> bool {
+    /// Whether `row` is a message to another session that the line of its
+    /// turn's messages has: any but the turn's first, which is that line.
+    pub(super) fn is_in_line(&self, row: usize, entries: &[Entry]) -> bool {
+        let rows = self.timeline.rows();
+        let messaged = |row: &Drawn| matches!(row, Drawn::Message(ix) if self.messaged(&entries[*ix]).is_some());
         let turn = self.timeline.turn_of(row);
         let first = turn.map_or(0, |turn| self.timeline.turns()[turn]);
-        !self.timeline.rows()[first..row].iter().any(
-            |above| matches!(above, Drawn::Message(ix) if self.messaged(&entries[*ix]).is_some()),
-        )
+        rows.get(row).is_some_and(messaged) && rows[first..row].iter().any(messaged)
     }
 
     /// Entry `ix`, at `row`: the line of its turn's messages.

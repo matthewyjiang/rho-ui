@@ -75,8 +75,7 @@ pub struct Timeline {
     /// Entries already placed in a row.
     seen: usize,
     /// The entries placed in none, in order: results their children's
-    /// cards show, and messages the line of their turn's first one shows.
-    /// Work before and after one is one row.
+    /// cards show. Work before and after one is one row.
     rowless: Vec<usize>,
 }
 
@@ -97,8 +96,7 @@ impl Timeline {
         let before = self.rows.len();
         let mut grew = None;
         for (ix, entry) in entries.iter().enumerate().skip(self.seen) {
-            let is_absorbed = matches!(entry, Entry::Notice(notice) if notice.is_absorbed());
-            if is_absorbed || (entry.sent_to().is_some() && self.has_line(entries)) {
+            if matches!(entry, Entry::Notice(notice) if notice.is_absorbed()) {
                 self.rowless.push(ix);
                 continue;
             }
@@ -128,15 +126,6 @@ impl Timeline {
             grew,
             added: self.rows.len() - before,
         }
-    }
-
-    /// Whether the newest turn has the line of the messages it sent to other
-    /// sessions, which stands where the first went and takes the rest.
-    fn has_line(&self, entries: &[Entry]) -> bool {
-        let turn = self.turns.last().copied().unwrap_or_default();
-        self.rows[turn..]
-            .iter()
-            .any(|row| matches!(row, Row::Message(ix) if entries[*ix].sent_to().is_some()))
     }
 
     /// Forgets the rows of entries from `from` on, as when entries there
