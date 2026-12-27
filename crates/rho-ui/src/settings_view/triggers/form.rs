@@ -543,7 +543,8 @@ impl TriggerForm {
             agents_unread: None,
             mode: cx.new(|cx| choices(mode_choices(), Some(&mode), window, cx)),
             advanced: was.is_some_and(|was| {
-                was.daily_limit.is_some()
+                start.checks_from.is_some()
+                    || was.daily_limit.is_some()
                     || was.agent.is_some()
                     || was.permission_mode.is_some()
                     || (was.check.is_some() && start.runs != Runs::OnceFound)

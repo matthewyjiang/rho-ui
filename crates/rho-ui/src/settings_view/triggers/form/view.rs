@@ -231,7 +231,8 @@ impl TriggerForm {
                 "trigger-form-session-line",
             ),
         };
-        [field().label("Runs in").child(goes), place]
+        // In a row of its own, so that its track ends with its tabs.
+        [field().label("Runs in").child(h_flex().child(goes)), place]
     }
 
     /// What fewer triggers need; none when there is nothing to set.
@@ -333,6 +334,7 @@ impl Render for TriggerForm {
             let toggle = Button::new("trigger-form-advanced")
                 .ghost()
                 .small()
+                .ml_neg_2()
                 .icon(if self.advanced {
                     IconName::ChevronDown
                 } else {
@@ -356,8 +358,7 @@ impl Render for TriggerForm {
                 "trigger-form-agents",
                 AlertVariant::Warning,
                 None,
-                "An agent added this. Once you save it, that agent's permission mode no longer \
-                 limits its sessions.",
+                "An agent added this. Saving lifts its permission limit on new sessions.",
             )
         });
         v_flex()
