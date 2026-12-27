@@ -1,3 +1,4 @@
+use chrono::Local;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -16,6 +17,7 @@ use gpui_kit::{
 };
 use rho_ui_core::usage::{Metric, Range, Report, Selection};
 
+use super::super::view::PAGE_WIDTH;
 use super::{chart, MachineId, RhoApp, Usage};
 use crate::menus::DropdownMenu as _;
 use crate::words::counted;
@@ -30,7 +32,7 @@ const RANGES: [(Range, &str); 4] = [
 impl Usage {
     pub(in crate::app::limits) fn tabs(&self, cx: &Context<'_, RhoApp>) -> Div {
         v_flex().items_center().px_4().flex_shrink_0().child(
-            div().w_full().max_w(rems(54.)).child(
+            div().w_full().max_w(PAGE_WIDTH).child(
                 TabBar::new("monitor")
                     .underline()
                     .selected_index(usize::from(self.batch.is_some()))
@@ -47,18 +49,24 @@ impl Usage {
         )
     }
 
+    /// What `report` covers, in local time. Rho counts by whole UTC days
+    /// over more than one, which is said, as they may start here at any hour.
     fn dates(&self, report: &Report) -> String {
-        let edges = report.grid().edges();
-        let end = edges.last().expect("exclusive end");
-        format!(
-            "{} – {} UTC",
-            edges[0].format(if self.range == Range::Day {
-                "%b %-d %H:%M"
-            } else {
-                "%b %-d"
-            }),
-            end.format("%b %-d, %Y %H:%M")
-        )
+        let [first, .., last, end] = report.grid().edges() else {
+            return String::new();
+        };
+        if self.range == Range::Day {
+            let [first, end] = [first, end].map(|at| at.with_timezone(&Local));
+            let format = "%b %-d %H:%M";
+            format!("{} – {}", first.format(format), end.format(format))
+        } else {
+            let format = "%b %-d";
+            format!(
+                "{} – {} · UTC days",
+                first.format(format),
+                last.format(format)
+            )
+        }
     }
 
     fn mode(&self, cx: &Context<'_, RhoApp>) -> TabBar {
@@ -169,7 +177,7 @@ impl Usage {
         });
         let mut body = v_flex()
             .w_full()
-            .max_w(rems(54.))
+            .max_w(PAGE_WIDTH)
             .py_4()
             .when(width < 35., gpui_kit::Styled::py_2)
             .gap(gap)

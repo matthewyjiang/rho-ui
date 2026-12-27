@@ -178,7 +178,7 @@ impl Batch {
                     Some(Err(UsageError::Denied)) => ("denied", "Access denied"),
                     Some(Err(UsageError::Unsupported)) => ("unsupported", "Usage not supported"),
                     Some(Err(UsageError::Unavailable)) => ("unavailable", "Usage unavailable"),
-                    Some(Ok(home)) if !report.include(home) => ("drift", "Different UTC range"),
+                    Some(Ok(home)) if !report.include(home) => ("drift", "Different hours"),
                     Some(Ok(_)) => {
                         received += 1;
                         continue;
