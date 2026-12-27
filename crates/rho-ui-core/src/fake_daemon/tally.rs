@@ -4,9 +4,9 @@
 use std::{path::Path, time::Duration};
 
 use rho_protocol::{
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer, JobState,
-    LeftOutFile, LeftOutWhy, ListedTrigger, PullRequestId, SessionId, Trigger, TriggerRun,
-    TriggerTarget, TriggerTime, WorktreeVerdict,
+    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer,
+    BotWorkApproval, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PullRequestId, SessionId,
+    Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
 };
 
 use super::{
@@ -42,7 +42,7 @@ impl FakeDaemon {
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,
-            bot: BotMethods::Served,
+            bot: BotMethods::Multiple,
             // Its server "github" needs a sign-in.
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
@@ -89,21 +89,25 @@ impl FakeDaemon {
     /// If the machine has one already, or its memory can't be written.
     pub fn keep_bot(&self, folder: &Path) {
         let rho_home = folder.with_file_name("bot-home");
-        std::fs::create_dir_all(rho_home.join("bot")).expect("create the bot's folder");
-        std::fs::write(rho_home.join("bot/MEMORY.md"), "- Short answers.\n")
-            .expect("write its memory");
+        // `views.json` names the bot's controls by this id too.
+        let home = rho_home.join("bots/fake-1");
+        std::fs::create_dir_all(&home).expect("create the bot's folder");
+        std::fs::write(home.join("MEMORY.md"), "- Short answers.\n").expect("write its memory");
         self.set_rho_home(&rho_home);
         let server = BotServer::new("s-lab", "Lunar Lab");
-        let folder = rho_home.join("bot/agents");
-        let mut channel = BotChannel::new("c-agents", "agents", server.clone(), folder);
+        let mut channel =
+            BotChannel::new("c-agents", "agents", server.clone(), home.join("agents"));
+        channel.work_approval = Some(BotWorkApproval::new(true, "first".into()));
         channel.accounts = vec![BotAccount::new("u-john", "john", BotLevel::Ask)];
         let mut discord = BotDiscord::new("app-1", "matt", "https://discord.com/x");
         discord.connection = BotConnection::Connected;
         discord.servers = vec![server];
         discord.channels = vec![channel];
         let bot = Bot::new("helper", BotFace::Cat, None, Some(discord));
-        self.edit_bot(|now| assert!(now.replace(bot).is_none(), "it has a bot"));
-        let opened = self.service.lock().open_bot_chat().expect("it has a bot");
+        let id = self.add_bot(bot);
+        assert_eq!(id.as_str(), "fake-1", "it had a bot");
+        let opened = self.service.lock().open_chat(Some(&id));
+        let opened = opened.expect("it has a bot");
         self.pose(
             opened.session.as_str(),
             Pose::Work("Count the letters too."),
