@@ -143,8 +143,8 @@ impl SidebarView {
         )
     }
 
-    /// Whether `row` names its machine: each does with more than one, but a
-    /// bot's, whose chat's title bar names it.
+    /// Whether `row` names its machine: each does with more than one, or where
+    /// another machine started it, but a bot's, whose chat's title bar does.
     pub(super) fn names_machine(&self, row: &Row, cx: &App) -> bool {
         row.bot.is_none() && self.machine_words(row, cx).is_some()
     }

@@ -149,8 +149,8 @@ struct Path {
     /// shows.
     parents: Vec<(SharedString, Go)>,
     title: SharedString,
-    /// The machine named after the title ([`TitleBar::on_machine`]).
-    title_machine: Option<MachineTag>,
+    /// The machine named after the bot's name ([`TitleBar::on_machine`]).
+    bot_machine: Option<MachineTag>,
     /// What runs the session, after the title, when it isn't rho's own
     /// loop.
     runtime: Option<Runtime>,
@@ -189,7 +189,7 @@ impl TitleBar {
                 bot: None,
                 parents: Vec::new(),
                 title: title.into(),
-                title_machine: None,
+                bot_machine: None,
                 runtime: None,
             },
             mark: None,
@@ -214,10 +214,10 @@ impl TitleBar {
         self
     }
 
-    /// Names `machine` after the title, for a bot's session, which has
+    /// Names `machine` after the bot's name, for a bot's session, which has
     /// no projects whose card could.
     pub(crate) fn on_machine(mut self, machine: Option<MachineTag>) -> Self {
-        self.path.title_machine = machine;
+        self.path.bot_machine = machine;
         self
     }
 
@@ -418,6 +418,7 @@ impl Path {
         project.map_or(Pixels::ZERO, |project| project.least(keeps, window))
             + self.bot.as_ref().map_or(Pixels::ZERO, |_| face)
             + keeps.bot
+            + self.bot_machine.as_ref().map_or(Pixels::ZERO, |_| gap)
             + slash * slashes
             + self.title_least(keeps, window)
     }
@@ -448,7 +449,7 @@ impl Path {
             bot,
             parents,
             title,
-            title_machine,
+            bot_machine,
             runtime,
         } = self;
         let theme = cx.theme();
@@ -461,8 +462,8 @@ impl Path {
                 .on_icon_line(line)
                 .child("/")
         };
-        // Short of room, it gives way before the title does.
-        let title_machine = title_machine.filter(|_| shown).map(|machine| {
+        // Short of room, it gives way before the bot's name does.
+        let mut bot_machine = bot_machine.filter(|_| shown).map(|machine| {
             machine
                 .element("title-machine".into(), None, theme)
                 .font_normal()
@@ -507,10 +508,11 @@ impl Path {
                 .child(slash())
             })
             .when_some(bot.filter(|_| shown), |bar, (of, name)| {
-                let step =
-                    name.map(|name| [bot_step(name, keeps, line).text_color(muted), slash()]);
-                bar.child(face(of, FACE))
-                    .children(step.into_iter().flatten())
+                bar.child(face(of, FACE)).when_some(name, |bar, name| {
+                    bar.child(bot_step(name, keeps, line).text_color(muted))
+                        .children(bot_machine.take())
+                        .child(slash())
+                })
             })
             .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
@@ -537,7 +539,7 @@ impl Path {
                                 .min_w(keeps.title)
                                 .test_support(),
                         )
-                        .children(title_machine)
+                        .children(bot_machine)
                         .children(logos::runtime_mark(
                             "title",
                             runtime,

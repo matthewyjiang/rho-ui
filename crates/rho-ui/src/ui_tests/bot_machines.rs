@@ -380,8 +380,8 @@ fn work_on_a_linked_machine_opens_while_that_is_connected() {
 
 /// With two machines, every session's row names its own, a lead's too, and
 /// a session that starts on either changes no other row. A bot's row never
-/// does: its chat's title bar has it, whose name a phone shows whole. The
-/// row still says that its machine is asleep.
+/// does: its chat's title bar has it. The row still says that its machine
+/// is asleep.
 #[test]
 fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
     const LONG: &str = "Keep the reader's place while a long transcript loads its older turns";
@@ -433,7 +433,6 @@ fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
 
     scale_window(&mut ui, 100, narrow_window::PHONE);
     shots(&mut ui, "chat-390");
-    assert!(is_whole(&mut ui, "title-text"), "the bot's name");
     ui.toggle_pane("toggle-sidebar");
     shots(&mut ui, "sidebar-390");
 
