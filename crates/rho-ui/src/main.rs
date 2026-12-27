@@ -80,6 +80,8 @@ mod motion;
 mod no_project;
 mod on_reach;
 mod onboarding;
+#[expect(dead_code, reason = "a panel's tab uses what is left over")]
+mod panels;
 mod parts;
 mod path_links;
 mod pele;
@@ -759,7 +761,10 @@ fn open_app(
     pele::start();
     settings.apply(cx);
     #[cfg(not(target_family = "wasm"))]
-    settings::follow(cx);
+    {
+        settings::follow(cx);
+        panels::start(cx);
+    }
     let options = window_options(cx);
     #[cfg(not(target_family = "wasm"))]
     let (options, geometry) = window_geometry::restore(options, db, cx);

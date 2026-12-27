@@ -37,6 +37,7 @@ mod mcp_draft;
 #[cfg(not(target_family = "wasm"))]
 mod oauth_redirect;
 mod options;
+pub mod panel;
 pub mod platform;
 mod pr_set;
 pub mod presentation;

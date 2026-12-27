@@ -53,6 +53,7 @@ use crate::{
     attention::Notifier,
     machines::{RemoteMachine, Targets},
     open_app,
+    panels::{self, Panels},
     settings::Settings,
     store::StateDb,
     themes::{self, CustomThemes, ServerFolder},
@@ -164,6 +165,7 @@ pub(crate) fn main() {
             notifications::init(cx);
             tab::listen(cx);
             mcp_return::init(cx);
+            panels::start(server, cx);
             open_app(launch, &db, settings, custom, cx);
             address::listen(cx);
             back::listen(cx);
@@ -297,6 +299,7 @@ async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut A
                 }
             }),
             Some(Some(SharedNews::Themes(files))) => cx.update(|cx| themes::take_over(files, cx)),
+            Some(Some(SharedNews::Panels(listed))) => cx.update(|cx| Panels::take(listed, cx)),
             Some(Some(SharedNews::Garbled(why))) => {
                 log::error!("rho-ui: the server said something that doesn't read: {why}");
             }

@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
 use crate::OfferState;
-use crate::{AppOffer, BridgeRefusal, DaemonError, KeyThere, LocalNetwork, MachineId, Redial};
+use crate::{
+    panel::{PanelCall, PanelFolder},
+    AppOffer, BridgeRefusal, DaemonError, KeyThere, LocalNetwork, MachineId, Redial,
+};
 
 /// The port `rho-ui serve` listens on unless told: any free one would do,
 /// but one that stays put keeps a bookmark or a tunnel working across
@@ -212,6 +215,20 @@ pub enum OnRestart {
     Waits,
     /// It ends the script, which can as well run again.
     Ends,
+}
+
+/// Asks one of the user's panels: a [`PanelAsk`], answered with a
+/// `Result<Value, String>`, both as JSON in a text message. Closing the
+/// WebSocket first ends the panel's program, but not one that acts.
+pub const PANEL: &str = "/panel";
+
+/// What a page sends [`PANEL`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PanelAsk {
+    /// The panel's name.
+    pub panel: String,
+    /// What it is asked for.
+    pub call: PanelCall,
 }
 
 /// Relays the Unix socket at the query's `path` (`/socket?path=...`):
@@ -424,6 +441,11 @@ pub enum StateNews {
     ThemesLeft {
         /// The names of those that aren't.
         names: Vec<String>,
+    },
+    /// The user's panels, on each connection and as they change.
+    Panels {
+        /// All of them now.
+        panels: Vec<PanelFolder>,
     },
     /// Something a newer server says, which this version passes over.
     #[serde(other)]

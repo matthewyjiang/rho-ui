@@ -170,6 +170,11 @@ impl InProcess {
         ServerTarget::new(self.origin.as_str(), key, VERSION)
     }
 
+    /// How many scripts and acts its restart waits for.
+    pub(crate) fn running(&self) -> usize {
+        self.scripts.now()
+    }
+
     /// What its settings file says now.
     pub(crate) fn text(&self) -> String {
         std::fs::read_to_string(&self.settings).unwrap_or_default()
