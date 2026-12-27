@@ -10,15 +10,15 @@
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
 //! the column the rail's times make, and a user message or a bot's beside
-//! its bubble. In a bot's chat a ⋯ menu shows with it ([`more`]). On a
+//! its bubble. Its ⋯ menu shows with it ([`more`]). On a
 //! phone's page ([`Room::Page`]) that column would take a fifth of the
 //! text's width for what a finger can't hover, so what a message shows when
 //! reached for is on a line under it ([`reach_line`]).
 //!
-//! A prompt's message also offers what the session's tree lets it do, to
-//! ask it again, rewind to before it, or show its other versions, and the
-//! last reply of a turn the conversation went past offers to continue from
-//! it ([`moves`]). They wait while a turn runs.
+//! The menu copies the message. A prompt's also offers what the session's
+//! tree lets it do, to ask it again or rewind to before it, and the last
+//! reply of a turn the conversation went past offers to continue from it
+//! ([`moves`]). They wait while a turn runs.
 //!
 //! A row is one of the scroller's items, but a long reply's row is one for
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
@@ -75,7 +75,6 @@ use gpui_kit::component::{
     attachment::Attachment,
     bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
-    clipboard::Clipboard,
     h_flex,
     menu::PopupMenuItem,
     message::{Message, MessageAlignment, MessageContent},
@@ -132,7 +131,7 @@ use find::{CardPart, Field, Find};
 pub(crate) use ix::Ix;
 use ix::Names;
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
-use moves::{Moves, Offer};
+use moves::{MenuMoves, Moves, Offer};
 pub(crate) use older::{Older, Reader, RetryHandler};
 
 /// [`figures::extensions`] and the plugins for images by path and links
@@ -368,46 +367,42 @@ pub(crate) fn code_actions(
         .child(copy)
 }
 
-/// Copies reply `ix` whole, beside its time, in `reach`'s row.
-fn copy_reply(ix: Ix, reach: &Reach, text: CopyText) -> OnReach {
-    let copy = Clipboard::new("copy-reply")
-        .tooltip("Copy reply")
-        .accessibility_label("Copy reply")
-        .value_fn(move |_, cx| text(ix, cx));
-    OnReach::new(format!("reply-{ix}-copy"), reach, copy)
-}
-
-/// The ⋯ button of `kind` message `ix`, whose menu holds what can be done with
-/// the message, and the time it `arrived`. Both show once `reach`'s row is
-/// reached for, and while the menu is open, as it has the keyboard then.
+/// The ⋯ button of `kind` message `ix`, whose menu holds Copy and its `moves`,
+/// and the time it `arrived`. Both show once `reach`'s row is reached for, and
+/// while the menu is open, as it has the keyboard then.
 fn more(
     kind: &str,
     ix: Ix,
     reach: &Reach,
     copy_text: &CopyText,
+    moves: Option<MenuMoves>,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     cx: &App,
-) -> AnyElement {
+) -> OnReach {
     let copy_text = Rc::clone(copy_text);
-    let button =
-        Button::new(SharedString::from(format!("{kind}-{ix}-menu")))
-            .ghost()
-            .xsmall()
-            .icon(Lucide::Ellipsis)
-            .accessibility_label("More")
-            .tooltip("More")
-            .dropdown_menu(move |menu, _, _| {
-                let copy_text = Rc::clone(&copy_text);
-                menu.item(PopupMenuItem::new("Copy").icon(Lucide::Copy).on_click(
-                    move |_, _, cx| {
-                        let text = copy_text(ix, cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-                    },
-                ))
-            });
+    let button = Button::new(SharedString::from(format!("{kind}-{ix}-menu")))
+        .ghost()
+        .xsmall()
+        .icon(Lucide::Ellipsis)
+        .accessibility_label("More")
+        .tooltip("More")
+        .dropdown_menu(move |menu, _, _| {
+            let copy_text = Rc::clone(&copy_text);
+            let copy = PopupMenuItem::new("Copy")
+                .icon(Lucide::Copy)
+                .on_click(move |_, _, cx| {
+                    let text = copy_text(ix, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+                });
+            let menu = menu.item(copy);
+            match &moves {
+                Some(moves) => moves.add_to(menu),
+                None => menu,
+            }
+        });
     let time = arrived.map(|at| rail::time_label(format!("{kind}-{ix}-time"), Some(at), cx));
     let shown = h_flex().gap(space::SIBLING).child(button).children(time);
-    OnReach::new(format!("{kind}-{ix}-more"), reach, shown).into_any_element()
+    OnReach::new(format!("{kind}-{ix}-more"), reach, shown)
 }
 
 /// What a click in the transcript asks for.
@@ -1704,6 +1699,20 @@ impl Transcript {
         })
     }
 
+    /// Whether the messages' menus show their moves greyed out.
+    #[cfg(test)]
+    pub(crate) fn refuses_moves(&self) -> bool {
+        self.refused.is_some()
+    }
+
+    /// Whether the messages' menus offer their moves now.
+    #[cfg(test)]
+    pub(crate) fn takes_moves(&self) -> bool {
+        self.read == TreeRead::Current
+            && !self.marks.is_empty()
+            && self.clock.running_turn().is_none()
+    }
+
     #[cfg(test)]
     pub(crate) fn reply_text(&self, ix: usize, cx: &App) -> String {
         self.text(ix, 0).map_or_else(String::new, |text| {
@@ -1954,7 +1963,6 @@ impl Transcript {
                         part,
                         ends_message: ends_row,
                         attachments,
-                        in_chat: self.chat.is_some(),
                         search: &self.find,
                         pictures: &self.pictures,
                         links: &self.links,
@@ -2298,8 +2306,6 @@ struct Shown<'a> {
     ends_message: bool,
     /// A user message's attachments.
     attachments: &'a [Preview],
-    /// Whether it is in a bot's chat, where a user message has [`more`].
-    in_chat: bool,
     search: &'a Find,
     pictures: &'a Entity<Pictures>,
     links: &'a Entity<PathLinks>,
@@ -2422,13 +2428,13 @@ fn first_line(cx: &App) -> Pixels {
     cx.theme().font_size * 1.618
 }
 
-/// The least width of a reply's time lane: Copy, the time and the gaps
-/// before them. The widest of the 1,440 times, "00:00", measured 30px (1.9 rem) at
-/// `text_xs` in the UI tests' Ubuntu, and the clock's gap is 0.5 rem; Copy
-/// takes 1.25 rem and a gap of 0.25;
-/// other fonts are unmeasured, so this leaves about 6px spare, and a font
-/// with wider digits widens the lane rather than letting the time cover
-/// the text. Sized from the time's text, so no spacing token fits it.
+/// The least width of a reply's time lane: its ⋯ button, the time and the gaps
+/// before them. The widest of the 1,440 times, "00:00", measured 30px (1.9
+/// rem) at `text_xs` in the UI tests' Ubuntu, and the gap before it is 0.5
+/// rem; the button takes 1.25 rem and a gap of 0.25; other fonts are
+/// unmeasured, so this leaves about 6px spare, and a font with wider digits
+/// widens the lane rather than letting the time cover the text. Sized from the
+/// time's text, so no spacing token fits it.
 const TIME_LANE_REMS: f32 = 4.25;
 
 /// Part `shown.part` of reply `ix`, which arrived at `arrived`: its text,
@@ -2451,7 +2457,6 @@ fn reply_part(
         ends_message,
         videos,
         attachments: _,
-        in_chat: _,
         search,
         pictures,
         links,
@@ -2484,40 +2489,31 @@ fn reply_part(
         Room::Sides => part == 0,
         Room::Page => ends_message,
     };
-    let arrived = arrived.filter(|_| holds);
-    let copy = holds.then(|| copy_reply(ix, &reach, Rc::clone(copy_text)));
-    let continues = offer
-        .filter(|_| holds)
-        .map(|offer| moves::continue_button(ix, &reach, offer));
+    let more = holds.then(|| {
+        let moves = offer.and_then(MenuMoves::of_reply);
+        more("reply", ix, &reach, copy_text, moves, arrived, cx)
+    });
     if room == Room::Page {
-        let buttons = [copy.map(IntoElement::into_any_element), continues];
         let row = v_flex()
             .id(SharedString::from(&id))
             .test_support()
             .w_full()
             .when(!ends_message, |this| this.pb(gap))
             .child(text)
-            .when(ends_message, |this| {
-                this.mb(-REACH_LINE_IN_GAP)
-                    .child(reach_line("reply", ix, &reach, buttons, arrived, cx))
+            .when_some(more, |this, more| {
+                this.mb(-REACH_LINE_IN_GAP).child(reach_line(more))
             });
         return reach.row(id, row).into_any_element();
     }
     // Only the first part's lane takes a line's height, so a blank part
     // stays as short as its text.
-    let lane = v_flex()
+    let lane = h_flex()
         .flex_none()
         .min_w(rems(TIME_LANE_REMS))
-        .items_end()
-        .child(
-            h_flex()
-                .w_full()
-                .pl_1()
-                .when(part == 0, |lane| lane.h(first_line(cx)))
-                .children(copy)
-                .children(arrived.map(|at| hover_time("reply", ix, at, cx))),
-        )
-        .children(continues);
+        .justify_end()
+        .pl_1()
+        .when(part == 0, |lane| lane.h(first_line(cx)))
+        .children(more);
     let row = h_flex()
         .id(SharedString::from(&id))
         .test_support()
@@ -2537,41 +2533,11 @@ const REACH_LINE: Rems = Rems(1.5);
 /// `pb_3`. The row's own margin, so a tap on the line is one on the row.
 const REACH_LINE_IN_GAP: Rems = space::GROUP;
 
-/// On a phone's page, what `kind` message `ix` shows once it is reached for:
-/// its `buttons`, then the time it `arrived`. A line under its text, whose
+/// On a phone's page, a message's `more`, on a line under its text, whose
 /// width it leaves alone. It keeps its place while it is hidden, so a tap
 /// moves nothing.
-fn reach_line(
-    kind: &str,
-    ix: Ix,
-    reach: &Reach,
-    buttons: impl IntoIterator<Item = Option<AnyElement>>,
-    arrived: Option<chrono::DateTime<chrono::Utc>>,
-    cx: &App,
-) -> gpui_kit::Div {
-    let time = arrived.map(|at| {
-        let time = rail::time_label(format!("{kind}-{ix}-time"), Some(at), cx);
-        OnReach::new(format!("{kind}-{ix}-time-reach"), reach, time)
-    });
-    h_flex()
-        .min_h(REACH_LINE)
-        .gap(space::SIBLING)
-        .children(buttons.into_iter().flatten())
-        .children(time)
-}
-
-/// When a message arrived, shown while the pointer is on it, as faint as
-/// the rail's times. Not Kit's `MessageHeader` or `MessageFooter`: each
-/// keeps its line while the time is hidden, which would space every
-/// message out for a time that shows only on hover. Its ID is
-/// `{kind}-{ix}-time`, for entry `ix`.
-fn hover_time(
-    kind: &str,
-    ix: Ix,
-    at: chrono::DateTime<chrono::Utc>,
-    cx: &App,
-) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
-    rail::clock(format!("{kind}-{ix}-time"), Some(at), MESSAGE_GROUP, cx)
+fn reach_line(more: OnReach) -> gpui_kit::Div {
+    h_flex().min_h(REACH_LINE).child(more)
 }
 
 /// A wake no card above explains ([`Transcript::is_explained_wake`]),
@@ -2602,8 +2568,7 @@ fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyE
 }
 
 /// User message `ix`'s `bubble`, with what shows once it is reached for: its
-/// moves and its time, or with `copy_text`, as in a bot's chat, its ⋯ menu and
-/// its time ([`more`]). They sit left of the bubble, where the row is empty: a
+/// ⋯ menu and its time ([`more`]). They sit left of the bubble, where the row is empty: a
 /// bubble is at most 80% of it wide. (`MessageContent::bubble` only marks a
 /// ghost bubble; this one is muted.) On a phone's page, where that leaves
 /// them no room, they are on a [`reach_line`], under the `switcher`.
@@ -2612,41 +2577,26 @@ fn user_bubble(
     message: &UserMessage,
     (bubble, switcher): (Bubble, Option<AnyElement>),
     offer: Option<&Offer<'_>>,
-    copy_text: Option<&CopyText>,
+    copy_text: &CopyText,
     room: Room,
     cx: &App,
 ) -> AnyElement {
     let reach = Reach::new(MESSAGE_GROUP);
-    let arrived = message.arrived();
-    let (actions, arrived) = if let Some(text) = copy_text {
-        (Some(more("user", ix, &reach, text, arrived, cx)), None)
-    } else {
-        let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
-        (actions, arrived)
-    };
+    let moves = offer.and_then(MenuMoves::of_prompt);
+    let more = more("user", ix, &reach, copy_text, moves, message.arrived(), cx);
     let row = match room {
         Room::Sides => h_flex()
             .justify_end()
             .items_center()
             .gap_2()
-            // Together, as the time pushes what is before it in its row to
-            // the far side.
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .children(actions)
-                    .children(arrived.map(|at| hover_time("user", ix, at, cx))),
-            )
+            .child(more)
             .child(bubble),
-        // The line is there with nothing on it too: a prompt that has no
-        // time gets its moves only once the tree is read.
         Room::Page => v_flex()
             .items_end()
             .child(bubble)
             .children(switcher)
             .mb(-REACH_LINE_IN_GAP)
-            .child(reach_line("user", ix, &reach, [actions], arrived, cx)),
+            .child(reach_line(more)),
     };
     reach
         .row(format!("user-{ix}"), row.w_full())
@@ -2671,7 +2621,6 @@ fn render_message(
         part: _,
         ends_message: _,
         attachments,
-        in_chat,
         search,
         pictures,
         links,
@@ -2719,7 +2668,6 @@ fn render_message(
             let text = text.map(|bubble| {
                 let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
                 let under = (room == Room::Page).then(|| switcher.take()).flatten();
-                let copy_text = in_chat.then_some(copy_text);
                 user_bubble(ix, message, (bubble, under), offer, copy_text, room, cx)
             });
             let content = MessageContent::new()

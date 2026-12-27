@@ -78,6 +78,23 @@ fn a_picker_opened_during_a_list_shows_what_changed_since() {
     });
 }
 
+/// Checks that the menu of message `prompt` has a Copy that works, and its
+/// moves greyed out with why.
+fn greys_out_moves(ui: &mut Harness, prompt: usize) {
+    ui.wait_until("that it has no tree", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).transcript().refuses_moves())
+    });
+    history::open_menu(ui, &SharedString::from(format!("user-{prompt}")));
+    shots(ui, "refused");
+    ui.act(|window, cx| {
+        let items = history::menu_items(window);
+        let greyed: Vec<_> = items.iter().map(|(_, greyed)| *greyed).collect();
+        assert_eq!(greyed, [false, true, true, true], "{items:?}");
+        window.press("escape", cx);
+    });
+}
+
 /// A new session's picker lists each runtime's models under its heading,
 /// one this machine can't run greyed out with the daemon's reason; picking
 /// one of Claude Code's reopens the draft's session there, with that model,
@@ -166,10 +183,7 @@ fn a_claude_code_model_starts_a_claude_code_session() {
         .iter()
         .position(|entry| matches!(entry, Entry::User(_)))
         .expect("the prompt");
-    let edit = SharedString::from(format!("edit-{prompt}"));
-    ui.wait_until("Edit greyed out", |window, _, _| {
-        window.try_find(edit.clone()).is_some() && !is_usable(window, edit.clone())
-    });
+    greys_out_moves(&mut ui, prompt);
     ui.act(|window, _| {
         assert!(is_visible(window, "title-runtime"));
         assert!(!is_usable(window, "composer-attach"));

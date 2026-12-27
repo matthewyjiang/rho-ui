@@ -4,7 +4,7 @@ use gpui_kit::point;
 use rho_ui_core::fake_daemon::{tree_start, tree_turn, FakeCard, FakeSubject, StreamPart, CARDS};
 
 use super::{
-    history::{hover, tap},
+    history::{hover, menu_items, offers_moves, open_menu, tap},
     older::places,
     *,
 };
@@ -59,19 +59,20 @@ fn a_tap_on_a_phones_page_shows_what_hovering_would() {
         (next().expect("a reply"), next().expect("a reply before it"))
     };
     let id = |suffix: &str| SharedString::from(format!("reply-{ix}{suffix}"));
-    let (text, copy) = (id("-text"), id("-copy"));
+    let (text, more) = (id("-text"), id("-more"));
     let words = ui.bounds_of(text.clone());
     assert_eq!(words.size.width, ui.bounds_of(id("")).size.width);
     let below = SharedString::from(format!("reply-{last}"));
     let was = ui.bounds_of(below.clone());
-    ui.act(|window, _| assert!(!is_visible(window, copy.clone())));
+    ui.act(|window, _| assert!(!is_visible(window, more.clone())));
     tap(&mut ui, &text);
     ui.settle();
     shots(&mut ui, "reply");
-    ui.act(|window, _| assert!(is_visible(window, copy.clone()), "a tap shows Copy"));
+    ui.act(|window, _| assert!(is_visible(window, more.clone()), "a tap shows its menu"));
     assert_eq!(ui.bounds_of(below), was, "what is below stays put");
-    assert!(ui.bounds_of(copy.clone()).top() >= words.bottom());
-    tap(&mut ui, &copy);
+    assert!(ui.bounds_of(more).top() >= words.bottom());
+    tap(&mut ui, &id("-menu"));
+    click_menu_item(&mut ui, "Copy");
     let copied = (ui.cx).update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     let Entry::Agent(reply) = &entries[ix] else {
         unreachable!("it is a reply");
@@ -151,12 +152,24 @@ fn a_phones_reply_stays_as_its_turn_ends() {
     let (words, line) = (ui.bounds_of("reply-1-text"), ui.bounds_of("live-line"));
     assert!(line.top() >= words.bottom());
     assert_eq!(line.size.width, words.size.width);
+    // A message can be copied while the turn runs, and its moves wait.
+    let labels = |ui: &mut Harness| {
+        open_menu(ui, &"user-0".into());
+        let mut labels = Vec::new();
+        ui.act(|window, cx| {
+            labels = menu_items(window)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect();
+            window.press("escape", cx);
+        });
+        labels
+    };
+    assert_eq!(labels(&mut ui), ["Copy"]);
 
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_for_session("the end", |session| !session.state().is_busy());
-    ui.wait_until("the prompt's moves", |window, _, _| {
-        window.try_find("edit-0").is_some()
-    });
+    offers_moves(&mut ui);
     ui.settle();
     ui.act(|window, _| assert!(!is_visible(window, "live-line")));
     assert_eq!(places(&mut ui), was, "as it ended");
@@ -164,9 +177,10 @@ fn a_phones_reply_stays_as_its_turn_ends() {
     tap(&mut ui, &"reply-1-text".into());
     ui.settle();
     shots(&mut ui, "ended");
-    ui.act(|window, _| assert!(is_visible(window, "reply-1-copy")));
+    ui.act(|window, _| assert!(is_visible(window, "reply-1-more")));
     assert_eq!(places(&mut ui), was, "as it was tapped");
     assert_eq!(ui.bounds_of("reply-1"), reply, "as it was tapped");
+    assert!(labels(&mut ui).contains(&"Edit".to_owned()));
 }
 
 /// Half a laptop's screen is as narrow as a phone's page, and has a mouse:
@@ -210,9 +224,9 @@ fn a_mouse_reaches_in_a_narrow_window_what_it_does_in_a_wide_one() {
         ui.settle();
         assert!(!seen(ui).contains(&false), "{shown:?} shown on {on}");
     };
-    let buttons = ["copy", "time-reach"].map(|part| format!("reply-{reply}-{part}"));
-    shows(&mut ui, format!("reply-{reply}-text"), &buttons);
-    shows(&mut ui, "user-0".into(), &["user-0-time-reach".into()]);
+    let more = [format!("reply-{reply}-more")];
+    shows(&mut ui, format!("reply-{reply}-text"), &more);
+    shows(&mut ui, "user-0".into(), &["user-0-more".into()]);
     let fold = "rail-fold-card-n-pr-102";
     shows(&mut ui, fold.into(), &[format!("{fold}-time")]);
     ui.click(fold);
@@ -230,7 +244,8 @@ fn a_mouse_reaches_in_a_narrow_window_what_it_does_in_a_wide_one() {
 }
 
 /// A prompt an earlier Rho saved has no time, and gets its moves only once the
-/// tree is read: it keeps its height then, as nothing below it may move.
+/// tree is read: it keeps its height then, as nothing below it may move, and
+/// its menu, and its reply's, have them.
 #[test]
 fn a_phones_prompt_keeps_its_place_as_its_moves_come() {
     let script = Script {
@@ -256,8 +271,6 @@ fn a_phones_prompt_keeps_its_place_as_its_moves_come() {
     assert_eq!(entries[prompt].arrived(), None);
     let was = places(&mut ui);
     assert!(was.contains_key(&(entries.len() - prompt)), "{was:?}");
-    let edit = SharedString::from(format!("edit-{prompt}"));
-    ui.act(|window, _| assert!(window.try_find(edit.clone()).is_none()));
 
     let rows = vec![
         tree_start("start"),
@@ -266,37 +279,38 @@ fn a_phones_prompt_keeps_its_place_as_its_moves_come() {
     ];
     ui.fake().set_tree(&old, rows, "u1");
     ui.fake().fall_behind(&old);
-    ui.wait_until("the prompt's moves", |window, _, _| {
-        window.try_find(edit.clone()).is_some()
-    });
+    offers_moves(&mut ui);
     ui.settle();
     assert_eq!(places(&mut ui), was);
 
-    // A mouse has them on hover, and the reply's Continue.
     let next = (entries.iter())
         .rposition(|entry| matches!(entry, Entry::User(_)))
         .expect("the second prompt");
     let reply = (entries[..next].iter())
         .rposition(|entry| matches!(entry, Entry::Agent(_)))
         .expect("the first prompt's reply");
-    let rewind = SharedString::from(format!("rewind-{prompt}"));
-    let continues = SharedString::from(format!("continue-{reply}"));
-    for (message, buttons) in [
-        (format!("user-{prompt}"), vec![edit, rewind]),
-        (format!("reply-{reply}"), vec![continues]),
+    scale_window(&mut ui, 100, PHONE);
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.transcript().scroll_to_entry(prompt, cx));
+    });
+    ui.settle();
+    for (message, moves) in [
+        (
+            format!("user-{prompt}"),
+            &["Edit", "Rewind files and conversation…"][..],
+        ),
+        (format!("reply-{reply}"), &["Continue from this reply"]),
     ] {
-        // What hides them is around them.
-        let around = SharedString::from(format!("{message}-moves"));
-        hover(&mut ui, "composer".into());
-        ui.settle();
-        ui.act(|window, _| {
-            assert!(buttons
-                .iter()
-                .all(|id| window.try_find(id.clone()).is_some()));
-            assert!(!is_visible(window, around.clone()), "{around} at rest");
+        let kind = message.split('-').next().unwrap_or_default().to_owned();
+        open_menu(&mut ui, &message.into());
+        shots(&mut ui, &format!("{kind}-menu"));
+        ui.act(|window, cx| {
+            let items = menu_items(window);
+            let labels: Vec<_> = items.iter().map(|(label, _)| label.as_str()).collect();
+            assert_eq!(labels, [&["Copy"], moves].concat());
+            window.press("escape", cx);
         });
-        hover(&mut ui, message.into());
-        ui.settle();
-        ui.act(|window, _| assert!(is_visible(window, around.clone()), "{around} on hover"));
     }
 }
