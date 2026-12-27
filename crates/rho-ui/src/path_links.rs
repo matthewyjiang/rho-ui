@@ -23,6 +23,7 @@ use std::{
     num::NonZeroU32,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui_kit::base::TestSupportExt as _;
@@ -49,6 +50,8 @@ use crate::{
     folders::NoHost,
     link_menu::FileLink,
     machines::{MachineId, Place},
+    session_list::Row,
+    sidebar::SidebarView,
     workspaces::Workspaces,
 };
 
@@ -138,6 +141,8 @@ pub(crate) struct PathLinks {
     checking: bool,
     /// The file link clicked last, until the machine says it is a file.
     following: Task<()>,
+    /// Lists the sessions the messages link to; none in a view without it.
+    sidebar: Option<Entity<SidebarView>>,
 }
 
 impl EventEmitter<LinksEvent> for PathLinks {}
@@ -157,7 +162,35 @@ impl PathLinks {
             queue: Vec::new(),
             checking: false,
             following: Task::ready(()),
+            sidebar: None,
         }
+    }
+
+    pub(crate) fn set_sidebar(&mut self, sidebar: Entity<SidebarView>) {
+        self.sidebar = Some(sidebar);
+    }
+
+    /// The sidebar, and its row of the session a message here links to by
+    /// its `id`, if it lists it.
+    pub(crate) fn session<'a>(&self, id: &str, cx: &'a App) -> Option<(&'a SidebarView, &'a Row)> {
+        let sidebar = self.sidebar.as_ref()?.read(cx);
+        let row = sidebar.list().mentioned(self.machine(), id)?;
+        Some((sidebar, row))
+    }
+
+    /// The titles of the sessions `ids`, as [`Self::session`] finds each.
+    pub(crate) fn session_titles(
+        &self,
+        ids: &HashSet<&str>,
+        cx: &App,
+    ) -> HashMap<String, Arc<str>> {
+        let Some(sidebar) = self.sidebar.as_ref().filter(|_| !ids.is_empty()) else {
+            return HashMap::new();
+        };
+        let list = sidebar.read(cx).list();
+        (list.all_mentioned(self.machine(), ids).into_iter())
+            .map(|(id, row)| (id.to_owned(), row.title()))
+            .collect()
     }
 
     /// Finds paths in `dirs` too, the session's added directories as it

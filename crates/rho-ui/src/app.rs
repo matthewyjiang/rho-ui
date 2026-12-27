@@ -4857,6 +4857,7 @@ impl RhoApp {
                     let id = view.read(cx).session_targets(cx)(id);
                     this.go_to_session(id.as_ref(), window, cx);
                 }
+                SessionEvent::GoToRow(id) => this.go_to_session(Some(id), window, cx),
                 SessionEvent::GoToSessionOn(on, id) => {
                     let machine = this.sidebar.read(cx).list().machine_of(on);
                     this.go_to_session(Some(&SessionKey::new(machine, id.clone())), window, cx);

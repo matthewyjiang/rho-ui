@@ -9,8 +9,8 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 enum LinkIcon {
@@ -104,16 +104,51 @@ impl MarkdownPlugin for Plugin {
             LinkIcon::Resource(name) => Icon::new(name),
             LinkIcon::Provider(svg) => Icon::default().data(svg),
         };
-        let size = context.font_size();
-        let start = node.source_range()?.start;
+        let icon = icon
+            .with_size(context.font_size() * 0.9)
+            .flex_shrink_0()
+            .into_any_element();
         let url = resource.url.clone();
-        let open = link_menu::on_url_click(&self.links);
-        let aux = link_menu::on_url_click(&self.links);
-        let aux_url = url.clone();
-        let tip = url.clone();
+        let text = SharedString::from(node.as_text().to_owned());
+        let link = IconLink {
+            id: format!("web-icon-{}", node.source_range()?.start),
+            icon: Some(icon),
+            name: text.clone(),
+            text,
+            tip: url.clone(),
+            url,
+        };
+        Some(link.draw(&self.links, context, cx))
+    }
+}
+
+/// A link in a line of text, with an icon before it.
+pub(super) struct IconLink {
+    pub(super) id: String,
+    pub(super) icon: Option<AnyElement>,
+    /// What it shows.
+    pub(super) text: SharedString,
+    /// What a screen reader calls it.
+    pub(super) name: SharedString,
+    pub(super) url: SharedString,
+    /// What hovering shows.
+    pub(super) tip: SharedString,
+}
+
+impl IconLink {
+    pub(super) fn draw(
+        self,
+        links: &Entity<PathLinks>,
+        context: &InlineRenderContext,
+        cx: &App,
+    ) -> InlineElement {
+        let size = context.font_size();
+        let open = link_menu::on_url_click(links);
+        let aux = link_menu::on_url_click(links);
+        let (url, aux_url, tip) = (self.url.clone(), self.url, self.tip);
         let color = cx.theme().link;
-        let link = gpui_kit::base::Link::new(SharedString::from(format!("web-icon-{start}")))
-            .accessibility_label(node.as_text().to_owned())
+        let link = gpui_kit::base::Link::new(SharedString::from(self.id))
+            .accessibility_label(self.name.clone())
             .tooltip(crate::tooltip::unless_menu(move || {
                 Tooltip::new(tip.clone())
             }))
@@ -135,11 +170,11 @@ impl MarkdownPlugin for Plugin {
                 h_flex()
                     .id("content")
                     .test_support()
-                    .aria_label(node.as_text().to_owned())
+                    .aria_label(self.name)
                     .gap(size * 0.2)
-                    .child(icon.with_size(size * 0.9).flex_shrink_0())
-                    .child(node.as_text().to_owned()),
+                    .children(self.icon)
+                    .child(self.text),
             );
-        Some(InlineElement::new(link))
+        InlineElement::new(link)
     }
 }

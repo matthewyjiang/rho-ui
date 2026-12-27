@@ -158,7 +158,7 @@ fn check_pr_link(ui: &mut Harness, reply: &'static str) {
     );
 }
 
-fn press(ui: &mut Harness, at: Point<Pixels>, button: MouseButton) {
+pub(super) fn press(ui: &mut Harness, at: Point<Pixels>, button: MouseButton) {
     ui.act(|window, cx| {
         window.pointer_move(at, None, cx);
         window.pointer_down(at, button, cx);

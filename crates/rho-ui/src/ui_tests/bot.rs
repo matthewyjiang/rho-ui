@@ -80,7 +80,7 @@ pub(super) fn pick(ui: &mut Harness, id: &str) {
 }
 
 /// Its private chat, opened from Settings.
-fn open_chat(name: &'static str) -> (Harness, SessionId) {
+pub(super) fn open_chat(name: &'static str) -> (Harness, SessionId) {
     open_chat_from(open_page(name))
 }
 

@@ -996,6 +996,21 @@ struct Sifted<'r> {
 /// How many rows an opened shelf shows, and how many each Show more adds,
 pub const SHELF_PAGE: usize = 25;
 
+/// Which of `rows`, one session's on each machine that lists it, a message on
+/// `machine` means: see [`SessionList::mentioned`].
+fn meant<'a>(machine: &MachineId, rows: impl Iterator<Item = &'a Row> + Clone) -> Option<&'a Row> {
+    only(rows.clone(), |on| on == machine).or_else(|| only(rows, |on| on != machine))
+}
+
+/// The one of `rows` on the machines `on` takes, if there is just one.
+fn only<'a>(
+    rows: impl Iterator<Item = &'a Row>,
+    on: impl Fn(&MachineId) -> bool,
+) -> Option<&'a Row> {
+    let mut found = rows.filter(|row| on(&row.id.machine));
+    found.next().filter(|_| found.next().is_none())
+}
+
 impl SessionList {
     /// Replaces the saved sessions of `machine`, whose daemon listed
     /// `saved`. Unsaved sessions the daemon now lists become saved rows;
@@ -2083,16 +2098,39 @@ impl SessionList {
     /// the same daemon ID, so nothing tells which copy is meant.
     pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
         let (session, whereabouts) = control.acts_on()?;
-        let mut found = self.rows.iter().filter(|row| {
-            let here = row.id.machine == *machine;
-            row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
-        });
-        let row = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
+        let rows = self.rows.iter().filter(|row| row.id.id.as_str() == session);
+        let row = only(rows, |on| {
+            (on == machine) == (whereabouts == Whereabouts::Here)
+        })?;
         let title: &str = row.title.as_ref()?;
         Some(visible_line(&plain_title(title.to_owned())))
+    }
+
+    /// The session a message on `machine` mentions by its `id` alone, as an
+    /// agent links one (`rho:session/ID`): that machine's own, else another's
+    /// if no two list it, as for [`Self::title_acted_on`].
+    pub fn mentioned(&self, machine: &MachineId, id: &str) -> Option<&Row> {
+        meant(
+            machine,
+            self.rows.iter().filter(|row| row.id.id.as_str() == id),
+        )
+    }
+
+    /// Each of `ids` that [`Self::mentioned`] finds, in one pass of the list.
+    pub fn all_mentioned<'a>(
+        &'a self,
+        machine: &MachineId,
+        ids: &HashSet<&str>,
+    ) -> HashMap<&'a str, &'a Row> {
+        let mut found: HashMap<&str, Vec<&Row>> = HashMap::new();
+        for row in &self.rows {
+            if ids.contains(row.id.id.as_str()) {
+                found.entry(row.id.id.as_str()).or_default().push(row);
+            }
+        }
+        (found.into_iter())
+            .filter_map(|(id, rows)| Some((id, meant(machine, rows.into_iter())?)))
+            .collect()
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -2517,6 +2555,23 @@ mod tests {
                 title,
                 "{session} in {folder}"
             );
+        }
+        // A message mentions one by its ID alone: its own machine's first.
+        let (this, attic, laptop) = (here(), MachineId::from("attic"), MachineId::from("box"));
+        for (machine, session, on) in [
+            (&this, "near", Some(&this)),
+            (&laptop, "near", Some(&this)),
+            (&this, "far", Some(&laptop)),
+            (&this, "copied", None),
+            (&attic, "copied", Some(&attic)),
+            (&this, "gone", None),
+        ] {
+            let found = list.mentioned(machine, session);
+            let all = list.all_mentioned(machine, &HashSet::from([session, "new"]));
+            for found in [found, all.get(session).copied()] {
+                let found = found.map(|row| &row.id.machine);
+                assert_eq!(found, on, "{session} on {machine:?}");
+            }
         }
     }
 
