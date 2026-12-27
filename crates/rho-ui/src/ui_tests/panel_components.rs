@@ -292,16 +292,24 @@ fn a_panels_components_look_like_kits() {
                 settings.appearance = appearance;
                 settings.apply(cx);
             });
-            // nsh draws the new theme once its thread has it.
+            // nsh draws the new theme once its thread has it, and the
+            // controls fade to it.
             ui.poll(
                 WAIT,
-                "a panel that looks like Kit's controls",
+                "the theme's background",
                 |ui| {
-                    // The controls fade to the new colors.
                     ui.cx.advance_clock(Duration::from_millis(50));
-                    differences(ui, &twin, panel, name).is_empty()
+                    ui.frame();
+                    same(corner(ui, ui.window), corner(ui, twin.0))
                 },
-                |ui| differences(ui, &twin, panel, name).join(", "),
+                Harness::labels_seen,
+            );
+            drawn(&mut ui);
+            let wrong = differences(&mut ui, &twin, panel, name);
+            assert!(
+                wrong.is_empty(),
+                "{name}, unlike Kit's: {}",
+                wrong.join(", ")
             );
         }
     });
@@ -404,6 +412,15 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             assert_eq!(count(name), 1, "{name} was sent again");
         }
     });
+}
+
+/// The color in `window`'s bottom right corner, which the panel fills.
+fn corner(ui: &mut Harness, window: AnyWindowHandle) -> [u8; 4] {
+    let shown = ui
+        .cx
+        .capture_screenshot(window)
+        .expect("the window renders offscreen");
+    shown.get_pixel(shown.width() - 3, shown.height() - 3).0
 }
 
 /// The controls that look other than Kit's, and by how much.
