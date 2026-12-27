@@ -4437,10 +4437,15 @@ impl SessionView {
     }
 
     /// The running background work; a subagent's session can't stop its
-    /// own.
+    /// own. A bot's shows in the right panel alone, but its children that
+    /// wait for the person stay here.
     fn render_background(&self, cx: &mut Context<'_, Self>) -> Option<BackgroundList> {
+        let running: &[BackgroundWork] = match self.bot_session() {
+            Some(_) => &[],
+            None => self.session.background(),
+        };
         let list = BackgroundList::new(
-            self.session.background(),
+            running,
             &self.listed.put_off,
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
@@ -4496,7 +4501,7 @@ impl SessionView {
     /// The work of `work` that Background work lists, in the ⋯ menu and the
     /// panel: processes, workflows, and the ended subagents Agents doesn't
     /// show, as rho stops listing a run some time after it ended. One that
-    /// runs shows above the composer.
+    /// runs shows above the composer, or here in a bot's session.
     fn listed_background<'a>(
         &'a self,
         work: &'a [BackgroundWork],
@@ -4509,7 +4514,10 @@ impl SessionView {
                 self.listed.children.get(&key)
             };
             work.kind() != BackgroundKind::Subagent
-                || work.status() != BackgroundStatus::Running && in_agents().is_none()
+                || match work.status() {
+                    BackgroundStatus::Running => self.bot_session().is_some(),
+                    _ => in_agents().is_none(),
+                }
         })
     }
 
