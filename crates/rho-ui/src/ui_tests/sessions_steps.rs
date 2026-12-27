@@ -14,9 +14,9 @@ use super::{advance_until, is_visible, keep, new_session_with, Harness, Send};
 use crate::{projects::Projects, work::Disclosure};
 
 /// The element IDs of the session's steps, in the order the fake daemon
-/// makes the calls, and of the work rows that hold them: the first call
-/// on the worker places its card after it, which ends a work row, as a
-/// message does.
+/// makes the calls, and of the work rows that sum up several: the first
+/// call on the worker places its card after it, which ends a work row, as a
+/// message does. A row of a single step shows that step instead.
 fn steps_and_rows(ui: &mut Harness) -> (Vec<&'static str>, Vec<&'static str>) {
     let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
     let session = ui.session();
@@ -27,7 +27,7 @@ fn steps_and_rows(ui: &mut Harness) -> (Vec<&'static str>, Vec<&'static str>) {
             .is_some_and(|entry| entry.as_step().is_some())
     };
     let steps = (0..entries.len()).filter(|&ix| is_step(ix));
-    let rows = steps.clone().filter(|&ix| ix == 0 || !is_step(ix - 1));
+    let rows = (steps.clone()).filter(|&ix| (ix == 0 || !is_step(ix - 1)) && is_step(ix + 1));
     (
         steps.map(|ix| leak(format!("step-{ix}"))).collect(),
         rows.map(|ix| leak(format!("work-{ix}"))).collect(),

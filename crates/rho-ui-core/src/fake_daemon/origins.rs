@@ -171,6 +171,8 @@ impl FakeSession {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
                 Delivered::Tell(action, to, text, taken) => {
                     self.tell(&format!("t-{id}-{n}"), action, *to, text, *taken);
+                    // Rho saves each step of a turn.
+                    self.save_and_mark();
                 }
                 Delivered::Post(to, text, posted) => {
                     let input = if to.is_empty() {

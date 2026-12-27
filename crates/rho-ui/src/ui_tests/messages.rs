@@ -145,6 +145,7 @@ fn a_bots_chat_shows_whom_it_messaged() {
 #[test]
 fn an_older_page_moves_the_line_to_its_turns_first_message() {
     let fake = FakeDaemon::start(Script::default());
+    keep(&fake, &["old"]);
     fake.deliver_messages(
         &"old".into(),
         &[
@@ -287,7 +288,10 @@ fn a_conversation_leaves_requests_and_the_keyboard_where_they_were() {
         window.try_find("approval-allow-once").is_none()
     });
     ui.settle();
-    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| {
+        assert_eq!(window.find("messages").focused(), Some(true));
+        window.press("escape", cx);
+    });
     wait_shut(&mut ui);
 
     scale_window(&mut ui, 100, (390., 400.));
