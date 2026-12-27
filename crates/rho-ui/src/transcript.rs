@@ -900,7 +900,7 @@ impl Transcript {
         for markdown in messages() {
             let mut ids = markdown.sessions.iter();
             if ids.any(|id| titles.get(id) != self.linked_titles.get(id)) {
-                (markdown.text).update(cx, |text, cx| text.invalidate_inline_layout(cx));
+                (markdown.text).update(cx, TextViewState::invalidate_inline_layout);
             }
         }
         self.linked_titles = titles;
