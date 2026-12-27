@@ -126,6 +126,14 @@ impl Unit {
         }
     }
 
+    /// What a form that opens on this unit offers.
+    fn offered(self) -> &'static [Self] {
+        match self {
+            Self::Seconds => &[Self::Seconds, Self::Minutes, Self::Hours, Self::Days],
+            Self::Minutes | Self::Hours | Self::Days => &[Self::Minutes, Self::Hours, Self::Days],
+        }
+    }
+
     /// The largest unit `seconds` is whole in.
     fn of(seconds: u64) -> Self {
         [Self::Days, Self::Hours, Self::Minutes]
@@ -203,6 +211,8 @@ pub(super) struct TriggerForm {
     daily: Entity<TimeFieldState>,
     every: Entity<InputState>,
     unit: Unit,
+    /// What it offers to count in, the same for as long as it is open.
+    units: &'static [Unit],
     once_at: Entity<DatePickerState>,
     /// When the check of one that runs once it finds something first runs.
     checks_from: Entity<DatePickerState>,
@@ -504,6 +514,7 @@ impl TriggerForm {
             daily: time::of_day(&start.daily, window, cx),
             every,
             unit,
+            units: unit.offered(),
             once_at: time::picker(start.once_at, window, cx),
             checks_from: time::picker(start.checks_from, window, cx),
             goes: match start.session {

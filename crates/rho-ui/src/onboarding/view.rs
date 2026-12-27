@@ -17,7 +17,6 @@ use gpui_kit::component::{
     radio::Radio,
     scroll::ScrollableElement as _,
     spinner::Spinner,
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -39,6 +38,7 @@ use crate::bedrock_form;
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
+use crate::segmented;
 use crate::session_settings::{failure_buttons, runtime_id, Attempt};
 use crate::sign_in::{browser_elsewhere, prompt_details};
 
@@ -520,30 +520,22 @@ impl Ui {
         )
     }
 
-    /// The provider's ways to sign in, as tabs, `method` selected; none
+    /// The provider's ways to sign in, `method` picked; none
     /// for a provider with one.
-    fn method_tabs(&self, provider: &Provider, method: &Method) -> Option<impl IntoElement> {
-        let methods: Vec<&Method> = provider.methods().collect();
-        (methods.len() > 1).then(|| {
-            let selected = methods.iter().position(|m| m.auth == method.auth);
-            let picks: Vec<Pick> = methods
-                .iter()
-                .map(|m| self.send(Event::PickMethod((*m).clone())))
-                .collect();
-            h_flex().child(
-                TabBar::new("onboarding-method")
-                    .segmented()
-                    .selected_index(selected.unwrap_or(0))
-                    .children(
-                        methods
-                            .iter()
-                            .map(|m| Tab::new().label(SharedString::from(m.label.clone()))),
-                    )
-                    .on_click(move |ix: &usize, window, cx| {
-                        if let Some(pick) = picks.get(*ix) {
-                            pick(window, cx);
-                        }
-                    }),
+    fn method_choice(&self, provider: &Provider, method: &Method) -> Option<impl IntoElement> {
+        (provider.methods().count() > 1).then(|| {
+            let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
+            segmented::choices(
+                "onboarding-method",
+                "Sign in with",
+                (provider.methods()).map(|method| (method.clone(), method.label.clone())),
+                method,
+                move |method, window, cx| {
+                    let event = Event::PickMethod(method.clone());
+                    onboarding.update(cx, |onboarding, cx| {
+                        onboarding.send(&machine, event, window, cx);
+                    });
+                },
             )
         })
     }
@@ -555,7 +547,7 @@ impl Ui {
         state: &SignIn,
         cx: &App,
     ) -> AnyElement {
-        let tabs = self.method_tabs(provider, method);
+        let methods = self.method_choice(provider, method);
         let body = match state {
             SignIn::Key { refused } => self.form(method, Form::Open(refused.as_deref()), cx),
             SignIn::Endpoint(Connect::Idle { failed }) => {
@@ -603,7 +595,7 @@ impl Ui {
         v_flex()
             .gap(rems(1.25))
             .child(heading(title))
-            .children(tabs)
+            .children(methods)
             .child(body)
             .into_any_element()
     }

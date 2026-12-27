@@ -15,13 +15,15 @@
 //! Kit's styled `Radio` is a dot and a label, and its `ToggleGroup` makes
 //! every item a Tab stop, with no arrow keys.
 
+use std::rc::Rc;
+
 use gpui_kit::base::{Radio, RadioGroup};
-use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     font, point, px, relative, rems, App, Axis, BoxShadow, ClickEvent, InteractiveElement as _,
-    MouseButton, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TextRun, Window,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Rems, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TextRun, Window,
 };
 
 use crate::design::{CHROME, DISABLED_OPACITY};
@@ -80,6 +82,71 @@ const RING: Pixels = px(2.);
 
 /// The side of a Kit toggle that shows only its icon.
 pub(crate) const SQUARE: Rems = METRICS.least;
+
+/// A [`group`] of a few short choices that draws itself, for a form that has
+/// no window at hand to make [`item`]s with. Made by [`choices`].
+#[derive(IntoElement)]
+pub(crate) struct Choices {
+    id: SharedString,
+    label: SharedString,
+    options: Vec<Choice>,
+    disabled: bool,
+}
+
+struct Choice {
+    label: SharedString,
+    checked: bool,
+    pick: Pick,
+}
+
+type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A group named `label` to assistive technology, of `options`, each a value
+/// and its label, with `current` picked. Another is picked through `pick`.
+/// Option `ix` is element `{id}-{ix}`.
+pub(crate) fn choices<T: PartialEq + 'static, L: Into<SharedString>>(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    options: impl IntoIterator<Item = (T, L)>,
+    current: &T,
+    pick: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> Choices {
+    let pick = Rc::new(pick);
+    let options = options.into_iter().map(|(value, label)| {
+        let pick = Rc::clone(&pick);
+        Choice {
+            label: label.into(),
+            checked: value == *current,
+            pick: Box::new(move |_, window, cx| pick(&value, window, cx)),
+        }
+    });
+    Choices {
+        id: id.into(),
+        label: label.into(),
+        options: options.collect(),
+        disabled: false,
+    }
+}
+
+impl Disableable for Choices {
+    /// Takes no change while `disabled`, and dims.
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for Choices {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let options = self.options.into_iter().enumerate().map(|(ix, choice)| {
+            let pick = (!self.disabled).then_some(choice.pick);
+            let id = format!("{}-{ix}", self.id);
+            item(id, choice.label, (true, choice.checked), pick, window, cx)
+        });
+        let options: Vec<Radio> = options.collect();
+        group(self.id, self.label, options)
+    }
+}
 
 /// A row of `items` joined into one outline, a radio group named `label`
 /// to assistive technology.

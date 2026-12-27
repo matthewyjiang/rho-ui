@@ -8,7 +8,6 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     form::{field, h_form, Field},
     input::Input,
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _,
 };
 use gpui_kit::{
@@ -18,6 +17,7 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::{ServerForm, Test, LABEL_REMS};
+use crate::segmented;
 use crate::settings_view::configured::form::{lined, Lines};
 use crate::settings_view::{exit, settle};
 
@@ -97,22 +97,16 @@ impl ServerForm {
         name = lined(name, lines.at(Spot::Name), "mcp-name-line");
         let pick = cx.entity().downgrade();
         let runs = field().label("Runs").child(
-            TabBar::new("mcp-runs")
-                .segmented()
-                .selected_index(match self.runs {
-                    McpRuns::Command => 0,
-                    McpRuns::Url => 1,
-                })
-                .child(Tab::new().label("Command").disabled(saving))
-                .child(Tab::new().label("URL").disabled(saving))
-                .on_click(move |ix: &usize, _, cx| {
-                    let runs = if *ix == 1 {
-                        McpRuns::Url
-                    } else {
-                        McpRuns::Command
-                    };
-                    let _ = pick.update(cx, |this, cx| this.set_runs(runs, cx));
-                }),
+            segmented::choices(
+                "mcp-runs",
+                "Runs",
+                [(McpRuns::Command, "Command"), (McpRuns::Url, "URL")],
+                &self.runs,
+                move |runs, _, cx| {
+                    let _ = pick.update(cx, |this, cx| this.set_runs(*runs, cx));
+                },
+            )
+            .disabled(saving),
         );
         [name, runs]
     }

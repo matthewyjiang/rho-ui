@@ -20,6 +20,7 @@ use rho_ui_core::usage::{Metric, Range, Report, Selection};
 use super::super::view::PAGE_WIDTH;
 use super::{chart, MachineId, RhoApp, Usage};
 use crate::menus::DropdownMenu as _;
+use crate::segmented;
 use crate::words::counted;
 
 const RANGES: [(Range, &str); 4] = [
@@ -69,21 +70,16 @@ impl Usage {
         }
     }
 
-    fn mode(&self, cx: &Context<'_, RhoApp>) -> TabBar {
-        TabBar::new("usage-metric")
-            .segmented()
-            .selected_index(usize::from(self.metric == Metric::Tokens))
-            .child(Tab::new().label("Cost"))
-            .child(Tab::new().label("Tokens"))
-            .on_click(cx.listener(|app, i: &usize, _, cx| {
-                app.change_usage(cx, |usage| {
-                    usage.metric = if *i == 0 {
-                        Metric::Cost
-                    } else {
-                        Metric::Tokens
-                    }
-                });
-            }))
+    fn mode(&self, cx: &Context<'_, RhoApp>) -> impl IntoElement {
+        segmented::choices(
+            "usage-metric",
+            "Metric",
+            [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")],
+            &self.metric,
+            cx.listener(|app, metric: &Metric, _, cx| {
+                app.change_usage(cx, |usage| usage.metric = *metric);
+            }),
+        )
     }
 
     fn controls(
@@ -116,18 +112,15 @@ impl Usage {
             |usage, provider| usage.provider = provider,
             cx,
         );
-        let range = TabBar::new("usage-range")
-            .segmented()
-            .selected_index(
-                RANGES
-                    .iter()
-                    .position(|(r, _)| *r == self.range)
-                    .expect("all ranges"),
-            )
-            .children(RANGES.map(|(_, label)| Tab::new().label(label)))
-            .on_click(cx.listener(|app, i: &usize, _, cx| {
-                app.change_usage(cx, |usage| usage.open(RANGES[*i].0));
-            }));
+        let range = segmented::choices(
+            "usage-range",
+            "Past",
+            RANGES,
+            &self.range,
+            cx.listener(|app, range: &Range, _, cx| {
+                app.change_usage(cx, |usage| usage.open(*range));
+            }),
+        );
         h_flex()
             .w_full()
             .flex_wrap()
@@ -145,8 +138,7 @@ impl Usage {
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Past")
+                    .child(div().text_color(cx.theme().muted_foreground).child("Past"))
                     .child(range),
             )
     }

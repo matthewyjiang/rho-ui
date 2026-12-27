@@ -279,8 +279,8 @@ fn bare(id: &str) -> &str {
 /// Whose the hooks of `file` are.
 fn owner(file: &HooksFile) -> &'static str {
     match file.scope {
-        HooksFileScope::Project => "The project's",
-        _ => "Yours",
+        HooksFileScope::Project => "This project",
+        _ => "Just you",
     }
 }
 
