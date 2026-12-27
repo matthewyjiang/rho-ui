@@ -927,9 +927,9 @@ pub struct SessionList {
     lead_trees: HashMap<usize, LeadTree>,
     /// Started jobs missing from the session catalog, by their starter.
     unlisted_workers: HashMap<SessionKey, Vec<SessionKey>>,
-    /// The machine of each daemon rho-ui reaches, by the id its hello
-    /// named ([`Self::set_daemon`]).
-    daemons: HashMap<DaemonId, MachineId>,
+    /// The daemon each machine rho-ui reaches is, by the id its hello named
+    /// ([`Self::set_daemon`]), the latest named last: two may be one daemon.
+    daemons: Vec<(MachineId, DaemonId)>,
     /// The sessions each machine's sessions started on other machines, as
     /// its daemon last listed them ([`Self::set_remote`]).
     remote: HashMap<MachineId, Vec<RemoteSession>>,
@@ -943,10 +943,21 @@ pub struct SessionList {
     /// The machines that haven't said yet what bot they have
     /// ([`Self::await_bots`]).
     bots_awaited: HashSet<MachineId>,
-    /// The machines whose daemons listed their saved sessions, or refused
-    /// to ([`Self::list_refused`]): until then, a session only its job
-    /// names may wait for its starter ([`Self::waiting_for_starters`]).
-    listed: HashSet<MachineId>,
+    /// What each machine's daemon answered, asked for its saved sessions:
+    /// until it did, a session only its job names may wait for its starter
+    /// ([`Self::waiting_for_starters`]).
+    listed: HashMap<MachineId, Listed>,
+}
+
+/// See [`SessionList::listed`]. A machine keeps its answer while its
+/// connection is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    /// It listed them all ([`SessionList::set_saved`]), at least once: one
+    /// that only its starter's daemon names is gone.
+    Whole,
+    /// It only ever refused to ([`SessionList::list_refused`]).
+    Refused,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -1002,7 +1013,7 @@ impl SessionList {
             row.id.machine != *machine || !row.saved && (is_open(&row.id) || has_job(&row.id))
         });
         self.add_saved(saved);
-        self.listed.insert(machine.clone());
+        self.listed.insert(machine.clone(), Listed::Whole);
     }
 
     /// Adds `saved`, part of the list a daemon is still answering, or puts
@@ -1108,7 +1119,11 @@ impl SessionList {
     /// starters. Returns whether it hadn't listed them yet; the list needs
     /// a rebuild after.
     pub fn list_refused(&mut self, machine: &MachineId) -> bool {
-        self.listed.insert(machine.clone())
+        let unanswered = !self.listed.contains_key(machine);
+        if unanswered {
+            self.listed.insert(machine.clone(), Listed::Refused);
+        }
+        unanswered
     }
 
     /// Records an open session's title and activity; `workspace` is its
@@ -1573,7 +1588,7 @@ impl SessionList {
     pub fn remove_machine(&mut self, machine: &MachineId) {
         self.clear_live(machine);
         self.remote.remove(machine);
-        self.daemons.retain(|_, known| known != machine);
+        self.daemons.retain(|(known, _)| known != machine);
         self.seen.remove_machine(machine);
         self.bot_channels.retain(|id, _| id.machine != *machine);
         self.bots.remove(machine);
@@ -1838,7 +1853,7 @@ impl SessionList {
             };
             !row.saved
                 && row.heard.is_none()
-                && !self.listed.contains(&row.id.machine)
+                && !self.listed.contains_key(&row.id.machine)
                 && !ids.contains(starter)
                 && !self.is_live(&row.id)
                 && !asks(ix)
