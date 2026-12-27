@@ -103,6 +103,10 @@ fn open(name: &'static str, remote_id: u8) -> (Harness, FakeDaemon) {
 fn tab(ui: &mut Harness, id: &'static str, index: usize) {
     ui.act(|w, cx| w.within(id).click(index, cx));
 }
+fn choose(ui: &mut Harness, id: &str, index: usize) {
+    let option = SharedString::from(format!("{id}-{index}"));
+    ui.act(|w, cx| w.click(option, cx));
+}
 fn capture(ui: &mut Harness, expected: &str, name: &str) {
     ui.wait_for_label("usage-total", expected);
     ui.act(|w, cx| w.hover("usage-total", cx));
@@ -122,12 +126,12 @@ fn compare_then_filter() {
     capture(&mut ui, "$89.20", "partial");
     ui.fake().release(Answers::Usage);
     capture(&mut ui, "$145.80", "wide");
-    tab(&mut ui, "usage-metric", 1);
+    choose(&mut ui, "usage-metric", 1);
     capture(&mut ui, "65.0M", "tokens");
     scale_window(&mut ui, 100, (720., 640.));
     ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
     ui.settle();
-    tab(&mut ui, "usage-metric", 0);
+    choose(&mut ui, "usage-metric", 0);
     capture(&mut ui, "$145.80", "rail");
     ui.click("toggle-sidebar");
     capture(&mut ui, "$145.80", "expanded");
@@ -170,7 +174,7 @@ fn one_read_per_home_and_range() {
     tab(&mut ui, "monitor", 1);
     ui.wait_for_daemon("initial snapshot", |f| f.waiting(Answers::Usage) == 1);
     ui.fake().answer_usage(None);
-    tab(&mut ui, "usage-range", 2);
+    choose(&mut ui, "usage-range", 2);
     ui.wait_for_daemon("new period", |f| {
         f.usage_reads().last() == Some(&Period::Days30)
     });
@@ -193,7 +197,7 @@ fn one_read_per_home_and_range() {
     });
     click_menu_item(&mut ui, "local");
     ui.fake().answer_usage(Some(empty(Period::Days90)));
-    tab(&mut ui, "usage-range", 3);
+    choose(&mut ui, "usage-range", 3);
     ui.wait_until("empty range", |w, _, _| is_visible(w, "usage-empty"));
     assert_eq!(remote.usage_reads(), []);
     ui.click("usage-machine");
@@ -202,7 +206,7 @@ fn one_read_per_home_and_range() {
         is_visible(w, "usage-status") && !is_visible(w, "usage-partial")
     });
     ui.fake().answer_usage(Some(week(0)));
-    tab(&mut ui, "usage-range", 1);
+    choose(&mut ui, "usage-range", 1);
     ui.wait_for_label("usage-total", "$89.20");
     let replacement = DaemonId::new("00000000-0000-4000-8000-000000000009").expect("UUID");
     ui.fake()
@@ -242,12 +246,12 @@ fn gaps_and_drift() {
     point.cache_write.missing_requests = 1;
     home.providers.push(series);
     remote.answer_usage(Some(home));
-    tab(&mut ui, "usage-range", 0);
+    choose(&mut ui, "usage-range", 0);
     ui.wait_until("drifted clock", |w, _, _| {
         is_visible(w, "usage-drift-local")
     });
     capture(&mut ui, "Unknown", "cost");
-    tab(&mut ui, "usage-metric", 1);
+    choose(&mut ui, "usage-metric", 1);
     capture(&mut ui, "50", "hourly");
     remote.stop();
     ui.wait_until("only an incompatible home remains", |w, _, _| {
@@ -275,7 +279,7 @@ fn keep_explicit_route_on_reconnect() {
     ui.fake().restart();
     ui.wait_for_daemon("new connection", |f| f.limits_reads().len() > before);
     remote.answer_usage(Some(empty(Period::Days30)));
-    tab(&mut ui, "usage-range", 2);
+    choose(&mut ui, "usage-range", 2);
     ui.wait_until("Studio answered", |w, _, _| is_visible(w, "usage-empty"));
     assert_eq!(remote.usage_reads(), [Period::Days7, Period::Days30]);
     assert_eq!(ui.fake().usage_reads(), [Period::Days7]);

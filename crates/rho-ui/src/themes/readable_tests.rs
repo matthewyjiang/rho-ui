@@ -108,18 +108,12 @@ fn muted_grounds(theme: &Theme) -> Vec<Ground> {
     ]
 }
 
-/// What an unselected tab's label is drawn on: the bar's fill, over what
-/// holds it.
+/// What an unselected tab's label is drawn on: what holds its bar.
 fn tab_grounds(theme: &Theme) -> Vec<Ground> {
     let page = theme.background;
     [page, page.blend(theme.popover), page.blend(theme.group_box)]
         .into_iter()
-        .flat_map(|under| {
-            [
-                ("a bare tab bar", under),
-                ("a segmented tab bar", under.blend(theme.tab_bar_segmented)),
-            ]
-        })
+        .map(|under| ("a tab bar", under))
         .collect()
 }
 

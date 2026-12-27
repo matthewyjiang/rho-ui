@@ -25,7 +25,7 @@ fn a_hook_is_added_to_the_projects_file() {
     // The command is focused, and names the hook.
     ui.act(|window, cx| window.input("lint.sh --changed", cx));
     // Kit numbers a radio group's radios, so they go by their labels.
-    click_label(&mut ui, "The project's, /w/a/.rho/hooks.toml");
+    click_label(&mut ui, "This project, /w/a/.rho/hooks.toml");
     ui.wait_until("the project's warnings", |window, _, _| {
         is_visible(window, "hooks-form-untrusted")
     });

@@ -11,7 +11,6 @@ use gpui_kit::component::{
     h_flex,
     input::Input,
     select::Select,
-    tab::{Tab, TabBar},
     time_field::TimeField,
     v_flex, Disableable as _, IconName, Sizable as _,
 };
@@ -23,6 +22,7 @@ use gpui_kit::{
 use super::{Choices, Goes, Problem, Runs, TriggerForm, Unit};
 use crate::{
     design::{space, Tone},
+    segmented,
     settings_view::{
         configured::form::{alerted, lined, Lines},
         exit, settle,
@@ -106,25 +106,17 @@ impl TriggerForm {
     }
 
     fn interval(&self, label: &'static str, cx: &mut Context<'_, Self>) -> Field {
-        let units: &'static [Unit] = match self.unit {
-            Unit::Seconds => &[Unit::Seconds, Unit::Minutes, Unit::Hours, Unit::Days],
-            _ => &[Unit::Minutes, Unit::Hours, Unit::Days],
-        };
-        let at = units.iter().position(|unit| *unit == self.unit);
-        let unit = TabBar::new("trigger-form-unit")
-            .segmented()
-            .selected_index(at.unwrap_or_default())
-            .children(
-                units
-                    .iter()
-                    .map(|unit| Tab::new().label(unit.label()).disabled(self.saving())),
-            )
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                if let Some(unit) = units.get(*ix) {
-                    this.unit = *unit;
-                    this.edited(cx);
-                }
-            }));
+        let unit = segmented::choices(
+            "trigger-form-unit",
+            "Unit",
+            self.units.iter().map(|unit| (*unit, unit.label())),
+            &self.unit,
+            cx.listener(|this, unit: &Unit, _, cx| {
+                this.unit = *unit;
+                this.edited(cx);
+            }),
+        )
+        .disabled(self.saving());
         field().label(label).child(
             h_flex()
                 .flex_wrap()
@@ -204,18 +196,17 @@ impl TriggerForm {
 
     /// Where its prompt goes.
     fn place(&self, lines: &Lines<Problem>, cx: &mut Context<'_, Self>) -> [Field; 2] {
-        let goes = TabBar::new("trigger-form-goes")
-            .segmented()
-            .selected_index(match self.goes {
-                Goes::New => 0,
-                Goes::Existing => 1,
-            })
-            .child(Tab::new().label("New session").disabled(self.saving()))
-            .child(Tab::new().label("Existing").disabled(self.saving()))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.goes = if *ix == 1 { Goes::Existing } else { Goes::New };
+        let goes = segmented::choices(
+            "trigger-form-goes",
+            "Runs in",
+            [(Goes::New, "New session"), (Goes::Existing, "Existing")],
+            &self.goes,
+            cx.listener(|this, goes: &Goes, _, cx| {
+                this.goes = *goes;
                 this.edited(cx);
-            }));
+            }),
+        )
+        .disabled(self.saving());
         let place = match self.goes {
             Goes::New => lined(
                 self.select(
@@ -238,8 +229,7 @@ impl TriggerForm {
                 "trigger-form-session-line",
             ),
         };
-        // In a row of its own, so that its track ends with its tabs.
-        [field().label("Runs in").child(h_flex().child(goes)), place]
+        [field().label("Runs in").child(goes), place]
     }
 
     /// What fewer triggers need; none when there is nothing to set.

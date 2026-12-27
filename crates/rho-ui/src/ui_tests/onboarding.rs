@@ -217,6 +217,15 @@ fn this_machine_sets_up_on_an_ollama_server() {
     ui.wait_until("the key gone", |window, _, _| {
         !is_visible(window, "onboarding-key")
     });
+    // Arrows go from one way to the next: the key's box doesn't take them.
+    ui.act(|window, cx| window.press("right", cx));
+    ui.wait_until("the key's box", |window, _, _| {
+        is_visible(window, "onboarding-key")
+    });
+    ui.act(|window, cx| window.press("right", cx));
+    ui.wait_until("the key gone again", |window, _, _| {
+        !is_visible(window, "onboarding-key")
+    });
 
     ui.fake().stop_ollama();
     next(&mut ui);

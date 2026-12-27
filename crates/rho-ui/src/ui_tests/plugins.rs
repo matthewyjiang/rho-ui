@@ -271,7 +271,7 @@ fn add_plugin_installs_a_folder_and_asks_before_replacing() {
     };
 
     add(&mut ui, "/srv/plugins/tidy");
-    shot_dialog(&mut ui, "Add", "add");
+    shot_dialog(&mut ui, "Add plugin", "add");
     ui.click("plugin-add-submit");
     wait_closed(&mut ui);
     let tidy = listed(&ui, None, user, "tidy").expect("the daemon installed it");

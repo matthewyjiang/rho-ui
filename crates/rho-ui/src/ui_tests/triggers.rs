@@ -367,3 +367,30 @@ fn editing_a_trigger_keeps_the_rest_of_it() {
         assert_eq!(saved, [want]);
     }
 }
+
+/// Arrows reach every unit of a trigger that runs every so many seconds, and
+/// come back: the units stay as the form opened with them.
+#[test]
+fn arrows_reach_every_unit_of_a_trigger_in_seconds() {
+    let mut ui = open_with_s1("trigger-units", Script::default());
+    let target = TriggerTarget::Workspace {
+        path: "/w/a".into(),
+    };
+    let mut trigger = Trigger::new("every", "Look", target);
+    trigger.when = Some(TriggerTime::Every { seconds: 90 });
+    ui.fake()
+        .put_trigger(ListedTrigger::new(trigger, None, None, None));
+    open_settings_page(&mut ui, "Triggers");
+    ui.click("trigger-menu-every");
+    click_menu_item(&mut ui, "Edit…");
+    ui.click("trigger-form-unit-0");
+    for unit in [
+        "trigger-form-unit-1",
+        "trigger-form-unit-2",
+        "trigger-form-unit-3",
+        "trigger-form-unit-0",
+    ] {
+        ui.act(|window, cx| window.press("right", cx));
+        ui.act(|window, _| assert_eq!(window.find(unit).focused(), Some(true), "{unit}"));
+    }
+}

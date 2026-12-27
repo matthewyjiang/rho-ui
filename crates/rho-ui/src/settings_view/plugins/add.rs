@@ -19,19 +19,20 @@ use gpui_kit::component::{
     form::{field, h_form, Field},
     h_flex,
     input::{Input, InputEvent, InputState},
-    radio::{Radio, RadioGroup},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    div, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window,
 };
 use rho_ui_core::{IfExists, PluginConflict, PluginError, PluginInstallSource, PluginScope};
 
 use crate::design::space;
 use crate::failure;
+use crate::segmented;
 use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
 /// The dialog's width, in rems so it follows the UI scale: room for a
@@ -267,64 +268,50 @@ impl AddPlugin {
     }
 
     /// The choice of whose plugins root it goes in.
-    fn scope_choice(&self, cx: &mut Context<'_, Self>) -> Field {
-        let project = self.target.workspace.as_deref().map(|workspace| {
-            format!(
-                "This project ({})",
-                tilde(workspace, self.target.home.as_deref())
-            )
+    fn scope_choice(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Field {
+        let items = [
+            (PluginScope::User, "Just you", "plugin-scope-user"),
+            (PluginScope::Project, "This project", "plugin-scope-project"),
+        ];
+        let items = items.map(|(scope, label, id)| {
+            let there = scope != PluginScope::Project || self.target.workspace.is_some();
+            let pick = (there && !self.installing()).then(|| {
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.scope = scope;
+                    this.edited(cx);
+                    cx.notify();
+                })
+            });
+            segmented::item(id, label, (scope, self.scope), pick, window, cx)
         });
-        let selected = match self.scope {
-            PluginScope::Project => 1,
-            _ => 0,
-        };
-        let view = cx.entity().downgrade();
-        field().label("For").child(
-            RadioGroup::horizontal("plugin-scope")
-                .selected_index(Some(selected))
-                .disabled(self.installing())
-                .child(Radio::new("plugin-scope-user").label("Just you"))
-                .child(
-                    Radio::new("plugin-scope-project")
-                        .label(project.clone().unwrap_or_else(|| "This project".to_owned()))
-                        .disabled(project.is_none()),
-                )
-                .on_click(move |ix: &usize, _, cx| {
-                    let scope = if *ix == 1 {
-                        PluginScope::Project
-                    } else {
-                        PluginScope::User
-                    };
-                    let _ = view.update(cx, |this, cx| {
-                        this.scope = scope;
-                        this.edited(cx);
-                        cx.notify();
-                    });
-                }),
-        )
+        let choice = segmented::group("plugin-scope", "For", items);
+        let choice = field().label("For").child(choice);
+        match (self.scope, &self.target.workspace) {
+            (PluginScope::Project, Some(workspace)) => {
+                choice.description(tilde(workspace, self.target.home.as_deref()))
+            }
+            _ => choice,
+        }
     }
 
     /// The choice of copying the folder or linking to it.
     fn how_choice(&self, cx: &mut Context<'_, Self>) -> Field {
         let view = cx.entity().downgrade();
-        let selected = match self.how {
-            How::Copy => 0,
-            How::Link => 1,
-        };
         field().label("Install").child(
-            RadioGroup::horizontal("plugin-how")
-                .selected_index(Some(selected))
-                .disabled(self.installing())
-                .child(Radio::new("plugin-how-copy").label("A copy"))
-                .child(Radio::new("plugin-how-link").label("A link"))
-                .on_click(move |ix: &usize, _, cx| {
-                    let how = if *ix == 1 { How::Link } else { How::Copy };
+            segmented::choices(
+                "plugin-how",
+                "Install",
+                [(How::Copy, "A copy"), (How::Link, "A link")],
+                &self.how,
+                move |how, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.how = how;
+                        this.how = *how;
                         this.edited(cx);
                         cx.notify();
                     });
-                }),
+                },
+            )
+            .disabled(self.installing()),
         )
     }
 
@@ -379,7 +366,7 @@ impl Render for AddPlugin {
                 });
             match exists {
                 Some(_) => button.danger().label("Replace"),
-                None => button.primary().label("Add"),
+                None => button.primary().label("Add plugin"),
             }
         };
         let cancel = Button::new("plugin-add-cancel")
@@ -413,7 +400,7 @@ impl Render for AddPlugin {
             .child(
                 h_form()
                     .label_width(window.rem_size() * 5.)
-                    .child(self.scope_choice(cx))
+                    .child(self.scope_choice(window, cx))
                     .child(
                         field().label("Source").child(
                             v_flex()

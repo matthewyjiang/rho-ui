@@ -11,7 +11,6 @@ use gpui_kit::component::{
     input::Input,
     radio::{Radio, RadioGroup},
     select::Select,
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,6 +22,7 @@ use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUni
 
 use super::{HookForm, LABEL_REMS};
 use crate::design::{space, Tone};
+use crate::segmented;
 use crate::settings_view::configured::form::{alerted, lined, Lines};
 use crate::settings_view::{exit, settle};
 
@@ -124,18 +124,16 @@ impl HookForm {
         );
         let command = lined(command, lines.at(Spot::Command), "hooks-command-line");
         let pick = cx.entity().downgrade();
-        let unit = TabBar::new("hooks-unit")
-            .segmented()
-            .selected_index(
-                TimeUnit::ALL
-                    .iter()
-                    .position(|unit| *unit == self.unit)
-                    .unwrap_or_default(),
-            )
-            .children(TimeUnit::ALL.map(|unit| Tab::new().label(unit_label(unit)).disabled(saving)))
-            .on_click(move |ix: &usize, _, cx| {
-                let _ = pick.update(cx, |this, cx| this.set_unit(TimeUnit::ALL[*ix], cx));
-            });
+        let unit = segmented::choices(
+            "hooks-unit",
+            "Unit",
+            TimeUnit::ALL.map(|unit| (unit, unit_label(unit))),
+            &self.unit,
+            move |unit, _, cx| {
+                let _ = pick.update(cx, |this, cx| this.set_unit(*unit, cx));
+            },
+        )
+        .disabled(saving);
         let timeout = field().label("Timeout").child(
             h_flex()
                 .flex_wrap()
@@ -184,14 +182,18 @@ impl HookForm {
         let selected = usize::from(matches!(self.file, HooksConfigScope::Project { .. }));
         let view = cx.entity().downgrade();
         let project_label = match &self.target.project {
-            Ok(spot) => format!("The project's, {}", spot.path),
-            Err(why) => format!("The project's ({why})"),
+            Ok(spot) => format!("This project, {}", spot.path),
+            Err(why) => format!("This project ({why})"),
         };
         let (user_file, project_file) = (user.file.clone(), project.map(|it| it.file.clone()));
         let files = RadioGroup::vertical("hooks-saves")
             .selected_index(Some(selected))
             .disabled(saving)
-            .child(file_choice("user", format!("Yours, {}", user.path), None))
+            .child(file_choice(
+                "user",
+                format!("Just you, {}", user.path),
+                None,
+            ))
             .child(
                 file_choice(
                     "project",
@@ -207,7 +209,7 @@ impl HookForm {
                 };
                 let _ = view.update(cx, |this, cx| this.set_file(file, cx));
             });
-        field().label("Saves to").items_start().child(files)
+        field().label("For").items_start().child(files)
     }
 
     /// Cancel and Save.
