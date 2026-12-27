@@ -437,22 +437,27 @@ fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
     });
     sshd.unreachable();
     sshd.cut();
-    ui.wait_until("the message waiting", |window, _, _| {
-        is_visible(window, "edit-unread-0")
-    });
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
     remote.release(Answers::PromptAnswers);
     remote.deliver(&SessionId::from("old"), "News.");
+    remote.hold(Answers::Prompts);
     sshd.reachable();
     ui.poll(
         WAIT,
-        "the message confirmed",
+        "the message sent again",
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            ui.label("unread-0").is_none() && !ui.cx.update(|cx| is_down(ui.app.read(cx), cx))
+            remote.waiting(Answers::Prompts) == 1
         },
         Harness::labels_seen,
     );
+    remote.release(Answers::Prompts);
+    ui.wait_until("the message confirmed", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).awaits_answer())
+    });
+    assert_eq!(ui.label("unread-0"), None);
     assert_eq!(remote.prompts("old"), 1, "it ran once");
     assert_eq!(ui.session().state(), &RunState::Idle);
     ui.send("list files");
