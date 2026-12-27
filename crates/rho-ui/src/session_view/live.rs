@@ -37,11 +37,13 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                 );
             }),
         )
-        // Escape calls off a jump first, then closes the find bar, then leaves
-        // the card, then cancels an untouched edit or stops the turn.
+        // Escape closes what was said with another session first, then calls
+        // off a jump, then closes the find bar, then leaves the card, then cancels an untouched edit or stops the turn.
         .on_action(
             window.listener_for(session, |this, _: &StopTurn, window, cx| {
-                if this.transcript.call_off_jump() {
+                if this.close_messages(window, cx) {
+                    // Over all the others.
+                } else if this.transcript.call_off_jump() {
                     cx.notify();
                 } else if this.find.is_some() {
                     this.close_find(window, cx);

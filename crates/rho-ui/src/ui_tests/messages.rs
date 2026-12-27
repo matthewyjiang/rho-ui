@@ -27,8 +27,12 @@ fn at_each_size(ui: &mut Harness, step: &str) {
 /// Has session `id` message one worker, hear back, then message three and
 /// fail to message one more, and shows it all.
 fn tour(ui: &mut Harness, id: &SessionId, bot: bool) {
-    for (id, title) in [SCROLL, MENU, DOCS] {
-        ui.fake().start_session("s1", id, title, Started::Idle);
+    for (parent, (id, title), started) in [
+        ("s1", SCROLL, Started::Working),
+        ("s1", MENU, Started::Idle),
+        ("old", DOCS, Started::Idle),
+    ] {
+        ui.fake().start_session(parent, id, title, started);
     }
     let post = |text| Delivered::Post("", text, Ok(()));
     let mut first = vec![

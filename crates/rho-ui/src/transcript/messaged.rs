@@ -13,7 +13,6 @@ use gpui_kit::component::{
     popover::Popover,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -119,7 +118,15 @@ impl Transcript {
             Party::of(session, || Self::called(session, entries), &self.links, cx)
         };
         if let Some(SentMessage::Failed(to)) = tool.sent() {
-            let to = to.map_or_else(|| "a new session".into(), |to| party(to).name);
+            let named = || {
+                let card = tool.card()?;
+                Some(card.header()[card.detail()?].to_owned())
+            };
+            let named = || named().map_or_else(|| "a session".into(), SharedString::from);
+            let to = to.map_or_else(
+                || "a new session".into(),
+                |to| Party::of(to, named, &self.links, cx).name,
+            );
             return failed(id, &to, tool, cx);
         }
         let to = self.timeline.sent_to(row, entries);
@@ -129,14 +136,22 @@ impl Transcript {
             many if bots == many.len() => format!("{bots} bots").into(),
             many => format!("{} sessions", many.len()).into(),
         };
-        let marks = to.iter().take(MARKS).enumerate().map(|(n, to)| {
-            div()
-                .p(rems(0.0625))
-                .rounded_full()
-                .bg(cx.theme().background)
-                .when(n > 0, |mark| mark.ml(rems(-0.375)))
-                .child(mark(format!("{id}-mark-{n}"), to, SMALL, &self.links, cx))
-        });
+        // One for all the sessions of a project, which show the same.
+        let mut leads = Vec::new();
+        let mut marks = Vec::new();
+        for to in &to {
+            let row = self
+                .links
+                .read(cx)
+                .session(bare(to), cx)
+                .map(|(_, row)| row);
+            let lead = row.map(|row| (row.bot, row.own_project(), row.added.clone()));
+            if marks.len() < MARKS && !leads.contains(&lead) {
+                let id = format!("{id}-mark-{}", marks.len());
+                marks.push(mark(id, to, SMALL, &self.links, cx));
+                leads.push(lead);
+            }
+        }
         let line = Button::new(id.clone())
             .custom(design::quiet(cx))
             .small()
@@ -148,7 +163,7 @@ impl Transcript {
                     .gap(space::SIBLING)
                     .text_xs()
                     .child("Messaged")
-                    .child(h_flex().flex_shrink_0().children(marks))
+                    .child(h_flex().flex_shrink_0().gap(space::PART).children(marks))
                     .child(div().min_w_0().truncate().child(whom)),
             );
         let line = if let [one] = to.as_slice() {
@@ -236,6 +251,7 @@ fn failed(id: SharedString, to: &str, tool: &ToolCall, cx: &App) -> AnyElement {
         .aria_label(said.clone())
         .w_full()
         .justify_center()
+        .py(space::PART)
         .gap(space::SIBLING)
         .text_xs()
         .text_color(cx.theme().danger)

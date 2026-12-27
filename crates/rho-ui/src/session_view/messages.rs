@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{said_with, Entry, NoticeTone, Said, SessionId};
@@ -138,14 +138,20 @@ impl SessionView {
         }
     }
 
-    fn close_messages(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Closes it, if it is open; whether it was.
+    pub(super) fn close_messages(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         let Some(messages) = self.messages.take() else {
-            return;
+            return false;
         };
         if let Some(before) = messages.before {
             window.focus(&before, cx);
         }
         cx.notify();
+        true
     }
 
     pub(super) fn render_messages(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
@@ -218,7 +224,9 @@ impl SessionView {
             .rounded_full()
             .shadow_md()
             .label("Close")
-            .on_click(cx.listener(|this, _, window, cx| this.close_messages(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_messages(window, cx);
+            }));
         let view = cx.entity().downgrade();
         let list = MessageScroller::new("messages-list", messages.scroller.clone(), {
             move |ix, window, cx| Self::message_row(&view, ix, window, cx)
@@ -241,12 +249,6 @@ impl SessionView {
                 .test_support()
                 .aria_label("Messages")
                 .track_focus(&messages.focus)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.close_messages(window, cx);
-                    }
-                }))
                 .on_action(cx.listener(|this, _: &crate::GoBack, window, cx| {
                     this.close_messages(window, cx);
                 }))
