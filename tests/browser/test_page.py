@@ -329,6 +329,28 @@ def test_a_reload_keeps_the_session_and_what_is_typed(page, daemon):
     assert daemon.prompts("tally") == 0
 
 
+def test_an_address_opens_its_session(page, machine):
+    """In the open page, on the way back and forward, and as a page loads."""
+    def at(session, text):
+        page.wait(f"{session} in the address", lambda: page.tab.evaluate("location.hash") == f"#session={session}")
+        page.wait(session, lambda: page.says(text))
+
+    open_session(page)
+    at("tally", "Done.")
+    page.tab.evaluate("location.hash = 'session=old'")
+    at("old", "Answer 19")
+    page.tab.go_back()
+    at("tally", "Done.")
+    page.tab.go_forward()
+    at("old", "Answer 19")
+    page.tab.evaluate("location.hash = 'session=gone'")
+    page.wait("why it can't open", lambda: page.find("notice-words"))
+    at("old", "Answer 19")
+    page.tab.goto("about:blank")
+    page.open(f"{machine.url}&session=tally")
+    at("tally", "Done.")
+
+
 def test_the_fonts_are_asked_for_at_once(page):
     """Each would cost a round trip of its own, before anything shows."""
     asked = []
@@ -505,6 +527,7 @@ def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):
     page.wait("the sessions", lambda: page.find("session-local-tally"))
     page.wait_still("the sidebar", lambda: page.find("session-local-tally"))
     assert not page.find("composer")
+    assert page.tab.evaluate("location.hash") == ""
 
 
 def test_the_wheel_scrolls_its_distance(page):

@@ -10,6 +10,7 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod address;
 mod back;
 mod copy;
 mod copy_frame;
@@ -164,6 +165,7 @@ pub(crate) fn main() {
             tab::listen(cx);
             mcp_return::init(cx);
             open_app(launch, &db, settings, custom, cx);
+            address::listen(cx);
             back::listen(cx);
             files::listen(cx);
             paste::listen(cx);
@@ -340,12 +342,9 @@ const TOKEN_KEY: &str = "rho-ui-token";
 /// and the page says it can't reach the machine.
 fn token(window: &web_sys::Window) -> String {
     let storage = window.session_storage().ok().flatten();
-    if let Some(token) = token_in_address(window) {
+    if let Some(token) = address::take_token(window) {
         if let Some(storage) = &storage {
             let _ = storage.set_item(TOKEN_KEY, &token);
-        }
-        if let Ok(history) = window.history() {
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"));
         }
         return token;
     }
@@ -357,20 +356,13 @@ fn token(window: &web_sys::Window) -> String {
         })
 }
 
-/// The token in the address's `#token=`, if it has one.
-fn token_in_address(window: &web_sys::Window) -> Option<String> {
-    let fragment = window.location().hash().ok()?;
-    let token = fragment.strip_prefix("#token=")?;
-    (!token.is_empty()).then(|| token.to_owned())
-}
-
 /// Loads the page again when the address `rho-ui serve` printed is opened
 /// in its tab: only the fragment differs, so the browser wouldn't.
 /// [`token`] then takes it as on any load.
 fn reload_on_new_token(window: &web_sys::Window) {
     let page = window.clone();
     let changed = Closure::<dyn Fn()>::new(move || {
-        if token_in_address(&page).is_some() {
+        if address::read(&page).token.is_some() {
             let _ = page.location().reload();
         }
     });

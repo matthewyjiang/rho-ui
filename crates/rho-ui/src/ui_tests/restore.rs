@@ -1,6 +1,8 @@
 use super::*;
 use rho_ui_core::fake_daemon::MeshMethods;
 
+use crate::app::SessionLink;
+
 pub(super) fn machine() -> FakeDaemon {
     let daemon = FakeDaemon::start(Script {
         mesh: MeshMethods::Served,
@@ -72,12 +74,24 @@ fn the_last_session_replays_without_joining() {
 
 /// A page of the tab `own` is the database of, on `daemon`.
 fn page(daemon: &FakeDaemon, own: &StateDb, shared: &StateDb) -> Harness {
+    page_at(daemon, own, shared, None).0
+}
+
+/// The same, whose address names session `asked`.
+fn page_at(
+    daemon: &FakeDaemon,
+    own: &StateDb,
+    shared: &StateDb,
+    asked: Option<&str>,
+) -> (Harness, page_update::Browser) {
+    let (tab, browser) = page_update::browser_tab_at(own.clone(), asked.map(link));
     let machines = Machines {
         dir: Some(LaunchDir::Default(None)),
-        tab: Some(page_update::browser_tab(own.clone()).0),
+        tab: Some(tab),
         ..Machines::default()
     };
-    Harness::open_on("reload", daemon.target(), None, machines, shared.clone())
+    let ui = Harness::open_on("reload", daemon.target(), None, machines, shared.clone());
+    (ui, browser)
 }
 
 /// Closes `ui`, a page of the tab `own` with session `old` on screen, once
@@ -158,6 +172,90 @@ fn a_page_that_reloads_is_as_it_was() {
     });
     assert_eq!(kept, Vec::<String>::new());
     assert_eq!(shared.get(Key::LastSession), None);
+}
+
+/// A link to session `id` of the server's machine.
+fn link(id: &str) -> SessionLink {
+    SessionLink {
+        session: id.into(),
+        machine: None,
+    }
+}
+
+/// Whether session `id` of this machine is on screen.
+fn shows(app: &RhoApp, id: &str, cx: &App) -> bool {
+    let shown = app.active_session();
+    shown.is_some_and(|view| view.read(cx).key() == SessionKey::local(id))
+}
+
+/// A link opens its session as the page loads, in place of what the tab had
+/// on screen, though a key was pressed while the list was still to come, and
+/// without the rest of a list whose first page has it.
+#[test]
+fn a_page_loads_with_the_session_its_address_names() {
+    let daemon = machine();
+    keep(&daemon, &["s1"]);
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let mut ui = page(&daemon, &tab, &shared);
+    ui.click("session-local-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    drop(ui);
+
+    daemon.page_sessions_by(1);
+    daemon.hold(Answers::SessionLists);
+    let (mut ui, browser) = page_at(&daemon, &tab, &shared, Some("s1"));
+    ui.wait_until("the list asked for", |_, _, _| {
+        daemon.waiting(Answers::SessionLists) != 0
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    stale_lists::let_a_page_go(&mut ui, &daemon);
+    ui.wait_until("the link's session", |_, cx, app| shows(app, "s1", cx));
+    assert_eq!(daemon.waiting(Answers::SessionLists), 1, "the rest to come");
+    daemon.release(Answers::SessionLists);
+    assert_eq!(*browser.address.borrow(), Some(link("s1")));
+    assert_eq!(daemon.attaches("old"), 1);
+}
+
+/// In an open page a link opens a session the sidebar hasn't heard of yet.
+/// One that isn't there leaves the page as it was, says so, and has the
+/// address name the session on screen again, as it does whatever is opened.
+#[test]
+fn a_new_address_opens_its_session_or_says_why_not() {
+    let daemon = machine();
+    keep(&daemon, &["s1"]);
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let (mut ui, browser) = page_at(&daemon, &tab, &shared, None);
+    ui.click("session-local-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    let named = |id: &str| *browser.address.borrow() == Some(link(id));
+    assert!(named("old"));
+    let app = ui.app.clone();
+    let follow = |ui: &mut Harness, id: &str| {
+        let link = Some(link(id));
+        browser.address.replace(link.clone());
+        ui.act(|window, cx| {
+            app.update(cx, |app, cx| app.open_link(link, window, cx));
+        });
+    };
+
+    ui.wait_until("the list", |_, _, app| !app.reads_sessions());
+    daemon.hold(Answers::SessionLists);
+    daemon.start_session("s1", "new", "Just started", Started::Idle);
+    follow(&mut ui, "new");
+    daemon.release(Answers::SessionLists);
+    ui.wait_until("the new session", |_, cx, app| shows(app, "new", cx));
+    assert!(named("new"));
+    assert_eq!(link_menu::notices(&mut ui), 0);
+
+    follow(&mut ui, "gone");
+    ui.wait_until("the address as it was", |_, _, _| named("new"));
+    assert_eq!(link_menu::notices(&mut ui), 1);
+    ui.wait_until("the page as it was", |_, cx, app| shows(app, "new", cx));
+    ui.shot("no-such-session");
+
+    ui.click("new-session");
+    ui.wait_until("a draft", |_, _, app| app.draft().is_some());
+    assert_eq!(*browser.address.borrow(), None);
 }
 
 /// A page that reloads opens nothing, and says nothing of it, once its
