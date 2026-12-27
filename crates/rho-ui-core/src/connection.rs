@@ -56,8 +56,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long rho's own clients wait for a daemon that restarts, or that
 /// another replaces. It covers the up to 10 s a restart gives its sessions to
-/// close (`RESTART_DRAIN_TIMEOUT`), and a few seconds before that for the
-/// requests the daemon had already read, which have no limit of their own.
+/// close (`RESTART_DRAIN_TIMEOUT`), then up to 45 s for a sign-in renewal to
+/// save (`RENEWAL_TIMEOUT`), and a few seconds before both for the requests
+/// the daemon had already read, which have no limit of their own.
 pub const DAEMON_RESTART_TIMEOUT: Duration =
     Duration::from_secs(rho_protocol::DAEMON_RESTART_TIMEOUT_SECS);
 

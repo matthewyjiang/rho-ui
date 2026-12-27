@@ -13,7 +13,7 @@ use std::{
 use gpui_kit::{Context, SharedString, Task, Window};
 use rho_ui_core::{
     Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
-    DaemonError, DaemonId, SessionId, WorkAsker,
+    DaemonError, DaemonId, PermissionMode, SessionId, WorkAsker,
 };
 
 use crate::{
@@ -508,6 +508,25 @@ impl Bots {
             .collect()
     }
 
+    /// What the Discord channels of `machine`'s bots, and the accounts there,
+    /// are called, by id; `None` while its bots aren't known.
+    pub(crate) fn discord_names(&self, machine: &MachineId) -> Option<HashMap<String, String>> {
+        let Listing::Read(roster) = self.listing(machine)? else {
+            return None;
+        };
+        let bots = roster.values().filter_map(|entry| entry.bot.as_ref());
+        let channels = bots
+            .filter_map(|bot| bot.discord.as_ref())
+            .flat_map(|on| &on.channels);
+        let names = channels.flat_map(|channel| {
+            let accounts = channel.accounts.iter();
+            accounts
+                .map(|account| (account.id.clone(), account.name.clone()))
+                .chain([(channel.id.clone(), format!("#{}", channel.name))])
+        });
+        Some(names.collect())
+    }
+
     /// The daemon of each connected machine that names itself.
     pub(crate) fn reached(&self) -> Vec<DaemonId> {
         let identities = (self.machines.iter()).filter_map(|on| on.daemon.info().identity());
@@ -555,6 +574,14 @@ impl Bots {
     ) -> Option<BotLevel> {
         self.asked_of(key, channel).find_map(|asked| match asked {
             BotChannelChange::Level { account: of, level } if of == account => Some(*level),
+            _ => None,
+        })
+    }
+
+    /// The default mode asked for in `channel`, until its answer comes.
+    pub(crate) fn asked_mode(&self, key: &BotKey, channel: &str) -> Option<PermissionMode> {
+        self.asked_of(key, channel).find_map(|asked| match asked {
+            BotChannelChange::DefaultMode(mode) => Some(*mode),
             _ => None,
         })
     }

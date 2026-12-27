@@ -63,7 +63,8 @@ impl PermissionMode {
         }
     }
 
-    /// The mode as rho-protocol has it; `None` for one a newer rho added.
+    /// The mode of a wire type passed on as it is, such as a bot's channel;
+    /// `None` for one a newer rho added.
     pub fn from_wire(mode: rho_protocol::PermissionMode) -> Option<Self> {
         match mode {
             rho_protocol::PermissionMode::Bypass => Some(Self::Bypass),

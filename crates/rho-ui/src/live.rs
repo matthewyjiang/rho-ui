@@ -535,14 +535,21 @@ impl Live {
             .child(
                 h_flex()
                     .size_full()
-                    .pl(PAD)
+                    // Both without the border, which the width counts in.
+                    .pl(rems(PAD.0 - 1. / 16.))
                     .pr(rems((HEIGHT.0 - ICON.0) / 2. - 1. / 16.))
                     .gap(GAP)
                     .text_size(TEXT)
                     .child(still(Lucide::CircleAlert, theme.warning))
                     .children(shape.text(needs))
-                    .child(div().flex_1())
-                    .child(Icon::new(arrow).with_size(ICON.to_pixels(window.rem_size()))),
+                    .child(
+                        div()
+                            .id("needs-arrow")
+                            .test_support()
+                            .flex_shrink_0()
+                            .ml_auto()
+                            .child(Icon::new(arrow).with_size(ICON.to_pixels(window.rem_size()))),
+                    ),
             );
         // Grow into the gap below the button, not over the last line.
         let extra = design::touch_size(HEIGHT, window) - HEIGHT.to_pixels(window.rem_size());

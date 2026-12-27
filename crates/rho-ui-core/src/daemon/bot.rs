@@ -5,14 +5,16 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
-    BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
-    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams,
-    BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams,
-    BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
+    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
+    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
+    BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotDiscordRemoveParams,
+    BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
+    BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
+    SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
+use crate::PermissionMode;
 
 impl DaemonInfo {
     /// Whether it can sign in as a bot (`bot`).
@@ -63,6 +65,8 @@ pub enum BotChannelChange {
     },
     /// Whether the bot may search the web and read public pages there.
     WebAccess(bool),
+    /// Set the mode new work from it runs in, any but Plan.
+    DefaultMode(PermissionMode),
     /// Have the bot hand work to this session, a lead of its own machine, or
     /// to none. It cancels the requests that wait for the lead before.
     Lead(Option<SessionId>),
@@ -172,6 +176,21 @@ impl BotClient {
         Ok(())
     }
 
+    /// Takes the bot off Discord, and deletes its token and what Rho holds of
+    /// its channels. The bot stays, with its private chat and memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it isn't on Discord, or the connection is gone.
+    pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
+        let params = target!(self, BotDiscordRemoveParams::default());
+        self.daemon
+            .client
+            .request::<methods::BotDiscordRemove>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// The session of the bot's private chat, which the daemon starts if
     /// there is none yet, and the folder it works in.
     ///
@@ -188,7 +207,9 @@ impl BotClient {
     }
 
     /// What deleting `part` of the bot would delete: all of it by
-    /// [`Self::remove_bot`], or a channel's by [`BotChannelChange::Remove`].
+    /// [`Self::remove_bot`], what it has on Discord by
+    /// [`Self::remove_bot_from_discord`], or a channel's by
+    /// [`BotChannelChange::Remove`].
     ///
     /// # Errors
     ///
@@ -333,6 +354,16 @@ impl BotClient {
                 let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
                 client
                     .request::<methods::BotChannelSetWebAccess>(&params)
+                    .await?
+            }
+            BotChannelChange::DefaultMode(mode) => {
+                let params = BotChannelDefaultModeParams::new(
+                    self.named()?,
+                    channel.to_owned(),
+                    mode.to_wire(),
+                );
+                client
+                    .request::<methods::BotChannelSetDefaultMode>(&params)
                     .await?
             }
             BotChannelChange::Lead(session) => {
