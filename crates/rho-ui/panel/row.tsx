@@ -22,9 +22,9 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
         {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}
         <View class="h-5.5 min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 overflow-hidden">
           <Text class="min-w-0 shrink text-sm leading-[1.618] text-foreground" style={{ numberOfLines: 1 }}>{props.title}</Text>
-          {props.detail && <Text class="min-w-0 flex-1 basis-20 text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}
+          {!!props.detail && <Text class="min-w-0 flex-1 basis-20 text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}
         </View>
-        {props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
+        {!!props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
         <InLine.Provider value={true}><Small.Provider value={true}>
           {"end" in props && <View class="shrink-0 flex-row items-center gap-1">{shown(props.end)}</View>}
           {"menu" in props && <Menu icon="ellipsis" name="More">{props.menu}</Menu>}

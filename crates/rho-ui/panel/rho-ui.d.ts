@@ -80,8 +80,7 @@ export function List<T>(props: {
 /** One line of a list. */
 export function Row(props: {
   title: string;
-  /** A Lucide icon's name: https://lucide.dev/icons */
-  icon?: string;
+  icon?: Icon;
   /** The icon's color. */
   tone?: "muted" | "success" | "danger";
   /** More about it, after the title. */
@@ -118,8 +117,7 @@ export function Button(props: {
 export function Menu(props: { children?: Children } & Labelled): JSX.Element;
 export function MenuItem(props: {
   label: string;
-  /** A Lucide icon's name: https://lucide.dev/icons */
-  icon?: string;
+  icon?: Icon;
   /** A tick, for a choice that is on. `false` keeps its place free. */
   checked?: boolean;
   disabled?: boolean;
@@ -183,5 +181,42 @@ interface Checked {
 
 /** A label, an icon or both. An icon alone needs a `name`, for screen readers. */
 type Labelled =
-  | { label: string; icon?: string; name?: string }
-  | { /** A Lucide icon's name: https://lucide.dev/icons */ icon: string; name: string; label?: undefined };
+  | { label: string; icon?: Icon; name?: string }
+  | { icon: Icon; name: string; label?: undefined };
+
+/** The icons Rho UI has. https://lucide.dev/icons shows most of them. */
+export type Icon =
+  | "a-large-small" | "alarm-clock" | "app-window" | "archive" | "arrow-down" | "arrow-left"
+  | "arrow-left-right" | "arrow-right" | "arrow-right-left" | "arrow-right-to-line" | "arrow-up"
+  | "arrow-up-right" | "asterisk" | "ban" | "battery" | "battery-charging" | "battery-full" | "battery-low"
+  | "battery-medium" | "battery-warning" | "bell" | "bell-off" | "book-open" | "bot" | "box" | "brain"
+  | "briefcase" | "building-2" | "calendar" | "calendar-days" | "camera" | "case-sensitive" | "chart-pie"
+  | "check" | "chevron-down" | "chevron-left" | "chevron-right" | "chevron-up" | "chevrons-up-down" | "circle"
+  | "circle-alert" | "circle-arrow-up" | "circle-check" | "circle-dashed" | "circle-dot" | "circle-minus"
+  | "circle-question-mark" | "circle-slash" | "circle-user" | "circle-x" | "circuit-board" | "clipboard-paste"
+  | "clock" | "close" | "cloud" | "cog" | "columns-2" | "container" | "copy" | "corner-down-left"
+  | "corner-down-right" | "cpu" | "credit-card" | "dash" | "database" | "delete" | "diamond" | "download"
+  | "ellipsis" | "ellipsis-vertical" | "external-link" | "eye" | "eye-off" | "face-slightly-smiling"
+  | "fast-forward" | "file" | "file-archive" | "file-braces" | "file-code" | "file-diff" | "file-image"
+  | "file-spreadsheet" | "file-text" | "film" | "flask-conical" | "fold-vertical" | "folder" | "folder-closed"
+  | "folder-git-2" | "folder-open" | "folder-plus" | "frame" | "gallery-vertical-end" | "gamepad-2" | "gauge"
+  | "git-branch" | "git-commit-horizontal" | "git-fork" | "git-merge" | "git-pull-request"
+  | "git-pull-request-closed" | "git-pull-request-draft" | "github" | "globe" | "gpu" | "graduation-cap"
+  | "hard-drive" | "hash" | "heart" | "heart-off" | "hexagon" | "hourglass" | "house" | "image" | "image-off"
+  | "inbox" | "info" | "inspector" | "key-round" | "keyboard" | "laptop" | "layers" | "layout-dashboard"
+  | "layout-list" | "link" | "list-checks" | "list-filter" | "list-tree" | "loader" | "loader-circle" | "lock"
+  | "lock-open" | "log-in" | "mail" | "map" | "map-pin" | "maximize" | "memory-stick" | "menu"
+  | "message-circle-question-mark" | "message-square" | "messages-square" | "mic" | "microchip" | "minimize"
+  | "minus" | "monitor" | "moon" | "mouse-pointer-2" | "music" | "network" | "notebook-text" | "package"
+  | "palette" | "panel-bottom" | "panel-bottom-open" | "panel-left" | "panel-left-close" | "panel-left-open"
+  | "panel-right" | "panel-right-close" | "panel-right-open" | "paperclip" | "pause" | "pc-case" | "pencil"
+  | "phone" | "pin" | "pin-off" | "play" | "plug" | "plus" | "printer" | "puzzle" | "redo" | "redo-2"
+  | "refresh-cw" | "replace" | "resize-corner" | "rewind" | "rotate-ccw" | "rotate-cw" | "rows-2" | "scan"
+  | "scroll-text" | "search" | "search-x" | "send" | "server" | "settings" | "settings-2" | "share-2" | "shield"
+  | "shield-off" | "shopping-cart" | "skip-back" | "skip-forward" | "smartphone" | "sort-ascending"
+  | "sort-descending" | "square" | "square-dashed" | "square-pen" | "square-terminal" | "star" | "star-fill"
+  | "star-half" | "star-off" | "sun" | "tag" | "terminal" | "text-quote" | "thumbs-down" | "thumbs-up" | "timer"
+  | "trash" | "triangle" | "triangle-alert" | "undo" | "undo-2" | "unlink" | "unplug" | "upload" | "user"
+  | "volume" | "volume-1" | "volume-2" | "volume-x" | "webhook" | "whole-word" | "window-close"
+  | "window-maximize" | "window-minimize" | "window-restore" | "workflow" | "wrench" | "x" | "zap" | "zoom-in"
+  | "zoom-out";

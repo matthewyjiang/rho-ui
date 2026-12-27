@@ -43,14 +43,14 @@ export function Field(props: Props<typeof Panels.Field>) {
   const tall = () => (props.lines ?? 1) > 1;
   return (
     <Labelled label={props.label}>
-      <View class={`${FRAME} ${props.error ? "border-destructive" : "border-input"} ${props.disabled ? "bg-field/50" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
+      <View class={`${FRAME} ${props.error ? "border-destructive" : "border-input"} ${props.disabled ? "bg-field-disabled" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
         <Input value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled} focusable={!props.disabled}
           multiline={tall()} submitBehavior={tall() ? "newline" : "submit"} onSubmit={() => { if (!tall()) confirm?.(); }}
           accessibilityLabel={props.label} accessibilityState={{ invalid: !!props.error, disabled: props.disabled }} accessibilityDescribedBy={props.error ? wrong() ?? null : null}
           class={`px-(--field-side) ${tall() ? "py-(--field-top)" : "h-full"} ${props.disabled ? "text-muted-foreground" : "text-foreground"} ${TYPED}`}
           style={tall() ? { height: (props.lines ?? 1) * 20 + 16 } : {}} />
       </View>
-      {props.error && <Text ref={wrong.set} accessibilityElementsHidden class="text-xs leading-[1.5] text-destructive">{props.error}</Text>}
+      {!!props.error && <Text ref={wrong.set} accessibilityElementsHidden class="text-xs leading-[1.5] text-destructive">{props.error}</Text>}
     </Labelled>
   );
 }

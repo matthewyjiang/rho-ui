@@ -5,6 +5,7 @@ import { action, place, Where } from "rho-ui/action";
 import { self } from "rho-ui/bars";
 import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
+import type { Icon as IconName } from "rho-ui";
 
 type Props<F extends (props: never) => unknown> = Parameters<F>[0];
 type Look = NonNullable<Props<typeof Panels.Button>["look"]>;
@@ -44,7 +45,7 @@ const Spinner = (props: { size?: 12 | 14 | 16; class?: string }) => (
 );
 
 interface Drawn {
-  label?: string; icon?: string; name?: string; look: Look;
+  label?: string; icon?: IconName; name?: string; look: Look;
   busy?: boolean; caret?: boolean; disabled?: boolean; onPress?: () => void;
 }
 
@@ -72,7 +73,7 @@ export function Drawing(props: Drawn) {
       )}
     >
       {props.busy ? <Spinner size={small ? 14 : 16} class={`tint-${ink()}`} /> : props.icon ? <Icon name={props.icon} size={small ? 14 : 16} class={`tint-${ink()}`} /> : null}
-      {props.label && <Text class={`min-w-0 shrink text-sm leading-[1.25] text-${ink()}`} style={{ numberOfLines: 1 }}>{props.label}</Text>}
+      {!!props.label && <Text class={`min-w-0 shrink text-sm leading-[1.25] text-${ink()}`} style={{ numberOfLines: 1 }}>{props.label}</Text>}
       {props.caret && <Icon name="chevron-down" size={small ? 14 : 16} class={`tint-${ink()} opacity-75`} />}
     </Base>
   );

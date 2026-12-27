@@ -41,7 +41,7 @@ function Opened(props: Props) {
       <View class="pointer-events-none shrink-[1000] basis-[8%]" />
       <View class="min-h-0 w-full max-w-[448px] shrink gap-4 self-center rounded-(--radius-lg) border border-border bg-background py-4 shadow-lg">
         <Text role="header" class="px-4 pr-10 text-base font-semibold leading-[1.25] text-foreground">{props.title}</Text>
-        {said() && <View class="shrink-0 px-4"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
+        {!!said() && <View class="shrink-0 px-4"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
         <Trouble.Provider value={trouble}>
           <Where.Provider value={where}>
             <Confirm.Provider value={props.confirm ? confirm : null}>

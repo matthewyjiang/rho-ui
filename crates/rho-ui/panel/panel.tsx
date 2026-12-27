@@ -30,7 +30,7 @@ export function Panel(props: Props<typeof Panels.Panel>) {
           <View class="min-h-0 flex-1 bg-background">
             <Bars.Provider value={null}><Each of={bars.top.bars()}>{(bar) => bar().draw()}</Each></Bars.Provider>
             {/* Outside what scrolls, so that it is seen wherever that is. */}
-            {said() && <View class="shrink-0 px-3 pt-2"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
+            {!!said() && <View class="shrink-0 px-3 pt-2"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
             <Scroll class="flex-1" contentClass="grow gap-2 px-3 py-2" keyboardShouldPersistTaps="handled">
               {shown(props.children)}
             </Scroll>

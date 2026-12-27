@@ -18,7 +18,10 @@ use gpui_kit::{
 };
 use serde_json::json;
 
-use super::{custom_panel::open, *};
+use super::{
+    custom_panel::{alone, drawn, open},
+    *,
+};
 use crate::{
     design::{Notice, Tone},
     segmented,
@@ -57,6 +60,7 @@ export default () => (
 struct Twin {
     name: Entity<InputState>,
     empty: Entity<InputState>,
+    off: Entity<InputState>,
     notes: Entity<TextareaState>,
     branch: Entity<SelectState<Vec<SharedString>>>,
 }
@@ -68,6 +72,7 @@ impl Twin {
         Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value("nightly")),
             empty: cx.new(|cx| InputState::new(window, cx).placeholder("Anything")),
+            off: cx.new(|cx| InputState::new(window, cx).default_value("nightly")),
             notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).default_value("One")),
             branch: cx.new(|cx| SelectState::new(branches, first, window, cx)),
         }
@@ -124,7 +129,7 @@ impl Twin {
                 "disabled field",
                 field(
                     "Off",
-                    Input::new(&self.name).disabled(true).into_any_element(),
+                    Input::new(&self.off).disabled(true).into_any_element(),
                 ),
             ),
             (
@@ -225,7 +230,7 @@ impl Render for Twin {
 }
 
 /// Kit's controls in a window as large as `room`.
-fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> AnyWindowHandle {
+fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle, Entity<Twin>) {
     let opening = ui.cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
@@ -242,7 +247,7 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> AnyWindowHandle 
         )
     });
     let opened = ui.cx.foreground_executor().block_test(opening);
-    opened.expect("open Kit's window").0
+    opened.expect("open Kit's window")
 }
 
 /// How much of a control may look other than Kit's: a share of its pixels,
@@ -254,33 +259,37 @@ const OFF: u8 = 24;
 /// for: as large, in the same place, with the same colors.
 #[test]
 fn a_panels_components_look_like_kits() {
-    let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
-    ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
-    let panel = ui
-        .cx
-        .update_window(ui.window, |_, window, _| window.find("panel-view").bounds())
-        .expect("window is open");
-    let twin = open_twin(&mut ui, panel.size);
-    for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
-        ui.cx.update(|cx| {
-            let mut settings = cx.global::<Settings>().clone();
-            settings.appearance = appearance;
-            settings.apply(cx);
-        });
-        // nsh draws the new theme once its thread has it.
-        ui.poll(
-            WAIT,
-            "a panel that looks like Kit's controls",
-            |ui| differences(ui, twin, panel, name).is_empty(),
-            |ui| differences(ui, twin, panel, name).join(", "),
-        );
-    }
+    alone(|| {
+        let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
+        scale_window(&mut ui, 100, (1200., 1000.));
+        ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+        drawn(&mut ui);
+        let panel = ui
+            .cx
+            .update_window(ui.window, |_, window, _| window.find("panel-view").bounds())
+            .expect("window is open");
+        let twin = open_twin(&mut ui, panel.size);
+        for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+            ui.cx.update(|cx| {
+                let mut settings = cx.global::<Settings>().clone();
+                settings.appearance = appearance;
+                settings.apply(cx);
+            });
+            // nsh draws the new theme once its thread has it.
+            ui.poll(
+                WAIT,
+                "a panel that looks like Kit's controls",
+                |ui| differences(ui, &twin, panel, name).is_empty(),
+                |ui| differences(ui, &twin, panel, name).join(", "),
+            );
+        }
+    });
 }
 
 /// The controls that look other than Kit's, and by how much.
 fn differences(
     ui: &mut Harness,
-    twin: AnyWindowHandle,
+    (window, twin): &(AnyWindowHandle, Entity<Twin>),
     panel: Bounds<Pixels>,
     name: &str,
 ) -> Vec<String> {
@@ -289,16 +298,15 @@ fn differences(
         .to_rgba8();
     let kits = ui
         .cx
-        .capture_screenshot(twin)
+        .capture_screenshot(*window)
         .expect("the window renders offscreen");
     let _ = kits.save(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../target/ui-shots/panel-components-{name}-kit.png"
     )));
     let (scale, rows) = ui
         .cx
-        .update_window(twin, |view, window, cx| {
-            let view = view.downcast::<Twin>().expect("Kit's window");
-            let names: Vec<&str> = view
+        .update_window(*window, |_, window, cx| {
+            let names: Vec<&str> = twin
                 .update(cx, |view, cx| view.controls(window, cx))
                 .into_iter()
                 .map(|(name, _)| name)

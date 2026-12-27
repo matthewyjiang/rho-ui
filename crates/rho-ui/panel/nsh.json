@@ -41,6 +41,7 @@
         "secondary": "#888888",
         "secondary-foreground": "#888888",
         "field": "#888888",
+        "field-disabled": "#888888",
         "outline-foreground": "#888888",
         "outline-hover": "#888888",
         "outline-active": "#888888",

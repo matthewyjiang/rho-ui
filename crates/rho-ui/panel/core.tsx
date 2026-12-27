@@ -1,6 +1,7 @@
 // What every panel stands on: its data, the calls to its program, Rho UI's look,
 // and the first components. Rho UI's half is `src/right_panel/panel.rs`.
 import { batch, computed as derived, host, Image, mount, setTheme, signal, View, type JSX, type Signal } from "nsh";
+import type { Icon as Name } from "rho-ui";
 
 // Rho UI
 
@@ -122,15 +123,19 @@ function drawing(name: string) {
   if (!source) {
     const here = (source = signal(""));
     icons.set(name, here);
-    host.call("icon", name).then((svg) => here.set(`data:image/svg+xml,${encodeURIComponent(svg as string)}`), report);
+    host.call("icon", name).then(
+      (svg) => here.set(`data:image/svg+xml,${encodeURIComponent(svg as string)}`),
+      // It draws nothing. An editor marks such a name, as `rho-ui.d.ts` lists them all.
+      (error: Error) => console.warn(error.message),
+    );
   }
   return source();
 }
 
 /** One of Rho UI's icons in one color, 16 px unless `size` says otherwise. */
-export const Icon = (props: { name: string; size?: 12 | 14 | 16; class?: string }) => (
+export const Icon = (props: { name: Name; size?: 12 | 14 | 16; class?: string }) => (
   <View style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0 }}>
-    {drawing(props.name) && (
+    {!!drawing(props.name) && (
       <Image src={{ url: drawing(props.name), size: { width: 24, height: 24 } }} class={`w-full h-full ${props.class ?? "tint-muted-foreground"}`} />
     )}
   </View>
