@@ -3,8 +3,8 @@
 //! machine is back, or the user saves again, it reads what is there now and
 //! compares ([`Became`]). Until then it says that it doesn't know.
 //!
-//! The file dialog and the forms of a hook, a forge and an MCP server settle
-//! theirs here ([`Settles`]).
+//! The file dialog and the forms of a hook, a forge, an MCP server and a
+//! trigger settle theirs here ([`Settles`]).
 
 use std::fmt::Display;
 

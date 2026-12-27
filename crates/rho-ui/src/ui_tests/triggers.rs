@@ -254,8 +254,8 @@ fn a_trigger_is_added_once_rho_takes_it() {
 #[test]
 fn editing_a_trigger_keeps_the_rest_of_it() {
     let now = u64::try_from(crate::time::now_unix()).expect("a clock past 1970");
-    // A whole minute, as the form sets, two days on.
-    let later = (now / 60 + 2 * 24 * 60) * 60;
+    // Two days on, at a second that the form doesn't show.
+    let later = (now / 60 + 2 * 24 * 60) * 60 + 30;
     let in_session = || TriggerTarget::Session {
         session: SessionId::from("s1").into(),
     };
@@ -275,7 +275,8 @@ fn editing_a_trigger_keeps_the_rest_of_it() {
     every.check = Some("./news".to_owned());
     every.daily_limit = Some(200);
     every.paused = true;
-    let at = "07:30".to_owned();
+    // As `rho triggers add --at` takes it.
+    let at = "7:30".to_owned();
     let mut daily = trigger("daily", in_project(), Some(TriggerTime::Daily { at }));
     daily.agent = Some("gone".to_owned());
     daily.permission_mode = Some(PermissionMode::Plan.to_wire());

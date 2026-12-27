@@ -1,5 +1,5 @@
-//! What the add and edit dialogs of an MCP server, a hook, a prompt template
-//! and a source control forge share: the line under a field saying what it
+//! What the add and edit dialogs of an MCP server, a hook, a trigger, a
+//! prompt template and a source control forge share: the line under a field saying what it
 //! lacks, and which lines show. Rows share the confirmation of a removal, and
 //! all of Settings its alerts ([`alerted`]).
 

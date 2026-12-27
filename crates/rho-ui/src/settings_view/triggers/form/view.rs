@@ -163,7 +163,12 @@ impl TriggerForm {
     }
 
     /// When it runs.
-    fn when(&self, runs: Runs, lines: &Lines<Problem>, cx: &mut Context<'_, Self>) -> Vec<Field> {
+    fn schedule(
+        &self,
+        runs: Runs,
+        lines: &Lines<Problem>,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<Field> {
         let mut fields = vec![self.select("Runs", "trigger-form-runs", &self.runs, "")];
         let interval = |label, cx: &mut Context<'_, Self>| {
             let problem = lines.at(Problem::Interval);
@@ -177,7 +182,10 @@ impl TriggerForm {
                         .test_support()
                         .child(TimeField::new(&self.daily).disabled(self.saving())),
                 );
-                fields.push(hinted(time, None, "", self.clock(&self.place)));
+                fields.push(match self.clock(&self.place) {
+                    Some(clock) => time.description(clock),
+                    None => time,
+                });
             }
             Runs::Every => fields.push(interval("Every", cx)),
             Runs::OnceAt => fields.push(hinted(
@@ -196,7 +204,7 @@ impl TriggerForm {
     }
 
     /// Where its prompt goes.
-    fn target(&self, lines: &Lines<Problem>, cx: &mut Context<'_, Self>) -> [Field; 2] {
+    fn place(&self, lines: &Lines<Problem>, cx: &mut Context<'_, Self>) -> [Field; 2] {
         let goes = TabBar::new("trigger-form-goes")
             .segmented()
             .selected_index(match self.goes {
@@ -240,12 +248,13 @@ impl TriggerForm {
         let mut fields = Vec::new();
         match runs {
             Runs::OnceAt => {}
-            Runs::OnceFound => fields.push(hinted(
-                self.moment("Check from", "trigger-form-from", &self.checks_from, "Now"),
-                None,
-                "",
-                self.clock("this device"),
-            )),
+            Runs::OnceFound => {
+                let from = self.moment("Check from", "trigger-form-from", &self.checks_from, "Now");
+                fields.push(match self.clock("this device") {
+                    Some(clock) => from.description(clock),
+                    None => from,
+                });
+            }
             Runs::Daily | Runs::Every | Runs::ByHand => {
                 let hint = "Sends only lines it hasn't printed before. What it prints now \
                             counts as seen.";
@@ -327,8 +336,8 @@ impl Render for TriggerForm {
                 "trigger-form-name-line",
             ))
             .child(prompt)
-            .children(self.when(runs, &lines, cx))
-            .children(self.target(&lines, cx));
+            .children(self.schedule(runs, &lines, cx))
+            .children(self.place(&lines, cx));
         let fields = self.advanced(runs, &lines);
         let advanced = (!fields.is_empty()).then(|| {
             let toggle = Button::new("trigger-form-advanced")

@@ -8,31 +8,30 @@
 //! anything, and that a new trigger's name is taken: rho would replace that
 //! one.
 
+mod choices;
+mod time;
 mod view;
 
-use std::{cell::Cell, cmp::Reverse, path::PathBuf};
+use std::{cell::Cell, path::PathBuf};
 
-use chrono::{DateTime, Local, NaiveDateTime};
 use gpui_kit::component::{
     date_picker::{DatePickerEvent, DatePickerState},
     input::{InputEvent, InputState, TextareaState},
-    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
-    time_field::{TimeFieldEvent, TimeFieldState, TimePrecision},
-    IndexPath,
+    select::{SearchableVec, SelectEvent},
+    time_field::{TimeFieldEvent, TimeFieldState},
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::{FieldKind, Moment},
-    Became, Daemon, DaemonInfo, PermissionMode, SessionId, Trigger, TriggerTarget, TriggerTime,
+    surface::Moment, Became, Daemon, DaemonInfo, PermissionMode, SessionId, Trigger, TriggerTarget,
+    TriggerTime,
 };
 
 use super::TriggersFields;
 use crate::{
-    machines::{MachineId, SessionKey},
+    machines::MachineId,
     pull_requests,
-    rail::short_id,
     settings_view::{
         configured::form::Tried,
         exit::{self, Exit, Leaves, Loss},
@@ -40,7 +39,10 @@ use crate::{
     },
     triggers::{Triggers, BY_HAND, ONCE_FOUND},
     typed::{waits_while, Waits},
-    workspaces::tilde,
+};
+use choices::{
+    agent_choices, choices, mode_choices, project_choices, run_choices, session_choices, Choice,
+    Choices,
 };
 
 /// The dialog's width, in rems, as the hook dialog's.
@@ -65,8 +67,10 @@ enum Runs {
 }
 
 impl Runs {
-    fn of(when: Option<&TriggerTime>) -> Self {
-        match when {
+    /// `None` for a kind a newer rho sends.
+    fn of(when: Option<&TriggerTime>) -> Option<Self> {
+        Some(match when {
+            Some(TriggerTime::Daily { .. }) => Self::Daily,
             Some(TriggerTime::Every { .. }) => Self::Every,
             Some(TriggerTime::Once {
                 every_seconds: None,
@@ -74,8 +78,8 @@ impl Runs {
             }) => Self::OnceAt,
             Some(TriggerTime::Once { .. }) => Self::OnceFound,
             None => Self::ByHand,
-            Some(_) => Self::Daily,
-        }
+            Some(_) => return None,
+        })
     }
 
     fn label(self) -> &'static str {
@@ -150,48 +154,6 @@ enum Problem {
     Limit,
 }
 
-/// One choice of a select.
-#[derive(Clone)]
-struct Choice<T> {
-    value: T,
-    title: SharedString,
-}
-
-impl<T> Choice<T> {
-    fn new(value: T, title: impl Into<SharedString>) -> Self {
-        Self {
-            value,
-            title: title.into(),
-        }
-    }
-}
-
-impl<T: Clone + PartialEq + 'static> SelectItem for Choice<T> {
-    type Value = T;
-
-    fn value(&self) -> &T {
-        &self.value
-    }
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-}
-
-type Choices<T> = SelectState<SearchableVec<Choice<T>>>;
-
-/// A select of `items`, at `selected` if it is one.
-fn choices<T: Clone + PartialEq + 'static>(
-    items: Vec<Choice<T>>,
-    selected: Option<&T>,
-    window: &mut Window,
-    cx: &mut Context<'_, Choices<T>>,
-) -> Choices<T> {
-    let at = items.iter().position(|item| Some(&item.value) == selected);
-    let at = at.map(|row| IndexPath::default().row(row));
-    SelectState::new(SearchableVec::new(items), at, window, cx)
-}
-
 /// Which of the later fields the machine's rho takes.
 #[derive(Clone, Copy)]
 struct Takes {
@@ -227,6 +189,9 @@ pub(super) struct TriggerForm {
     takes: Takes,
     /// The trigger edited, or that a save whose answer was lost added.
     base: Option<Trigger>,
+    /// When it ran as the dialog opened, and what the fields then made of
+    /// that: they hold less, such as no seconds of a set time.
+    opened: (Option<TriggerTime>, Result<Option<TriggerTime>, Problem>),
     /// Whether an agent added it, which limits its new sessions until a
     /// person saves it.
     is_agents: bool,
@@ -262,17 +227,12 @@ pub(super) struct TriggerForm {
 /// Whether the dialog can show all of `trigger`: a newer rho may send what
 /// this one has no field for, which a save would lose.
 pub(super) fn can_edit(trigger: &Trigger) -> bool {
-    let known_time = matches!(
-        trigger.when,
-        None | Some(
-            TriggerTime::Every { .. } | TriggerTime::Daily { .. } | TriggerTime::Once { .. }
-        )
-    );
     let known_target = matches!(
         trigger.target,
         TriggerTarget::Session { .. } | TriggerTarget::Workspace { .. }
     );
     let mode = trigger.permission_mode;
+    let known_time = Runs::of(trigger.when.as_ref()).is_some();
     known_time && known_target && mode.is_none_or(|it| PermissionMode::from_wire(it).is_some())
 }
 
@@ -359,6 +319,9 @@ impl Settles for TriggerForm {
     fn became(&self, sent: &Sent, now: Option<Trigger>) -> Became<Trigger, &'static str> {
         match now {
             Some(now) if is_same(&now, &sent.trigger) => Became::Landed(now),
+            None if matches!(sent.trigger.when, Some(TriggerTime::Once { .. })) => {
+                Became::Conflict("Rho doesn't have this trigger. It may have run already.")
+            }
             now if now == sent.over => Became::Untouched,
             _ => {
                 Became::Conflict("Something else changed this trigger. Close this and look again.")
@@ -373,6 +336,7 @@ impl Settles for TriggerForm {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        self.opened = (base.when.clone(), self.when(cx));
         self.base = Some(base);
         !self
             .draft(cx)
@@ -431,7 +395,9 @@ impl Start {
     /// From the trigger edited, or for a new one.
     fn of(trigger: Option<&Trigger>) -> Self {
         let mut start = Self {
-            runs: trigger.map_or(Runs::Daily, |it| Runs::of(it.when.as_ref())),
+            runs: trigger
+                .map_or(Some(Runs::Daily), |it| Runs::of(it.when.as_ref()))
+                .unwrap_or(Runs::Daily),
             daily: MORNING.to_owned(),
             seconds: Unit::Hours.seconds(),
             once_at: None,
@@ -483,6 +449,14 @@ impl TriggerForm {
         let was = base.as_ref();
         let start = Start::of(was);
         let unit = Unit::of(start.seconds);
+        let mut when = was.and_then(|was| was.when.clone());
+        if let Some(TriggerTime::Once {
+            at,
+            every_seconds: Some(_),
+        }) = &mut when
+        {
+            *at = start.checks_from;
+        }
         let projects = project_choices(fields, machine, start.path.as_ref(), cx);
         let sessions = session_choices(fields, machine, start.session.as_ref(), cx);
         let shown = fields.project.as_ref();
@@ -525,11 +499,11 @@ impl TriggerForm {
                     .default_value(prompt)
             }),
             runs: cx.new(|cx| choices(run_choices(takes), Some(&start.runs), window, cx)),
-            daily: time_field(&start.daily, window, cx),
+            daily: time::of_day(&start.daily, window, cx),
             every,
             unit,
-            once_at: moment_picker(start.once_at, window, cx),
-            checks_from: moment_picker(start.checks_from, window, cx),
+            once_at: time::picker(start.once_at, window, cx),
+            checks_from: time::picker(start.checks_from, window, cx),
             goes: match start.session {
                 Some(_) => Goes::Existing,
                 None => Goes::New,
@@ -555,8 +529,10 @@ impl TriggerForm {
             exit: Exit::default(),
             waits: waits_while(cx, |this: &Self, _| this.touched && !this.exit.is_closed()),
             edits: Vec::new(),
+            opened: (when, Ok(None)),
             base,
         };
+        form.opened.1 = form.when(cx);
         form.edits = form.follow(window, cx);
         if takes.agent_and_mode {
             form.read_agents(window, cx);
@@ -653,93 +629,95 @@ impl TriggerForm {
         picked.unwrap_or(Runs::Daily)
     }
 
-    /// The trigger as the fields hold it, or what keeps them from being one.
-    fn draft(&self, cx: &App) -> Result<Trigger, Vec<Problem>> {
-        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let mut problems = Vec::new();
-        let name = text(&self.name);
-        let known = self.triggers.read(cx).get(&self.machine, &name);
-        // One of its own may be listed before its save is answered.
-        if known.is_some() && !self.is_placed() && !self.saves.is_busy() {
-            problems.push(Problem::NameTaken);
-        }
-        // The stand-in is never sent, as a problem goes with it.
-        let mut needed = |value: Option<u64>, problem| {
-            value.unwrap_or_else(|| {
-                problems.push(problem);
-                0
-            })
+    /// When the fields say it runs.
+    fn when(&self, cx: &App) -> Result<Option<TriggerTime>, Problem> {
+        let every = || {
+            let every = self.every.read(cx).value().trim().parse::<u64>().ok();
+            let seconds = every.and_then(|every| every.checked_mul(self.unit.seconds()));
+            seconds.ok_or(Problem::Interval)
         };
-        let every = text(&self.every).parse::<u64>().ok();
-        let every = every.and_then(|every| every.checked_mul(self.unit.seconds()));
-        let runs = self.runs(cx);
-        let when = match runs {
-            Runs::Daily => Some(TriggerTime::Daily {
+        Ok(Some(match self.runs(cx) {
+            Runs::Daily => TriggerTime::Daily {
                 at: Moment::Time(self.daily.read(cx).time()).to_iso(),
-            }),
-            Runs::Every => Some(TriggerTime::Every {
-                seconds: needed(every, Problem::Interval),
-            }),
-            Runs::OnceAt => Some(TriggerTime::Once {
-                at: Some(needed(moment(&self.once_at, cx), Problem::Moment)),
+            },
+            Runs::Every => TriggerTime::Every { seconds: every()? },
+            Runs::OnceAt => TriggerTime::Once {
+                at: Some(time::picked(&self.once_at, cx).ok_or(Problem::Moment)?),
                 every_seconds: None,
-            }),
-            Runs::OnceFound => Some(TriggerTime::Once {
-                at: moment(&self.checks_from, cx),
-                every_seconds: Some(needed(every, Problem::Interval)),
-            }),
-            Runs::ByHand => None,
-        };
-        let check = Some(text(&self.check)).filter(|check| !check.is_empty());
-        if runs == Runs::OnceFound && check.is_none() {
-            problems.push(Problem::Check);
-        }
-        let limit = Some(text(&self.limit)).filter(|limit| !limit.is_empty() && !runs.is_once());
-        let limit = limit.and_then(|limit| {
-            let limit = limit.parse::<u32>().ok();
-            if limit.is_none() {
-                problems.push(Problem::Limit);
-            }
-            limit
-        });
-        let target = match self.goes {
+            },
+            Runs::OnceFound => TriggerTime::Once {
+                at: time::picked(&self.checks_from, cx),
+                every_seconds: Some(every()?),
+            },
+            Runs::ByHand => return Ok(None),
+        }))
+    }
+
+    /// Where the fields say its prompt goes.
+    fn target(&self, cx: &App) -> Result<TriggerTarget, Problem> {
+        match self.goes {
             Goes::New => {
                 let path = self.project.read(cx).selected_value().cloned();
-                path.map(|path| TriggerTarget::Workspace { path })
-                    .ok_or(Problem::Project)
+                let path = path.ok_or(Problem::Project)?;
+                Ok(TriggerTarget::Workspace { path })
             }
             Goes::Existing => {
                 let session = self.session.read(cx).selected_value().cloned();
-                session
-                    .map(|session| TriggerTarget::Session {
-                        session: session.into(),
-                    })
-                    .ok_or(Problem::Session)
+                let session = session.ok_or(Problem::Session)?.into();
+                Ok(TriggerTarget::Session { session })
+            }
+        }
+    }
+
+    /// The trigger as the fields hold it, or what keeps them from being one.
+    fn draft(&self, cx: &App) -> Result<Trigger, Vec<Problem>> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let runs = self.runs(cx);
+        let name = text(&self.name);
+        let known = self.triggers.read(cx).get(&self.machine, &name);
+        // One of its own may be listed before its save is answered, or after
+        // that answer was lost.
+        let own = self.is_placed() || self.saves.is_busy() || self.saves.may_land();
+        let taken = known.is_some() && !own;
+        let check = Some(text(&self.check)).filter(|check| !check.is_empty());
+        let unchecked = runs == Runs::OnceFound && check.is_none();
+        let limit = Some(text(&self.limit)).filter(|limit| !limit.is_empty() && !runs.is_once());
+        let limit = limit.map(|limit| limit.parse::<u32>().map_err(|_| Problem::Limit));
+        let (when, target, limit) = match (self.when(cx), self.target(cx), limit.transpose()) {
+            (Ok(when), Ok(target), Ok(limit)) if !taken && !unchecked => (when, target, limit),
+            (when, target, limit) => {
+                let ours = [
+                    taken.then_some(Problem::NameTaken),
+                    unchecked.then_some(Problem::Check),
+                ];
+                let theirs = [when.err(), target.err(), limit.err()];
+                return Err(ours.into_iter().chain(theirs).flatten().collect());
             }
         };
-        let target = match target {
-            Ok(target) if problems.is_empty() => target,
-            Ok(_) => return Err(problems),
-            Err(problem) => {
-                problems.push(problem);
-                return Err(problems);
-            }
+        let prompt = self.prompt.read(cx).value();
+        // From the one edited, for what the form has no field for.
+        let mut trigger = match &self.base {
+            Some(base) => base.clone(),
+            None => Trigger::new(name, "", target.clone()),
         };
-        let mut trigger = Trigger::new(name, self.prompt.read(cx).value(), target);
-        trigger.when = when;
+        trigger.prompt = prompt.into();
+        trigger.target = target;
+        trigger.when = if self.opened.1.as_ref() == Ok(&when) && self.base.is_some() {
+            self.opened.0.clone()
+        } else {
+            when
+        };
         trigger.check = check.filter(|_| runs != Runs::OnceAt);
         trigger.daily_limit = limit;
-        // As its switch in the list has it by now.
-        trigger.paused = match (known, &self.base) {
-            (Some(known), _) => known.trigger.paused,
-            (None, Some(base)) => base.paused,
-            (None, None) => false,
-        };
-        if self.goes == Goes::New {
-            trigger.agent = self.agent.read(cx).selected_value().cloned().flatten();
-            let mode = self.mode.read(cx).selected_value().copied().flatten();
-            trigger.permission_mode = mode.map(PermissionMode::to_wire);
+        if let Some(known) = known {
+            // As its switch in the list has it by now.
+            trigger.paused = known.trigger.paused;
         }
+        let new = self.goes == Goes::New;
+        let agent = self.agent.read(cx).selected_value().cloned().flatten();
+        trigger.agent = agent.filter(|_| new);
+        let mode = self.mode.read(cx).selected_value().copied().flatten();
+        trigger.permission_mode = mode.filter(|_| new).map(PermissionMode::to_wire);
         Ok(trigger)
     }
 }
@@ -753,141 +731,4 @@ fn picked<T: Clone + PartialEq + 'static>(
         select,
         |this, _, _: &SelectEvent<SearchableVec<Choice<T>>>, cx| this.edited(cx),
     )
-}
-
-/// When a trigger can run, as far as its machine's rho `takes` it.
-fn run_choices(takes: Takes) -> Vec<Choice<Runs>> {
-    [
-        Runs::Daily,
-        Runs::Every,
-        Runs::OnceAt,
-        Runs::OnceFound,
-        Runs::ByHand,
-    ]
-    .into_iter()
-    .filter(|runs| takes.once || !runs.is_once())
-    .map(|runs| Choice::new(runs, runs.label()))
-    .collect()
-}
-
-/// The modes new sessions can open in, after the one any there gets.
-fn mode_choices() -> Vec<Choice<Option<PermissionMode>>> {
-    let modes = PermissionMode::ALL.map(|mode| Choice::new(Some(mode), mode.label()));
-    [Choice::new(None, "Default")]
-        .into_iter()
-        .chain(modes)
-        .collect()
-}
-
-/// A field for a time of day, at `at`.
-fn time_field(
-    at: &str,
-    window: &mut Window,
-    cx: &mut Context<'_, TriggerForm>,
-) -> Entity<TimeFieldState> {
-    cx.new(|cx| {
-        let mut field = TimeFieldState::new(window, cx).precision(TimePrecision::Minute);
-        if let Some(Moment::Time(at)) = FieldKind::Time.moment(at) {
-            field.set_time(at, window, cx);
-        }
-        field
-    })
-}
-
-/// A picker of a moment on this device's clock, at the Unix second `at`.
-fn moment_picker(
-    at: Option<u64>,
-    window: &mut Window,
-    cx: &mut Context<'_, TriggerForm>,
-) -> Entity<DatePickerState> {
-    let local = at
-        .and_then(|at| DateTime::from_timestamp(i64::try_from(at).ok()?, 0))
-        .map(|at| at.with_timezone(&Local).format(MOMENT).to_string());
-    cx.new(|cx| {
-        let mut picker = DatePickerState::new(window, cx)
-            .date_format("%Y-%m-%d %H:%M")
-            .time_precision(TimePrecision::Minute);
-        if let Some(Moment::Time(morning)) = FieldKind::Time.moment(MORNING) {
-            picker = picker.default_time(morning);
-        }
-        let shown = local.and_then(|local| FieldKind::DateTime.moment(&local));
-        if let Some(Moment::DateTime(at)) = shown {
-            picker.set_date_time(at, window, cx);
-        }
-        picker
-    })
-}
-
-/// How a moment goes between the picker's time type and chrono's, which
-/// knows this device's zone.
-const MOMENT: &str = "%Y-%m-%dT%H:%M";
-
-/// The Unix second `picker` is at; `None` for none, or one that this
-/// device's clock skips.
-fn moment(picker: &Entity<DatePickerState>, cx: &App) -> Option<u64> {
-    let at = picker.read(cx).date_time().start()?;
-    let at = NaiveDateTime::parse_from_str(&Moment::DateTime(at).to_iso(), MOMENT).ok()?;
-    let at = at.and_local_timezone(Local).earliest()?;
-    u64::try_from(at.timestamp()).ok()
-}
-
-/// `machine`'s projects, and the folder `used` by the trigger edited.
-fn project_choices(
-    fields: &TriggersFields,
-    machine: &MachineId,
-    used: Option<&PathBuf>,
-    cx: &App,
-) -> Vec<Choice<PathBuf>> {
-    let home = fields.workspaces.read(cx).home(machine);
-    let projects = fields.projects.read(cx);
-    let roots = projects.roots().filter(|root| root.machine == *machine);
-    let mut paths: Vec<PathBuf> = roots.map(|root| root.path.clone()).collect();
-    paths.extend(used.filter(|used| !paths.contains(used)).cloned());
-    let choice = |path: PathBuf| {
-        let title = tilde(&path, home.as_deref());
-        Choice::new(path, title)
-    };
-    paths.into_iter().map(choice).collect()
-}
-
-/// `machine`'s sessions, the last used first, each with its project, and the
-/// one `used` by the trigger edited.
-fn session_choices(
-    fields: &TriggersFields,
-    machine: &MachineId,
-    used: Option<&SessionId>,
-    cx: &App,
-) -> Vec<Choice<SessionId>> {
-    let (sidebar, workspaces) = (fields.sidebar.read(cx), fields.workspaces.read(cx));
-    let mut rows: Vec<_> = sidebar
-        .rows()
-        .filter(|row| row.id.machine == *machine && !row.only_heard())
-        .collect();
-    rows.sort_by_key(|row| Reverse(row.updated));
-    let choice = |row: &rho_ui_core::session_list::Row| {
-        let project = &workspaces.get(row.workspace).short_name;
-        let title = format!("{} · {project}", row.display_title());
-        Choice::new(row.id.id.clone(), title)
-    };
-    let mut sessions: Vec<_> = rows.into_iter().map(choice).collect();
-    let unlisted = used.filter(|used| {
-        let key = SessionKey::new(machine.clone(), (*used).clone());
-        sidebar.row(&key).is_none()
-    });
-    sessions.extend(unlisted.map(|session| {
-        let title = format!("Session {}", short_id(session.as_str()));
-        Choice::new(session.clone(), title)
-    }));
-    sessions
-}
-
-/// The agents `ids`, after the default one, and the one `used` by the trigger
-/// edited.
-fn agent_choices(used: Option<&String>, mut ids: Vec<String>) -> Vec<Choice<Option<String>>> {
-    ids.extend(used.filter(|used| !ids.contains(used)).cloned());
-    let named = ids.into_iter().map(|id| Choice::new(Some(id.clone()), id));
-    [Choice::new(None, "Default")]
-        .into_iter()
-        .chain(named)
-        .collect()
 }

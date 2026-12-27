@@ -21,7 +21,7 @@ A check is a shell command that Rho runs first. Only the lines it hasn't printed
 
 ## Triggers that run once
 
-**Once, when a check finds something** repeats its check until that prints anything, sends the result, and is gone. Here, what the check prints at first counts as found, so it may run right away. Set **Check from** under **Advanced** to start later.
+**Once, when a check finds something** repeats its check until that prints anything, sends the result, and is gone. Here, what the check prints at first counts as found, so it may run right away. Set **Check from** under **Advanced** to start later; Rho then doesn't try the check before it saves the trigger.
 
 Running a one-time trigger yourself uses it up.
 
