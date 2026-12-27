@@ -1,6 +1,6 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
 //! and a box for each message it sent. What it did for
-//! that shows only with details; how a turn ended that sent nothing always
+//! that shows only with details; how a turn ended that gave no answer always
 //! does. Others' messages are drawn as they were typed, never as Markdown.
 
 mod participant;
@@ -73,7 +73,7 @@ enum ChatRow {
     /// Said in it, by whomever, a surface to use, how what the bot asked for
     /// ended, or a handoff to another model.
     Said,
-    /// What the bot wrote last in a turn that sent nothing: it shows in
+    /// What the bot wrote last in a turn that gave no answer: it shows in
     /// place of a message.
     Unsent,
     /// A message on its way or refused, which shows with details alone.
@@ -86,8 +86,8 @@ enum ChatRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ending<'a> {
     Cut(&'a CutShort),
-    /// It sent nothing, not even a reaction. In a private chat, with the
-    /// entry of what it wrote last, if anything.
+    /// It sent nothing here, not even a reaction. In a private chat, with
+    /// the entry of what it wrote last, if anything.
     Silent(Option<usize>),
 }
 
@@ -211,6 +211,8 @@ impl Transcript {
         let changed = self.discord != names;
         if changed {
             self.discord = names;
+            // A longer name may take a line of its own.
+            self.remeasure(0..self.timeline.rows().len(), cx);
             self.find_changed(0..entries.len(), entries, cx);
         }
         changed
@@ -339,10 +341,11 @@ impl Transcript {
         }
         let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
         let wrote = ran.rfind(wrote).filter(|_| chat.private);
-        // A post elsewhere is no answer, but says enough of a turn that wrote
-        // nothing.
-        let silent = wrote.is_some() || !said.any(|entry| sent(entry).is_some());
-        silent.then_some(Ending::Silent(wrote))
+        match wrote {
+            // A post elsewhere is no answer, but says enough alone.
+            None if said.any(|entry| sent(entry).is_some()) => None,
+            wrote => Some(Ending::Silent(wrote)),
+        }
     }
 
     /// What the bot reacted with to entry `ix`, the message that began its

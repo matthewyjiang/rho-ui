@@ -932,14 +932,15 @@ fn a_post_to_a_channel_is_no_private_answer() {
         ],
         "I posted it. John also asked for a changelog, so tell me if you want one.",
     );
-    ui.wait_until("the post", |window, _, _| is_visible(window, "post-1"));
+    ui.wait_until("what it wrote", |window, _, _| {
+        is_visible(window, "unsent-2")
+    });
     ui.settle();
     ui.shot("wide");
     scale_window(&mut ui, 100, (390., 700.));
     ui.shot("phone");
     assert_eq!(ui.label("post-1-to").as_deref(), Some("Posted to #agents"));
     assert_eq!(ui.label("post-1-mentions").as_deref(), Some("@matt"));
-    ui.act(|window, _| assert!(is_visible(window, "unsent-2")));
 
     ui.fake().deliver_messages(
         &id,
@@ -952,6 +953,7 @@ fn a_post_to_a_channel_is_no_private_answer() {
     ui.wait_until("the second post", |window, _, _| {
         is_visible(window, "post-4")
     });
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
     ui.settle();
     ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
 }

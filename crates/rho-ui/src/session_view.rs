@@ -1179,9 +1179,9 @@ impl SessionView {
         let new_faces = self.transcript.set_bots(bots.faces());
         let reached = bots.reached();
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
-        // Away, its bots aren't known: the names found before stay.
-        let new_names = !self.bot.unsaid
-            && (self.transcript).name_discord(bots.discord_names(&key.machine), entries, cx);
+        // While its bots aren't known, the names found before stay.
+        let new_names = (bots.discord_names(&key.machine))
+            .is_some_and(|names| self.transcript.name_discord(names, entries, cx));
         if self.transcript.set_reached(reached, cx) || new_faces || new_names {
             cx.notify();
         }

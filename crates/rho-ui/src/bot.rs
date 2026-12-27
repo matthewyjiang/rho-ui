@@ -509,19 +509,22 @@ impl Bots {
     }
 
     /// What the Discord channels of `machine`'s bots, and the accounts there,
-    /// are called, by id.
-    pub(crate) fn discord_names(&self, machine: &MachineId) -> HashMap<String, String> {
-        let bots = self
-            .live(machine)
-            .filter_map(|(_, bot)| bot.discord.as_ref());
-        let channels = bots.flat_map(|on| &on.channels);
+    /// are called, by id; `None` while its bots aren't known.
+    pub(crate) fn discord_names(&self, machine: &MachineId) -> Option<HashMap<String, String>> {
+        let Listing::Read(roster) = self.listing(machine)? else {
+            return None;
+        };
+        let bots = roster.values().filter_map(|entry| entry.bot.as_ref());
+        let channels = bots
+            .filter_map(|bot| bot.discord.as_ref())
+            .flat_map(|on| &on.channels);
         let names = channels.flat_map(|channel| {
             let accounts = channel.accounts.iter();
             accounts
                 .map(|account| (account.id.clone(), account.name.clone()))
                 .chain([(channel.id.clone(), format!("#{}", channel.name))])
         });
-        names.collect()
+        Some(names.collect())
     }
 
     /// The daemon of each connected machine that names itself.
