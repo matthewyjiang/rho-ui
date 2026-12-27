@@ -7,7 +7,7 @@ mod participant;
 
 pub(super) use participant::Avatars;
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -200,6 +200,28 @@ impl Transcript {
         changed
     }
 
+    /// What the bot's Discord channels, and the accounts there, are called,
+    /// by id. Says whether that changed.
+    pub(crate) fn name_discord(
+        &mut self,
+        names: HashMap<String, String>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) -> bool {
+        let changed = self.discord != names;
+        if changed {
+            self.discord = names;
+            self.find_changed(0..entries.len(), entries, cx);
+        }
+        changed
+    }
+
+    /// The accounts `post` @s, `@john @sam`, by name where that is known.
+    pub(super) fn mentions(&self, post: &Post) -> String {
+        let name = |who| format!("@{}", self.discord.get(who).unwrap_or(who));
+        post.mentions.iter().map(name).collect::<Vec<_>>().join(" ")
+    }
+
     /// The connected machines, by their daemons, whose sessions open from
     /// here. Says whether that changed.
     pub(crate) fn set_reached(&mut self, reached: Vec<DaemonId>, cx: &mut App) -> bool {
@@ -310,11 +332,17 @@ impl Transcript {
         let mut said = entries[ran.clone()].iter();
         // A card is for the person alone.
         let shown = |entry: &Entry| chat.private && matches!(entry, Entry::Surface(_));
-        if said.any(|entry| sent(entry).is_some() || reaction(entry).is_some() || shown(entry)) {
+        let here = |entry| sent(entry).is_some_and(|post| post.destination.is_none());
+        let answers = |entry| here(entry) || reaction(entry).is_some() || shown(entry);
+        if said.clone().any(answers) {
             return None;
         }
         let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
-        Some(Ending::Silent(ran.rfind(wrote).filter(|_| chat.private)))
+        let wrote = ran.rfind(wrote).filter(|_| chat.private);
+        // A post elsewhere is no answer, but says enough of a turn that wrote
+        // nothing.
+        let silent = wrote.is_some() || !said.any(|entry| sent(entry).is_some());
+        silent.then_some(Ending::Silent(wrote))
     }
 
     /// What the bot reacted with to entry `ix`, the message that began its
@@ -563,21 +591,31 @@ impl Transcript {
     fn render_post(&self, ix: usize, tool: &ToolCall, window: &Window, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
         // The names are other people's text, so not part of the Markdown.
-        let mentions = tool.post().map_or("", |post| &post.mentions);
+        let mentions = tool.post().map_or_default(|post| self.mentions(post));
         let mentions = (!mentions.is_empty()).then(|| {
             let marks = (self.find).marks(self.ix(ix), Field::Card(0, CardPart::Chip), cx);
             div()
                 .id(SharedString::from(format!("{id}-mentions")))
                 .test_support()
-                .aria_label(mentions.to_owned())
+                .aria_label(mentions.clone())
                 .truncate()
-                .child(marks.text(mentions.to_owned(), cx))
+                .child(marks.text(mentions, cx))
         });
         let body = v_flex().children(mentions).child(self.written(ix, cx));
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                let bubble = Self::bot_box(id, body);
+                let to = tool.post().and_then(|post| post.destination.as_ref());
+                let to = to.map(|to| {
+                    let name = self.discord.get(to).map_or("Discord", String::as_str);
+                    let (id, said) = (format!("{id}-to"), format!("Posted to {name}"));
+                    note(id.into(), Lucide::Send, said, theme.muted_foreground)
+                });
+                let bubble = v_flex()
+                    .gap(space::PART)
+                    .children(to)
+                    .child(Self::bot_box(id, body))
+                    .into_any_element();
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };

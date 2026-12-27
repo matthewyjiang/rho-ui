@@ -914,6 +914,48 @@ fn the_private_chat_shows_only_what_was_said() {
     });
 }
 
+/// What the bot posts on Discord from its private chat names the channel, and
+/// is no answer to its person: what it wrote last still shows. Nothing says
+/// that a turn that only posted ended without one.
+#[test]
+fn a_post_to_a_channel_is_no_private_answer() {
+    let mut ui = open_bot("bot-post-to", &["c-agents"]);
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Tell #agents that the fix is out."),
+            Delivered::PostTo("c-agents", "u-matt", "The fix is out in **0.34.1**."),
+        ],
+        "I posted it. John also asked for a changelog, so tell me if you want one.",
+    );
+    ui.wait_until("the post", |window, _, _| is_visible(window, "post-1"));
+    ui.settle();
+    ui.shot("wide");
+    scale_window(&mut ui, 100, (390., 700.));
+    ui.shot("phone");
+    assert_eq!(ui.label("post-1-to").as_deref(), Some("Posted to #agents"));
+    assert_eq!(ui.label("post-1-mentions").as_deref(), Some("@matt"));
+    ui.act(|window, _| assert!(is_visible(window, "unsent-2")));
+
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Thank them too."),
+            Delivered::PostTo("c-agents", "u-matt", "Thanks!"),
+        ],
+        "",
+    );
+    ui.wait_until("the second post", |window, _, _| {
+        is_visible(window, "post-4")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
+}
+
 /// Reading older posts keeps both the activity and the page in place.
 #[test]
 fn bot_activity_above_the_end() {

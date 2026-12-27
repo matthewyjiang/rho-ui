@@ -29,6 +29,9 @@ pub enum Delivered<'a> {
     /// What the bot sends, to an account it @s by name, or to none: posted,
     /// or refused with why.
     Post(&'a str, &'a str, Result<(), &'a str>),
+    /// What the bot posts from its private chat: to a linked channel, @ing a
+    /// member there, both by id.
+    PostTo(&'a str, &'a str, &'a str),
     /// The emoji the bot reacts with: taken, or refused with why.
     React(&'a str, Result<(), &'a str>),
 }
@@ -172,6 +175,12 @@ impl FakeSession {
                         serde_json::json!({ "text": text, "mention": [to] })
                     };
                     self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, *posted);
+                }
+                Delivered::PostTo(channel, member, text) => {
+                    let input = serde_json::json!({
+                        "text": text, "destination": channel, "mentions": [member],
+                    });
+                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, Ok(()));
                 }
                 Delivered::React(emoji, taken) => {
                     let input = serde_json::json!({ "emoji": emoji });

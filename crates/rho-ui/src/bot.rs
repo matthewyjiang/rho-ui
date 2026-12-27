@@ -508,6 +508,22 @@ impl Bots {
             .collect()
     }
 
+    /// What the Discord channels of `machine`'s bots, and the accounts there,
+    /// are called, by id.
+    pub(crate) fn discord_names(&self, machine: &MachineId) -> HashMap<String, String> {
+        let bots = self
+            .live(machine)
+            .filter_map(|(_, bot)| bot.discord.as_ref());
+        let channels = bots.flat_map(|on| &on.channels);
+        let names = channels.flat_map(|channel| {
+            let accounts = channel.accounts.iter();
+            accounts
+                .map(|account| (account.id.clone(), account.name.clone()))
+                .chain([(channel.id.clone(), format!("#{}", channel.name))])
+        });
+        names.collect()
+    }
+
     /// The daemon of each connected machine that names itself.
     pub(crate) fn reached(&self) -> Vec<DaemonId> {
         let identities = (self.machines.iter()).filter_map(|on| on.daemon.info().identity());

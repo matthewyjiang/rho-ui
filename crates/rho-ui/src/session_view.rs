@@ -1178,7 +1178,11 @@ impl SessionView {
         let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
         let new_faces = self.transcript.set_bots(bots.faces());
         let reached = bots.reached();
-        if self.transcript.set_reached(reached, cx) || new_faces {
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        // Away, its bots aren't known: the names found before stay.
+        let new_names = !self.bot.unsaid
+            && (self.transcript).name_discord(bots.discord_names(&key.machine), entries, cx);
+        if self.transcript.set_reached(reached, cx) || new_faces || new_names {
             cx.notify();
         }
         self.name_asker(cx);
