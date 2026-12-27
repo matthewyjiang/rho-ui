@@ -288,6 +288,8 @@ impl Kinetic {
         // lines too, so there they glide instead of flinging.
         let wheel = in_lines || browser_has_notch();
         if page && !wheel {
+            // A glide under way goes on beside it: cut short, its notch
+            // wouldn't go the whole distance.
             return;
         }
         if wheel {

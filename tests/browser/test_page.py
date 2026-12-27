@@ -560,7 +560,8 @@ def test_a_wheel_glides_and_a_touchpad_scrolls_as_sent(page):
         distance = pytest.approx(sum(turns), abs=1)
         moved = lambda: page.tab.evaluate("tops.at(-1) - tops[0]")
         page.wait("the whole distance", lambda: moved() == distance)
-        # Longer than a fling waits to start.
+        # Longer than a fling waits to start: a headless browser draws 60
+        # frames a second at most.
         for _ in range(10):
             page.frame()
         assert moved() == distance, "it stops there"
