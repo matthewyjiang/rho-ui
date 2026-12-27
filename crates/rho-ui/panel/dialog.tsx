@@ -12,28 +12,43 @@ type Props = Parameters<typeof Panels.Dialog>[0];
 /** The dialog around a field: Enter in the field confirms it, and Escape closes it. */
 export const Asking = context<{ confirm?: () => void; close: () => void } | null>(null);
 
+/** Of each dialog, by its place: whether it is on screen, and how often the user closed it. */
+const dialogs = new Map<string, { shown: boolean; closes: number }>();
+
 export function Dialog(props: Props) {
   const where = within(() => props.title);
+  const kept = () => {
+    const place = `${where.name()}/${where.id()}`;
+    let dialog = dialogs.get(place);
+    if (!dialog) dialogs.set(place, (dialog = { shown: false, closes: 0 }));
+    return dialog;
+  };
+  const close = () => { kept().closes++; props.onClose(); };
   return (
-    <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+    <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) close(); }}
       accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}
       class="flex-1 px-4 pt-4" style={{ paddingBottom: "calc(env(keyboard-inset-height) + 16px)" }}>
-      <Column><Opened {...props} where={where} /></Column>
+      <Column><Opened {...props} onClose={close} where={where} dialog={kept()} /></Column>
     </Base>
   );
 }
 
 /** Made anew each time the dialog opens, so nothing of the last time is left in it but an action that still runs. */
-function Opened(props: Props & { where: Place }) {
+function Opened(props: Props & { where: Place; dialog: { shown: boolean; closes: number } }) {
   const said = signal("");
   const behind = Trouble();
+  const { dialog } = props;
   let shut = false;
-  cleanup(() => { shut = true; });
+  dialog.shown = true;
+  cleanup(() => { shut = true; dialog.shown = false; });
   // An action goes on when the dialog is closed, and what went wrong then shows on the panel.
   const trouble = Object.assign(() => said(), { set: (why: string) => (shut ? behind : said).set(why) });
   const { busy, run } = action(() => "confirm", () => props.confirm?.onPress, props.where, trouble);
   const confirm = async () => {
-    if (props.confirm && !props.confirm.disabled && await run() && !shut) props.onClose();
+    const { closes } = dialog;
+    if (!props.confirm || props.confirm.disabled || !await run()) return;
+    // The view may have drawn it anew meanwhile, but one that was opened again stays.
+    if (dialog.shown && dialog.closes === closes) props.onClose();
   };
   return (
     <>
