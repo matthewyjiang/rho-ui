@@ -81,7 +81,11 @@ pub(super) fn pick(ui: &mut Harness, id: &str) {
 
 /// Its private chat, opened from Settings.
 fn open_chat(name: &'static str) -> (Harness, SessionId) {
-    let mut ui = open_page(name);
+    open_chat_from(open_page(name))
+}
+
+/// Its private chat, opened from `ui`, Settings on the Bot page.
+fn open_chat_from(mut ui: Harness) -> (Harness, SessionId) {
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-open"));
     ui.click("bot-open");
@@ -1004,6 +1008,49 @@ fn a_post_to_a_channel_is_no_private_answer() {
     ui.wait_for_session("its end", |session| !session.state().is_busy());
     ui.settle();
     ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
+}
+
+/// A bot's message draws what a reply does: a picture by path shows, at its own
+/// size however short the text beside it, and a file's path links to the file.
+#[test]
+fn a_bots_message_draws_its_picture_and_links_its_file() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
+    let plot = home.join("bot/plot.png");
+    std::fs::create_dir(home.join("bot")).expect("make the bot's folder");
+    std::fs::write(&plot, crate::attachments::png(640, 320, BLUE)).expect("write the picture");
+    // Markdown reads a Windows path's `\.` as an escaped dot.
+    let plot = plot.display().to_string().replace('\\', "/");
+    let ui = open_page("bot-picture");
+    ui.fake().set_rho_home(&home);
+    let (mut ui, id) = open_chat_from(ui);
+    let picture = format!("Here:\n\n![The plot]({plot})");
+    let path = format!("It is in `{plot}`.");
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Plot it."),
+            Delivered::Post("", &picture, Ok(())),
+            Delivered::Post("", &path, Ok(())),
+        ],
+        "",
+    );
+    ui.wait_until("the messages", |window, _, _| is_visible(window, "post-2"));
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    ui.settle();
+    for (size, step) in [((1200., 800.), "wide"), ((390., 700.), "phone")] {
+        scale_window(&mut ui, 100, size);
+        ui.wait_until("the picture", |window, _, _| {
+            (window.try_find("picture"))
+                .is_some_and(|picture| picture.visible() && picture.bounds().size.width > px(200.))
+        });
+        ui.wait_until("the link", |window, _, _| {
+            let links = window.find_all_by_label("plot.png");
+            links.iter().any(gpui_kit::test::ElementSnapshot::visible)
+        });
+        ui.settle();
+        ui.shot(step);
+    }
 }
 
 /// Reading older posts keeps both the activity and the page in place.
