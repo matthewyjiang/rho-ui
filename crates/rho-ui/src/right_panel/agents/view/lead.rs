@@ -10,8 +10,9 @@ use gpui_kit::component::{
 use gpui_kit::Anchor;
 use rho_ui_core::PullRequestState;
 
+use super::super::parts::question_text;
 use super::*;
-use crate::design::CHROME;
+use crate::design::{space, CHROME};
 use crate::menus::DropdownMenu as _;
 use crate::session_list::Status;
 
@@ -135,8 +136,9 @@ impl AgentsSurface {
             )
     }
 
-    /// `agent`'s card, from its `row`: its title, its workstream's under a
-    /// `parent`, what it asks the person, and its state. It opens the agent.
+    /// `agent`'s card, from its `row`: its title, that of the `parent` it is
+    /// under, what it asks the person, and its state, where its lane
+    /// doesn't say it. It opens the agent.
     pub(super) fn card(
         &self,
         agent: &Agent,
@@ -146,9 +148,18 @@ impl AgentsSurface {
     ) -> Item {
         let row_id: SharedString = format!("agents-item-{}", agent.id).into();
         let id = agent.id.clone();
-        let state = self.agent_state(agent, &row_id, cx);
         // The job list can still hold a request its open view saw answered.
         let waits = matches!(agent.status, Some(Status::NeedsYou(_)));
+        let rollup = if waits {
+            Rollup {
+                says: None,
+                under: None,
+                ..agent.rollup
+            }
+        } else {
+            agent.rollup
+        };
+        let state = self.agent_state(agent, rollup, &row_id, cx);
         let list = self.sidebar.read(cx).list();
         let asks = row.asks.iter().filter(|_| waits);
         let asks = asks.enumerate().map(|(ix, ask)| {
@@ -156,9 +167,18 @@ impl AgentsSurface {
                 format!("{row_id}-ask-{ix}").into(),
                 sidebar::question(list, row, ask),
             )
+            .into_any_element()
         });
-        let asks: Vec<_> = asks.collect();
-        let card = Button::new(row_id)
+        let parent = parent.map(|row| {
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(SharedString::from(row.display_title()))
+                .into_any_element()
+        });
+        let lines = parent.into_iter().chain(asks).chain(state);
+        let card = Button::new(row_id.clone())
             .ghost()
             .tab_stop(false)
             .h_auto()
@@ -174,19 +194,28 @@ impl AgentsSurface {
                     .min_w_0()
                     .gap_1()
                     .child(div().text_sm().truncate().child(agent.title.clone()))
-                    .children(parent.map(|row| {
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(SharedString::from(row.display_title()))
-                    }))
-                    .children(asks)
-                    .children(state),
+                    .children(lines),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
         Item::row(RowId::Session(agent.id.clone()), agent.title.clone(), card)
     }
+}
+
+/// The header of `part`'s lane, over `count` cards: "Needs you · 5", which
+/// stands out, as its cards don't each say that they wait.
+fn lane_header(part: Part, count: usize, cx: &App) -> impl IntoElement {
+    let label = SharedString::from(format!("{} · {count}", part.label()));
+    let header = h_flex()
+        .id(part.id())
+        .test_support()
+        .aria_label(label.clone())
+        .gap(space::PART);
+    header_type(header, cx)
+        .when(part == Part::NeedsYou, |header| {
+            let (icon, color) = sidebar::status_icon(Status::NeedsYou(None), cx.theme());
+            header.text_color(color).child(Icon::new(icon).xsmall())
+        })
+        .child(label)
 }
 
 /// The board of `lanes`, a part each with its cards.
@@ -204,7 +233,7 @@ pub(super) fn board(
             .bg(cx.theme().muted)
             .p_2()
             .gap_2()
-            .child(part_header(part.id(), part.label(), cx))
+            .child(lane_header(part, cards.len(), cx))
             .children(cards)
     });
     h_flex()

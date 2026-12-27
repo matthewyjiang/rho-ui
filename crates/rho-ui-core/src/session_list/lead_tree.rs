@@ -47,7 +47,7 @@ pub enum StreamKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeadTree {
     /// Waiting sessions, including those whose daemon supplied no question text.
-    waiting: Vec<usize>,
+    pub waiting: Vec<usize>,
     lost: usize,
     /// The requests for the person, oldest first.
     pub asks: Vec<AskLine>,

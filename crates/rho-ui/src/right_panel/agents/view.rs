@@ -5,7 +5,7 @@ mod keys;
 mod lead;
 
 use self::keys::RowId;
-use super::parts::{ask_row, header_type, part, part_header, part_rows, question_text, row};
+use super::parts::{ask_row, header_type, part, part_header, part_rows, row};
 use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
 use rho_ui_core::{Kind, PullRequestId};
@@ -232,14 +232,16 @@ impl AgentsSurface {
         sidebar::rollup_line(row_id, rollup, open, cx.theme())
     }
 
+    /// What `rollup` says of `agent`, in its row or card `row_id`.
     fn agent_state(
         &self,
         agent: &Agent,
+        rollup: Rollup,
         row_id: &SharedString,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
         let pr = agent.pr.as_ref().map(|pr| pr.id.clone());
-        self.rollup(&agent.id, row_id, agent.rollup, pr, cx)
+        self.rollup(&agent.id, row_id, rollup, pr, cx)
     }
 
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
@@ -252,7 +254,7 @@ impl AgentsSurface {
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
-        let state = self.agent_state(agent, &row_id, cx);
+        let state = self.agent_state(agent, agent.rollup, &row_id, cx);
         let id = agent.id.clone();
         let row = row(&row_id, ends, agent.title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
@@ -263,9 +265,10 @@ impl AgentsSurface {
 impl AgentsSurface {
     /// Each part's rows. A lead's surface lists its tree: the requests
     /// under it that wait on the person, its workstreams, and its own
-    /// subagents by stage. On its board, a waiting session's card holds its
-    /// requests, and only a session with no card lists them apart. Another
-    /// session's lists its children by stage.
+    /// subagents by stage. Its board has a card for each session instead,
+    /// which holds its requests, down to its workstreams' workers, and for any
+    /// under those that waits on the person. Another session's lists its
+    /// children by stage.
     fn rows(&self, cx: &Context<'_, Self>) -> Rows {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
@@ -273,42 +276,38 @@ impl AgentsSurface {
         let lead = self.kind == Kind::Lead;
         let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
         if let Some(tree) = &tree {
-            let carded: HashSet<usize> = tree
-                .active
-                .iter()
-                .chain(&tree.done)
-                .filter(|_| self.board)
-                .flat_map(|stream| {
-                    std::iter::once(stream.row).chain(stream.workers.iter().copied())
-                })
-                .collect();
-            rows.needs_you.extend(
-                tree.asks
-                    .iter()
-                    .filter(|line| !carded.contains(&line.row))
-                    .filter(|line| {
-                        !self.filters.active()
-                            || Agent::of(list, list.row_at(line.row), prs)
-                                .is_some_and(|agent| self.filters.matches(&agent, prs))
-                    })
-                    .map(|&line| self.render_ask(list, line, cx)),
-            );
-            for stream in tree.active.iter().chain(&tree.done) {
-                let head = list.row_at(stream.row);
-                if self.board {
-                    for (row, parent) in std::iter::once((head, None)).chain(
-                        stream
-                            .workers
-                            .iter()
-                            .map(|&ix| (list.row_at(ix), Some(head))),
-                    ) {
-                        if let Some(agent) = Agent::of(list, row, prs)
-                            .filter(|agent| self.filters.matches(agent, prs))
-                        {
-                            rows.push(agent.stage(), self.card(&agent, row, parent, cx));
-                        }
+            let streams = tree.active.iter().chain(&tree.done);
+            if self.board {
+                let mut carded = HashSet::new();
+                let family = streams.flat_map(|stream| {
+                    let workers = stream.workers.iter().copied();
+                    std::iter::once(stream.row).chain(workers)
+                });
+                // One too deep in the tree for these still waits for the person.
+                for ix in family.chain(tree.waiting.iter().copied()) {
+                    if !carded.insert(ix) {
+                        continue;
                     }
-                } else {
+                    let row = list.row_at(ix);
+                    if let Some(agent) =
+                        Agent::of(list, row, prs).filter(|agent| self.filters.matches(agent, prs))
+                    {
+                        // The lead's own don't say that they are under it.
+                        let parent = row.folds_under().filter(|id| **id != self.session);
+                        let parent = parent.and_then(|id| list.row(id));
+                        rows.push(agent.stage(), self.card(&agent, row, parent, cx));
+                    }
+                }
+            } else {
+                let asks = tree.asks.iter().filter(|line| {
+                    !self.filters.active()
+                        || Agent::of(list, list.row_at(line.row), prs)
+                            .is_some_and(|agent| self.filters.matches(&agent, prs))
+                });
+                rows.needs_you
+                    .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
+                for stream in streams {
+                    let head = list.row_at(stream.row);
                     let items = self.stream_rows(list, stream, prs, cx);
                     // Folded, a session under it that needs the user would be out
                     // of sight.
@@ -368,15 +367,13 @@ impl AgentsSurface {
 
     /// A request under the lead that waits on the person: the question over
     /// who asks. It opens the asking session.
-    fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
+    fn render_ask(list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
         let asker = list.row_at(line.row);
         let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
         let question = sidebar::question(list, asker, &asker.asks[line.ask]);
         let id = asker.id.clone();
         let who = asker.display_title().into();
         let row = ask_row(&row_id, question.clone(), who, cx)
-            // Among the board's cards, it looks like one.
-            .when(self.board, |row| row.py_2().bg(cx.theme().background))
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
         Item::row(
             RowId::Ask(asker.id.clone(), asker.asks[line.ask].id()),
