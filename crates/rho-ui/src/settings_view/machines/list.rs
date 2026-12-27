@@ -83,7 +83,6 @@ impl SettingsView {
                 v_flex()
                     .id("machine-list")
                     .min_h_0()
-                    .gap(space::PART)
                     .when(empty, |list| {
                         list.child(
                             div()
