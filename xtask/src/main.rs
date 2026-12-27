@@ -61,20 +61,30 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// Noto Sans (notofonts v2.015) and `JetBrainsMono` Nerd Font (Nerd Fonts
 /// v3.5.1, with the icons shell prompts draw), both OFL: the default UI
 /// and code fonts (`settings.rs`), in the styles rho-ui draws, as the page
-/// loads them (`web.rs`). A browser has no fonts GPUI can read.
-const FONTS: [(&str, &str); 9] = [
+/// loads them (`web.rs`); the code font's other styles are [`CUT_FONTS`]. A
+/// browser has no fonts GPUI can read.
+const FONTS: [(&str, &str); 6] = [
     (NOTO, "f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8 NotoSans-Regular.ttf"),
     (NOTO, "87cb2d84472a7d66da659ee47b6cdb9552326e8c128245231f191b6ac72529d9 NotoSans-Bold.ttf"),
     (NOTO, "220e74546aee1b9a17cd50025dd917a064d0224e653f562287446c2328e4160b NotoSans-Medium.ttf"),
     (NOTO, "678288f868807d4d64a6f3b51466871d117d915780381ce9d0ed4b3bcbd06d37 NotoSans-Italic.ttf"),
     (NOTO, "3d367743f371f28671d2764e911a53d7c20ec9b6aa8791d059e7090389fc52a5 NotoSans-BoldItalic.ttf"),
     (MONO, "1c680e8cde9fcf8b88a5605ce8d1fb94dd3fb15841f7ca7bf4c55664855e5611 JetBrainsMonoNerdFont-Regular.ttf"),
-    (MONO, "e490660ad75e0b152c93b1604c2ea1a4ea675f1b8a3fe0d005b1998568f99f1f JetBrainsMonoNerdFont-Bold.ttf"),
-    (MONO, "71d5466cc3ab31bee38b4e2c5cc99c2b41a749c4973ed4579b814ec992b0738e JetBrainsMonoNerdFont-Italic.ttf"),
-    (MONO, "19a2e3af8ccf99954941ea07e0a29df27574500f12016d86d6c4c059b825ffe1 JetBrainsMonoNerdFont-BoldItalic.ttf"),
 ];
 const NOTO: &str = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535/fonts/NotoSans/unhinted/ttf";
 const MONO: &str = "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/JetBrainsMono/Ligatures";
+
+/// The code font's other styles, in [`CUT`], without the 10,610 icons each
+/// repeats from the regular one, where GPUI finds them for bold and italic
+/// text too: gzipped, the three take 0.4 MB instead of 4.2. Cut them again
+/// when [`MONO`] moves, from its files, as these were with fonttools 4.60.1:
+/// `pyftsubset FONT --unicodes=0-DFFF,F900-EFFFF --layout-features='*' --name-IDs='*'`.
+const CUT_FONTS: [&str; 3] = [
+    "JetBrainsMonoNerdFont-Bold.ttf",
+    "JetBrainsMonoNerdFont-Italic.ttf",
+    "JetBrainsMonoNerdFont-BoldItalic.ttf",
+];
+const CUT: &str = "crates/rho-ui/vendor/nerd-font";
 
 /// How the wasm is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,7 +408,7 @@ fn svg_url(svg: &str) -> String {
 }
 
 /// Puts [`FONTS`] in `dir`, each downloaded once into `target/web-fonts`
-/// and checked against its hash.
+/// and checked against its hash, and [`CUT_FONTS`].
 fn fonts(dir: &Path) -> Result<()> {
     let cache = root().join("target/web-fonts");
     fs::create_dir_all(&cache)?;
@@ -417,6 +427,10 @@ fn fonts(dir: &Path) -> Result<()> {
         let got = sha256(&bytes);
         ensure!(got == sum, "{name} has SHA-256 {got}, not the pinned {sum}");
         fs::write(dir.join(name), bytes)?;
+    }
+    for name in CUT_FONTS {
+        fs::copy(root().join(CUT).join(name), dir.join(name))
+            .with_context(|| format!("couldn't copy {name}"))?;
     }
     Ok(())
 }
