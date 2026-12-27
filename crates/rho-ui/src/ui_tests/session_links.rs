@@ -1,20 +1,27 @@
 //! Links to sessions in messages (`transcript/session_links.rs`).
 
-use gpui_kit::accesskit::Role;
 use gpui_kit::test::ElementSnapshot;
-use rho_ui_core::fake_daemon::{Delivered, Started};
+use rho_ui_core::{
+    fake_daemon::{Delivered, Started},
+    JobFeed,
+};
 
 use super::*;
 
 const LONG: &str = "Keep the reader's place in a long transcript when older messages load above it";
 
-/// The links on screen that a screen reader names `title`.
+/// The session links on screen that show `title`.
 fn links(ui: &mut Harness, title: &str) -> Vec<ElementSnapshot> {
+    // Kit's link isn't registered itself, only what it holds.
+    let in_link = |element: &ElementSnapshot| {
+        let mut path = element.path().iter();
+        path.any(|id| id.to_string().starts_with("session-link-"))
+    };
     ui.frame();
     ui.cx
         .update_window(ui.window, |_, window, _| {
             (window.find_all_by_label(title).into_iter())
-                .filter(|element| element.role() == Some(Role::Link) && element.visible())
+                .filter(|element| in_link(element) && element.visible())
                 .collect()
         })
         .expect("window is open")
