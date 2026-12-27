@@ -231,8 +231,9 @@ impl ChannelRow {
             label: "Shell access",
             help: Some(
                 "Let the bot run commands in an offline sandbox. Anyone who can ask here can \
-                 then read this machine's system settings and the shared projects' whole Git \
-                 history: also deleted files, stashes and anything ever staged.",
+                 then read this machine's system settings, on Windows also the environment \
+                 variables saved for your account, and the shared projects' whole Git history: \
+                 also deleted files, stashes and anything ever staged.",
             ),
             what: "shell access",
             on: allowed,
