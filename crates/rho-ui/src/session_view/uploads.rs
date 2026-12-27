@@ -38,6 +38,8 @@ enum Phase {
     },
     Sending {
         previous: Option<TurnId>,
+        /// The newest message of the conversation then, by its ID.
+        after: Option<String>,
     },
     Unconfirmed(Arc<PreparedUpload>),
 }
@@ -217,11 +219,13 @@ impl SessionView {
             self.cancel_upload(window, cx);
             return;
         }
+        let after = self.newest_message();
         let Some(Outgoing::Upload(upload)) = &mut self.outgoing else {
             return;
         };
         upload.phase = Phase::Sending {
             previous: self.session.ended_turn().cloned(),
+            after,
         };
         let prompt = upload.action == UploadAction::Prompt;
         cx.notify();
@@ -345,7 +349,7 @@ impl SessionView {
             return;
         };
         // Its turn failed before it began, unless none ever ran.
-        if let (Phase::Sending { previous }, Err(RemoteSendError::Refused)) =
+        if let (Phase::Sending { previous, .. }, Err(RemoteSendError::Refused)) =
             (&upload.phase, &result)
         {
             let ran =
@@ -367,10 +371,11 @@ impl SessionView {
         match result {
             Ok(UploadReceipt::Prompt(prompted)) => {
                 // A historical receipt proves delivery, not which turn is live.
-                if let (Phase::Sending { previous }, Prompted::Began(turn)) =
+                if let (Phase::Sending { previous, after }, Prompted::Began(turn)) =
                     (&upload.phase, &prompted)
                 {
                     self.session.turn_began(turn, previous.as_ref());
+                    self.uploaded_early(&upload.original, turn, after.clone());
                 }
                 self.mark_saved(cx);
             }
@@ -410,7 +415,11 @@ impl SessionView {
         }
         let progress = match &upload.phase {
             Phase::Preparing { progress, .. } => progress,
-            Phase::Sending { .. } => return Some((&upload.original, "Sending…".into())),
+            // Its entry may come before the answer.
+            Phase::Sending { after, .. } => {
+                let waits = !self.has_message(&upload.original, after.as_deref());
+                return waits.then(|| (&upload.original, "Sending…".into()));
+            }
             Phase::Unconfirmed(_) => return None,
         };
         let count = paths(&upload.original).count();

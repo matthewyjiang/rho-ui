@@ -68,7 +68,7 @@ fn closing_loses_files(ui: &mut Harness) -> bool {
 
 fn returned(ui: &mut Harness, count: usize) -> Prompt {
     ui.wait_until("all originals returned", |w, _, _| {
-        composer_attachments(w).len() == count && !is_visible(w, "waiting")
+        composer_attachments(w).len() == count && !is_visible(w, "unread-0")
     });
     ui.cx.update(|cx| {
         ui.app
@@ -169,7 +169,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     attach(&mut ui, &[notes, report]);
     ui.send("Review the report and notes.");
     ui.wait_until("publishing", |w, _, _| {
-        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "take-back-waiting")
+        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "edit-unread-0")
     });
     shots(&mut ui, "uploading");
     assert!(closing_loses_files(&mut ui), "still uploading");
@@ -178,7 +178,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
         w.input("More", cx);
         w.press("enter", cx);
     });
-    ui.click("take-back-waiting");
+    ui.click("edit-unread-0");
     let prompt = returned(&mut ui, 2);
     assert_eq!(prompt.text(), "Review the report and notes.\n\nMore");
     remote.release(Answers::Uploads);
@@ -189,7 +189,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     remote.hold(Answers::Uploads);
     ui.click("composer-send");
     ui.wait_until("publishing again", |w, _, _| {
-        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "take-back-waiting")
+        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "edit-unread-0")
     });
     remote.stop();
     assert_eq!(returned(&mut ui, 2), prompt);
@@ -241,11 +241,12 @@ fn withdrawing_a_staged_upload_returns_the_original_path() {
     let (_, report) = notes_and_report(dir.path());
     attach(&mut ui, std::slice::from_ref(&report));
     ui.send("wait");
-    ui.wait_until("staged", |w, _, _| is_visible(w, "steer-0"));
+    // Its upload shows as `unread-0` too, but only a steer can be removed.
+    ui.wait_until("staged", |w, _, _| is_visible(w, "remove-unread-0"));
     assert!(
         matches!(remote.steers(TUI_SESSION)[0].attachments(),[Attachment::File(file)] if file.name()=="0.pdf")
     );
-    ui.click("unsteer-0");
+    ui.click("edit-unread-0");
     assert!(
         matches!(returned(&mut ui,1).attachments(),[Attachment::File(file)] if file.path()==Some(report))
     );
@@ -303,11 +304,11 @@ fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
         attach(&mut ui, &[report]);
         ui.send("wait");
         if held {
-            ui.wait_until("held", |w, _, _| is_visible(w, "held"));
+            ui.wait_until("held", |w, _, _| is_visible(w, "unread-0"));
             assert_eq!(remote.upload_sessions(), Vec::<String>::new());
         } else {
             ui.wait_until("preparing", |w, _, _| {
-                is_visible(w, "take-back-waiting") && remote.waiting(Answers::Uploads) == 1
+                is_visible(w, "edit-unread-0") && remote.waiting(Answers::Uploads) == 1
             });
         }
         if stops {
@@ -471,7 +472,7 @@ fn an_outstanding_fork_does_not_strand_a_held_prompt() {
     let (notes, report) = notes_and_report(dir.path());
     attach(&mut ui, &[notes]);
     ui.send("review the notes");
-    ui.wait_until("held", |w, _, _| is_visible(w, "held"));
+    ui.wait_until("held", |w, _, _| is_visible(w, "unread-0"));
     attach(&mut ui, &[report]);
     ui.send("/side review the report");
     ui.wait_until("fork requested", |_, _, _| {
@@ -481,6 +482,6 @@ fn an_outstanding_fork_does_not_strand_a_held_prompt() {
     ui.wait_for_session("turn ended", |s| !s.state().is_busy());
     remote.release(Answers::Forks);
     ui.wait_until("the parent sent the notes", |w, _, _| {
-        !is_visible(w, "held") && remote.prompts(TUI_SESSION) == 1
+        !is_visible(w, "unread-0") && remote.prompts(TUI_SESSION) == 1
     });
 }

@@ -22,8 +22,7 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         super::reconnect::is_down(app, cx)
     });
     ui.send("first");
-    let row = ui.label("waiting").expect("the message in view");
-    assert!(row.ends_with(": first"), "{row}");
+    assert_eq!(ui.label("unread-0").as_deref(), Some("first"));
     ui.send("second");
     assert_eq!(ui.composer_text(), "second", "only one waits");
     ui.wait_until("the box says why", |window, _, _| {
@@ -47,14 +46,14 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         !is_visible(window, "composer-refusal")
     });
 
-    ui.click("take-back-waiting");
+    ui.click("edit-unread-0");
     ui.wait_until("nothing waiting", |window, _, _| {
-        !is_visible(window, "waiting") && !is_visible(window, "composer-refusal")
+        !is_visible(window, "unread-0") && !is_visible(window, "composer-refusal")
     });
     let back = ui.composer_text();
     assert!(back.contains("first") && back.contains("second"), "{back}");
     ui.act(|window, cx| window.press("enter", cx));
-    assert!(ui.label("waiting").is_some(), "it waits again");
+    assert!(ui.label("unread-0").is_some(), "it waits again");
     assert_eq!(remote.prompts("old"), 0);
     sshd.reachable();
     ui.poll(
@@ -63,7 +62,7 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            remote.prompts("old") == 1 && ui.label("waiting").is_none()
+            remote.prompts("old") == 1 && ui.label("unread-0").is_none()
         },
         Harness::labels_seen,
     );
@@ -79,7 +78,7 @@ fn send_behind(ui: &mut Harness, text: &str) {
 }
 
 /// Messages sent before the daemon answered the last one wait together,
-/// in view only once that takes a while, then steer the turn it began, as
+/// in view meanwhile, then steer the turn it began, as
 /// they would have sent then. A side question can't wait, and stays.
 #[test]
 fn messages_behind_an_unanswered_one_join_its_turn_once_it_is_answered() {
@@ -89,19 +88,9 @@ fn messages_behind_an_unanswered_one_join_its_turn_once_it_is_answered() {
     ui.wait_for_session("its turn", |session| session.state().is_busy());
     send_behind(&mut ui, "and sort them");
     send_behind(&mut ui, "by size");
-    assert!(ui.label("held").is_none(), "no row for a moment's wait");
+    assert!(ui.label("unread-0").is_some(), "in view at once");
     ui.type_in("/side why?");
     ui.act(|window, cx| window.press("enter", cx));
-    ui.poll(
-        WAIT,
-        "the messages in view",
-        |ui| {
-            ui.cx.advance_clock(Duration::from_millis(500));
-            ui.frame();
-            ui.label("held").is_some()
-        },
-        Harness::labels_seen,
-    );
     ui.act(|window, _| assert!(is_visible(window, "composer-refusal")));
     shots(&mut ui, "behind");
     assert_eq!(ui.fake().steers("old"), []);
@@ -168,7 +157,7 @@ fn nothing_goes_twice_when_the_link_drops_with_a_message_behind() {
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("the first waiting", |window, _, _| {
-        is_visible(window, "take-back-waiting")
+        is_visible(window, "edit-unread-0")
     });
     assert!(ui.session().held().is_some(), "the second waits behind it");
     remote.release(Answers::PromptAnswers);
@@ -211,7 +200,7 @@ fn a_message_behind_one_answered_during_a_stall_goes_once() {
     ui.wait_until("the stall", |_, cx, app| super::reconnect::is_down(app, cx));
     remote.release(Answers::PromptAnswers);
     ui.wait_until("the second waiting for the link", |window, _, _| {
-        is_visible(window, "take-back-waiting")
+        is_visible(window, "edit-unread-0")
     });
     assert!(ui.session().held().is_none(), "the first was answered");
 
@@ -268,7 +257,7 @@ fn a_lost_connection_turns_send_off_and_offers_reconnect() {
     ui.send("are you there?");
     ui.act(|window, _| {
         assert!(!is_usable(window, "composer-send"));
-        assert!(!is_visible(window, "waiting"), "nothing will send it");
+        assert!(!is_visible(window, "unread-0"), "nothing will send it");
     });
     assert_eq!(ui.composer_text(), "are you there?");
     shots(&mut ui, "lost");
@@ -303,10 +292,10 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("it waiting", |window, _, _| {
-        is_visible(window, "take-back-waiting")
+        is_visible(window, "edit-unread-0")
     });
     shots(&mut ui, "unanswered");
-    ui.click("take-back-waiting");
+    ui.click("edit-unread-0");
     assert_eq!(ui.composer_text(), "deploy it\nthen tell me");
     ui.wait_until("the warning", |window, _, _| {
         is_visible(window, "composer-refusal")
@@ -334,7 +323,7 @@ fn a_stopped_message_does_not_wait_for_the_connection() {
         is_visible(window, "composer-refusal")
     });
     assert_eq!(ui.composer_text(), "deploy it\n\nthen tell me");
-    assert!(ui.label("waiting").is_none(), "nothing waits to go");
+    assert!(ui.label("unread-0").is_none(), "nothing waits to go");
 }
 
 /// Sent again once reconnected, such a message may be refused as busy, as
@@ -360,7 +349,7 @@ fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("it waiting", |window, _, _| {
-        is_visible(window, "take-back-waiting")
+        is_visible(window, "edit-unread-0")
     });
     remote.pose("old", Pose::Working);
     remote.release(Answers::Prompts);
@@ -399,14 +388,14 @@ fn a_message_behind_a_slow_settings_change_shows() {
         |ui| {
             ui.cx.advance_clock(Duration::from_millis(500));
             ui.frame();
-            ui.label("waiting").is_some()
+            ui.label("unread-0").is_some()
         },
         Harness::labels_seen,
     );
     assert_eq!(ui.fake().prompts("old"), 0);
     shots(&mut ui, "settings");
     ui.fake().release(Answers::Configures);
-    ui.wait_until("it to go", |window, _, _| !is_visible(window, "waiting"));
+    ui.wait_until("it to go", |window, _, _| !is_visible(window, "unread-0"));
     ui.wait_for_daemon("its turn", |fake| fake.prompts("old") == 1);
 }
 

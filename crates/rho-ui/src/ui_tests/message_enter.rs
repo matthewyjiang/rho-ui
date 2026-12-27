@@ -4,7 +4,7 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::{px, ListOffset, Pixels};
 use rho_ui_core::{fake_daemon::Script, Entry};
 
-use super::{history::open_menu, is_visible, menu_labels, Harness};
+use super::{history::open_menu, is_visible, menu_labels, Harness, Send};
 
 /// The space between the reply before the user message `ix` and the message,
 /// which only the message's entrance changes.
@@ -21,11 +21,11 @@ pub(super) fn newest(ui: &mut Harness) -> usize {
     (session.entries().iter().rposition(user)).expect("a user message")
 }
 
-/// The message the user sends rises into place as it comes, by the
-/// theme's short distance, 4 px; the history a session opens with is drawn
+/// A message sent elsewhere rises into place as it comes, by the theme's
+/// short distance, 4 px (one sent here is there already); the history a session opens with is drawn
 /// at rest, and so is the message scrolled back to.
 #[test]
-fn a_sent_message_rises_into_place() {
+fn a_message_from_elsewhere_rises_into_place() {
     let script = Script {
         // Enough to scroll the newest message away.
         replay_turns: 8,
@@ -38,7 +38,8 @@ fn a_sent_message_rises_into_place() {
     ui.settle();
     assert_eq!(gap(&mut ui, ix), replayed, "history is at rest");
 
-    ui.send("list files");
+    let id = ui.session().id().as_str().to_owned();
+    ui.send_from_elsewhere(&id, "list files", Send::Prompt);
     ui.wait_for_session("the message", |session| {
         let mut sent = session.entries().iter().rev();
         sent.any(|entry| matches!(entry, Entry::User(user) if user.text() == "list files"))

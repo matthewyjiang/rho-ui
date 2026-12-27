@@ -39,10 +39,10 @@ fn queued_messages_are_the_sessions_not_the_apps() {
     open_session(&mut ui, "session-local-s1");
     ui.send("list files");
     asks(&mut ui);
-    queue(&mut ui, "then sort them", "queued-0");
+    queue(&mut ui, "then sort them", "unread-0");
     ui.send_from_elsewhere("s1", "and count them", Send::Prompt);
     ui.wait_until("the other client's", |window, _, _| {
-        is_visible(window, "queued-1")
+        is_visible(window, "unread-1")
     });
     ui.type_in("typed since");
     shots(&mut ui, "waiting");
@@ -51,16 +51,16 @@ fn queued_messages_are_the_sessions_not_the_apps() {
     shots(&mut ui, "waiting-phone");
     scale_window(&mut ui, 100, (1200., 800.));
     ui.settle();
-    ui.click("edit-queued-0");
+    ui.click("edit-unread-0");
     ui.wait_until("it in the box", |window, _, _| {
-        !is_visible(window, "queued-1")
+        !is_visible(window, "unread-1")
     });
     assert_eq!(ui.composer_text(), "then sort them\n\ntyped since");
 
     let mut ui = ui.reopen("queue-reopened");
     open_session(&mut ui, "session-local-s1");
     ui.wait_until("the other still waiting", |window, _, _| {
-        is_visible(window, "queued-0")
+        is_visible(window, "unread-0")
     });
     ui.click("approval-allow-once");
     ui.wait_for_session("its turn", |session| {
@@ -78,12 +78,12 @@ fn a_stop_gives_back_the_first_message_and_holds_the_rest() {
     open_session(&mut ui, "session-local-s1");
     ui.send("list files");
     asks(&mut ui);
-    queue(&mut ui, "one", "queued-0");
-    queue(&mut ui, "two", "queued-1");
-    queue(&mut ui, "three", "queued-2");
-    ui.click("remove-queued-1");
+    queue(&mut ui, "one", "unread-0");
+    queue(&mut ui, "two", "unread-1");
+    queue(&mut ui, "three", "unread-2");
+    ui.click("remove-unread-1");
     ui.wait_until("the second removed", |window, _, _| {
-        !is_visible(window, "queued-2")
+        !is_visible(window, "unread-2")
     });
     ui.click("composer-stop");
     ui.wait_until("the first in the box", |_, cx, app| {
@@ -117,7 +117,9 @@ fn a_steer_a_completed_turn_never_read_runs_after_it() {
     open_session(&mut ui, "session-local-tui-1");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
     ui.send("wait");
-    ui.wait_until("the steer", |window, _, _| is_visible(window, "steer-0"));
+    ui.wait_until("the steer", |window, _, _| {
+        is_visible(window, "edit-unread-0")
+    });
     ui.fake().finish(TUI_SESSION);
     ui.wait_for_daemon("its own turn", |fake| fake.prompts(TUI_SESSION) == 1);
     assert_eq!(ui.composer_text(), "");
@@ -133,7 +135,7 @@ fn a_message_behind_a_switch_joins_the_queue_at_the_turns_end() {
     open_session(&mut ui, "session-local-s1");
     ui.send("list files");
     asks(&mut ui);
-    queue(&mut ui, "one", "queued-0");
+    queue(&mut ui, "one", "unread-0");
     ui.click("config-panel");
     ui.wait_until("the model", |window, _, _| {
         is_usable(window, "model-fake/five-levels")
@@ -143,7 +145,7 @@ fn a_message_behind_a_switch_joins_the_queue_at_the_turns_end() {
     ui.wait_until("the switch waiting", |window, _, _| {
         is_usable(window, "config-queued")
     });
-    queue(&mut ui, "two", "held");
+    queue(&mut ui, "two", "unread-0");
     ui.fake().hold(Answers::Configures);
     ui.click("approval-allow-once");
     ui.wait_for_session("it queued behind the first", |session| {

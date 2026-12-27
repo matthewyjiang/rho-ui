@@ -1051,6 +1051,7 @@ impl FakeSession {
             ..turn
         });
         self.state(JobState::Running);
+        self.left_queue();
         self.publish(echo(&turn_id, params));
         if runs_ls {
             self.tool(
@@ -1760,7 +1761,7 @@ impl Service for Fake {
         if let Some(key) = query.idempotency_key {
             session.staged.insert(key, id.clone());
         }
-        if params.text == "wait" {
+        if params.text == "wait" || params.text.starts_with("Wait ") {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });
         }

@@ -22,6 +22,9 @@ use super::{
 pub(super) struct FakeQueue {
     held: bool,
     waiting: Vec<(Turn, SessionPromptParams)>,
+    /// Whether the first left for its turn, which clients hear once the
+    /// turn runs, and before it shows the message.
+    starting: bool,
 }
 
 impl FakeQueue {
@@ -54,6 +57,13 @@ impl FakeQueue {
 }
 
 impl FakeSession {
+    /// The turn runs of the message that left the queue for it, if one did.
+    pub(super) fn left_queue(&mut self) {
+        if std::mem::take(&mut self.messages.starting) {
+            self.publish_queue();
+        }
+    }
+
     fn publish_queue(&mut self) {
         let queue = self.messages.to_wire();
         self.publish(SessionEvent::Queue(Box::new(queue)));
@@ -73,7 +83,7 @@ impl FakeSession {
             return;
         }
         let (turn, params) = self.messages.waiting.remove(0);
-        self.publish_queue();
+        self.messages.starting = true;
         self.prompts += 1;
         let ask = ls_approval(&self.cwd);
         self.ask(&params, (turn, Prompter::Person), ask, None, Holders::Named);

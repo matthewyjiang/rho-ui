@@ -1,33 +1,17 @@
 //! The messages that wait in the daemon's queue for a turn of their own:
-//! above the composer, in every client that shows the session. Each can be
-//! edited, which takes it out of the queue into the composer, or removed.
+//! every client that shows the session has them ([`super::unread`]). Each can
+//! be edited, which takes it out of the queue into the composer, or removed.
 //!
 //! After the user stops a turn the queue is held. Its first message then
 //! goes into the composer, if that is empty and the person wrote it; the
 //! rest follow whatever is sent next, as in rho's terminal UI.
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
-};
-use gpui_kit::{
-    div, prelude::FluentBuilder as _, rems, AnyElement, App, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
-};
-use rho_ui_core::{DaemonError, MessageQueue, Origin, QueuedMessage, RunState, TurnId, Unqueued};
 use std::rc::Rc;
 
+use gpui_kit::{App, Context, Window};
+use rho_ui_core::{DaemonError, RunState, TurnId, Unqueued};
+
 use super::{side_chat::Discarding, SessionView};
-use crate::design::{space, touch_size, Touch as _, TOOL};
-
-/// A message's row, as tall as its buttons.
-const ROW: Rems = Rems(1.5);
-
-/// The rows shown at once: a part of one more says that more follow.
-const MOST_ROWS: f32 = 3.5;
 
 impl SessionView {
     /// Whether a message sent now would wait in the daemon's queue behind
@@ -96,7 +80,12 @@ impl SessionView {
 
     /// Moves the message that waits as `turn` into the composer. It is
     /// kept here before it leaves the queue, so a crash can't lose it.
-    fn edit_queued(&mut self, turn: TurnId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn edit_queued(
+        &mut self,
+        turn: TurnId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -133,7 +122,7 @@ impl SessionView {
         .detach();
     }
 
-    fn remove_queued(&self, turn: TurnId, cx: &mut Context<'_, Self>) {
+    pub(super) fn remove_queued(&self, turn: TurnId, cx: &mut Context<'_, Self>) {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn(async move |this, cx| {
@@ -155,118 +144,4 @@ impl SessionView {
             cx.notify();
         }
     }
-
-    /// The messages that wait, under what they wait for.
-    pub(super) fn render_queue(
-        &self,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let queue = self.session.queue();
-        if queue.messages.is_empty() {
-            return None;
-        }
-        let rows: Vec<_> = (queue.messages.iter().enumerate())
-            .map(|(ix, message)| self.render_queued(ix, message, window, cx))
-            .collect();
-        let theme = cx.theme();
-        let list = v_flex()
-            .id("queue")
-            .test_support()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("queue-waits-for")
-                    .test_support()
-                    .px_3()
-                    .text_xs()
-                    .when(queue.problem.is_some(), |line| {
-                        line.text_color(theme.danger)
-                    })
-                    .child(waits_for(queue)),
-            )
-            .child(
-                v_flex()
-                    .id("queue-messages")
-                    .max_h(touch_size(ROW, window) * MOST_ROWS)
-                    .overflow_y_scroll()
-                    .children(rows),
-            );
-        Some(list.into_any_element())
-    }
-
-    fn render_queued(
-        &self,
-        ix: usize,
-        message: &QueuedMessage,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let text = summary(message);
-        let button = |name: &str, icon: Icon, label: &'static str| {
-            Button::new(SharedString::from(format!("{name}-{ix}")))
-                .ghost()
-                .with_size(TOOL)
-                .icon(icon)
-                .accessibility_label(label)
-                .tooltip(label)
-                .touch_area(window)
-        };
-        let (edits, removes) = (message.turn.clone(), message.turn.clone());
-        h_flex()
-            .id(SharedString::from(format!("queued-{ix}")))
-            .test_support()
-            .aria_label(text.clone())
-            .flex_shrink_0()
-            .gap(space::SIBLING)
-            .px_3()
-            .child(Icon::new(Lucide::Clock).xsmall().flex_shrink_0())
-            .child(div().flex_1().min_w(rems(0.)).truncate().child(text))
-            .when(self.holds() && !self.in_channel(), |row| {
-                row.child(
-                    button("edit-queued", Icon::new(Lucide::Pencil), "Edit").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.focus_composer(window, cx);
-                            this.edit_queued(edits.clone(), window, cx);
-                        },
-                    )),
-                )
-                .child(
-                    button("remove-queued", Icon::new(IconName::Close), "Remove").on_click(
-                        cx.listener(move |this, _, _, cx| this.remove_queued(removes.clone(), cx)),
-                    ),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-fn waits_for(queue: &MessageQueue) -> SharedString {
-    match &queue.problem {
-        Some(problem) => problem.clone().into(),
-        None if queue.held => "Waiting for your next message".into(),
-        None => "After this turn".into(),
-    }
-}
-
-/// A message on one line: who sent it, unless the person did, the start of
-/// its text, and how many attachments it has.
-fn summary(message: &QueuedMessage) -> SharedString {
-    let from = message.from.as_ref().map(|origin| match origin {
-        Origin::Session { title, .. } => {
-            format!("From {}", title.as_deref().unwrap_or("another session"))
-        }
-        Origin::Discord(asked) => format!("From {} in #{}", asked.name, asked.channel),
-        Origin::Rho(_) => "From Rho".to_owned(),
-        Origin::Other => "Not from you".to_owned(),
-    });
-    let text = (!message.text.is_empty()).then(|| message.text.clone());
-    let attached = match message.attachments {
-        0 => None,
-        1 => Some("1 attachment".to_owned()),
-        count => Some(format!("{count} attachments")),
-    };
-    let parts: Vec<String> = [from, text, attached].into_iter().flatten().collect();
-    parts.join(" · ").into()
 }

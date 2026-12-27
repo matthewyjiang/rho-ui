@@ -67,6 +67,7 @@ mod paging;
 mod queue;
 mod quote;
 mod recovery;
+mod unread;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use hooks_notice::ClosedHooksNotices;
 use hooks_notice::Conversation;
@@ -98,7 +99,7 @@ use web_time::Instant;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Copy, InputEvent, TextareaState},
@@ -106,8 +107,8 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
     notification::Notification,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
-    Theme, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Sizable as _, Theme,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -175,9 +176,9 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, session_links::linked_id, ActionHandler, Chat, CopyText,
-        Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler,
-        RetryHandler, Transcript, WheelTurn,
+        find::Direction, latest_handoff, session_links::linked_id, tail::TakeBack, ActionHandler,
+        Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels,
+        MoveHandler, RetryHandler, Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
     usage::UsageRing,
@@ -566,6 +567,9 @@ pub(crate) struct SessionView {
     /// How often the user asked to stop a turn: a message sent before the
     /// last starts none.
     stops: usize,
+    /// The sent messages the agent hasn't read, as the transcript's end
+    /// shows them.
+    unread: unread::UnreadMessages,
     /// What [`Self::follow_turn`] last followed.
     followed: TurnState,
     /// The turn the user stopped here, until it ended: the first message
@@ -767,6 +771,7 @@ impl SessionView {
             pace: Pace::CaughtUp,
             stopping_turn: None,
             stops: 0,
+            unread: unread::UnreadMessages::default(),
             followed: TurnState::Idle,
             stopped: None,
             stopping: Vec::new(),
@@ -2869,6 +2874,7 @@ impl SessionView {
             unanswered,
         } = message;
         let prompt = Rc::new(prompt);
+        self.prompts_early(&prompt);
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         // What the user wants next is this, not what waits.
@@ -2891,11 +2897,8 @@ impl SessionView {
                 if matches!(this.stopping_turn, Some(StoppingTurn::Unnamed)) {
                     this.stopping_turn = None;
                 }
-                // Whether it goes again by itself: not once the user stopped
-                // it, nor if nothing will follow the session by itself.
-                let waits = matches!(result, Err(DaemonError::Stopping(_) | DaemonError::Closed))
-                    && sent.stops == this.stops
-                    && !matches!(this.link, Link::Lost | Link::Refused(_));
+                let waits = this.goes_again(&result, sent.stops);
+                this.took_early(&prompt, &result);
                 let mut prompt = Rc::unwrap_or_clone(prompt);
                 if result.is_err() && !waits {
                     prompt = this.with_held(prompt);
@@ -2970,6 +2973,14 @@ impl SessionView {
         .detach();
     }
 
+    /// Whether a prompt with this `result` goes again by itself: not once
+    /// the user stopped it, nor if nothing will follow the session by itself.
+    fn goes_again(&self, result: &Result<Prompted, DaemonError>, stops: usize) -> bool {
+        matches!(result, Err(DaemonError::Stopping(_) | DaemonError::Closed))
+            && stops == self.stops
+            && !matches!(self.link, Link::Lost | Link::Refused(_))
+    }
+
     fn mark_saved(&mut self, cx: &mut Context<'_, Self>) {
         if !self.prompted {
             self.prompted = true;
@@ -2988,8 +2999,8 @@ impl SessionView {
             && (prompt.attachments().is_empty() || self.daemon.info().steers_with_attachments())
     }
 
-    /// Adds `steer` to the running turn. It shows above the composer until
-    /// the model reads it; a refused steer goes back in the composer.
+    /// Adds `steer` to the running turn. It shows as unread until the
+    /// model reads it; a refused steer goes back in the composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.needs_upload(&steer) {
             if let Some(turn) = self.session.running_turn().cloned() {
@@ -3004,6 +3015,7 @@ impl SessionView {
         let id = self.session.id().clone();
         let sent = self.sent_now();
         let steer = Rc::new(steer);
+        self.steers_early(&steer);
         self.in_flight.push(Rc::clone(&steer));
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.steer(&id, &steer).await;
@@ -3068,6 +3080,7 @@ impl SessionView {
             return;
         }
         let prompt = Rc::new(prompt);
+        self.steers_early(&prompt);
         self.in_flight.push(Rc::clone(&prompt));
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3215,9 +3228,15 @@ impl SessionView {
         }
     }
 
-    /// Takes back a steer the model has not read, into the composer.
-    fn unsteer(&mut self, steer: SteerId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.focus_composer(window, cx);
+    /// Takes back a steer the model has not read: into the composer, or for
+    /// good.
+    fn unsteer(
+        &mut self,
+        steer: SteerId,
+        how: TakeBack,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3225,8 +3244,9 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Unsteered::Withdrawn) => {
-                        if let Some(withdrawn) = this.session.withdraw_steer(&steer) {
-                            this.give_back(withdrawn, window, cx);
+                        let withdrawn = this.session.withdraw_steer(&steer);
+                        if let Some(edited) = withdrawn.filter(|_| how == TakeBack::Edit) {
+                            this.give_back(edited, window, cx);
                         }
                     }
                     // The model has it; it joins the conversation shortly.
@@ -4015,6 +4035,33 @@ impl SessionView {
         .into_any_element()
     }
 
+    /// The messages that wait for a session that has no rows yet, under what
+    /// stands in for them.
+    fn render_unread_alone(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let take_back = Self::take_back_handler(&cx.entity().downgrade());
+        let tail = self.transcript.tail_items();
+        v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_placeholder(window, cx)),
+            )
+            .child(
+                v_flex()
+                    .id("unread-alone")
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_3()
+                    .children(
+                        tail.map(|item| self.transcript.render_tail(item, &take_back, window, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// What builds the transcript's items.
     fn item_builder(
         view: &WeakEntity<Self>,
@@ -4037,10 +4084,14 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
+        let take_back = Self::take_back_handler(view);
         let view = view.clone();
-        move |ix, _, cx| match view.upgrade() {
+        move |ix, window, cx| match view.upgrade() {
             Some(view) => {
                 let this = view.read(cx);
+                if this.transcript.is_tail(ix) {
+                    return this.transcript.render_tail(ix, &take_back, window, cx);
+                }
                 this.transcript.render_item(
                     ix,
                     this.loading.drawn(&this.session).unwrap_or_default(),
@@ -4056,12 +4107,14 @@ impl SessionView {
 
     fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         // A replaying session may have entries already, but no rows yet.
-        if self
-            .loading
-            .drawn(&self.session)
-            .is_none_or(<[Entry]>::is_empty)
-        {
-            return self.render_placeholder(window, cx);
+        let drawn = self.loading.drawn(&self.session);
+        if drawn.is_none_or(<[Entry]>::is_empty) {
+            if !self.transcript.has_tail() {
+                return self.render_placeholder(window, cx);
+            }
+            if drawn.is_none() {
+                return self.render_unread_alone(window, cx);
+            }
         }
 
         let view = cx.entity().downgrade();
@@ -4335,10 +4388,6 @@ impl SessionView {
                     })
                     .filter(|_| !self.is_crowded(window)),
                 )
-                .children(self.render_steers(cx))
-                .children(self.render_waiting(cx))
-                .children(self.render_held(cx))
-                .children(self.render_queue(window, cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!alone || self.in_channel(), |this| {
@@ -4481,41 +4530,6 @@ impl SessionView {
                 cx.emit(SessionEvent::Panel(PanelRequest::Surface(Surface::Context)));
             });
         })
-    }
-
-    /// The steers the turn has taken that the model has not read yet,
-    /// each with a button to take it back until the provider has it.
-    fn render_steers(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
-        let steers = self.session.pending_steers().enumerate();
-        steers
-            .map(|(ix, pending)| {
-                let (steer, text) = (pending.id().clone(), message_summary(pending.prompt()));
-                h_flex()
-                    .id(SharedString::from(format!("steer-{ix}")))
-                    .test_support()
-                    .aria_label(format!("Steers this turn: {text}"))
-                    .gap(space::SIBLING)
-                    .px_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(Lucide::CornerDownRight).xsmall().flex_shrink_0())
-                    .child(div().flex_1().min_w_0().truncate().child(text))
-                    .when(pending.can_withdraw(), |row| {
-                        row.child(
-                            Button::new(SharedString::from(format!("unsteer-{ix}")))
-                                .ghost()
-                                .with_size(TOOL)
-                                .icon(IconName::Close)
-                                .accessibility_label("Take it back")
-                                .tooltip("Take it back")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.unsteer(steer.clone(), window, cx);
-                                })),
-                        )
-                    })
-                    .into_any_element()
-            })
-            .collect()
     }
 
     /// The running background work; a subagent's session can't stop its
@@ -4934,58 +4948,6 @@ impl SessionView {
         let tag = origin_tag("title-from".into(), origin, machines, cx.theme());
         Some(tag.flex_shrink_0().into_any_element())
     }
-
-    /// The message held for when the turn ends, or for the daemon to answer
-    /// the prompt before it, with a button to take it back. The latter shows
-    /// from the first second on: most are answered at once, and the row
-    /// would only flash.
-    fn render_held(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
-        let text = message_summary(self.session.held()?);
-        let behind = matches!(
-            self.outgoing,
-            Some(Outgoing::Sent(_) | Outgoing::Waiting(_))
-        );
-        if behind {
-            let now = cx.background_executor().now();
-            if (self.held_since).is_some_and(|since| now.saturating_duration_since(since) < TICK) {
-                return None;
-            }
-        }
-        let after = if behind {
-            "the last message"
-        } else {
-            "this turn"
-        };
-        let row = h_flex()
-            .id("held")
-            .test_support()
-            .aria_label(format!("Sends after {after}: {text}"))
-            .gap(space::SIBLING)
-            .px_3()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Clock).xsmall().flex_shrink_0())
-            .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .child(format!("After {after}")),
-            )
-            .child(
-                Button::new("take-back-held")
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(IconName::Close)
-                    .accessibility_label("Take it back")
-                    .tooltip("Take it back")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus_composer(window, cx);
-                        this.take_back_held(window, cx);
-                    })),
-            );
-        Some(row.into_any_element())
-    }
 }
 
 impl SessionView {
@@ -5171,6 +5133,7 @@ impl SessionView {
 
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.sync_unread(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
@@ -5220,17 +5183,6 @@ fn first_change(shown: &[Entry], differs: usize) -> usize {
         .iter()
         .position(|entry| matches!(entry, Entry::Surface(_)))
         .unwrap_or(differs)
-}
-
-/// A held or steered message on one line: its text, and what is attached
-/// to it, such as "look · 1 image, 2 files".
-fn message_summary(message: &Prompt) -> String {
-    let attached = crate::words::attached(message.attachments());
-    match (message.text(), attached) {
-        (text, None) => text.to_owned(),
-        ("", Some(attached)) => attached,
-        (text, Some(attached)) => format!("{text} · {attached}"),
-    }
 }
 
 /// "explorer · Claude Opus 5.5 · High": the agent a subagent's session runs

@@ -249,6 +249,7 @@ mod transcript_keys;
 mod triggers;
 mod turn_endings;
 mod turn_rail;
+mod unread;
 mod unsent;
 mod unsent_input;
 mod updates;
@@ -6033,7 +6034,7 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     ui.paste(pasted_png(160, 90, BLUE));
     ui.send("wait");
     ui.wait_until("the queued steer", |window, _, _| {
-        is_visible(window, "steer-0") && composer_attachments(window).is_empty()
+        is_visible(window, "edit-unread-0") && composer_attachments(window).is_empty()
     });
     let pending: Vec<_> = ui
         .session()
@@ -6043,9 +6044,9 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(image_bytes(pending[0].attachments()), [blue.as_slice()]);
     ui.shot("queued");
-    ui.click("unsteer-0");
+    ui.click("edit-unread-0");
     ui.wait_until("the steer back in the composer", |window, _, _| {
-        !is_visible(window, "steer-0") && composer_attachments(window).len() == 1
+        !is_visible(window, "unread-0") && composer_attachments(window).len() == 1
     });
     let app = ui.app.clone();
     let back = ui.cx.update(|cx| {
@@ -6088,7 +6089,7 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     );
     assert_steer_shows_its_image(&mut ui, &blue);
     ui.act(|window, _| {
-        assert!(!is_visible(window, "steer-0"), "nothing is left queued");
+        assert!(!is_visible(window, "unread-0"), "nothing is left queued");
     });
     ui.shot("steered");
 
@@ -6193,7 +6194,7 @@ fn a_steer_the_provider_took_offers_no_withdraw() {
             .eq([("taken", false)])
     });
     ui.wait_until("the queued steer", |window, _, _| {
-        is_visible(window, "steer-0") && !is_visible(window, "unsteer-0")
+        is_visible(window, "unread-0") && !is_visible(window, "edit-unread-0")
     });
     ui.shot("taken");
 }
@@ -10112,14 +10113,14 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
     // The approval took the keyboard; `send` clicks back into the box.
     ui.send("and then this");
     ui.wait_until("the queued message", |window, _, _| {
-        is_visible(window, "queued-0")
+        is_visible(window, "unread-0")
     });
     ui.act(|window, _| assert!(!shows_an_error(window)));
     ui.shot("queued");
 
     ui.click("approval-allow-once");
     ui.wait_until("the queued message's own turn", |window, _, _| {
-        !is_visible(window, "queued-0") && is_visible(window, "approval-allow-once")
+        !is_visible(window, "unread-0") && is_visible(window, "approval-allow-once")
     });
     let prompts = |session: &Session| -> Vec<String> {
         let users = session.entries().iter().filter_map(|entry| match entry {
@@ -10531,7 +10532,7 @@ fn images_go_with_the_message() {
     ui.paste(pasted_png(160, 90, BLUE));
     ui.send("and this");
     ui.wait_until("the held message", |window, _, _| {
-        is_visible(window, "queued-0")
+        is_visible(window, "unread-0")
     });
     ui.act(|window, _| {
         assert_eq!(composer_attachments(window), Vec::<u64>::new());
@@ -10729,7 +10730,7 @@ fn images_wait_for_a_daemon_that_steers_with_text_alone() {
     ui.paste(pasted_png(160, 90, BLUE));
     ui.send("look at this");
     ui.wait_until("the held message", |window, _, _| {
-        is_visible(window, "held")
+        is_visible(window, "unread-0")
     });
     ui.send("then fix it");
     ui.wait_for_session("both held", |session| {

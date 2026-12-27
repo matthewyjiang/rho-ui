@@ -406,7 +406,7 @@ fn a_stalled_link_nothing_redials_offers_reconnect() {
     remote.release(Answers::Prompts);
     ui.click("link-reconnect");
     ui.wait_until("the message's turn", |window, _, _| {
-        !is_visible(window, "link-notice") && !is_visible(window, "waiting")
+        !is_visible(window, "link-notice") && !is_visible(window, "unread-0")
     });
     ui.wait_for_session("the message", |session| {
         session
@@ -438,7 +438,7 @@ fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("the message waiting", |window, _, _| {
-        is_visible(window, "take-back-waiting")
+        is_visible(window, "edit-unread-0")
     });
     remote.release(Answers::PromptAnswers);
     remote.deliver(&SessionId::from("old"), "News.");
@@ -449,7 +449,7 @@ fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            ui.label("waiting").is_none() && !ui.cx.update(|cx| is_down(ui.app.read(cx), cx))
+            ui.label("unread-0").is_none() && !ui.cx.update(|cx| is_down(ui.app.read(cx), cx))
         },
         Harness::labels_seen,
     );
