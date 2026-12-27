@@ -212,7 +212,7 @@ impl TriggerForm {
                 Goes::Existing => 1,
             })
             .child(Tab::new().label("New session").disabled(self.saving()))
-            .child(Tab::new().label("Existing session").disabled(self.saving()))
+            .child(Tab::new().label("Existing").disabled(self.saving()))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.goes = if *ix == 1 { Goes::Existing } else { Goes::New };
                 this.edited(cx);

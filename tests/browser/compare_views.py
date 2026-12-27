@@ -11,7 +11,7 @@ from pathlib import Path
 # Not controls: where the desktop says "This machine" of the computer it runs
 # on, which a page's machine needn't be, and the folder of the title bar's
 # project, as each half has its own.
-WORDS = {"machine-node-state-local", "project-card-#-place"}
+WORDS = {"machine-node-state-local", "project-card-#-place", "Add trigger on this machine"}
 
 
 def control(id, label):

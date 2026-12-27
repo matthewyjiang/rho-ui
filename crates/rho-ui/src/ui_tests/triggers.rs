@@ -218,6 +218,10 @@ fn a_trigger_is_added_once_rho_takes_it() {
             "{id} at {part:?} leaves {form:?}"
         );
     }
+    ui.act(|window, _| {
+        let tab = window.find_by_label("Existing").bounds();
+        assert!(tab.right() <= form.right(), "{tab:?} leaves {form:?}");
+    });
     scale_window(&mut ui, 100, (1200., 900.));
     ui.click("trigger-form-save");
     wait_gone(&mut ui, "trigger-form");
