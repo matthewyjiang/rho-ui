@@ -12,12 +12,12 @@ use std::{
 use rho_protocol::UploadError;
 use rho_protocol::{
     methods::{self, SessionPromptSentParams, UploadBudget, UploadLimit},
-    Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
+    Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptQuery,
     SessionSteerParams, SessionSteerQuery, TurnOutcome,
 };
 
 use super::{hook_trust::OTHER_TRUST, Daemon, DaemonInfo, PromptKey, SessionId};
-use crate::{AttachedFile, Attachment, Prompt, SteerId, TurnId};
+use crate::{AttachedFile, Attachment, Prompt, Prompted, SteerId, TurnId};
 
 /// What the person chose to send, before transfer starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +158,7 @@ impl From<UploadError> for RemoteSendError {
 #[derive(Debug)]
 pub enum UploadReceipt {
     /// A prompt began this turn.
-    Prompt(TurnId),
+    Prompt(Prompted),
     /// A steer was staged, not necessarily applied.
     Steer(SteerId),
 }
@@ -173,7 +173,7 @@ pub struct PreparedUpload {
 }
 
 enum Request {
-    Prompt(SessionPromptParams),
+    Prompt(SessionPromptQuery),
     Steer(SessionSteerQuery),
 }
 
@@ -255,9 +255,7 @@ impl Daemon {
         let message = Prompt::new(text, attachments);
         let key = PromptKey::generate();
         let request = match action {
-            UploadAction::Prompt => {
-                Request::Prompt(self.prompt_params(id, message.to_wire(), &key))
-            }
+            UploadAction::Prompt => Request::Prompt(self.prompt_query(id, message.to_wire(), &key)),
             UploadAction::Steer(turn) => {
                 let mut query = SessionSteerQuery::new(
                     SessionSteerParams {
@@ -301,11 +299,11 @@ impl Daemon {
             return Err(RemoteSendError::TargetChanged);
         }
         match &prepared.request {
-            Request::Prompt(params) => self
+            Request::Prompt(query) => self
                 .client
-                .request::<methods::SessionPrompt>(params)
+                .request::<methods::SessionPromptQueried>(query)
                 .await
-                .map(|r| UploadReceipt::Prompt(TurnId::from_wire(&r.turn))),
+                .map(|answer| UploadReceipt::Prompt(Prompted::from_wire(&answer))),
             Request::Steer(query) => self
                 .client
                 .request::<methods::SessionSteerQueried>(query)
@@ -327,7 +325,7 @@ impl Daemon {
         &self,
         id: &SessionId,
         prepared: &PreparedUpload,
-    ) -> Result<Option<TurnId>, RemoteSendError> {
+    ) -> Result<Option<Prompted>, RemoteSendError> {
         if &prepared.session != id
             || prepared.identity.is_none()
             || prepared.identity.as_ref()
@@ -342,6 +340,7 @@ impl Daemon {
             return Err(RemoteSendError::Unsupported);
         }
         let key = request
+            .params
             .idempotency_key
             .clone()
             .ok_or(RemoteSendError::Unsupported)?;
@@ -356,9 +355,7 @@ impl Daemon {
                 }
                 _ => RemoteSendError::Uncertain,
             })?;
-        Ok(result
-            .answer
-            .map(|answer| TurnId::from_wire(&answer.response.turn)))
+        Ok(result.answer.as_ref().map(Prompted::from_wire))
     }
 }
 

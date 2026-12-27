@@ -267,6 +267,16 @@ impl Changes {
             || self.queued.is_some()
     }
 
+    /// Whether a change is still here, unsent: a switch queued for the
+    /// turn's end, or one behind another the daemon has yet to answer.
+    pub(super) fn unsent(&self) -> bool {
+        let waits = |queue: &Queue| queue.changes.len() > usize::from(queue.sent);
+        self.queued.is_some()
+            || self.effort.is_some()
+            || waits(&self.pending)
+            || waits(&self.pending_children)
+    }
+
     /// Queues `switch` for the turn's end, in place of the one queued
     /// before; a switch to the model shown clears it. `false` if that
     /// changed nothing.

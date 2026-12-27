@@ -20,6 +20,8 @@ pub(super) struct FakeSteers {
     sequence: u64,
     /// Whether it acts as a rho from before `steer_attachments`.
     text_alone: bool,
+    /// Whether a busy session's messages are refused, not kept.
+    no_queue: bool,
     /// What each carried, by session, oldest first.
     received: HashMap<String, Vec<Prompt>>,
 }
@@ -29,6 +31,12 @@ impl FakeSteers {
     /// `steer_attachments` in its hello.
     pub(super) fn reads_attachments(&self) -> bool {
         !self.text_alone
+    }
+
+    /// Whether it keeps a busy session's messages, and names
+    /// `prompt_queue`, which came after `steer_attachments`.
+    pub(super) fn keeps_queue(&self) -> bool {
+        self.reads_attachments() && !self.no_queue
     }
 
     pub(super) fn record(&mut self, query: &SessionSteerQuery) {
@@ -72,6 +80,12 @@ impl FakeDaemon {
     /// hellos don't name it, and it refuses a steer with attachments.
     pub fn steer_with_text_alone(&self) {
         self.service.lock().steers.text_alone = true;
+    }
+
+    /// Has the daemon act as a rho from before `prompt_queue`: its hellos
+    /// don't name it, and it refuses a busy session's prompt.
+    pub fn keep_no_queue(&self) {
+        self.service.lock().steers.no_queue = true;
     }
 
     /// What each steer of session `id` carried, refused or not, oldest

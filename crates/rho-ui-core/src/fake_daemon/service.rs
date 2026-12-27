@@ -52,18 +52,18 @@ use rho_protocol::{
     SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
     SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
     SessionNewResponse, SessionOwnedParams, SessionOwnedResponse, SessionProcessesParams,
-    SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
-    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
-    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
-    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSecretAsk, SessionSeenParams, SessionSeenResponse,
-    SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
-    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
-    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
-    SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
-    SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
-    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
-    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, PROTOCOL_VERSION,
+    SessionProcessesResponse, SessionPromptAnswer, SessionPromptParams, SessionPromptQuery,
+    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
+    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
+    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
+    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSecretAsk,
+    SessionSeenParams, SessionSeenResponse, SessionSteerQuery, SessionSteerResponse,
+    SessionSurfaceActionParams, SessionSurfaceActionResponse, SessionWorktree, SettingsService,
+    SignIn, StreamEvent, Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams,
+    SyncDiscardResponse, SyncExportParams, SyncExportResponse, SyncImportKeysParams,
+    SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse, SyncRevertParams,
+    SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus,
+    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{
@@ -589,7 +589,7 @@ fn prompt_delay() -> Option<Duration> {
 
 /// The refusal of a prompt the fake daemon never runs: "fail", refused
 /// outright, and "deleting", as of a session being deleted.
-fn refused_prompt(prompt: &str) -> Option<RpcError> {
+pub(super) fn refused_prompt(prompt: &str) -> Option<RpcError> {
     match prompt {
         "fail" => Some(RpcError::new(
             ErrorCode::InvalidParams,
@@ -962,7 +962,7 @@ fn secret_refusal(ask: &Ask, value: &str) -> Option<String> {
 }
 
 /// The approval a prompt asks for: to run `ls` in `cwd`.
-fn ls_approval(cwd: &Path) -> Ask {
+pub(super) fn ls_approval(cwd: &Path) -> Ask {
     Ask::Approval(ApprovalAsk {
         source: ApprovalSource::BuiltInTool {
             name: "bash".to_owned(),
@@ -1018,7 +1018,7 @@ impl FakeSession {
     /// Starts `turn` for the prompt `params` from `prompter`, which waits on
     /// `ask`. An approval asks for the turn's tool call, `ls`, which shows
     /// pending. A question for the starter names it as `holders` says.
-    fn ask(
+    pub(super) fn ask(
         &mut self,
         params: &SessionPromptParams,
         (turn, prompter): (Turn, Prompter),
@@ -1330,6 +1330,41 @@ fn open_session(
     })
 }
 
+impl Fake {
+    /// Stops the turn under way, if it is `only` where that names one.
+    pub(super) async fn stop(
+        &self,
+        params: SessionCancelParams,
+        only: Option<rho_protocol::TurnId>,
+    ) -> Result<SessionCancelResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Cancels).arrive();
+        hold::released(wait).await?;
+        let mut state = self.lock();
+        let session = state.session(&params.session)?;
+        // A held handoff runs between turns, so no turn runs beside it.
+        session.cancel_handoff();
+        let meant = |turn: &&mut Turn| only.as_ref().is_none_or(|only| turn.id == *only);
+        if let Some(turn) = session.turn.as_mut().filter(meant) {
+            let tool = turn.tool.clone();
+            let request_was_ls = turn
+                .input
+                .as_ref()
+                .is_some_and(|request| request.tool_call.is_some());
+            if let Some(request) = turn.input.take() {
+                session.publish(SessionEvent::InputResolved {
+                    id: request.id,
+                    resolution: Resolution::Withdrawn,
+                });
+            }
+            if request_was_ls {
+                session.cancelled(&tool);
+            }
+            session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
+        }
+        Ok(SessionCancelResponse {})
+    }
+}
+
 /// The methods rho-ui sends, plus those every `Service` must answer (the
 /// handshake hooks, status, stop, restart, and the job list). Every other
 /// one answers rho-protocol's default, not served.
@@ -1418,6 +1453,9 @@ impl Service for Fake {
         }
         if state.steers.reads_attachments() {
             features.insert(DaemonFeature::SteerAttachments);
+        }
+        if state.steers.keeps_queue() {
+            features.insert(DaemonFeature::PromptQueue);
         }
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
@@ -1601,10 +1639,7 @@ impl Service for Fake {
             .get(params.session.as_str())
             .and_then(|session| session.prompt_receipts.get(&params.idempotency_key))
             .map(|turn| {
-                rho_protocol::SessionPromptAnswer::retry(
-                    SessionPromptResponse { turn: turn.clone() },
-                    None,
-                )
+                SessionPromptAnswer::retry(SessionPromptResponse { turn: turn.clone() }, None)
             });
         Ok(rho_protocol::SessionPromptSentResponse::new(answer))
     }
@@ -1681,34 +1716,18 @@ impl Service for Fake {
         Ok(started)
     }
 
+    async fn answer_prompt_query(
+        &self,
+        query: SessionPromptQuery,
+    ) -> Result<SessionPromptAnswer, RpcError> {
+        self.prompt_or_queue(query).await
+    }
+
     async fn cancel_session(
         &self,
         params: SessionCancelParams,
     ) -> Result<SessionCancelResponse, RpcError> {
-        let wait = self.lock().answer_holds.of(Answers::Cancels).arrive();
-        hold::released(wait).await?;
-        let mut state = self.lock();
-        let session = state.session(&params.session)?;
-        // A held handoff runs between turns, so no turn runs beside it.
-        session.cancel_handoff();
-        if let Some(turn) = &mut session.turn {
-            let tool = turn.tool.clone();
-            let request_was_ls = turn
-                .input
-                .as_ref()
-                .is_some_and(|request| request.tool_call.is_some());
-            if let Some(request) = turn.input.take() {
-                session.publish(SessionEvent::InputResolved {
-                    id: request.id,
-                    resolution: Resolution::Withdrawn,
-                });
-            }
-            if request_was_ls {
-                session.cancelled(&tool);
-            }
-            session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
-        }
-        Ok(SessionCancelResponse {})
+        self.stop(params, None).await
     }
 
     async fn steer_session_query(

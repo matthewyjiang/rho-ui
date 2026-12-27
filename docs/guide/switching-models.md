@@ -2,7 +2,7 @@
 title: Switching models
 ---
 
-A model or permission change made while a turn runs applies when the turn ends. Until then, a model switch can still be cancelled: nothing is handed off. A reasoning level picked while a switch waits is the new model's, and applies only once the switch does.
+A model or permission change made while a turn runs applies when the turn ends. Until then, a model switch can still be cancelled: nothing is handed off. A reasoning level picked while a switch waits is the new model's, and applies only once the switch does. A message already waiting for [after the turn](./steering#after-the-turn) may still run on the old model.
 
 ## Handoffs
 

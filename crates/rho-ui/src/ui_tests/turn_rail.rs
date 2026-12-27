@@ -669,7 +669,7 @@ fn a_watched_turn_that_ends_has_the_tree_read_again() {
             let (daemon, _events) = Daemon::connect(target)
                 .await
                 .expect("a second client connects");
-            let stopped = daemon.cancel(&SessionId::from("old")).await;
+            let stopped = daemon.cancel(&SessionId::from("old"), None).await;
             stopped.expect("the turn stops");
         })
         .detach();

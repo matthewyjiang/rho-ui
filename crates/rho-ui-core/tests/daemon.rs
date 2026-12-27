@@ -759,7 +759,7 @@ fn cancel_withdraws_the_approval_and_ends_the_turn() {
             .unwrap();
         until(&mut events, &mut session, |s| !s.inputs().is_empty()).await;
 
-        daemon.cancel(session.id()).await.unwrap();
+        daemon.cancel(session.id(), None).await.unwrap();
 
         until(&mut events, &mut session, |s| !s.state().is_busy()).await;
         assert_eq!(session.state(), &RunState::Cancelled);
@@ -1169,7 +1169,7 @@ fn a_handoff_answers_its_change_as_it_ends_and_only_a_completed_one_replays() {
                 handoffs(s).len() == 2 && runs(s)
             })
             .await;
-            daemon.cancel(&id).await.expect("the fake cancels");
+            daemon.cancel(&id, None).await.expect("the fake cancels");
         });
         fake.script_handoff(&id, NextHandoff::MovesMode(PermissionMode::Plan));
         let switched = change()
@@ -1568,6 +1568,7 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
 #[test]
 fn refused_prompts_say_why_and_busy_ones_are_told_apart() {
     let fake = FakeDaemon::start(Script::default());
+    fake.keep_no_queue();
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let session = new_session(&daemon).await;

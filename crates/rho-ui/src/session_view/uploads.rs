@@ -5,7 +5,9 @@ use futures::{
     channel::{mpsc, oneshot},
     StreamExt as _,
 };
-use rho_ui_core::{PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt};
+use rho_ui_core::{
+    PreparedUpload, Prompted, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+};
 
 use super::*;
 use crate::{composer::paths, unsent::Message, workspaces::reads_here};
@@ -92,7 +94,7 @@ impl SessionView {
             || self.session.is_attaching()
             || self.session.is_replaying()
             || !self.holds()
-            || self.settings.read(cx).changing()
+            || self.waits_on_settings(cx)
             || self.discarding != Discarding::No
         {
             return Err(RemoteSendError::TargetChanged);
@@ -104,7 +106,7 @@ impl SessionView {
             return Err(RemoteSendError::Unsupported);
         }
         match action {
-            UploadAction::Prompt if !self.session.state().is_busy() => Ok(()),
+            UploadAction::Prompt if !self.turn_runs() || self.queues(cx) => Ok(()),
             UploadAction::Steer(turn)
                 if self.can_steer(prompt) && self.session.running_turn() == Some(turn) =>
             {
@@ -291,8 +293,8 @@ impl SessionView {
                 if this.attachments != generation || !Arc::ptr_eq(current, &prepared) {
                     return;
                 }
-                if let Ok(Some(turn)) = receipt {
-                    this.finish_upload(Ok(UploadReceipt::Prompt(turn)), window, cx);
+                if let Ok(Some(prompted)) = receipt {
+                    this.finish_upload(Ok(UploadReceipt::Prompt(prompted)), window, cx);
                 } else if this.link == Link::Following
                     && !matches!(receipt, Err(RemoteSendError::Interrupted))
                 {
@@ -363,16 +365,18 @@ impl SessionView {
             }
         }
         match result {
-            Ok(UploadReceipt::Prompt(turn)) => {
+            Ok(UploadReceipt::Prompt(prompted)) => {
                 // A historical receipt proves delivery, not which turn is live.
-                if let Phase::Sending { previous } = &upload.phase {
-                    self.session.turn_began(&turn, previous.as_ref());
+                if let (Phase::Sending { previous }, Prompted::Began(turn)) =
+                    (&upload.phase, &prompted)
+                {
+                    self.session.turn_began(turn, previous.as_ref());
                 }
                 self.mark_saved(cx);
             }
             Ok(UploadReceipt::Steer(id)) => {
                 self.session.steer_sent(id, upload.original);
-                self.give_back_dropped_steers(window, cx);
+                self.send_unread_steers(window, cx);
             }
             Err(error) => {
                 self.return_upload(upload.original, &error, window, cx);

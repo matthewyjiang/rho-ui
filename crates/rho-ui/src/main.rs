@@ -849,6 +849,7 @@ fn init(cx: &mut App, db: &StateDb) {
             Some("Input"),
         ),
     ]);
+    composer::bind_keys(cx);
     bind_platform_keys(cx);
     #[cfg(target_os = "macos")]
     app_menu::install(cx);

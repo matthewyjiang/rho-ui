@@ -2,8 +2,8 @@ use std::{fs, future::pending, path::Path};
 
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script, TuiJob, TUI_SESSION},
-    AttachedFile, Attachment, Entry, Prompt, RemoteSendError, SelectedFile, Session, SessionId,
-    UploadAction, UploadReceipt, MAX_PROMPT_ATTACHMENT_BYTES,
+    AttachedFile, Attachment, Entry, Prompt, Prompted, RemoteSendError, SelectedFile, Session,
+    SessionId, UploadAction, UploadReceipt, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -123,10 +123,12 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
             .await
             .unwrap();
         let other = new_session(&d).await;
-        let turn = d
+        let begun = d
             .prompt(other.id(), &"hold".into(), &super::PromptKey::generate())
-            .await
-            .unwrap();
+            .await;
+        let Ok(Prompted::Began(turn)) = begun else {
+            panic!("a turn")
+        };
         let stale = d
             .prepare_remote(&id, &prompt, UploadAction::Steer(turn), pending(), |_| {})
             .await

@@ -207,7 +207,7 @@ impl SessionView {
             let id = self.session.id().clone();
             // Should the cancel fail, the turn runs to its end first.
             cx.spawn(async move |_, _| {
-                let _ = daemon.cancel(&id).await;
+                let _ = daemon.cancel(&id, None).await;
             })
             .detach();
         }

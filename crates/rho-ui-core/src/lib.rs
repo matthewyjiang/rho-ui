@@ -42,6 +42,7 @@ mod pr_set;
 pub mod presentation;
 mod process_log;
 mod prompt;
+mod queue;
 #[cfg(local)]
 pub mod release;
 mod rho_install;
@@ -104,11 +105,11 @@ pub use daemon::{
     McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
     McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
     McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
-    PluginError, PromptKey, ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError,
+    PluginError, PromptKey, Prompted, ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError,
     PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
     RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
     SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
-    Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
+    Unqueued, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
     MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
@@ -162,6 +163,7 @@ pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
 };
+pub use queue::{MessageQueue, QueuedMessage};
 pub use rho_install::{
     check_through_bridge, update_through_bridge, DaemonUpdate, RhoCheck, RhoInstall, Unscripted,
     Update, UpdateProgress,

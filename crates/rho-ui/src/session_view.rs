@@ -15,9 +15,11 @@
 //! it waits above the box until the model reads it. A message the turn
 //! can't take, as one sent just as the daemon began a turn of its own to
 //! deliver background work, waits above the box too, and goes as a prompt
-//! once that turn ends. So does a message with attachments for a daemon
-//! whose steers carry text alone, and any message after one waiting, which
-//! would otherwise overtake it.
+//! once that turn ends. So does one the user sends for after the turn. The
+//! daemon keeps these in the session's queue ([`queue`]); for a daemon
+//! from before it, the view holds one ([`Session::hold`]), and so does a
+//! message with attachments for a daemon whose steers carry text alone, and
+//! any message after one waiting, which would otherwise overtake it.
 //!
 //! A side chat is a fork of the session (`rho/session/fork`), started with
 //! `/side` or `/btw` in the composer, or from the right panel. It shows in
@@ -62,6 +64,7 @@ mod needs_you;
 mod older;
 mod outputs;
 mod paging;
+mod queue;
 mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
@@ -118,9 +121,9 @@ use rho_ui_core::{
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
     BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
     Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef,
-    PermissionMode, Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions,
-    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
-    Unsteered,
+    PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime, Session, SessionId,
+    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
+    TurnInstant, TurnState, Unsteered, UploadAction,
 };
 
 use self::back::Back;
@@ -297,6 +300,14 @@ enum StoppingTurn {
     /// The one a sent prompt starts, before the daemon said its ID.
     Unnamed,
     Named(TurnId),
+}
+
+/// What a message sent while a turn runs does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum During {
+    Steer,
+    /// It waits for the turn's end.
+    Wait,
 }
 
 /// When a message was sent, for one its turn may turn away.
@@ -555,6 +566,11 @@ pub(crate) struct SessionView {
     /// How often the user asked to stop a turn: a message sent before the
     /// last starts none.
     stops: usize,
+    /// What [`Self::follow_turn`] last followed.
+    followed: TurnState,
+    /// The turn the user stopped here, until it ended: the first message
+    /// that waits then goes in the composer.
+    stopped: Option<TurnId>,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -751,6 +767,8 @@ impl SessionView {
             pace: Pace::CaughtUp,
             stopping_turn: None,
             stops: 0,
+            followed: TurnState::Idle,
+            stopped: None,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1927,7 +1945,7 @@ impl SessionView {
                 .received(self.session.entries(), changed, mode, cx);
         }
         // A turn that ended before reading a steer dropped it.
-        self.give_back_dropped_steers(window, cx);
+        self.send_unread_steers(window, cx);
         self.after_change(window, cx);
         if replay && !self.session.is_replaying() {
             self.transcript.resume_posts(self.session.entries());
@@ -2467,7 +2485,12 @@ impl SessionView {
         } else {
             TurnState::Idle
         };
+        // A turn ends, though the next message is on its way already.
+        if (self.followed, state) == (TurnState::Running, TurnState::Sending) {
+            self.follow_turn(TurnState::Idle, now, cx);
+        }
         self.follow_turn(state, now, cx);
+        self.followed = state;
         self.keep_pace(cx);
         self.sync_mcp(cx);
         if !self.session.waits_on_person() {
@@ -2487,6 +2510,7 @@ impl SessionView {
             }
         }
         self.send_held(window, cx);
+        self.take_back_first(window, cx);
         self.discard_when_idle(cx);
         self.read_rail_tree(cx);
         if self.holds() {
@@ -2631,14 +2655,21 @@ impl SessionView {
     /// command the session's list lacks waits for the list to be read again
     /// ([`command_refresh`]).
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.send_message(CommandCheck::Check, window, cx);
+        self.send_message(CommandCheck::Check, During::Steer, window, cx);
     }
 
-    /// [`Self::send`], checking a command the message names against the
-    /// session's list as `check` says.
+    /// [`Self::send`], but a turn that runs isn't steered: the message
+    /// waits for its end.
+    fn send_after_turn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.send_message(CommandCheck::Check, During::Wait, window, cx);
+    }
+
+    /// Sends the composer's message, `during` a turn as that says, checking
+    /// a command it names against the session's list as `check` says.
     fn send_message(
         &mut self,
         check: CommandCheck,
+        during: During,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -2689,7 +2720,8 @@ impl SessionView {
             self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
-        if side.is_some() && behind {
+        let waits = during == During::Wait && self.offers_queue();
+        if (side.is_some() || waits) && behind {
             self.refuse_send(SendRefusal::Unanswered, cx);
             return;
         }
@@ -2725,6 +2757,8 @@ impl SessionView {
             let after = self.session.ended_turn().cloned();
             self.session.hold(prompt, after);
             cx.notify();
+        } else if waits {
+            self.hold(prompt, self.sent_now(), window, cx);
         } else {
             self.send_next(prompt, window, cx);
         }
@@ -2800,6 +2834,16 @@ impl SessionView {
         self.after_change(window, cx);
     }
 
+    /// Whether `prompt` can't go yet. No connection follows the session now,
+    /// or the one that did stalled: it goes once one follows it again. Its
+    /// turn runs on the settings the user picked: it goes once they are
+    /// answered.
+    fn waits_to_send(&self, prompt: &Prompt, cx: &App) -> bool {
+        matches!(self.link, Link::Reconnecting | Link::Waiting(_))
+            || (self.session.is_replaying() && self.needs_upload(prompt))
+            || self.waits_on_settings(cx)
+    }
+
     /// Tries `message`. A try that reached
     /// a daemon that was stopping, or a connection that ended, waits to go
     /// again (see [`Outgoing::Waiting`]), as one sent while a settings
@@ -2808,20 +2852,13 @@ impl SessionView {
         if self.in_channel() {
             return self.return_channel_message(message, window, cx);
         }
-        // No connection follows the session now, or the one that did
-        // stalled: it goes once one follows it again. Its turn runs on the
-        // settings the user picked: it goes once they are answered.
-        if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
-            || (self.session.is_replaying() && self.needs_upload(&message.prompt))
-            || self.settings.read(cx).changing()
-        {
+        if self.waits_to_send(&message.prompt, cx) {
             self.outgoing = Some(Outgoing::Waiting(message));
             self.after_change(window, cx);
             return;
         }
         if self.needs_upload(&message.prompt) {
-            let action = rho_ui_core::UploadAction::Prompt;
-            self.start_upload(message.prompt, action, window, cx);
+            self.start_upload(message.prompt, UploadAction::Prompt, window, cx);
             return;
         }
         let Unsent {
@@ -2834,6 +2871,8 @@ impl SessionView {
         let prompt = Rc::new(prompt);
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
+        // What the user wants next is this, not what waits.
+        self.stopped = None;
         self.expect_turn(cx);
         self.settle_hooks_notice(Conversation::FollowsAMessage, window, cx);
         self.after_change(window, cx);
@@ -2862,11 +2901,11 @@ impl SessionView {
                     prompt = this.with_held(prompt);
                 }
                 match result {
-                    Ok(turn) => {
+                    Ok(prompted) => {
                         // Of one tried before, the attach since and the
                         // events say whether its turn runs.
-                        if !tried {
-                            this.session.turn_began(&turn, sent.after.as_ref());
+                        if let (Prompted::Began(turn), false) = (&prompted, tried) {
+                            this.session.turn_began(turn, sent.after.as_ref());
                         }
                         this.mark_saved(cx);
                         if let Some(next) = this.session.take_held() {
@@ -2878,6 +2917,11 @@ impl SessionView {
                     Err(DaemonError::Busy(_)) if unanswered => {
                         this.give_back(prompt, window, cx);
                         this.warn_maybe_sent(cx);
+                    }
+                    // A daemon that keeps messages kept this one but for a
+                    // command, or in a session it is deleting.
+                    Err(DaemonError::Busy(error)) if this.daemon.info().keeps_queue() => {
+                        this.refused_queue(prompt, &error, window, cx);
                     }
                     Err(DaemonError::Busy(error)) => {
                         this.refused_busy(prompt, sent, error, window, cx);
@@ -2949,7 +2993,7 @@ impl SessionView {
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.needs_upload(&steer) {
             if let Some(turn) = self.session.running_turn().cloned() {
-                self.start_upload(steer, rho_ui_core::UploadAction::Steer(turn), window, cx);
+                self.start_upload(steer, UploadAction::Steer(turn), window, cx);
             } else {
                 self.return_upload(steer, &rho_ui_core::RemoteSendError::Busy, window, cx);
             }
@@ -2972,7 +3016,7 @@ impl SessionView {
                     Ok(accepted) => {
                         this.session.steer_sent(accepted, steer);
                         // The turn may have ended before this answer came.
-                        this.give_back_dropped_steers(window, cx);
+                        this.send_unread_steers(window, cx);
                     }
                     // The turn is past its last model request, or ended.
                     Err(DaemonError::Busy(error)) => {
@@ -2989,6 +3033,22 @@ impl SessionView {
         .detach();
     }
 
+    /// The daemon, which keeps messages, didn't keep `prompt`, saying `why`.
+    fn refused_queue(
+        &mut self,
+        prompt: Prompt,
+        why: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let command = self.session.command_of(prompt.text()).map(str::to_owned);
+        self.give_back(prompt, window, cx);
+        match command {
+            Some(command) => self.refuse_send(SendRefusal::MidTurn(command), cx),
+            None => self.error = Some(format!("Couldn't send the message: {why}")),
+        }
+    }
+
     /// `prompt` was refused as busy, the daemon saying `why`. A turn this
     /// view knows of, under way or ended since `prompt` was sent, explains
     /// it: `prompt` waits for that turn. Otherwise either the turn's events
@@ -3002,7 +3062,8 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.session.has_turn_since(sent.after.as_ref()) {
+        let queues = self.daemon.info().keeps_queue();
+        if queues || self.session.has_turn_since(sent.after.as_ref()) {
             self.hold(prompt, sent, window, cx);
             return;
         }
@@ -3043,8 +3104,9 @@ impl SessionView {
         }
     }
 
-    /// Holds `prompt`, which the session's turn could not take, to send as
-    /// a prompt once that turn ends; see [`Session::hold`]. If the user
+    /// Has `prompt`, which the session's turn could not take, run once that
+    /// turn ends: in the daemon's queue, or held here where that can't take
+    /// it now; see [`Session::hold`]. If the user
     /// stopped the turn since, it goes back in the composer instead, and so
     /// does a command, sent as the turn began.
     fn hold(
@@ -3064,6 +3126,10 @@ impl SessionView {
             self.refuse_send(SendRefusal::MidTurn(command), cx);
             return;
         }
+        if self.queues(cx) && self.outgoing.is_none() {
+            self.submit(prompt, window, cx);
+            return;
+        }
         if self.session.held().is_none() {
             self.held_since = None;
         }
@@ -3074,10 +3140,24 @@ impl SessionView {
     /// Sends the held message as a prompt once it is due, or gives it back
     /// if the session is over by then.
     fn send_held(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // It waited for a settings change behind the queue's next turn, and
+        // the daemon takes both now. One tried before waits for an attach.
+        if let Some(Outgoing::Waiting(message)) = &self.outgoing {
+            let goes = !message.tried && self.turn_runs() && self.queues(cx);
+            if goes && !self.waits_to_send(&message.prompt, cx) {
+                self.send_waiting(window, cx);
+            }
+            return;
+        }
         if self.outgoing.is_some() || !self.holds() {
             return;
         }
-        if let Some(prompt) = self.session.take_due() {
+        let due = if self.queues(cx) {
+            self.session.take_held()
+        } else {
+            self.session.take_due()
+        };
+        if let Some(prompt) = due {
             self.submit(prompt, window, cx);
         }
     }
@@ -3193,15 +3273,18 @@ impl SessionView {
         // The turn withdraws its open requests as it ends.
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        self.stopping_turn = Some(match self.session.running_turn() {
-            Some(turn) => StoppingTurn::Named(turn.clone()),
+        let turn = self.session.running_turn().cloned();
+        self.stopped.clone_from(&turn);
+        self.stopping_turn = Some(match turn.clone() {
+            Some(turn) => StoppingTurn::Named(turn),
             None => StoppingTurn::Unnamed,
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = daemon.cancel(&id).await {
+            if let Err(error) = daemon.cancel(&id, turn.as_ref()).await {
                 let _ = this.update(cx, |this, cx| {
                     this.stopping_turn = None;
+                    this.stopped = None;
                     this.error = Some(format!("Couldn't stop the turn: {error}"));
                     cx.notify();
                 });
@@ -4255,6 +4338,7 @@ impl SessionView {
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
+                .children(self.render_queue(window, cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!alone || self.in_channel(), |this| {
@@ -4282,6 +4366,12 @@ impl SessionView {
             },
             stop,
         )
+        .on_queue(self.offers_queue().then(|| {
+            let view = cx.entity().downgrade();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.send_after_turn(window, cx));
+            }
+        }))
         .when(self.shows_request(cx), Composer::under_request)
         .trailing(SessionSettings::render_panel_button(
             &self.settings,
@@ -4403,7 +4493,7 @@ impl SessionView {
                 h_flex()
                     .id(SharedString::from(format!("steer-{ix}")))
                     .test_support()
-                    .aria_label(format!("Queued: {text}"))
+                    .aria_label(format!("Steers this turn: {text}"))
                     .gap(space::SIBLING)
                     .px_3()
                     .text_sm()
