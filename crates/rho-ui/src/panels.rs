@@ -1,0 +1,247 @@
+//! Custom panels: folders of the user's beside the settings file, each with
+//! a program that gives a panel's data and the code that draws it. The
+//! program runs on the machine Rho UI does, or its server, and only while the
+//! person looks at the panel.
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod folder;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod program;
+
+use std::{rc::Rc, time::Duration};
+
+use futures::{future::LocalBoxFuture, FutureExt as _};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
+#[cfg(not(target_family = "wasm"))]
+use notify::RecursiveMode;
+use rho_ui_core::panel::{PanelCall, PanelFolder};
+use serde_json::Value;
+
+use crate::right_panel::Visibility;
+#[cfg(not(target_family = "wasm"))]
+use crate::themes::folder::Watch;
+
+/// How long after an answer a panel on screen is asked again.
+const POLL: Duration = Duration::from_secs(5);
+
+/// What a panel answers, or why it doesn't, for people.
+pub(crate) type Answer = LocalBoxFuture<'static, Result<Value, String>>;
+
+/// Asks the panel of a name, here or on a page's server. Dropping the answer
+/// ends its program.
+pub(crate) struct Host(pub(crate) Rc<dyn Fn(String, PanelCall) -> Answer>);
+
+impl Global for Host {}
+
+/// Follows this machine's panels.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn start(cx: &mut App) {
+    let Some(folder) = folder::path() else {
+        return;
+    };
+    if let Some(watch) = Watch::start(&folder, RecursiveMode::Recursive, folder::reload, cx) {
+        watch.detach();
+    }
+    folder::reload(cx);
+    let executor = cx.background_executor().clone();
+    cx.set_global(Host(Rc::new(move |name, call| {
+        let run = program::run(folder.clone(), name, call);
+        executor.spawn(run).boxed_local()
+    })));
+}
+
+/// Has `server` run the panels, which it lists ([`Panels::take`]).
+#[cfg(target_family = "wasm")]
+pub(crate) fn start(server: rho_ui_core::ServerTarget, cx: &mut App) {
+    cx.set_global(Host(Rc::new(move |name, call| {
+        let server = server.clone();
+        async move { server.panel(name, call).await }.boxed_local()
+    })));
+}
+
+/// The user's panels, in the order of their tabs. Set anew as one comes or
+/// goes.
+pub(crate) struct Panels(Vec<Entity<Panel>>);
+
+impl Global for Panels {}
+
+impl Panels {
+    pub(crate) fn all(cx: &App) -> Vec<Entity<Panel>> {
+        cx.try_global::<Self>()
+            .map_or_default(|panels| panels.0.clone())
+    }
+
+    /// Follows a change of the folders, which are now `folders`.
+    pub(crate) fn take(folders: Vec<PanelFolder>, cx: &mut App) {
+        let had = Self::all(cx);
+        let mut now = Vec::new();
+        for folder in folders {
+            let known = had
+                .iter()
+                .find(|panel| panel.read(cx).name() == folder.name);
+            now.push(if let Some(panel) = known {
+                panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
+                panel.clone()
+            } else {
+                cx.new(|_| Panel::new(folder))
+            });
+        }
+        if now != had {
+            cx.set_global(Self(now));
+        }
+    }
+}
+
+/// The code that draws a panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum View {
+    /// It comes once the panel is on screen.
+    Loads,
+    Code(SharedString),
+    /// `panel.json` or `view.js` can't be used: why, for people.
+    Failed(SharedString),
+}
+
+/// One of the user's panels, the same for every session.
+pub(crate) struct Panel {
+    folder: PanelFolder,
+    view: View,
+    data: Option<Value>,
+    trouble: Option<SharedString>,
+    visible: bool,
+    /// Keeps the code and the data current. Dropping it ends a `show`.
+    follow: Task<()>,
+}
+
+impl Panel {
+    fn new(folder: PanelFolder) -> Self {
+        let view = match &folder.config {
+            Ok(_) => View::Loads,
+            Err(why) => View::Failed(why.clone().into()),
+        };
+        Self {
+            folder,
+            view,
+            data: None,
+            trouble: None,
+            visible: false,
+            follow: Task::ready(()),
+        }
+    }
+
+    /// The folder's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.folder.name
+    }
+
+    pub(crate) fn title(&self) -> SharedString {
+        let title = self.folder.config.as_ref().map(|config| &config.title);
+        title.unwrap_or(&self.folder.name).clone().into()
+    }
+
+    pub(crate) fn icon(&self) -> Option<&str> {
+        self.folder.config.as_ref().ok()?.icon.as_deref()
+    }
+
+    pub(crate) fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// What the program last gave. It stays when a `show` fails.
+    pub(crate) fn data(&self) -> Option<&Value> {
+        self.data.as_ref()
+    }
+
+    /// Why the last `show` failed, for people.
+    pub(crate) fn trouble(&self) -> Option<&SharedString> {
+        self.trouble.as_ref()
+    }
+
+    /// Whether the person sees it. The program gives no data while not.
+    pub(crate) fn set_visibility(&mut self, visibility: Visibility, cx: &mut Context<'_, Self>) {
+        let visible = visibility == Visibility::Shown;
+        if self.visible != visible {
+            self.visible = visible;
+            self.follow_anew(cx);
+        }
+    }
+
+    /// Has the program do `name`, once: an act whose answer got lost isn't
+    /// sent again. Answers what the program did, or why it didn't or may not
+    /// have. It goes on when the answer is dropped, and `show` runs anew after
+    /// it, as it may have changed the data.
+    pub(crate) fn act(&self, name: String, args: Value, cx: &mut Context<'_, Self>) -> Answer {
+        let answer = self.ask(PanelCall::Act { name, args }, cx).shared();
+        let done = answer.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = done.await;
+            let _ = this.update(cx, Self::follow_anew);
+        })
+        .detach();
+        answer.boxed_local()
+    }
+
+    /// Asks the program for the details `name` names. Dropping the answer
+    /// ends it.
+    pub(crate) fn read(&self, name: String, args: Value, cx: &App) -> Answer {
+        self.ask(PanelCall::Read { name, args }, cx)
+    }
+
+    fn ask(&self, call: PanelCall, cx: &App) -> Answer {
+        cx.global::<Host>().0(self.folder.name.clone(), call)
+    }
+
+    /// Starts afresh if its folder changed.
+    fn set_folder(&mut self, folder: PanelFolder, cx: &mut Context<'_, Self>) {
+        if self.folder != folder {
+            let visible = self.visible;
+            *self = Self {
+                visible,
+                ..Self::new(folder)
+            };
+            self.follow_anew(cx);
+            cx.notify();
+        }
+    }
+
+    /// Asks the program for its data now and then every [`POLL`], while the
+    /// panel is on screen. A `show` under way is ended.
+    fn follow_anew(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.visible || self.folder.config.is_err() {
+            self.follow = Task::ready(());
+            return;
+        }
+        self.follow = cx.spawn(async move |this, cx| loop {
+            // Asked for after each `show` until it is there.
+            let lacks_code = |this: &Self, cx: &App| {
+                (!matches!(this.view, View::Code(_))).then(|| this.ask(PanelCall::View, cx))
+            };
+            if let Ok(Some(code)) = this.read_with(cx, lacks_code) {
+                let view = match code.await {
+                    Ok(code) => View::Code(code.as_str().unwrap_or_default().to_owned().into()),
+                    Err(why) => View::Failed(why.into()),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.view = view;
+                    cx.notify();
+                });
+            }
+            let Ok(show) = this.read_with(cx, |this, cx| this.ask(PanelCall::Show, cx)) else {
+                return;
+            };
+            let shown = show.await;
+            let _ = this.update(cx, |this, cx| {
+                match shown {
+                    Ok(data) => (this.data, this.trouble) = (Some(data), None),
+                    Err(why) => this.trouble = Some(why.into()),
+                }
+                cx.notify();
+            });
+            cx.background_executor().timer(POLL).await;
+        });
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "panels/tests.rs"]
+mod tests;

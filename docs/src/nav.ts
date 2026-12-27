@@ -143,6 +143,7 @@ export const sidebar = [
       topic('Appearance', 'guide/appearance', [
         { label: 'Custom themes', slug: 'guide/custom-themes' },
       ]),
+      { label: 'Custom panels', slug: 'guide/custom-panels' },
       { label: 'Providers and sign-in', slug: 'guide/providers' },
       { label: 'Usage limits', slug: 'guide/limits' },
       { label: 'Source control', slug: 'guide/source-control' },

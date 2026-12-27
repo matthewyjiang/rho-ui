@@ -31,6 +31,7 @@ use super::{
 use crate::{
     connection::CONNECT_TIMEOUT,
     exec::{on_io, spawn_io, within},
+    panel::PanelFolder,
     DaemonError, REDIAL_WAIT,
 };
 
@@ -187,6 +188,8 @@ pub enum SharedNews {
     Refused(String),
     /// The custom theme files, which changed.
     Themes(Vec<ThemeFile>),
+    /// The user's panels, some of which changed.
+    Panels(Vec<PanelFolder>),
     /// It said something that doesn't read, and why; the page connects
     /// again.
     Garbled(String),
@@ -381,6 +384,8 @@ struct Outbox {
     waiters: Vec<oneshot::Sender<()>>,
     /// The custom theme files the page has.
     themes: Vec<ThemeFile>,
+    /// The panels the page has.
+    panels: Vec<PanelFolder>,
     /// Why settings, then why anything else, isn't saved.
     problems: [Option<String>; 2],
 }
@@ -664,6 +669,10 @@ fn heard(news: StateNews, outbox: &mut Outbox, tell: &mpsc::UnboundedSender<Shar
             // It may be only that one was edited.
             (outbox.themes.len() < had).then(|| SharedNews::Themes(outbox.themes.clone()))
         }
+        StateNews::Panels { panels } => (outbox.panels != panels).then(|| {
+            outbox.panels.clone_from(&panels);
+            SharedNews::Panels(panels)
+        }),
         StateNews::Unknown => None,
     };
     if let Some(news) = news {
