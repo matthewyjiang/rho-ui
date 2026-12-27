@@ -438,6 +438,11 @@ fn links_lead_to_parts(ui: &mut Harness) {
             "/changes?w=1",
             "pull-request-changes",
         ),
+        (
+            "one of its artifacts",
+            "/artifacts/1",
+            "pull-request-check-0",
+        ),
     ] {
         open_link(ui, &format!("acme/widgets/pull/12{part}"));
         ui.wait_until(what, |window, _, _| is_visible(window, shows));
@@ -540,7 +545,6 @@ fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
     for (what, path) in [
         ("another page of a worker's", "widgets/pull/3/commits"),
         ("a line of its changes", "widgets/pull/3/files#diff-ab12R7"),
-        ("its artifacts", "widgets/pull/3/artifacts"),
     ] {
         let url = open_link(&mut ui, &format!("acme/{path}"));
         assert_eq!(ui.handed.take(), [Handed::Page(url)], "{what}");
@@ -618,8 +622,16 @@ fn a_link_opens_a_pr_nobody_has() {
     });
     assert_eq!(*ui.handed.borrow(), []);
 
-    open_link(&mut ui, "acme/widgets/pull/12");
-    ui.wait_until("it again", |window, _, _| shows_pr(window, "Add widgets"));
+    let page = "https://github.com/acme/widgets/pull/12/artifacts/1";
+    ui.fake().set_artifacts(
+        PullRequestId::new("github.com", "acme", "widgets", 12),
+        vec![rho_ui_core::PullRequestArtifact::new("screenshots", page)],
+    );
+    open_link(&mut ui, "acme/widgets/pull/12/artifacts/1");
+    let artifact = SharedString::from(format!("pull-request-artifact-{page}"));
+    ui.wait_until("it again, with its artifacts", |window, _, _| {
+        shows_pr(window, "Add widgets") && window.try_find(artifact.clone()).is_some()
+    });
     let session = ui.session().id().clone();
     let theirs = link(
         12,

@@ -184,6 +184,7 @@ mod panel_room;
 mod path_links;
 mod phone_sideways;
 mod plugins;
+mod pr_artifacts;
 mod pr_changes;
 mod pr_overview;
 mod pr_scroll;

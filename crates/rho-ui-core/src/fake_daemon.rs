@@ -1187,6 +1187,17 @@ impl FakeDaemon {
         self.service.lock().host.forge.changes.insert(id, changes);
     }
 
+    /// Makes `artifacts` those of pull request `id`. Until then reading them
+    /// fails, as on a host without them.
+    pub fn set_artifacts(
+        &self,
+        id: rho_protocol::PullRequestId,
+        artifacts: Vec<rho_protocol::PullRequestArtifact>,
+    ) {
+        let forge = &mut self.service.lock().host.forge;
+        forge.artifacts.insert(id, artifacts);
+    }
+
     /// Each pull request whose changes clients asked for, oldest first.
     pub fn changes_asked(&self) -> Vec<rho_protocol::PullRequestId> {
         self.service.lock().host.forge.changes_asked.clone()
