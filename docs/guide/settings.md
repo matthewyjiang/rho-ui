@@ -21,7 +21,7 @@ A model setting lists the models that machine's Rho can run with its sign-ins, f
 
 Rho asks by default. Turning off **Require approval for work requests** skips initial approval only for local projects and messages to the designated lead. Work on a linked machine always asks.
 
-Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in the channel's **Default mode**, or Supervised where Auto can't run. Stricter modes refuse earlier requests. The lead keeps its own mode.
+Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in the channel's **Default mode**, or Supervised where Auto can't run. Earlier requests keep their mode. The lead keeps its own mode.
 
 Without **Require approval for posts**, posts you ask for in the [Rho chat](./bots) go out unseen. Pages can try to steer a bot with **Web access**. **Shell access** needs a Linux machine.
 
