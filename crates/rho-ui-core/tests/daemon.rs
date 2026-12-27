@@ -2,7 +2,7 @@
 //! side over a real Unix socket, without a model. The client side runs on
 //! smol's executor, not Tokio, as it runs on GPUI's in the app.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, pin::pin, time::Duration};
 
 use futures::FutureExt;
 use rho_ui_core::{
@@ -21,7 +21,7 @@ use rho_ui_core::{
     BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
     DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
     DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
-    JobActivity, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith,
+    JobActivity, Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith,
     OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId,
     PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
     RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
@@ -1495,6 +1495,30 @@ fn a_daemon_from_before_background_lists_lists_its_jobs() {
         let jobs = daemon.jobs().await.unwrap().active;
         let activities: Vec<_> = jobs.iter().map(rho_ui_core::Job::activity).collect();
         assert_eq!(activities, [JobActivity::Working]);
+    });
+}
+
+/// A job that comes with another's change is sent again if its turn's time
+/// counts as one, as Rho then does for each running turn twice a second.
+#[test]
+fn a_turn_that_only_ran_on_is_not_sent_again() {
+    let fake = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut feed = daemon.follow_jobs().await.unwrap();
+        let ran = |jobs: Jobs| {
+            let turn = (jobs.active.iter()).find_map(rho_ui_core::Job::turn_elapsed);
+            turn.expect("a turn runs")
+        };
+        let first = ran(feed.jobs());
+        while ran(daemon.jobs().await.unwrap()) == first {}
+        fake.retitle("s1", "Another");
+        let read = async { while events.recv().await.is_some() {} };
+        futures::future::select(Box::pin(feed.changed()), pin!(read)).await;
+        assert_eq!(ran(feed.jobs()), first);
     });
 }
 

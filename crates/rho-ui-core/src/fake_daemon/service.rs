@@ -24,11 +24,11 @@ use rho_protocol::{
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
-    AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo,
-    ConfigGetParams, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
-    ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
-    ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason,
-    DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
+    AuthLogoutResponse, BackgroundStatus, BuildId, BuiltJobs, CardTone, ChildInfo, ChildRole,
+    ClientInfo, ConfigGetParams, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse,
+    ConfigTableGetParams, ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse,
+    ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer,
+    DetachReason, DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
     HooksConfigSetParams, HooksConfigSetResponse, HooksFileGetParams, HooksFileGetResponse,
     HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
     InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
@@ -125,7 +125,7 @@ pub(super) struct Fake {
     pub(super) crashed: tokio::sync::watch::Sender<()>,
     /// The job list, published again whenever a change to the state
     /// changes it, for the clients that follow it.
-    pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
+    pub(super) jobs: tokio::sync::watch::Sender<Arc<BuiltJobs>>,
     /// Changes at each word that the saved sessions changed, for the
     /// clients that follow the jobs.
     pub(super) sessions_changed: tokio::sync::watch::Sender<()>,
@@ -2892,7 +2892,7 @@ impl Service for Fake {
         }
         state.job_lists += 1;
         Some(
-            JobWatch::new(self.jobs.subscribe())
+            JobWatch::built(self.jobs.subscribe())
                 .with_remote_sessions(self.sessions_changed.subscribe()),
         )
     }
@@ -3001,12 +3001,17 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
     JobListResponse { jobs }
 }
 
+/// [`job_list`] as of now.
+pub(super) fn built_jobs(state: &State) -> BuiltJobs {
+    BuiltJobs::new(job_list(state), SystemTime::now())
+}
+
 /// The fake daemon's state, locked. Unlocking it publishes the job list
 /// again when the change made it another, as rho does, though not for a
 /// turn's time alone, which rho sends every half second.
 pub(super) struct Locked<'a> {
     state: MutexGuard<'a, State>,
-    jobs: &'a tokio::sync::watch::Sender<Arc<JobListResponse>>,
+    jobs: &'a tokio::sync::watch::Sender<Arc<BuiltJobs>>,
 }
 
 impl Deref for Locked<'_> {
@@ -3025,11 +3030,11 @@ impl DerefMut for Locked<'_> {
 
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        let list = job_list(&self.state);
+        let list = built_jobs(&self.state);
         // A list whose time alone moved is kept for the next follower's
         // answer, and wakes none of those following.
         self.jobs.send_if_modified(|published| {
-            let moved = !same_but_time(published, &list);
+            let moved = !same_but_time(&published.list, &list.list);
             *published = Arc::new(list);
             moved
         });

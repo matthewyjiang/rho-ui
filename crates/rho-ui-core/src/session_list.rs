@@ -2926,8 +2926,11 @@ mod tests {
             let mut list = SessionList::default();
             list.set_jobs(&here(), vec![job.clone()], now, UNIX);
             assert_eq!(since(&list), found, "{case}, found under way");
-            list.set_jobs(&here(), vec![job.clone()], now, UNIX);
-            assert_eq!(since(&list), found, "{case}, listed again");
+            // Rho sends no job again for its turn's time alone.
+            let later = now.checked_add(Duration::from_secs(60));
+            let later = later.expect("a minute on");
+            list.set_jobs(&here(), vec![job.clone()], later, UNIX + 60);
+            assert_eq!(since(&list), found, "{case}, listed again as it came");
 
             list.set_jobs(&here(), Vec::new(), now, UNIX);
             list.set_jobs(&here(), vec![job.clone()], now, UNIX);

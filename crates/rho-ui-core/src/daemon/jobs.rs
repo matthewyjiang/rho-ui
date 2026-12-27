@@ -75,9 +75,10 @@ impl Daemon {
                     "this connection follows Rho's jobs already".to_owned(),
                 ));
             };
+            // The session list counts running turns' time on by itself.
             // The changes arrive only after the answer, and wait for the
             // feed in `changes` meanwhile.
-            let query = JobListQuery::following(FinishedJobs::Include);
+            let query = JobListQuery::following(FinishedJobs::Include).counting_turn_time();
             match self.client.request::<methods::JobListQueried>(&query).await {
                 Ok(list) => Source::Pushed { list, changes },
                 // Refused, it follows nothing, so the next follow may.

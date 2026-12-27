@@ -10003,8 +10003,8 @@ fn a_subagents_session_opens_nested_under_its_parent() {
 
 /// The daemon's job list says what a session's background list can't: the
 /// Background surface nests a workflow's agent runs under it, a failed one
-/// with the daemon's reason. The list above the composer stays one row per
-/// piece of work.
+/// with the daemon's reason, also in a view opened after that list came. The
+/// list above the composer stays one row per piece of work.
 #[test]
 fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     let mut ui = Harness::start("workflow-runs", Script::default());
@@ -10043,6 +10043,19 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
         );
     });
     ui.shot("nested");
+
+    // Opened once the jobs are listed, of which nothing changes after.
+    let mut ui = ui.reopen("workflow-runs-opened-late");
+    ui.wait_for_label("toggle-working", "Working · 1");
+    ui.click("toggle-working");
+    ui.click("session-local-s1");
+    ui.wait_until("the workflow again", |window, _, _| {
+        is_visible(window, "background-0")
+    });
+    open_from_menu(&mut ui, "Background work · 1 running");
+    ui.wait_until("its agent runs again", |window, _, _| {
+        is_visible(window, "panel-background-0-run-1-error")
+    });
 }
 
 /// Whether `session` is the subagent's of
