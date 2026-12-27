@@ -1,6 +1,7 @@
 //! The prompt box under the transcript. Enter sends, Shift+Enter or
 //! Alt+Enter starts a new line; with [`SendKey::ModEnter`], Enter starts a
-//! line too. Cmd+Enter or Ctrl+Enter ([`main_modifier`]) sends either way.
+//! line too. While a turn runs, Alt+Enter sends for after it instead,
+//! where the session's daemon keeps such messages. Cmd+Enter or Ctrl+Enter ([`main_modifier`]) sends either way.
 //! While a turn runs Send becomes Stop, and the send key steers the turn. A
 //! phone's keyboard may have no send key, so there Send stays beside Stop
 //! while there is a message to send.
@@ -62,8 +63,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     Autocapitalize, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement as _, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    Keystroke, ParentElement as _, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, TextInputAction, Window,
 };
 use rho_ui_core::{
@@ -1178,6 +1179,23 @@ impl Focusable for ComposerState {
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+gpui_kit::actions!(
+    composer,
+    [
+        /// Send the message once the running turn ends.
+        SendAfterTurn
+    ]
+);
+
+/// The key context of a text box whose message can wait for the turn's end.
+const TAKES_QUEUE: &str = "SendsAfterTurn";
+
+/// Alt+Enter, over the new line it starts in any other text box.
+pub(crate) fn bind_keys(cx: &mut App) {
+    let context = format!("{TAKES_QUEUE} > Input");
+    cx.bind_keys([KeyBinding::new("alt-enter", SendAfterTurn, Some(&context))]);
+}
+
 /// Whether the composer can send, or the turn it sent is still running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerMode {
@@ -1310,6 +1328,8 @@ pub(crate) struct Composer {
     page_share: f32,
     on_send: Handler,
     on_stop: Handler,
+    /// See [`Self::on_queue`].
+    on_queue: Option<Handler>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1338,7 +1358,17 @@ impl Composer {
             page_share: PAGE_SHARE,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
+            on_queue: None,
         }
+    }
+
+    /// Sends the message once the running turn ends, where it can wait.
+    pub(crate) fn on_queue(
+        mut self,
+        on_queue: Option<impl Fn(&mut Window, &mut App) + 'static>,
+    ) -> Self {
+        self.on_queue = on_queue.map(|on_queue| -> Handler { Rc::new(on_queue) });
+        self
     }
 
     pub(crate) fn leading<E: IntoElement>(
@@ -1403,6 +1433,27 @@ impl Composer {
     fn render_steer(&self, cx: &App) -> Option<Button> {
         (self.mode.stops() && self.state.read(cx).can_send(cx) && by_touch(cx))
             .then(|| self.render_send(cx))
+    }
+
+    /// The other ways to send, before Stop.
+    fn render_sends(&self, window: &Window, cx: &App) -> Vec<Button> {
+        let queue = self.render_queue(cx).into_iter();
+        let sends = queue.chain(self.render_steer(cx));
+        sends.map(|send| send.touch_area(window)).collect()
+    }
+
+    /// Before Send and Stop, while there is a message that can wait.
+    fn render_queue(&self, cx: &App) -> Option<Button> {
+        let on_queue = Rc::clone(self.on_queue.as_ref()?);
+        (self.mode.stops() && self.state.read(cx).can_send(cx)).then(|| {
+            Button::new("composer-queue")
+                .custom(ghost_on_secondary(cx))
+                .with_size(CHROME)
+                .icon(Lucide::Clock)
+                .accessibility_label("Send after this turn")
+                .tooltip("Send after this turn (Alt+Enter)")
+                .on_click(move |_, window, cx| on_queue(window, cx))
+        })
     }
 
     fn render_send(&self, cx: &App) -> Button {
@@ -1791,6 +1842,11 @@ impl Composer {
         let paste_into = self.state.clone();
         let on_send = Rc::clone(&self.on_send);
         div()
+            .when_some(self.on_queue.clone(), |text_box, on_queue| {
+                text_box
+                    .key_context(TAKES_QUEUE)
+                    .on_action(move |_: &SendAfterTurn, window, cx| on_queue(window, cx))
+            })
             .capture_any_mouse_down(|_, _, cx| secret_over(cx))
             .capture_action(menu_key::<MoveUp>(&self.state, MenuKey::Up))
             .capture_action(menu_key::<MoveDown>(&self.state, MenuKey::Down))
@@ -1999,9 +2055,9 @@ impl RenderOnce for Composer {
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
         let attach = self.render_attach(fit, cx).touch_area(window);
-        let steer = self.render_steer(cx).map(|send| send.touch_area(window));
+        let sends = self.render_sends(window, cx);
         let action = self.render_action(cx).touch_area(window);
-        let labeled = labeled_from(steer.as_ref());
+        let labeled = labeled_from(sends.len());
         let one_row = self.takes_one_row(labeled, window);
         let drop_into = self.state.clone();
         let room = Room::of(window);
@@ -2029,10 +2085,10 @@ impl RenderOnce for Composer {
                 Some(_) => (FooterFit::Compact, rems(0.)),
                 None => FooterFit::with_gap(room, size.width, labeled),
             };
-            // Send beside Stop leaves the model no room in the narrowest,
-            // unless the ring gives way until the message goes.
-            let tight = room == Room::Page && steer.is_some() && size.width < FINGER * 7.;
-            let apart = steer.is_some() && gap == rems(0.);
+            let sends = that_fit(sends, size.width);
+            // Until the message goes, the ring gives way to the model.
+            let tight = room == Room::Page && is_tight(sends.len(), size.width);
+            let apart = !sends.is_empty() && gap == rems(0.);
             h_flex()
                 .size_full()
                 .gap(gap)
@@ -2056,7 +2112,7 @@ impl RenderOnce for Composer {
                         .children(usage.filter(|_| !tight))
                         .children(trailing),
                 )
-                .children(steer)
+                .children(sends)
                 // A slip off Send must not stop the turn.
                 .child(action.when(apart, |stop| stop.ml(space::PART)))
         })
@@ -2113,13 +2169,30 @@ fn lead<E>(controls: Option<AnyElement>, inline: Option<&E>, width: Pixels) -> i
         .child(h_flex().max_w(width / share).children(controls))
 }
 
-/// The narrowest footer that names the mode, with `steer`, Send beside Stop,
-/// which takes a button and a gap more.
-fn labeled_from<E>(steer: Option<&E>) -> Rems {
-    match steer {
-        Some(_) => LABELED_LEAST + FOOTER_HEIGHT + space::SIBLING,
-        None => LABELED_LEAST,
+/// Those of `sends` a footer of `width` has room for: the narrowest phones
+/// have none for the clock beside Send.
+fn that_fit(mut sends: Vec<Button>, width: Pixels) -> Vec<Button> {
+    if width < FINGER * 7. {
+        sends.drain(..sends.len().saturating_sub(1));
     }
+    sends
+}
+
+/// Whether `sends` buttons beside Stop leave the model no room for its name
+/// in a phone's footer of `width`.
+fn is_tight(sends: usize, width: Pixels) -> bool {
+    match sends {
+        0 => false,
+        1 => width < FINGER * 7.,
+        _ => width < FINGER * 9.,
+    }
+}
+
+/// The narrowest footer that names the mode with `more` buttons beside Stop,
+/// which each take their width and a gap.
+fn labeled_from(more: usize) -> Rems {
+    let each = FOOTER_HEIGHT + space::SIBLING;
+    std::iter::repeat_n(each, more).fold(LABELED_LEAST, |width, button| width + button)
 }
 
 /// `text_box` over `footer`: closer on a phone's page, where the footer's

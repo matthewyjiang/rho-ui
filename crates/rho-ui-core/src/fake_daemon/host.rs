@@ -498,6 +498,10 @@ impl HostService for Fake {
         self
     }
 
+    fn queue(&self) -> &impl rho_protocol::QueueService {
+        self
+    }
+
     fn bot(&self) -> &impl rho_protocol::BotService {
         self
     }

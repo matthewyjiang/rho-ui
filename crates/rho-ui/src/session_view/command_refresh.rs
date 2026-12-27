@@ -24,7 +24,7 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Context, Entity, Subscription, Task, Window};
 use rho_ui_core::{named_command, Commands, DaemonError, Prompt, TurnId};
 
-use super::{Link, Loading, SessionView};
+use super::{During, Link, Loading, SessionView};
 
 /// The read of the session's commands in flight, and whether the
 /// composer's command asked for one.
@@ -185,7 +185,7 @@ impl SessionView {
         }
         if let Some(pending) = self.command_refresh.joining.take() {
             if self.still_current(&pending, cx) {
-                self.send_message(CommandCheck::Check, window, cx);
+                self.send_message(CommandCheck::Check, During::Steer, window, cx);
             }
         }
     }
@@ -253,7 +253,7 @@ impl SessionView {
                 format!("/{name} isn't one of this session's commands.")
             }
             Ok(_) | Err(DaemonError::Stopping(_) | DaemonError::Closed) => {
-                return self.send_message(CommandCheck::Read, window, cx);
+                return self.send_message(CommandCheck::Read, During::Steer, window, cx);
             }
             Err(error) => format!("Couldn't refresh the session's commands: {error}."),
         };

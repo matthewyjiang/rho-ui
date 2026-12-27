@@ -12,7 +12,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name. The arrows and <kbd>Enter</kbd> open one; <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens its menu |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt |
 | <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |
-| <kbd>Ctrl</kbd>+<kbd>I</kbd> | Show the project's branch, folder and repository, or close them |
+| <kbd>Ctrl</kbd>+<kbd>I</kbd> | Show or close the project's branch, folder and repository |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New session |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | Collapse or open the sidebar |
@@ -25,6 +25,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | --- | --- |
 | <kbd>Enter</kbd> | Send or steer, unless [set](./appearance#sending) to <kbd>Ctrl</kbd>+<kbd>Enter</kbd> |
 | <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Alt</kbd>+<kbd>Enter</kbd> | New line |
+| <kbd>Alt</kbd>+<kbd>Enter</kbd>, in a turn | Send [after it](./steering#after-the-turn) |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd>, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on any platform | Paste text, an image, or a copied file |
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
@@ -53,7 +54,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the selected text |
-| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all of the message you clicked in (a long reply is selected in parts) |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all of the message you clicked in (long replies in parts) |
 | <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll it, from the composer too, unless the text there scrolls |
 | <kbd>Alt</kbd>+<kbd>Up</kbd>, <kbd>Alt</kbd>+<kbd>Down</kbd> | Go to the previous or next turn |
 | <kbd>Alt</kbd>+<kbd>U</kbd>, or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> on macOS | Next [waiting question](./replies) |
@@ -66,7 +67,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file the panel shows, wherever the keyboard is but a dialog or, off macOS, a terminal |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file the panel shows, except from a dialog or, off macOS, a terminal |
 | <kbd>Tab</kbd> | Indent. <kbd>Escape</kbd> goes to the tree |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the file. Off macOS, <kbd>Ctrl</kbd>+<kbd>H</kbd> replaces |
 

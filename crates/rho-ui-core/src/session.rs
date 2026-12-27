@@ -58,6 +58,7 @@ use crate::{
     },
     platform,
     prompt::{Attachment, Image, Prompt},
+    queue::MessageQueue,
     runtime::Engine,
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, Sent, SurfaceRef},
@@ -1443,6 +1444,8 @@ pub struct Session {
     browser: Option<rho_protocol::SessionBrowser>,
     /// See [`Self::suggestion`].
     suggestion: Option<String>,
+    /// See [`Self::queue`].
+    queue: MessageQueue,
     /// Whether the session is settled, as its `activity` event last said;
     /// unknown until it says, as from a daemon that doesn't.
     activity: SessionActivity,
@@ -1615,6 +1618,7 @@ impl Session {
             background: Vec::new(),
             browser: None,
             suggestion: None,
+            queue: MessageQueue::default(),
             activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
             ended_background_dropped: 0,
@@ -1675,6 +1679,7 @@ impl Session {
         if !attached.observed || !answer.missing.is_empty() {
             self.missing_hooks = answer.missing;
         }
+        self.queue = answer.queue.map_or_default(MessageQueue::from_wire);
         let response = answer.response;
         let continuity = match rewind {
             None => Continuity::Kept,
@@ -2249,6 +2254,11 @@ impl Session {
         self.state.is_busy() || self.ended_turn.as_ref() != ended
     }
 
+    /// The messages the daemon keeps for turns of their own.
+    pub fn queue(&self) -> &MessageQueue {
+        &self.queue
+    }
+
     /// Holds `prompt`, a message sent while a turn was under way that the
     /// turn refused, or that a steer can't carry (attachments, for a daemon
     /// that steers with text alone), or that would overtake one already
@@ -2258,7 +2268,8 @@ impl Session {
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the
-    /// first.
+    /// first. A daemon that [`crate::DaemonInfo::keeps_queue`] keeps what
+    /// waits for the turn itself, in [`Self::queue`].
     pub fn hold(&mut self, prompt: Prompt, sent_after: Option<TurnId>) {
         self.held = Some(match self.held.take() {
             Some(mut held) => {
@@ -2650,6 +2661,7 @@ impl Session {
             | SessionEvent::RuntimeOptions { .. }
             | SessionEvent::Browser { .. }
             | SessionEvent::Suggestion { .. }
+            | SessionEvent::Queue(_)
             | SessionEvent::Usage { .. }) => {
                 self.track_settings(event);
                 None
@@ -2680,7 +2692,7 @@ impl Session {
     /// Keeps what the session says of itself beside its transcript: its
     /// plan, options, title, agent, activity, the choice for the sessions
     /// it starts, what runs it and its agent's options, its browser, the
-    /// message it suggests, and its usage.
+    /// message it suggests, the messages that wait, and its usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -2691,6 +2703,7 @@ impl Session {
             SessionEvent::Agent { id } => self.agent = Some(id),
             SessionEvent::Activity { state } => self.activity = state,
             SessionEvent::Suggestion { text } => self.suggestion = text,
+            SessionEvent::Queue(queue) => self.queue = MessageQueue::from_wire(*queue),
             SessionEvent::StartedSessionsSource(source) => {
                 self.started_source = source.session.map(|session| StartedSessionsSource {
                     session: session.into(),

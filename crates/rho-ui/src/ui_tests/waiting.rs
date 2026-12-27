@@ -219,11 +219,11 @@ fn a_message_behind_one_answered_during_a_stall_goes_once() {
     sshd.reachable();
     ui.poll(
         WAIT,
-        "the second held for the turn",
+        "the second queued for the turn",
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            ui.session().held().is_some()
+            ui.session().queue().messages.len() == 1
         },
         Harness::labels_seen,
     );
@@ -339,8 +339,9 @@ fn a_stopped_message_does_not_wait_for_the_connection() {
 
 /// Sent again once reconnected, such a message may be refused as busy, as
 /// when the daemon restarted and runs another turn: it comes back with
-/// the warning rather than wait to go a second time. The message sent
-/// behind it comes back after it, above what was typed since.
+/// the warning rather than wait to go a second time, as this daemon is from
+/// before Rho kept such messages. The message sent behind it comes back
+/// after it, above what was typed since.
 #[cfg(unix)]
 #[test]
 fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
@@ -348,6 +349,7 @@ fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
 
     let (_dir, remote, sshd, mut ui) =
         super::reconnect::open_old_on_box("waiting-unanswered-busy", Script::default());
+    remote.keep_no_queue();
     remote.hold(Answers::Prompts);
     ui.send("deploy it");
     ui.wait_until("the prompt with the daemon", |_, _, _| {

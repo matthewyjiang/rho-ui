@@ -195,6 +195,7 @@ mod project_icons;
 mod prompts;
 mod provider_mark;
 mod proxy_setup;
+mod queue;
 mod quota;
 mod reasoning_bar;
 mod reasoning_change;
@@ -10110,15 +10111,15 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
     });
     // The approval took the keyboard; `send` clicks back into the box.
     ui.send("and then this");
-    ui.wait_until("the held message", |window, _, _| {
-        is_visible(window, "held")
+    ui.wait_until("the queued message", |window, _, _| {
+        is_visible(window, "queued-0")
     });
     ui.act(|window, _| assert!(!shows_an_error(window)));
-    ui.shot("held");
+    ui.shot("queued");
 
     ui.click("approval-allow-once");
-    ui.wait_until("the held message's own turn", |window, _, _| {
-        !is_visible(window, "held") && is_visible(window, "approval-allow-once")
+    ui.wait_until("the queued message's own turn", |window, _, _| {
+        !is_visible(window, "queued-0") && is_visible(window, "approval-allow-once")
     });
     let prompts = |session: &Session| -> Vec<String> {
         let users = session.entries().iter().filter_map(|entry| match entry {
@@ -10173,7 +10174,15 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
 /// daemon refuses it for a turn that then ends: it goes back in the composer.
 #[test]
 fn a_message_refused_after_stop_goes_back_in_the_composer() {
-    let mut ui = Harness::start("stopped-in-flight", Script::default());
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.keep_no_queue();
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open(
+        "stopped-in-flight",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -10522,13 +10531,13 @@ fn images_go_with_the_message() {
     ui.paste(pasted_png(160, 90, BLUE));
     ui.send("and this");
     ui.wait_until("the held message", |window, _, _| {
-        is_visible(window, "held")
+        is_visible(window, "queued-0")
     });
     ui.act(|window, _| {
         assert_eq!(composer_attachments(window), Vec::<u64>::new());
         assert!(!shows_an_error(window));
     });
-    ui.shot("held");
+    ui.shot("queued");
 
     ui.click("approval-allow-once");
     let images_sent = |session: &Session| -> Vec<(String, usize)> {

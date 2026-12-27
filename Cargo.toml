@@ -67,7 +67,8 @@ rust-version = "1.100"
 # (`ModelChoice::reasoning`), and chooses the level of the sessions a session
 # starts (`started_session_reasoning`). 1.19 reads a loaded session's
 # commands again from their files (`rho/session/commands/refresh`).
-# 1.22 uploads attachments and guards steers by turn.
+# 1.22 uploads attachments and guards steers by turn. 1.37 queues the
+# messages sent while a session is busy.
 rho-protocol = "1.37.0"
 # GPUI Kit pins an exact GPUI release; move both together, on purpose.
 gpui-kit = { version = "=1.1.0", features = ["syntect"] }

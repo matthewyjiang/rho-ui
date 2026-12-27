@@ -8,8 +8,9 @@
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
 //! let sent_after = session.ended_turn().cloned();
-//! let turn = daemon.prompt(session.id(), &"hello".into(), &key).await?;
-//! session.turn_began(&turn, sent_after.as_ref());
+//! if let Prompted::Began(turn) = daemon.prompt(session.id(), &"hello".into(), &key).await? {
+//!     session.turn_began(&turn, sent_after.as_ref());
+//! }
 //! while let Some(event) = events.recv().await { /* route by session id */ }
 //! ```
 //!
@@ -46,12 +47,12 @@ use rho_protocol::{
     RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
     SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
     SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
-    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
-    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
-    SessionObserveParams, SessionObserveQuery, SessionOwnedParams, SessionPromptParams,
-    SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionCancelQuery, SessionChange, SessionConfigureParams, SessionDeleteParams,
+    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
+    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
+    SessionPromptParams, SessionPromptQuery, SessionRenameParams, SessionStartedInheritParams,
+    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
+    SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -121,6 +122,7 @@ mod plugins;
 mod processes;
 mod pull_requests;
 mod push;
+mod queue;
 mod reports;
 mod runtime_sign_in;
 mod search;
@@ -168,6 +170,7 @@ pub use mesh::{
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use push::PushError;
+pub use queue::{Prompted, Unqueued};
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use shared_setup::{Refusal, Stopped};
@@ -628,6 +631,13 @@ impl DaemonInfo {
     /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
     pub(crate) fn copies_stored_secrets(&self) -> bool {
         self.features.contains(&DaemonFeature::StoredMcpSecrets)
+    }
+
+    /// Whether it keeps messages sent while a session is busy, and runs
+    /// them after the turn (`prompt_queue`, rho 3.37 on). An earlier daemon
+    /// refuses them ([`DaemonError::Busy`]).
+    pub fn keeps_queue(&self) -> bool {
+        self.features.contains(&DaemonFeature::PromptQueue)
     }
 
     /// Whether it chooses the forge that serves a pull request's host
@@ -2299,13 +2309,15 @@ impl Daemon {
         Ok(())
     }
 
-    fn prompt_params(
+    /// A prompt that waits in a busy session's queue, if the daemon keeps
+    /// one.
+    fn prompt_query(
         &self,
         id: &SessionId,
         content: Vec<rho_protocol::ContentBlock>,
         key: &PromptKey,
-    ) -> SessionPromptParams {
-        SessionPromptParams {
+    ) -> SessionPromptQuery {
+        let query = SessionPromptQuery::new(SessionPromptParams {
             session: id.to_wire(),
             content,
             timeout_ms: None,
@@ -2313,21 +2325,28 @@ impl Daemon {
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
+        });
+        if self.info.keeps_queue() {
+            query.queued()
+        } else {
+            query
         }
     }
 
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
     /// turn to [`crate::Session::turn_began`]. The turn itself streams as
-    /// events. Sending it again with the same key, on this connection or a
-    /// later one, answers with the same turn, though others may have run
-    /// since, and starts no other. A daemon without
-    /// [`DaemonFeature::PromptRetries`] forgets the key once another turn
-    /// starts on the session.
+    /// events. In a session with a turn under way, a daemon that
+    /// [`DaemonInfo::keeps_queue`] keeps it for a turn of its own. Sending it
+    /// again with the same key, on this connection or a later one, answers
+    /// with the same turn, though others may have run since, and starts no
+    /// other. A daemon without [`DaemonFeature::PromptRetries`] forgets the
+    /// key once another turn starts on the session.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses the prompt, or the turn ended before it
-    /// began; [`DaemonError::Busy`] when the session already runs a turn.
+    /// began; [`DaemonError::Busy`] when the session already runs a turn and
+    /// the daemon didn't keep the prompt, as it never keeps a command.
     /// Nothing was added to the session in that case. A prompt too large
     /// for one message to the daemon (see [`crate::MAX_PROMPT_ATTACHMENT_BYTES`])
     /// is [`DaemonError::Refused`], and the connection stays up.
@@ -2339,14 +2358,14 @@ impl Daemon {
         id: &SessionId,
         prompt: &Prompt,
         key: &PromptKey,
-    ) -> Result<TurnId, DaemonError> {
-        let params = self.prompt_params(id, prompt.to_wire(), key);
-        let response = self
+    ) -> Result<Prompted, DaemonError> {
+        let query = self.prompt_query(id, prompt.to_wire(), key);
+        let answer = self
             .client
-            .request::<methods::SessionPrompt>(&params)
+            .request::<methods::SessionPromptQueried>(&query)
             .await
             .map_err(message_error)?;
-        Ok(TurnId::from_wire(&response.turn))
+        Ok(Prompted::from_wire(&answer))
     }
 
     /// Adds `steer` to the running turn's next model request, whichever
@@ -2397,17 +2416,24 @@ impl Daemon {
         })
     }
 
-    /// Stops the running turn, if any.
+    /// Stops the running turn, if any: only `turn`, where given, so a stop
+    /// that comes as it ends never reaches the queued message that runs
+    /// next. A daemon that doesn't [`DaemonInfo::keeps_queue`] stops
+    /// whichever runs.
     ///
     /// # Errors
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
-    pub async fn cancel(&self, id: &SessionId) -> Result<(), DaemonError> {
+    pub async fn cancel(&self, id: &SessionId, turn: Option<&TurnId>) -> Result<(), DaemonError> {
         let params = SessionCancelParams {
             session: id.to_wire(),
         };
+        let query = match turn {
+            Some(turn) => SessionCancelQuery::of_turn(params, turn.to_wire()),
+            None => params.into(),
+        };
         self.client
-            .request::<methods::SessionCancel>(&params)
+            .request::<methods::SessionCancelQueried>(&query)
             .await?;
         Ok(())
     }

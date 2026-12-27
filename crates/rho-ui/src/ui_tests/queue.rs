@@ -1,0 +1,156 @@
+//! Messages that wait in the daemon's queue: listed for every client, kept
+//! without one, and what a stop and a turn's end do with them.
+
+use super::*;
+
+fn open_session(ui: &mut Harness, row: &'static str) {
+    ui.wait_until("saved sessions", |window, _, _| is_visible(window, row));
+    ui.click(row);
+    ui.wait_for_session("its history", |session| !session.is_replaying());
+}
+
+/// Sends `text` for after the turn, with the key that does.
+fn queue(ui: &mut Harness, text: &str, row: &'static str) {
+    ui.type_in(text);
+    ui.act(|window, cx| window.press("alt-enter", cx));
+    ui.wait_until("it waits", |window, _, _| is_visible(window, row));
+    assert_eq!(ui.composer_text(), "", "it left the box");
+}
+
+fn asks(ui: &mut Harness) {
+    ui.wait_until("the turn's approval", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+}
+
+fn user_messages(session: &Session) -> Vec<String> {
+    let users = session.entries().iter().filter_map(|entry| match entry {
+        Entry::User(message) => Some(message.text().to_owned()),
+        _ => None,
+    });
+    users.collect()
+}
+
+/// Waiting messages outlast the app that sent them, another client's show
+/// too, and one taken out to edit doesn't run.
+#[test]
+fn queued_messages_are_the_sessions_not_the_apps() {
+    let mut ui = Harness::start("queue", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("list files");
+    asks(&mut ui);
+    queue(&mut ui, "then sort them", "queued-0");
+    ui.send_from_elsewhere("s1", "and count them", Send::Prompt);
+    ui.wait_until("the other client's", |window, _, _| {
+        is_visible(window, "queued-1")
+    });
+    ui.type_in("typed since");
+    shots(&mut ui, "waiting");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.settle();
+    shots(&mut ui, "waiting-phone");
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.settle();
+    ui.click("edit-queued-0");
+    ui.wait_until("it in the box", |window, _, _| {
+        !is_visible(window, "queued-1")
+    });
+    assert_eq!(ui.composer_text(), "then sort them\n\ntyped since");
+
+    let mut ui = ui.reopen("queue-reopened");
+    open_session(&mut ui, "session-local-s1");
+    ui.wait_until("the other still waiting", |window, _, _| {
+        is_visible(window, "queued-0")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("its turn", |session| {
+        user_messages(session).last().map(String::as_str) == Some("and count them")
+    });
+    assert_eq!(ui.session().queue().messages, []);
+    assert_eq!(ui.fake().prompts("s1"), 2);
+}
+
+/// Stop starts none of them: the first goes into the empty box, and the
+/// rest wait for the next message, which runs before them.
+#[test]
+fn a_stop_gives_back_the_first_message_and_holds_the_rest() {
+    let mut ui = Harness::start("queue-stop", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("list files");
+    asks(&mut ui);
+    queue(&mut ui, "one", "queued-0");
+    queue(&mut ui, "two", "queued-1");
+    queue(&mut ui, "three", "queued-2");
+    ui.click("remove-queued-1");
+    ui.wait_until("the second removed", |window, _, _| {
+        !is_visible(window, "queued-2")
+    });
+    ui.click("composer-stop");
+    ui.wait_until("the first in the box", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).composer_text(cx) == "one")
+    });
+    ui.wait_for_session("the other held", |session| {
+        session.queue().held && session.queue().messages.len() == 1
+    });
+    shots(&mut ui, "held");
+    ui.act(|window, cx| window.press("enter", cx));
+    asks(&mut ui);
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the other's turn", |session| {
+        session.queue().messages.is_empty() && session.state().is_busy()
+    });
+    let sent = user_messages(&ui.session());
+    assert_eq!(sent[sent.len() - 3..], ["list files", "one", "three"]);
+}
+
+/// A steer the turn completed without reading is still sent.
+#[test]
+fn a_steer_a_completed_turn_never_read_runs_after_it() {
+    let mut ui = Harness::start(
+        "queue-steer",
+        Script {
+            tui_job: TuiJob::Running,
+            ..Script::default()
+        },
+    );
+    open_session(&mut ui, "session-local-tui-1");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.send("wait");
+    ui.wait_until("the steer", |window, _, _| is_visible(window, "steer-0"));
+    ui.fake().finish(TUI_SESSION);
+    ui.wait_for_daemon("its own turn", |fake| fake.prompts(TUI_SESSION) == 1);
+    assert_eq!(ui.composer_text(), "");
+}
+
+/// A message sent behind a model switch waits here only until the turn
+/// ends: the queue's next turn may run before the switch, and leaves it
+/// neither held up nor the app's alone.
+#[test]
+fn a_message_behind_a_switch_joins_the_queue_at_the_turns_end() {
+    let mut ui = Harness::start("queue-switch", Script::default());
+    ui.fake().add_models("fake", &[FIVE_LEVELS]);
+    open_session(&mut ui, "session-local-s1");
+    ui.send("list files");
+    asks(&mut ui);
+    queue(&mut ui, "one", "queued-0");
+    ui.click("config-panel");
+    ui.wait_until("the model", |window, _, _| {
+        is_usable(window, "model-fake/five-levels")
+    });
+    ui.click("model-fake/five-levels");
+    confirm_switch(&mut ui);
+    ui.wait_until("the switch waiting", |window, _, _| {
+        is_usable(window, "config-queued")
+    });
+    queue(&mut ui, "two", "held");
+    ui.fake().hold(Answers::Configures);
+    ui.click("approval-allow-once");
+    ui.wait_for_session("it queued behind the first", |session| {
+        let waiting: Vec<_> = (session.queue().messages.iter())
+            .map(|message| message.text.as_str())
+            .collect();
+        session.state().is_busy() && waiting == ["two"]
+    });
+    ui.fake().release(Answers::Configures);
+}

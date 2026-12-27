@@ -489,6 +489,7 @@ mod shared;
 mod shell;
 mod skills;
 pub use skills::{SkillMethods, SkillPlace};
+mod queue;
 mod started;
 mod steers;
 mod suggestion;
@@ -3204,6 +3205,8 @@ struct FakeSession {
     browser: Option<rho_protocol::SessionBrowser>,
     /// The next message it suggests, while it does.
     suggestion: Option<String>,
+    /// The messages that wait for its turn to end.
+    messages: queue::FakeQueue,
 }
 
 impl FakeSession {
@@ -3311,6 +3314,7 @@ impl FakeSession {
             tree: tree::FakeTree::default(),
             browser: None,
             suggestion: None,
+            messages: queue::FakeQueue::default(),
         }
     }
 
@@ -3462,6 +3466,9 @@ impl FakeSession {
         };
         let mut answer =
             SessionAttachAnswer::new(response).with_missing(self.missing_hooks.clone());
+        if !self.messages.is_empty() {
+            answer = answer.with_queue(self.messages.to_wire());
+        }
         if let Some(entry) = resumed_after {
             answer = answer.with_resumed_after(entry);
         }
@@ -4042,6 +4049,7 @@ impl FakeSession {
             return;
         };
         self.save_turn(&turn, &outcome);
+        let completed = matches!(outcome, TurnOutcome::Answered { .. });
         let listed = self.background.len();
         self.background.retain(|work| work.status.is_running());
         if self.background.len() != listed {
@@ -4060,6 +4068,11 @@ impl FakeSession {
         });
         self.apply_held_started();
         self.run_waiting_handoffs();
+        if completed {
+            self.run_queued();
+        } else {
+            self.hold_queued();
+        }
     }
 
     /// Reads an image with `read_file`, whose card is text and whose

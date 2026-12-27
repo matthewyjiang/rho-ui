@@ -1315,6 +1315,12 @@ impl SessionSettings {
         self.changes.waiting()
     }
 
+    /// Whether a change picked here has yet to go to the daemon, which a
+    /// message sent now would overtake.
+    pub(crate) fn keeps_change(&self) -> bool {
+        self.changes.unsent()
+    }
+
     /// Clears the switch queued for the turn's end, as its chip's click
     /// does.
     fn unqueue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
