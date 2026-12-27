@@ -1,8 +1,6 @@
 //! Each connected machine's triggers, kept as its daemon pushes them, for
 //! the title bar of the session one runs in ([`menu`]) and Settings →
 //! Triggers, and what the user asks of one. [`words`] says how they stand.
-//!
-//! Agents and `rho triggers` add triggers; Rho UI has no form to.
 
 mod menu;
 mod words;
@@ -18,7 +16,7 @@ use crate::{
     pull_requests,
 };
 pub(crate) use menu::{ask_to_delete, title_button};
-pub(crate) use words::{last_ran, next_runs, when, Standing};
+pub(crate) use words::{last_ran, next_runs, when, Standing, BY_HAND, ONCE_FOUND};
 
 /// What is known of one connected machine's triggers.
 pub(crate) enum Listing {
@@ -87,7 +85,7 @@ impl Triggers {
     }
 
     /// `machine`'s trigger `name`.
-    fn get(&self, machine: &MachineId, name: &str) -> Option<&ListedTrigger> {
+    pub(crate) fn get(&self, machine: &MachineId, name: &str) -> Option<&ListedTrigger> {
         let mut listed = self.listed(machine).iter();
         listed.find(|listed| listed.trigger.name == name)
     }
@@ -102,6 +100,11 @@ impl Triggers {
             TriggerTarget::Session { session: to } => to.as_str() == session.id.as_str(),
             _ => false,
         })
+    }
+
+    /// `machine`'s daemon, while it is connected.
+    pub(crate) fn daemon(&self, machine: &MachineId) -> Option<&Daemon> {
+        self.entry(machine).map(|entry| &entry.daemon)
     }
 
     /// Whether `ask` was asked of `machine`'s trigger `name` and has no

@@ -27,6 +27,15 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    /// Every mode, the most permissive first.
+    pub const ALL: [Self; 5] = [
+        Self::Bypass,
+        Self::Auto,
+        Self::AllowEdits,
+        Self::Plan,
+        Self::Supervised,
+    ];
+
     /// Label to show in controls.
     pub fn label(self) -> &'static str {
         match self {
@@ -41,15 +50,7 @@ impl PermissionMode {
     /// The mode rho's config names `slug`, as `behavior.permission_mode`
     /// does; `None` for one a newer rho added.
     pub fn from_slug(slug: &str) -> Option<Self> {
-        [
-            Self::Bypass,
-            Self::Auto,
-            Self::AllowEdits,
-            Self::Plan,
-            Self::Supervised,
-        ]
-        .into_iter()
-        .find(|mode| mode.slug() == slug)
+        Self::ALL.into_iter().find(|mode| mode.slug() == slug)
     }
 
     pub(crate) fn slug(self) -> &'static str {
@@ -62,7 +63,8 @@ impl PermissionMode {
         }
     }
 
-    pub(crate) fn from_wire(mode: rho_protocol::PermissionMode) -> Option<Self> {
+    /// The mode as rho-protocol has it; `None` for one a newer rho added.
+    pub fn from_wire(mode: rho_protocol::PermissionMode) -> Option<Self> {
         match mode {
             rho_protocol::PermissionMode::Bypass => Some(Self::Bypass),
             rho_protocol::PermissionMode::Auto => Some(Self::Auto),
@@ -73,7 +75,8 @@ impl PermissionMode {
         }
     }
 
-    pub(crate) fn to_wire(self) -> rho_protocol::PermissionMode {
+    /// The mode for rho-protocol's types.
+    pub fn to_wire(self) -> rho_protocol::PermissionMode {
         match self {
             Self::Bypass => rho_protocol::PermissionMode::Bypass,
             Self::Auto => rho_protocol::PermissionMode::Auto,

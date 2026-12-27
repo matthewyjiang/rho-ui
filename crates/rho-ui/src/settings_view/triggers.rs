@@ -1,9 +1,12 @@
 //! The Triggers page: every trigger on the chosen machine (see
 //! [`crate::triggers`]), with when and where it runs, its last and next
-//! run, and how it stands. Its switch pauses it, and its menu deletes it
-//! once the user confirms. Its text opens the session of its last run, or
+//! run, and how it stands. Its switch pauses it, and its menu edits it, in
+//! the dialog that also adds one ([`form`]), or deletes it once the user
+//! confirms. Its text opens the session of its last run, or
 //! the one it runs in. The daemon pushes every change, so there is nothing
 //! to refresh.
+
+mod form;
 
 use std::rc::Rc;
 
@@ -12,30 +15,34 @@ use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{RenderOptions, SettingItem},
+    menu::PopupMenuItem,
+    setting::{RenderOptions, SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement as _,
+    div, rems, Anchor, AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Rems, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::delete_menu, machine_picker, outdated_item, unreachable_section, value, Destination,
+    controls::more_button, machine_picker, outdated_item, unreachable_section, value, Destination,
     Section, SettingsView, Tone,
 };
 use crate::{
     design::space,
     machines::{MachineId, Place, SessionKey},
+    menus::DropdownMenu as _,
+    projects::Projects,
     pull_requests,
     rail::short_id,
     repo::folder_name,
     sidebar::SidebarView,
     triggers::{ask_to_delete, last_ran, next_runs, when, Ask, Listing, Standing, Triggers},
+    words::counted,
     workspaces::Workspaces,
 };
 
@@ -56,6 +63,9 @@ pub(super) struct TriggersFields {
     sidebar: Entity<SidebarView>,
     /// The projects' names, for triggers that start sessions in one.
     workspaces: Entity<Workspaces>,
+    projects: Entity<Projects>,
+    /// The project on screen, which a new trigger starts sessions in first.
+    project: Option<Place>,
     open: OpenSession,
     _changes: [Subscription; 2],
 }
@@ -65,6 +75,7 @@ impl TriggersFields {
         triggers: Entity<Triggers>,
         sidebar: Entity<SidebarView>,
         workspaces: Entity<Workspaces>,
+        (projects, project): (Entity<Projects>, Option<Place>),
         open: OpenSession,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
@@ -77,6 +88,8 @@ impl TriggersFields {
             triggers,
             sidebar,
             workspaces,
+            projects,
+            project,
             open,
             _changes: changes,
         }
@@ -133,15 +146,39 @@ impl SettingsView {
                 let text = format!("Update Rho on {on} to see its triggers here.");
                 Section::new().item(outdated_item("triggers-too-old", text, &machine))
             }
-            Some(Listing::Listed(listed)) if listed.is_empty() => {
-                Section::new().item(SettingItem::new("No triggers", value("", Tone::Muted)))
+            Some(Listing::Listed(listed)) => {
+                let view = cx.entity().downgrade();
+                let add = add_item(listed.len(), &machine, view.clone());
+                Section::new().item(add).items(listed.iter().map(|listed| {
+                    let place = fields.place(&machine, listed, cx);
+                    Row::new(fields, &machine, listed, place, view.clone(), cx).item()
+                }))
             }
-            Some(Listing::Listed(listed)) => Section::new().items(listed.iter().map(|listed| {
-                let place = fields.place(&machine, listed, cx);
-                Row::new(fields, &machine, listed, place, cx).item()
-            })),
         })
     }
+}
+
+/// How many triggers there are, with Add trigger….
+fn add_item(count: usize, machine: &MachineId, view: WeakEntity<SettingsView>) -> SettingItem {
+    let machine = machine.clone();
+    let field = SettingField::render(move |options, _, _| {
+        let (machine, view) = (machine.clone(), view.clone());
+        Button::new("trigger-add")
+            .outline()
+            .with_size(options.size())
+            .icon(Lucide::Plus)
+            .label("Add trigger…")
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    form::open(&this.triggers, &machine, None, window, cx);
+                });
+            })
+    });
+    let title = match count {
+        0 => "No triggers".to_owned(),
+        count => counted(count, "trigger"),
+    };
+    SettingItem::new(title, field).keywords(["Add a trigger", "Schedule"])
 }
 
 /// A run of a trigger, which keeps another from being asked for.
@@ -156,6 +193,10 @@ enum Run {
 /// A trigger's row.
 struct Row {
     triggers: Entity<Triggers>,
+    /// The page, whose fields the dialog that edits it reads.
+    view: WeakEntity<SettingsView>,
+    /// Whether the dialog can show all of it.
+    editable: bool,
     machine: MachineId,
     name: SharedString,
     /// When it runs, next, and where.
@@ -179,6 +220,7 @@ impl Row {
         machine: &MachineId,
         listed: &ListedTrigger,
         place: String,
+        view: WeakEntity<SettingsView>,
         cx: &App,
     ) -> Self {
         let muted = cx.theme().muted_foreground;
@@ -202,6 +244,8 @@ impl Row {
         };
         Self {
             triggers: fields.triggers.clone(),
+            view,
+            editable: form::can_edit(&listed.trigger),
             machine: machine.clone(),
             name: listed.trigger.name.clone().into(),
             schedule: schedule.join(" · ").into(),
@@ -375,9 +419,29 @@ impl Row {
             self.machine.clone(),
             self.name.clone(),
         );
-        let deletion = move |window: &mut Window, cx: &mut App| {
-            ask_to_delete(&triggers, &machine, &name, window, cx);
-        };
-        delete_menu(self.id("menu"), &self.name, Rc::new(deletion), options)
+        let (view, editable) = (self.view.clone(), self.editable);
+        more_button(self.id("menu"), &self.name)
+            .with_size(options.size())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let edit = {
+                    let (view, machine, name) = (view.clone(), machine.clone(), name.clone());
+                    move |window: &mut Window, cx: &mut App| {
+                        let _ = view.update(cx, |this, cx| {
+                            form::open(&this.triggers, &machine, Some(&name), window, cx);
+                        });
+                    }
+                };
+                let (triggers, machine, name) = (triggers.clone(), machine.clone(), name.clone());
+                menu.item(
+                    PopupMenuItem::new("Edit…")
+                        .disabled(!editable)
+                        .on_click(move |_, window, cx| edit(window, cx)),
+                )
+                .item(
+                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+                        ask_to_delete(&triggers, &machine, &name, window, cx);
+                    }),
+                )
+            })
     }
 }

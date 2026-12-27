@@ -417,6 +417,14 @@ impl SettingsView {
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.panel_changed(window, cx);
         });
+        let trigger_fields = TriggersFields::new(
+            triggers,
+            sidebar.clone(),
+            workspaces.clone(),
+            (projects.clone(), project.clone()),
+            open_session,
+            cx,
+        );
         let mut view = Self {
             panel: panel.clone(),
             narrow: Narrow::new(window, cx),
@@ -450,7 +458,7 @@ impl SettingsView {
                 workspaces.clone(),
                 cx,
             ),
-            triggers: TriggersFields::new(triggers, sidebar.clone(), workspaces, open_session, cx),
+            triggers: trigger_fields,
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             shared_setup: SharedSetupFields::new(&machines, &rho_settings, cx),

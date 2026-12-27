@@ -9,7 +9,7 @@ use rho_protocol::{
     ErrorCode, JobState, ListedTrigger, RpcError, SessionId, TriggerHold, TriggerList, TriggerRun,
     TriggerRunAnswer, TriggerService, TriggerTarget, TriggerWatch, TriggersListParams,
     TriggersPauseParams, TriggersPauseResponse, TriggersRemoveParams, TriggersRemoveResponse,
-    TriggersRunParams,
+    TriggersRunParams, TriggersSaveParams, TriggersSaveResponse,
 };
 use tokio::sync::watch;
 
@@ -92,6 +92,28 @@ impl TriggerService for Fake {
         Ok(TriggerWatch::new(state.triggers.list.subscribe()))
     }
 
+    /// Refuses, as rho does, a trigger with no prompt or whose check, which
+    /// stands for what comes of it as in a run, fails.
+    async fn save(&self, params: TriggersSaveParams) -> Result<TriggersSaveResponse, RpcError> {
+        let trigger = params.trigger;
+        let refused = |why: &str| Err(RpcError::new(ErrorCode::InvalidParams, why));
+        if trigger.prompt.trim().is_empty() {
+            return refused("a trigger needs a prompt");
+        }
+        if trigger.check.as_deref() == Some("false") {
+            return refused("the check failed: exit status: 1");
+        }
+        self.lock().triggers.change(|triggers| {
+            let old = triggers
+                .iter()
+                .position(|listed| listed.trigger.name == trigger.name)
+                .map(|at| triggers.remove(at));
+            let last_run = old.and_then(|old| old.last_run);
+            triggers.push(ListedTrigger::new(trigger, None, last_run, None));
+        });
+        Ok(TriggersSaveResponse::default())
+    }
+
     async fn pause(&self, params: TriggersPauseParams) -> Result<TriggersPauseResponse, RpcError> {
         self.lock().triggers.change_one(&params.name, |listed| {
             listed.trigger.paused = params.paused;
@@ -160,6 +182,14 @@ impl FakeDaemon {
             triggers.retain(|other| other.trigger.name != listed.trigger.name);
             triggers.push(listed);
         });
+    }
+
+    /// Takes trigger `name` off the machine, as another client does.
+    pub fn remove_trigger(&self, name: &str) {
+        self.service
+            .lock()
+            .triggers
+            .change(|triggers| triggers.retain(|listed| listed.trigger.name != name));
     }
 
     /// The machine's triggers, by name.

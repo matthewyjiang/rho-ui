@@ -160,7 +160,8 @@ fn facts(listed: &ListedTrigger, cx: &App) -> impl IntoElement {
         .text_color(theme.muted_foreground)
         .child(
             h_flex()
-                .gap(space::SIBLING)
+                .flex_wrap()
+                .gap_x(space::SIBLING)
                 .child(
                     div()
                         .min_w_0()
@@ -168,11 +169,7 @@ fn facts(listed: &ListedTrigger, cx: &App) -> impl IntoElement {
                         .text_color(theme.foreground)
                         .child(listed.trigger.name.clone()),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(when(listed.trigger.when.as_ref())),
-                ),
+                .child(div().min_w_0().child(when(listed.trigger.when.as_ref()))),
         )
         .children(label)
         .children(standing.why().map(|why| div().child(why)))

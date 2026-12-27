@@ -1,12 +1,16 @@
 //! Triggers in the title bar of the session they run in, and in Settings →
-//! Triggers: live as the daemon pushes them, and what is asked of one.
+//! Triggers: live as the daemon pushes them, what is asked of one, and the
+//! form that adds and edits them.
 
 use rho_ui_core::{
     fake_daemon::TriggerMethods, JobState, ListedTrigger, Trigger, TriggerRun, TriggerTarget,
     TriggerTime,
 };
 
-use super::*;
+use super::{
+    configured::{open_with_s1, retype, wait_gone},
+    *,
+};
 
 /// `name`, which runs every hour in `session`, and last did 40 minutes ago
 /// and stands as `state`.
@@ -172,4 +176,153 @@ fn an_older_rho_shows_no_triggers() {
         },
     );
     open_page(&mut ui, "triggers-too-old");
+}
+
+/// What rho refuses stays in the form, with rho's reason, and is saved once
+/// it is right, in the project of the session on screen. A name that is
+/// taken is told before rho would replace that trigger. The form fits a
+/// phone.
+#[test]
+fn a_trigger_is_added_once_rho_takes_it() {
+    let mut ui = open_with_s1("trigger-add", Script::default());
+    open_settings_page(&mut ui, "Triggers");
+    ui.click("trigger-add");
+    ui.wait_until("the form", |window, _, _| {
+        is_visible(window, "trigger-form-save")
+    });
+    // The name has the keyboard.
+    ui.act(|window, cx| window.input("issues", cx));
+    ui.click("trigger-form-runs");
+    click_label(&mut ui, "Repeatedly");
+    retype(&mut ui, "trigger-form-every", "30");
+    click_label(&mut ui, "minutes");
+    ui.click("trigger-form-save");
+    ui.wait_until("rho's reason", |window, _, _| {
+        is_visible(window, "trigger-form-refused")
+    });
+    ui.click("trigger-form-prompt");
+    ui.act(|window, cx| window.input("Read each new issue", cx));
+    ui.click("trigger-form-advanced");
+    shot_dialog(&mut ui, "Add trigger", "form");
+    scale_window(&mut ui, 100, (390., 844.));
+    shot_dialog(&mut ui, "Add trigger", "form-phone");
+    let form = ui.bounds_of("trigger-form");
+    for id in [
+        "trigger-form-every",
+        "trigger-form-project",
+        "trigger-form-mode",
+    ] {
+        let part = ui.bounds_of(id);
+        assert!(
+            part.left() >= form.left() && part.right() <= form.right(),
+            "{id} at {part:?} leaves {form:?}"
+        );
+    }
+    scale_window(&mut ui, 100, (1200., 900.));
+    ui.click("trigger-form-save");
+    wait_gone(&mut ui, "trigger-form");
+
+    let target = TriggerTarget::Workspace {
+        path: "/w/a".into(),
+    };
+    let mut want = Trigger::new("issues", "Read each new issue", target);
+    want.when = Some(TriggerTime::Every { seconds: 1800 });
+    let saved = |ui: &mut Harness| -> Vec<Trigger> {
+        let listed = ui.fake().triggers().into_iter();
+        listed.map(|listed| listed.trigger).collect()
+    };
+    assert_eq!(saved(&mut ui), [want.clone()]);
+    ui.shot("listed");
+
+    ui.click("trigger-add");
+    ui.wait_until("the form again", |window, _, _| {
+        is_visible(window, "trigger-form-save")
+    });
+    ui.act(|window, cx| window.input("issues", cx));
+    ui.wait_until("that the name is taken", |window, _, _| {
+        is_visible(window, "trigger-form-name-line")
+    });
+    ui.click("trigger-form-prompt");
+    ui.act(|window, cx| window.input("Another", cx));
+    ui.click("trigger-form-save");
+    ui.settle();
+    assert_eq!(saved(&mut ui), [want]);
+}
+
+/// Changing a trigger's prompt keeps all else it was set to, also what the
+/// form shows only under Advanced or has no choice for in a new one.
+#[test]
+fn editing_a_trigger_keeps_the_rest_of_it() {
+    let now = u64::try_from(crate::time::now_unix()).expect("a clock past 1970");
+    // A whole minute, as the form sets, two days on.
+    let later = (now / 60 + 2 * 24 * 60) * 60;
+    let in_session = || TriggerTarget::Session {
+        session: SessionId::from("s1").into(),
+    };
+    let in_project = || TriggerTarget::Workspace {
+        path: "/w/elsewhere".into(),
+    };
+    let trigger = |name: &str, target, when| {
+        let mut trigger = Trigger::new(name, "Look", target);
+        trigger.when = when;
+        trigger
+    };
+    let mut every = trigger(
+        "every",
+        in_session(),
+        Some(TriggerTime::Every { seconds: 90 }),
+    );
+    every.check = Some("./news".to_owned());
+    every.daily_limit = Some(200);
+    every.paused = true;
+    let at = "07:30".to_owned();
+    let mut daily = trigger("daily", in_project(), Some(TriggerTime::Daily { at }));
+    daily.agent = Some("gone".to_owned());
+    daily.permission_mode = Some(PermissionMode::Plan.to_wire());
+    let once_at = TriggerTime::Once {
+        at: Some(later),
+        every_seconds: None,
+    };
+    let once_found = TriggerTime::Once {
+        at: Some(later),
+        every_seconds: Some(300),
+    };
+    let mut found = trigger("found", in_session(), Some(once_found));
+    found.check = Some("./done".to_owned());
+    let mut ui = open_with_s1("trigger-edit", Script::default());
+    for (menu, mut want) in [
+        ("trigger-menu-every", every),
+        ("trigger-menu-daily", daily),
+        (
+            "trigger-menu-once",
+            trigger("once", in_project(), Some(once_at)),
+        ),
+        ("trigger-menu-found", found),
+        (
+            "trigger-menu-by-hand",
+            trigger("by-hand", in_session(), None),
+        ),
+    ] {
+        // Alone, so that its row is in view.
+        for listed in ui.fake().triggers() {
+            ui.fake().remove_trigger(&listed.trigger.name);
+        }
+        let listed = ListedTrigger::new(want.clone(), None, None, None);
+        let by_agent = (want.name == "daily").then(|| SessionId::from("s1").into());
+        ui.fake().put_trigger(listed.added_by(by_agent));
+        open_settings_page(&mut ui, "Triggers");
+        ui.click(menu);
+        click_menu_item(&mut ui, "Edit…");
+        ui.wait_until("the form", |window, _, _| {
+            is_visible(window, "trigger-form-save")
+        });
+        shot_dialog(&mut ui, "Save", &want.name);
+        retype(&mut ui, "trigger-form-prompt", "Look again");
+        ui.click("trigger-form-save");
+        wait_gone(&mut ui, "trigger-form");
+        want.prompt = "Look again".to_owned();
+        let saved = ui.fake().triggers();
+        let saved: Vec<_> = saved.into_iter().map(|listed| listed.trigger).collect();
+        assert_eq!(saved, [want]);
+    }
 }

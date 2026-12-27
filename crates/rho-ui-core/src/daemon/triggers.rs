@@ -1,11 +1,10 @@
 //! The machine's triggers (`rho/triggers/*`): each sends its prompt to a
 //! session on a schedule, when its check prints something new, or when run
-//! by hand. Agents and `rho triggers` add them; a client lists, runs,
-//! pauses and deletes them.
+//! by hand. A client adds, changes, lists, runs, pauses and deletes them.
 
 use rho_protocol::{
-    methods, DaemonFeature, ListedTrigger, TriggerRunAnswer, TriggersListParams,
-    TriggersPauseParams, TriggersRemoveParams, TriggersRunParams,
+    methods, DaemonFeature, ListedTrigger, Trigger, TriggerRunAnswer, TriggersListParams,
+    TriggersPauseParams, TriggersRemoveParams, TriggersRunParams, TriggersSaveParams,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo};
@@ -14,6 +13,24 @@ impl DaemonInfo {
     /// Whether it keeps triggers (`triggers`, rho 3.33 on).
     pub fn keeps_triggers(&self) -> bool {
         self.features.contains(&DaemonFeature::Triggers)
+    }
+
+    /// Whether a trigger may run once ([`rho_protocol::TriggerTime::Once`],
+    /// rho 3.36 on).
+    pub fn takes_one_time_triggers(&self) -> bool {
+        self.features.contains(&DaemonFeature::TriggerOnce)
+    }
+
+    /// Whether a trigger may have a daily limit of its own; an earlier
+    /// daemon ignores it.
+    pub fn takes_trigger_limit(&self) -> bool {
+        self.features.contains(&DaemonFeature::TriggerDailyLimit)
+    }
+
+    /// Whether a trigger may name the agent and the permission mode of its
+    /// new sessions; an earlier daemon ignores both.
+    pub fn takes_trigger_agent_and_mode(&self) -> bool {
+        self.features.contains(&DaemonFeature::TriggerAgentAndMode)
     }
 }
 
@@ -32,6 +49,20 @@ impl Daemon {
             .request::<methods::TriggersList>(&TriggersListParams::default())
             .await?;
         Ok(list.triggers)
+    }
+
+    /// Adds `trigger` for a person, or replaces the one of its name. Answers
+    /// once a new check has run, which takes as long as the check does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses it, as when its check fails, or the
+    /// connection is gone.
+    pub async fn save_trigger(&self, trigger: Trigger) -> Result<(), DaemonError> {
+        self.client
+            .request::<methods::TriggersSave>(&TriggersSaveParams::new(trigger))
+            .await?;
+        Ok(())
     }
 
     /// Runs the trigger `name` now, its check first, if it has one. Answers

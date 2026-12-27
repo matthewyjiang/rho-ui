@@ -1426,7 +1426,12 @@ impl Service for Fake {
             features.insert(DaemonFeature::WorktreeDelete);
         }
         if state.triggers.served() {
-            features.insert(DaemonFeature::Triggers);
+            features.extend([
+                DaemonFeature::Triggers,
+                DaemonFeature::TriggerDailyLimit,
+                DaemonFeature::TriggerAgentAndMode,
+                DaemonFeature::TriggerOnce,
+            ]);
         }
         if state.bot.methods == BotMethods::Multiple {
             features.insert(DaemonFeature::MultipleBots);
