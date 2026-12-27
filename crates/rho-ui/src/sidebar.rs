@@ -309,6 +309,14 @@ pub(crate) enum SidebarEvent {
         parent: SessionKey,
         title: SharedString,
     },
+    /// Open the session that a custom panel names, on the machine it calls
+    /// by its label, or else on this one.
+    OpenNamed {
+        session: SessionId,
+        machine: Option<String>,
+    },
+    /// The user presses or types something in a custom panel.
+    PanelUsed,
     /// Open the session in which a machine's bot speaks there.
     OpenBot(MachineId, BotSeat),
     /// Show the bot in Settings.

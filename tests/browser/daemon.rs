@@ -10,7 +10,7 @@ use std::{
 };
 
 use rho_ui_core::fake_daemon::{Answers, BrowserCall, FakeDaemon, FakeUpdate, Pose, MCP_GITHUB};
-use rho_ui_core::{BrowserInput, BrowserKeyAction, SessionBrowser, SessionId};
+use rho_ui_core::{BrowserInput, BrowserKeyAction, NewSessionMark, SessionBrowser, SessionId};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
@@ -70,6 +70,18 @@ fn answer(fake: &FakeDaemon, folder: &Path, question: &str) -> Value {
         // Has the machine sync its settings, as another client would.
         ["share_settings"] => {
             fake.share_settings();
+            Value::Null
+        }
+        // Saves session `id`, as another client would, which a page hears of
+        // once `list_sessions` lets it.
+        ["save_session", id] => {
+            fake.hold(Answers::SessionLists);
+            fake.save_session(id, folder, "Just started");
+            fake.set_mark(id, &NewSessionMark::Kept);
+            Value::Null
+        }
+        ["list_sessions"] => {
+            fake.release(Answers::SessionLists);
             Value::Null
         }
         // Has the machine keep a bot, as another client would.

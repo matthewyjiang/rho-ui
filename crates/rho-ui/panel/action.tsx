@@ -1,6 +1,7 @@
-// The states of an action, once for `Button`, `MenuItem` and `Dialog`: busy until its promise settles, and what went
+// The states of an action, once for `Button`, `MenuItem`, `Dialog` and `Field`: busy until its promise settles, and what went
 // wrong shown where the person looks.
-import { cleanup, computed, context, signal, type Signal } from "nsh";
+import { cleanup, computed, context, host, signal, type Signal } from "nsh";
+import { report } from "rho-ui/core";
 import type { Press } from "rho-ui";
 
 /** What a control is known by, and which rows are open around it. */
@@ -45,6 +46,15 @@ export function within(name: () => string, around = Where()): Place {
 /** Where a failed action says why: at the panel's top, or in the dialog around it. */
 export const Trouble = context<{ (): string; set: (why: string) => void }>(signal(""));
 
+/** How many actions run that the person's presses began. */
+let pressed = 0;
+
+/** Opens a session, if they pressed something for it. */
+export function openSession(id: string, machine?: string) {
+  if (pressed) void host.call("session", { id, machine: machine ?? null });
+  else report("openSession works only while something the user pressed is being done, as in `onPress`.");
+}
+
 /** The action of the control called `name`. */
 export function action(name: () => string, press: () => Press | undefined, around = Where(), trouble = Trouble()) {
   const where = within(name, around);
@@ -55,6 +65,7 @@ export function action(name: () => string, press: () => Press | undefined, aroun
     // Its item may be another by the time it is done.
     const mine = { name: where.name(), id: where.id(), gone: where.gone, left: where.left?.() };
     trouble.set("");
+    pressed++;
     try {
       const work = press()?.();
       if (work) {
@@ -66,6 +77,7 @@ export function action(name: () => string, press: () => Press | undefined, aroun
       trouble.set(error instanceof Object && "message" in error ? String(error.message) : String(error));
       return false;
     } finally {
+      pressed--;
       running.update((all) => all.filter((other) => other !== mine));
     }
   };

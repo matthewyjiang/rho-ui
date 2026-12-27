@@ -68,6 +68,13 @@ export function act<T = unknown>(name: string, args?: unknown): Promise<T>;
 export function read<T = unknown>(name: string, args?: unknown): Promise<T>;
 /** Opens an `https:`, `http:` or `mailto:` address in the user's browser. Any other is an `Error`. */
 export function openLink(url: string): void;
+/**
+ * Opens a session in Rho UI: the one with this ID on `machine`, one of the user's by the
+ * name Rho UI shows for it, or without one on the computer that runs the panel's program. It works only in
+ * a {@link Press}, until what that returns settles, so also after an awaited `act`. At any
+ * other time it only shows an error. Rho UI says so if the session or machine isn't there.
+ */
+export function openSession(id: string, machine?: string): void;
 /** Puts text on the user's clipboard. */
 export function copy(text: string): Promise<void>;
 

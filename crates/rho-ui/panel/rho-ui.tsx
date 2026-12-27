@@ -1,5 +1,6 @@
 // What a panel's view gets as `rho-ui`. `rho-ui.d.ts` says the same to its author, and `check.ts` compares them.
 export { signal } from "nsh";
+export { openSession } from "rho-ui/action";
 export { Button, Menu, MenuItem, MenuLine } from "rho-ui/button";
 export { Segmented, Select, Tabs } from "rho-ui/choices";
 export { act, computed, copy, data, now, openLink, read, saved } from "rho-ui/core";

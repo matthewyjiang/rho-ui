@@ -185,6 +185,7 @@ mod panel_components;
 mod panel_focus;
 mod panel_menus;
 mod panel_room;
+mod panel_sessions;
 mod path_links;
 mod phone_sideways;
 mod plugins;

@@ -549,3 +549,67 @@ def test_a_rows_detail_is_below_its_title_where_there_is_no_room(page, machine):
     detail = panel.get_by_text("#4", exact=True).bounding_box()
     assert detail["y"] >= title["y"] + title["height"] - 1
     assert detail["y"] + detail["height"] <= row["y"] + row["height"], "it is cut off"
+
+
+SESSIONS = """
+import { Button, Field, Menu, MenuItem, openSession, Panel, signal } from "rho-ui";
+const note = signal("");
+export default () => (
+  <Panel>
+    <Button label="Now" onPress={() => openSession("tally")} />
+    <Button label="Late" onPress={() => openSession("late")} />
+    <Field label="Note" value={note()} onChange={note.set} />
+    <Menu label="Menu"><MenuItem label="Late too" onPress={() => openSession("late")} /></Menu>
+  </Panel>
+);
+"""
+
+
+@on_a_phone
+def test_a_press_brings_the_session_into_view(page, machine):
+    """The panel covers it until then."""
+    Folder(machine, SESSIONS)
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    assert page.find("right-panel")
+    panel.get_by_role("button", name="Now").tap()
+    page.wait("the panel to go", lambda: not page.find("right-panel"))
+
+
+def test_a_double_click_opens_a_session_still_to_come(page, machine, daemon):
+    """A press gives up what waits to open, but not the second of the same. A
+    menu is gone by then, so that one asks for nothing."""
+    Folder(machine, SESSIONS)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    daemon.save_session("late")
+    panel = page.tab.locator(".rho-panel")
+    panel.get_by_role("button", name="Menu").click()
+    panel.get_by_role("menuitem", name="Late too").dblclick()
+    daemon.list_sessions()
+    page.wait("the session", lambda: page.tab.evaluate("location.href").count("late"))
+
+
+def test_a_session_that_opens_late_takes_no_typing(page, machine, daemon):
+    """The panel is no part of the canvas, whose presses and keys Rho UI hears
+    itself."""
+    Folder(machine, SESSIONS)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    note = panel.get_by_role("textbox", name="Note")
+    daemon.save_session("late")
+    panel.get_by_role("button", name="Late").click()
+    note.click()
+    page.tab.keyboard.type("Not ")
+    daemon.list_sessions()
+    page.wait("the session in the list", lambda: page.find("session-local-late"))
+    page.tab.keyboard.type("yet")
+    expect(note).to_have_value("Not yet")
+    assert page.find("panel-view"), "the session on screen has the panel's tab"
+    panel.get_by_role("button", name="Late").click()
+    page.wait("the session", lambda: not page.find("panel-view"))

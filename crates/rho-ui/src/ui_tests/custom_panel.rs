@@ -80,10 +80,16 @@ pub(super) fn open(
     };
     let mut ui = Harness::start(name, script);
     ui.open_old_session();
-    let program = Program::install(view, shows, &mut ui);
+    let program = show(&mut ui, view, shows);
+    (ui, program)
+}
+
+/// Puts that panel on screen in `ui`, beside the session that is open.
+pub(super) fn show(ui: &mut Harness, view: &str, shows: Result<Value, String>) -> Program {
+    let program = Program::install(view, shows, ui);
     ui.toggle_panel_key();
     ui.click("open-panel-tickets");
-    (ui, program)
+    program
 }
 
 /// Runs `test` in a process of its own, as nextest does each: nsh draws for
