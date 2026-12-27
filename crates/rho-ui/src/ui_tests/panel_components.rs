@@ -16,6 +16,7 @@ use gpui_kit::{
     div, AnyElement, AnyWindowHandle, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _,
 };
+use rho_ui_core::panel::PanelCall;
 use serde_json::json;
 
 use super::{
@@ -290,6 +291,45 @@ fn a_panels_components_look_like_kits() {
                 |ui| differences(ui, &twin, panel, name).join(", "),
             );
         }
+    });
+}
+
+/// Escape closes a dialog from its field, which nsh's desktop would only take
+/// the focus from.
+#[test]
+fn escape_in_a_field_closes_its_dialog() {
+    let view = "import { act, Button, Dialog, Field, Panel, signal } from \"rho-ui\";
+        const open = signal(false);
+        export default () => <Panel>
+            <Button label=\"Open\" onPress={() => { open.set(true); act(\"open\"); }} />
+            <Dialog open={open()} title=\"New\" onClose={() => { open.set(false); act(\"shut\"); }}>
+                <Field label=\"Title\" value=\"\" onChange={() => {}} />
+            </Dialog>
+        </Panel>;";
+    alone(|| {
+        let (mut ui, program) = open("panel-escape", view, Ok(json!({})));
+        ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+        drawn(&mut ui);
+        let asked = |name: &str| {
+            let asked = Rc::clone(&program.asked);
+            let name = name.to_owned();
+            move |_: &Window, _: &App, _: &RhoApp| {
+                let acts = |call: &PanelCall| matches!(call, PanelCall::Act { name: act, .. } if *act == name);
+                asked.borrow().iter().any(acts)
+            }
+        };
+        let button = gpui_kit::point(px(30.), px(24.));
+        ui.act(|window, cx| {
+            window.click_with_options(
+                "panel-view",
+                ClickOptions::default().with_offset(button),
+                cx,
+            );
+        });
+        ui.wait_until("the dialog", asked("open"));
+        drawn(&mut ui);
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.wait_until("the dialog to close", asked("shut"));
     });
 }
 

@@ -1,9 +1,9 @@
 // What the user types and ticks.
-import { signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, keymap, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
 import { self } from "rho-ui/bars";
 import { RING } from "rho-ui/button";
-import { Confirm } from "rho-ui/dialog";
+import { Asking } from "rho-ui/dialog";
 import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
@@ -14,6 +14,18 @@ const WITHIN = "focus-within:border-ring focus-within:ring-3 focus-within:ring-f
 // A phone's browser zooms in on text smaller than 16 px as one starts to type.
 const TYPED = "selection:bg-selection min-w-0 flex-1 text-(length:--field-text) leading-5 caret-caret placeholder:text-muted-foreground";
 
+/** For a field in a dialog. nsh's desktop only takes the focus from a field at Escape, so the dialog closes from here. */
+function escapes() {
+  const asking = Asking();
+  let unbind: (() => void) | undefined;
+  const onBlur = () => { unbind?.(); unbind = undefined; };
+  cleanup(onBlur);
+  return {
+    onBlur,
+    onFocus: () => { onBlur(); if (asking) unbind = keymap.bind("escape", asking.close, { when: "always" }); },
+  };
+}
+
 /** `control` under its label. */
 export const Labelled = (props: { label: string; children: JSX.Element }) => (
   <View class="shrink-0 gap-1">
@@ -23,10 +35,11 @@ export const Labelled = (props: { label: string; children: JSX.Element }) => (
 );
 
 export function Search(props: Props<typeof Panels.Search>) {
+  const escape = escapes();
   return (
     <View class={`h-8 min-h-(--finger) shrink grow basis-24 flex-row items-center gap-1.5 border-input bg-field px-(--field-side) ${FRAME} ${WITHIN}`}>
       <Icon name="search" size={14} />
-      <Input value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} accessibilityLabel={props.placeholder}
+      <Input {...escape} value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} accessibilityLabel={props.placeholder}
         autoCapitalize="none" autoCorrect={false} returnKeyType="search" class={`h-full text-foreground ${TYPED}`} />
       {props.value !== "" && (
         <Base focusable={false} accessibilityLabel="Clear" onPress={() => props.onChange("")} hitSlop={16} class="cursor-default">
@@ -38,14 +51,15 @@ export function Search(props: Props<typeof Panels.Search>) {
 }
 
 export function Field(props: Props<typeof Panels.Field>) {
-  const confirm = Confirm();
+  const asking = Asking();
+  const escape = escapes();
   const wrong = signal<ViewRef>();
   const tall = () => (props.lines ?? 1) > 1;
   return (
     <Labelled label={props.label}>
       <View class={`${FRAME} ${props.error ? "border-destructive" : "border-input"} ${props.disabled ? "bg-field-disabled" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
-        <Input value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled} focusable={!props.disabled}
-          multiline={tall()} submitBehavior={tall() ? "newline" : "submit"} onSubmit={() => { if (!tall()) confirm?.(); }}
+        <Input {...escape} value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled} focusable={!props.disabled}
+          multiline={tall()} submitBehavior={tall() ? "newline" : "submit"} onSubmit={() => { if (!tall()) asking?.confirm?.(); }}
           accessibilityLabel={props.label} accessibilityState={{ invalid: !!props.error, disabled: props.disabled }} accessibilityDescribedBy={props.error ? wrong() ?? null : null}
           class={`px-(--field-side) ${tall() ? "py-(--field-top)" : "h-full"} ${props.disabled ? "opacity-50" : ""} text-foreground ${TYPED}`}
           style={tall() ? { height: (props.lines ?? 1) * 20 + 16 } : {}} />

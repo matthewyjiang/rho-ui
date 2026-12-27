@@ -10,8 +10,8 @@ import type * as Panels from "rho-ui";
 
 type Props = Parameters<typeof Panels.Dialog>[0];
 
-/** Does what the dialog around a field is for, as Enter in the field does. */
-export const Confirm = context<(() => void) | null>(null);
+/** The dialog around a field: Enter in the field confirms it, and Escape closes it. */
+export const Asking = context<{ confirm?: () => void; close: () => void } | null>(null);
 
 export function Dialog(props: Props) {
   const where = place();
@@ -46,12 +46,12 @@ function Opened(props: Props & { where: Place }) {
         {!!said() && <View class="shrink-0 px-4"><Notice tone="danger" onClose={() => said.set("")}>{said()}</Notice></View>}
         <Trouble.Provider value={trouble}>
           <Where.Provider value={null}>
-            <Confirm.Provider value={props.confirm ? confirm : null}>
+            <Asking.Provider value={{ confirm: props.confirm && confirm, close: () => props.onClose() }}>
               {/* The padding leaves a control's focus ring its room. */}
               <Scroll class="-my-1 shrink" contentClass="gap-3 px-4 py-1">
                 <Bars.Provider value={null}>{shown(props.children)}</Bars.Provider>
               </Scroll>
-            </Confirm.Provider>
+            </Asking.Provider>
           </Where.Provider>
         </Trouble.Provider>
         {props.confirm ? (
