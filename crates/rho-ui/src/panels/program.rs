@@ -141,6 +141,9 @@ async fn ended(
     let feed = async move {
         // A program needn't read it.
         let _ = stdin.write_all(input.as_bytes()).await;
+        // On Windows another thread writes it, and dropping this would stop
+        // that one before it has.
+        let _ = stdin.close().await;
         Ok(())
     };
     let (mut printed, mut said) = (Vec::new(), Vec::new());
@@ -192,5 +195,43 @@ impl Drop for Group {
             // SAFETY: it takes no pointer. The group is the program's own.
             unsafe { libc::killpg(leader, libc::SIGKILL) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::executor::block_on;
+
+    use super::*;
+
+    /// A program gets all it is asked, also more than a pipe holds.
+    #[test]
+    fn a_program_reads_what_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let echo = "import json, sys\n\
+                    print(json.dumps({'data': [sys.argv[-1], sys.stdin.read()]}))\n";
+        let python = if cfg!(windows) { "py" } else { "python3" };
+        let config = json!({ "title": "It", "command": [python, "-c", echo] });
+        let it = dir.path().join("it");
+        std::fs::create_dir(&it).unwrap();
+        std::fs::write(it.join("panel.json"), config.to_string()).unwrap();
+        let ask = |call| block_on(run(dir.path().to_owned(), "it".to_owned(), call));
+
+        // Windows lost what one call in eight was asked, before the program's
+        // input was closed.
+        for _ in 0..20 {
+            assert_eq!(ask(PanelCall::Show), Ok(json!(["show", "{}"])));
+        }
+        let (name, args) = ("T-1".to_owned(), json!("x".repeat(1 << 20)));
+        let asked = json!({ "name": name, "args": args }).to_string();
+        let act = PanelCall::Act {
+            name: name.clone(),
+            args: args.clone(),
+        };
+        assert_eq!(ask(act), Ok(json!(["act", asked])));
+        assert_eq!(
+            ask(PanelCall::Read { name, args }),
+            Ok(json!(["read", asked]))
+        );
     }
 }
