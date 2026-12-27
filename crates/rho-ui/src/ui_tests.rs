@@ -11408,7 +11408,7 @@ fn a_compaction_shows_as_a_divider() {
 }
 
 /// Two machines list their sessions side by side, though their daemons
-/// issue the same session IDs, and rows off the usual machine name theirs. A session
+/// issue the same session IDs, and each row names its machine. A session
 /// opens from the daemon it is on, and a new session starts on the machine
 /// its project is on. A project with a checkout on each machine lists
 /// once, at the chosen machine's checkout, and choosing the other machine
@@ -11461,8 +11461,8 @@ fn machines_list_side_by_side() {
     ui.act(|window, _| {
         assert!(
             is_visible(window, "session-local-s1-machine")
-                && !is_visible(window, "session-workstation-s1-machine"),
-            "most sessions are on the workstation, so the others name theirs"
+                && is_visible(window, "session-workstation-s1-machine"),
+            "each names its machine"
         );
         assert!(
             !is_visible(window, "session-local-tui-1"),

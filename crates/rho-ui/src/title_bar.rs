@@ -28,7 +28,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -107,6 +107,11 @@ const RUNTIME_MARK: Size = Size::Small;
 /// length: the badges stand for the names, whole in their card.
 const GIVES_WAY_HARDER: f32 = 4.;
 
+/// How much harder than a bot's name its machine gives way: so much that
+/// the name's share of a shortfall rounds to nothing in an `f32`, as a name
+/// a fraction of a pixel short already ends in an ellipsis.
+const GIVES_WAY_FIRST: f32 = 1e9;
+
 /// Shows what a step links to.
 type Go = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -145,6 +150,8 @@ struct Path {
     /// shows.
     parents: Vec<(SharedString, Go)>,
     title: SharedString,
+    /// The machine named after the bot's name ([`TitleBar::on_machine`]).
+    bot_machine: Option<MachineTag>,
     /// What runs the session, after the title, when it isn't rho's own
     /// loop.
     runtime: Option<Runtime>,
@@ -183,6 +190,7 @@ impl TitleBar {
                 bot: None,
                 parents: Vec::new(),
                 title: title.into(),
+                bot_machine: None,
                 runtime: None,
             },
             mark: None,
@@ -204,6 +212,13 @@ impl TitleBar {
     /// `name` where the title is another.
     pub(crate) fn bot(mut self, face: BotFace, name: Option<SharedString>) -> Self {
         self.path.bot = Some((face, name));
+        self
+    }
+
+    /// Names `machine` after the bot's name, for a bot's session, which has
+    /// no projects whose card could.
+    pub(crate) fn on_machine(mut self, machine: Option<MachineTag>) -> Self {
+        self.path.bot_machine = machine;
         self
     }
 
@@ -434,6 +449,7 @@ impl Path {
             bot,
             parents,
             title,
+            bot_machine,
             runtime,
         } = self;
         let theme = cx.theme();
@@ -446,6 +462,8 @@ impl Path {
                 .on_icon_line(line)
                 .child("/")
         };
+        let bot_machine = bot_machine.filter(|_| shown);
+        let mut bot_machine = bot_machine.map(|machine| machine_mark(machine, theme));
         let parents = parents
             .into_iter()
             .enumerate()
@@ -484,8 +502,10 @@ impl Path {
                 .child(slash())
             })
             .when_some(bot.filter(|_| shown), |bar, (of, name)| {
-                let step =
-                    name.map(|name| [bot_step(name, keeps, line).text_color(muted), slash()]);
+                let step = name.map(|name| {
+                    let step = bot_step(name, bot_machine.take(), keeps, line);
+                    [step.text_color(muted), slash()]
+                });
                 bar.child(face(of, FACE))
                     .children(step.into_iter().flatten())
             })
@@ -509,17 +529,11 @@ impl Path {
                     .moves_window(DragArea::SessionTitle, window, cx)
                     .when(titled, |row| {
                         let text = div().id("title-text").on_icon_line(line);
-                        row.child(
-                            whole_on_hover(text, title)
-                                .min_w(keeps.title)
-                                .test_support(),
-                        )
-                        .children(logos::runtime_mark(
-                            "title",
-                            runtime,
-                            RUNTIME_MARK,
-                            cx,
-                        ))
+                        let text = whole_on_hover(text, title).min_w(keeps.title);
+                        let mark = logos::runtime_mark("title", runtime, RUNTIME_MARK, cx);
+                        row.child(text.test_support())
+                            .children(bot_machine)
+                            .children(mark)
                     }),
             )
     }
@@ -538,13 +552,28 @@ fn parent_step(ix: usize, label: &SharedString, go: Go, line: IconLine) -> State
         .child(shorten(label))
 }
 
-/// The name of the bot that answers in the channel the title names.
-fn bot_step(bot: SharedString, keeps: &Keeps, line: IconLine) -> Div {
+/// The name of the bot that answers in the channel the title names, and
+/// the `machine` it is on ([`machine_mark`]).
+fn bot_step(bot: SharedString, machine: Option<Div>, keeps: &Keeps, line: IconLine) -> Div {
     let name = div().id("title-bot").on_icon_line(line);
     h_flex()
         .flex_shrink(GIVES_WAY_HARDER)
         .min_w(keeps.bot)
+        .gap(space::SIBLING)
         .child(whole_on_hover(name, bot).min_w(keeps.bot).test_support())
+        .children(machine)
+}
+
+/// `machine` after a bot's name, in a line with a [`space::SIBLING`] gap.
+/// Short of room, it goes before the name is cut, and that gap with it.
+fn machine_mark(machine: MachineTag, theme: &Theme) -> Div {
+    let tag = machine.element("title-machine".into(), None, theme);
+    h_flex()
+        .flex_shrink(GIVES_WAY_FIRST)
+        .min_w_0()
+        .overflow_hidden()
+        .ml(-space::SIBLING)
+        .child(tag.pl(space::SIBLING).font_normal())
 }
 
 /// What measures the bar into its [`TitleFit`] each frame, as it is laid

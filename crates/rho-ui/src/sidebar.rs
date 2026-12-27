@@ -162,10 +162,7 @@ use rail::{toggle_button, Layout};
 impl SidebarView {
     fn item_rems(&self, item: Item, cx: &App) -> f32 {
         match item {
-            Item::Draft(ix) => {
-                let machine = &self.list.draft_at(ix).cwd.machine;
-                self.draft_layout(machine, cx).height().0
-            }
+            Item::Draft(_) => self.draft_layout(cx).height().0,
             Item::Session(ix) | Item::Lead(ix) => {
                 self.inbox_layout(self.list.row_at(ix), cx).height().0
             }
@@ -1859,7 +1856,7 @@ impl SidebarView {
 
     /// A draft, laid out as an active session ([`Self::render_row`]): the
     /// first line of its message, with Discard on hover, then its projects
-    /// and a machine that isn't the usual one, and Draft where a session's
+    /// and its machine, with more than one, and Draft where a session's
     /// state is. A click shows it again; its menu discards it.
     fn render_draft(&self, draft: &DraftRow, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
@@ -1934,7 +1931,7 @@ impl SidebarView {
                 };
                 self.with_menu(this, row.clone(), discard, cx)
             });
-        let height = self.draft_layout(&draft.cwd.machine, cx).height();
+        let height = self.draft_layout(cx).height();
         self.with_card(&draft.element_id, row, height, inner, cx)
     }
 
@@ -1953,7 +1950,7 @@ impl SidebarView {
         let place = inbox::meta_line(theme).child(names);
         let machine = self.place_machine(format!("{}-machine", draft.element_id).into(), on, cx);
         let says = div().flex_shrink_0().child("Draft");
-        match self.draft_layout(on, cx) {
+        match self.draft_layout(cx) {
             Lines::Title | Lines::Compact => {
                 vec![place.children(machine).child(div().flex_1()).child(says)]
             }
@@ -1971,7 +1968,7 @@ impl SidebarView {
         inbox::spoken([
             Some(draft.title().into()),
             Some(project_stack::names(&projects, self.naming())),
-            self.named_tag(on, cx).map(|tag| tag.spoken()),
+            Self::tag_of(self.machines.read(cx), on, cx).map(|tag| tag.spoken()),
             Some("Draft".into()),
         ])
     }

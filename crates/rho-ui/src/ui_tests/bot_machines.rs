@@ -4,8 +4,8 @@
 
 use rho_ui_core::{
     fake_daemon::{BotMethods, FakeCard, FakeSubject, MeshMethods, WORK_STARTED},
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer, Folders,
-    Grant, LinkState,
+    AwayReason, Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
+    BotServer, DaemonIdentity, Folders, Grant, LinkState,
 };
 
 use super::{
@@ -376,4 +376,77 @@ fn work_on_a_linked_machine_opens_while_that_is_connected() {
     click_label(&mut ui, "Open session");
     ui.settle();
     assert_eq!(ui.session().id(), &chat);
+}
+
+/// With two machines, every session's row names its own, a lead's too, and
+/// a session that starts on either changes no other row. A bot's row never
+/// does: its chat's title bar has it. The row still says that its machine
+/// is asleep.
+#[test]
+fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
+    const LONG: &str = "Keep the reader's place while a long transcript loads its older turns";
+    let (local, node0) = (keeper(), keeper());
+    node0.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let projects = ["/w/shop", "/w/docs"].map(PathBuf::from);
+    let folder = Path::new("/rho/leads/release");
+    node0.save_lead("lead", folder, "Ship the release", &projects);
+    for daemon in [&local, &node0] {
+        daemon.save_session("work", Path::new("/w/shop"), LONG);
+    }
+    keep(&local, &["work"]);
+    keep(&node0, &["work", "lead"]);
+    let others = [("node0", Some(&node0))];
+    let mut ui = open_bots("bot-labels", &local, &others, StateDb::in_memory());
+    close_dialogs(&mut ui);
+    let rows = [
+        ("session-local-work-machine", Some("workstation")),
+        ("session-node0-work-machine", Some("node0")),
+        ("session-node0-lead-machine", Some("node0")),
+        ("bot-node0-machine", None),
+    ];
+    ui.wait_until("every row", |window, _, _| {
+        is_visible(window, "session-local-work")
+            && is_visible(window, "session-node0-work")
+            && is_visible(window, "session-node0-lead")
+            && is_visible(window, "bot-node0")
+    });
+    ui.click("bot-node0");
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    ui.settle();
+    shots(&mut ui, "wide");
+    let named = |ui: &mut Harness, when: &str| {
+        for (id, machine) in rows {
+            assert_eq!(ui.label(id).as_deref(), machine, "{id} {when}");
+        }
+    };
+    named(&mut ui, "at first");
+    assert_eq!(ui.label("title-machine").as_deref(), Some("node0"));
+
+    for (daemon, row) in [(&local, "session-local-new"), (&node0, "session-node0-new")] {
+        daemon.save_session("new", Path::new("/w/docs"), "Fix the entries");
+        keep(daemon, &["new"]);
+        daemon.say_sessions_changed();
+        ui.cx.advance_clock(Duration::from_secs(60));
+        ui.wait_until(row, |window, _, _| is_visible(window, row));
+        named(&mut ui, row);
+    }
+
+    scale_window(&mut ui, 100, narrow_window::PHONE);
+    shots(&mut ui, "chat-390");
+    ui.toggle_pane("toggle-sidebar");
+    shots(&mut ui, "sidebar-390");
+
+    let asleep = LinkState::Asleep {
+        since: 1,
+        reason: AwayReason::Sleep,
+    };
+    let identity = DaemonIdentity::new(node0.daemon_id(), "node0");
+    local.set_links(vec![(identity, asleep)]);
+    node0.stop();
+    ui.cx.advance_clock(crate::app::LINKS_POLL);
+    ui.wait_until("the bot, its machine asleep", |window, _, _| {
+        is_visible(window, "bot-node0-asleep")
+    });
+    scale_window(&mut ui, 100, (1200., 800.));
+    shots(&mut ui, "asleep");
 }

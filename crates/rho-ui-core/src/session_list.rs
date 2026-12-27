@@ -919,8 +919,6 @@ pub struct SessionList {
     /// The actual open session and, when hidden, its visible starter.
     on_screen: Option<SessionKey>,
     representative: Option<SessionKey>,
-    /// See [`Self::is_usual`].
-    usual_machine: Option<MachineId>,
     /// The same sessions as the Agents tab, as of the last rebuild.
     agents: HashMap<SessionKey, Agents>,
     /// The whole tree behind each visible [`Item::Lead`], by row index.
@@ -1805,30 +1803,7 @@ impl SessionList {
         }
         self.counts = counts;
         self.items = items;
-        self.usual_machine = self.most_used();
         self.summarize(&families);
-    }
-
-    /// The machine most active main sessions are on, whatever the search and
-    /// the filter show; of several, this one, else the first by its ID.
-    fn most_used(&self) -> Option<MachineId> {
-        let mut counts: BTreeMap<&MachineId, usize> = BTreeMap::new();
-        for row in &self.rows {
-            if row.bot.is_none()
-                && row.shelf == Shelf::Active
-                && matches!(row.family, Family::Top(_))
-            {
-                *counts.entry(&row.id.machine).or_default() += 1;
-            }
-        }
-        let most = (counts.into_iter().rev()).max_by_key(|&(id, count)| (count, id.is_local()));
-        most.map(|(id, _)| id.clone())
-    }
-
-    /// Whether `machine` is the one most active sessions are on as of the
-    /// last rebuild, which a row then needn't name.
-    pub fn is_usual(&self, machine: &MachineId) -> bool {
-        self.usual_machine.as_ref() == Some(machine)
     }
 
     /// The rows that wait for their starters, which the sidebar leaves out
@@ -3632,11 +3607,6 @@ mod tests {
             list.rebuild(4, TurnInstant::now(), &HashSet::new(), named(roots));
             assert_eq!(shown(&list), ["here a", "there b", "there a", "here b"]);
         }
-        assert!(list.is_usual(&here()), "of two each, this one");
-        list.set_saved(&here(), vec![saved("a", Some("here a"), 3)]);
-        list.rebuild(4, TurnInstant::now(), &HashSet::new(), named(roots));
-        assert!(list.is_usual(&there), "most are there");
-        list.set_saved(&here(), ours());
 
         // A newer answer from one machine replaces only its rows.
         list.set_saved(&there, vec![theirs("a", 5)]);
