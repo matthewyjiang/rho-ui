@@ -2,7 +2,7 @@
 //! messages, the list of whom they went to, and the conversation it opens.
 
 use rho_ui_core::{
-    fake_daemon::{Answers, Delivered, Pose, Started, REPORTED},
+    fake_daemon::{Delivered, Pose, Started, REPORTED},
     Entry,
 };
 
@@ -159,7 +159,11 @@ fn an_older_page_moves_the_line_to_its_turns_first_message() {
     fake.hold(Answers::HistoryPages);
     let target = fake.target();
     let mut ui = Harness::open("messages-paged", target, Some(fake), Projects::default());
-    ui.open_old_session();
+    ui.wait_until("the session", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_for_session("its last messages", |session| !session.is_replaying());
     let drawn = |ui: &mut Harness| -> Vec<bool> {
         ui.settle();
         let session = ui.session();
@@ -182,7 +186,7 @@ fn an_older_page_moves_the_line_to_its_turns_first_message() {
     ui.wait_for_session("the whole history", |session| session.earlier().is_none());
     assert_eq!(drawn(&mut ui), [true, false, false]);
     let last = ui.session().entries().len() - 1;
-    let reply = ui.entry_id("message", last);
+    let reply = ui.entry_id("reply", last);
     ui.act(|window, _| assert!(is_visible(window, reply)));
 }
 
