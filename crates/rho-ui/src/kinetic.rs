@@ -13,9 +13,10 @@
 //! at once. Its precision touchpads already carry on by themselves, through
 //! Direct Manipulation, and pass through here as pixels.
 //!
-//! In a browser none of this happens: the system and the browser have added
-//! their own momentum, and report a wheel's notches in pixels too, which
-//! this would take for a touchpad's and fling.
+//! In a browser only the wheel's glide happens. The system and the browser
+//! have added a touchpad's momentum already, so its events pass through and
+//! nothing flings. Most browsers report a wheel in pixels as well, so there
+//! the browser's own event tells the two apart ([`is_notch`]).
 //!
 //! [`SmoothScroll`](crate::settings::SmoothScroll) says whether any of this
 //! happens.
@@ -29,11 +30,11 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{
-    canvas, App, DispatchPhase, InputEvent as _, IntoElement, Modifiers, MouseDownEvent, Pixels,
-    Point, ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase, Window,
+    canvas, point, App, DispatchPhase, InputEvent as _, IntoElement, Modifiers, MouseDownEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase, Window,
 };
 
-use crate::settings::Settings;
+use crate::{keys::in_page, settings::Settings};
 
 /// How a wheel notch's distance is spread over frames: the remainder decays
 /// with this time constant, so 95% lands within three of them (about
@@ -174,13 +175,62 @@ fn fling_velocity(samples: &[(Instant, Point<Pixels>)]) -> Point<Pixels> {
     distance * (1. / span)
 }
 
+/// Whether a browser's wheel event is a mouse wheel's, by its `deltaX` and
+/// `deltaY`, and its `wheelDeltaX` and `wheelDeltaY`.
+///
+/// `wheelDelta` is 120 for each notch, whatever distance the system gives
+/// one, and follows the distance for a touchpad: as many in Chromium on Linux
+/// and Windows, three times as many on a Mac, and in Safari for a wheel too.
+/// A wheel this misses jumps, as without a glide: Safari's, a high-resolution
+/// one's part of a notch, and any while the browser's zoom, which scales
+/// `wheelDelta`, isn't 100%. A touchpad's event of exactly a notch glides,
+/// over the same distance.
+#[cfg(any(target_family = "wasm", test))]
+fn is_notch(delta: [f64; 2], wheel_delta: [f64; 2]) -> bool {
+    let whole = wheel_delta.iter().all(|turned| turned % 120. == 0.);
+    let follows = delta
+        .iter()
+        .zip(wheel_delta)
+        // `wheelDelta` is whole, and a touchpad's distance may not be.
+        .all(|(delta, turned)| (turned + 3. * delta).abs() < 1.);
+    whole && !follows
+}
+
+/// Whether the browser is handing over a notch of a mouse wheel right now.
+/// GPUI's event doesn't say, but it comes while the browser's own is current.
+#[cfg(target_family = "wasm")]
+fn browser_has_notch() -> bool {
+    use wasm_bindgen::JsCast as _;
+
+    let event = web_sys::window().map(|window| window.event());
+    let Some(event) = event.and_then(|event| event.dyn_into::<web_sys::WheelEvent>().ok()) else {
+        return false;
+    };
+    // Every browser has these two, but no standard does, nor web-sys.
+    let turned = |axis: &str| js_sys::Reflect::get(&event, &axis.into()).ok()?.as_f64();
+    let (Some(x), Some(y)) = (turned("wheelDeltaX"), turned("wheelDeltaY")) else {
+        return false;
+    };
+    is_notch([event.delta_x(), event.delta_y()], [x, y])
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn browser_has_notch() -> bool {
+    false
+}
+
 /// The glide plus what the GPUI hooks share: whether a replayed event is in
-/// flight (so the hook lets it through) and whether a frame is booked.
+/// flight (so the hook lets it through), whether a frame is booked, and
+/// whether to replay in lines.
 #[derive(Default)]
 pub(crate) struct Kinetic {
     glide: RefCell<Glide>,
     replaying: Cell<bool>,
     ticking: Cell<bool>,
+    /// Firefox reports a wheel in lines, which scroll areas make pixels of in
+    /// their own ways: a glide in a page leaves that to them, so it goes as
+    /// far as the notch would have.
+    in_lines: Cell<bool>,
 }
 
 impl Kinetic {
@@ -227,13 +277,18 @@ impl Kinetic {
             return;
         }
         let delta = event.delta.pixel_delta(window.line_height());
+        let in_lines = matches!(event.delta, ScrollDelta::Lines(_));
+        let in_page = in_page(cx);
         // Wheels report lines: a notch is 3, a high-resolution wheel's step
         // a fraction. Touchpads report pixels on Wayland. X11 reports them in
         // lines too, so there they glide instead of flinging.
-        if matches!(event.delta, ScrollDelta::Lines(_)) {
+        if in_lines || in_page && browser_has_notch() {
+            self.in_lines.set(in_page && in_lines);
             self.glide.borrow_mut().wheel(delta);
             // The glide delivers it instead.
             cx.stop_propagation();
+        } else if in_page {
+            return;
         } else {
             self.glide.borrow_mut().touchpad(delta, Instant::now());
         }
@@ -249,11 +304,17 @@ impl Kinetic {
             this.ticking.set(false);
             let step = this.glide.borrow_mut().tick(Instant::now());
             if let Some(step) = step {
+                let delta = if this.in_lines.get() {
+                    let line = window.line_height();
+                    ScrollDelta::Lines(point(step.x / line, step.y / line))
+                } else {
+                    ScrollDelta::Pixels(step)
+                };
                 this.replaying.set(true);
                 window.dispatch_event(
                     ScrollEvent {
                         position: window.mouse_position(),
-                        delta: ScrollDelta::Pixels(step),
+                        delta,
                         // Only scrolls without Ctrl, Alt, Cmd or Fn glide, so
                         // the rest of one goes without them too, whatever is
                         // held now: Ctrl pressed mid-glide doesn't make it a
@@ -284,7 +345,7 @@ impl Kinetic {
 )]
 mod tests {
     use super::*;
-    use gpui_kit::{point, px};
+    use gpui_kit::px;
 
     /// A downward scroll of `y` pixels.
     fn down(y: f32) -> Point<Pixels> {
@@ -340,6 +401,34 @@ mod tests {
             crept.abs() < f32::EPSILON,
             "62 px/s is under the fling threshold"
         );
+    }
+
+    /// A touchpad taken for a wheel lags behind the fingers, and a wheel taken
+    /// for a touchpad jumps.
+    #[test]
+    fn a_wheel_is_told_from_a_touchpad_in_a_browser() {
+        for (from, delta, wheel_delta, notch) in [
+            ("a wheel, Linux", [0., 120.], [0., -120.], true),
+            ("two notches in one event", [0., -240.], [0., 240.], true),
+            ("a wheel tilted, Linux", [120., 0.], [-120., 0.], true),
+            ("a touchpad, Linux", [0., 57.563], [0., -57.], false),
+            ("a fine wheel, Linux", [0., 15.], [0., -15.], false),
+            ("a wheel, Windows", [0., 100.], [0., -120.], true),
+            ("a touchpad, Windows", [0., 100.], [0., -100.], false),
+            ("a slow wheel, Mac", [0., 4.], [0., -120.], true),
+            ("a fast wheel, Mac", [0., 149.], [0., -360.], true),
+            ("a trackpad, Mac", [0., 7.], [0., -21.], false),
+            (
+                "a trackpad, Mac, a notch's worth",
+                [0., 40.],
+                [0., -120.],
+                false,
+            ),
+            ("a trackpad, Safari", [0., 40.2], [0., -120.], false),
+            ("a trackpad's last event", [0., 0.], [0., 0.], false),
+        ] {
+            assert_eq!(is_notch(delta, wheel_delta), notch, "{from}");
+        }
     }
 
     #[test]

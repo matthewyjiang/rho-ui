@@ -57,10 +57,6 @@ pub(crate) const LEFT_OUT: &[(&str, &[&str])] = &[
         "A browser adds a machine by a one-time pairing code or over SSH, not by its address and token.",
         &["Add by address…", "add-advanced"],
     ),
-    (
-        "Scrolling follows your browser and system, so Settings has no Smooth scrolling.",
-        &["scroll-system", "scroll-on", "scroll-off"],
-    ),
 ];
 
 /// What the page can't do that no control stands for.

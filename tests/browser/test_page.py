@@ -530,13 +530,45 @@ def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):
     assert page.tab.evaluate("location.hash") == ""
 
 
-def test_the_wheel_scrolls_its_distance(page):
+# Keeps in `tops` where the text it is given was on each frame.
+WATCH = """text => {
+    globalThis.tops = [];
+    const look = () => {
+        rhoUiRepaint();
+        const shown = JSON.parse(rhoUiSeen()).texts.find(shown => shown.visible && shown.text.includes(text));
+        if (shown) tops.push(shown.box[1]);
+        requestAnimationFrame(look);
+    };
+    look();
+}"""
+
+
+def test_a_wheel_glides_and_a_touchpad_scrolls_as_sent(page):
+    """Chromium takes a wheel of 120 pixels for a mouse's notch, and any that
+    isn't a multiple of it for a touchpad's."""
     page.click("toggle-settled")
     page.click("session-local-old")
     end = page.wait_still("the last reply", lambda: page.says("Answer 19"))
-    page.scroll(end, -200)
-    moved = page.wait_still("the transcript to move", lambda: (at := page.says("Answer 19")) != end and at)
-    assert moved[1] - end[1] == pytest.approx(200, abs=1)
+    page.tab.evaluate(WATCH, "Answer 19")
+
+    def scroll(*turns):
+        """Scrolls up by each of `turns`, and returns how far each frame
+        moved."""
+        page.tab.evaluate("tops.splice(0, tops.length - 1)")
+        for turn in turns:
+            page.scroll(end, -turn)
+        distance = pytest.approx(sum(turns), abs=1)
+        moved = lambda: page.tab.evaluate("tops.at(-1) - tops[0]")
+        page.wait("the whole distance", lambda: moved() == distance)
+        # Longer than a fling waits to start.
+        for _ in range(10):
+            page.frame()
+        assert moved() == distance, "it stops there"
+        return page.tab.evaluate("tops.slice(1).map((top, n) => top - tops[n])")
+
+    assert max(scroll(120)) < 60, "a notch glides"
+    for step in scroll(37, 37, 37):
+        assert step / 37 == pytest.approx(round(step / 37), abs=0.05), "a touchpad's event moves at once"
 
 
 def test_a_page_behind_another_tab_sends_a_notification(page, daemon):
