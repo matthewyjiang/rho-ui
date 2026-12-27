@@ -434,7 +434,7 @@ pub(crate) fn excerpt(call: &ChildCall) -> Option<SharedString> {
 fn card_button(id: &SharedString, label: &'static str, target: Link, open: &OpenHandler) -> Button {
     let open = Rc::clone(open);
     let (part, icon) = match target {
-        Link::Messages(..) => ("messages", Lucide::MessageSquare),
+        Link::Messages(..) => ("messages", Lucide::ArrowLeftRight),
         _ => ("open", Lucide::PanelLeftOpen),
     };
     Button::new(SharedString::from(format!("{id}-{part}")))
