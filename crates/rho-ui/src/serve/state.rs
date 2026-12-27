@@ -379,8 +379,9 @@ impl Heard {
         // What can't be listed now may be there still.
         let panels = shared
             .panels()
-            .and_then(|at| panels::folder::read(&at).ok());
-        if let Some(panels) = panels.filter(|now| self.panels.as_ref() != Some(now)) {
+            .and_then(|at| Some((panels::folder::read(&at).ok()?, at)));
+        if let Some((panels, at)) = panels.filter(|(now, _)| self.panels.as_ref() != Some(now)) {
+            panels::editor::write(&at, &panels);
             self.panels = Some(panels.clone());
             say(socket, &StateNews::Panels { panels }).await?;
         }

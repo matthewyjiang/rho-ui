@@ -6,6 +6,8 @@
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod compile;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod editor;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod folder;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod program;
@@ -99,6 +101,9 @@ pub(crate) fn start(cx: &mut App) {
     let Some(folder) = folder::path() else {
         return;
     };
+    if let Ok(listed) = folder::read(&folder) {
+        editor::write(&folder, &listed);
+    }
     if let Some(watch) = Watch::start(&folder, RecursiveMode::Recursive, folder::reload, cx) {
         watch.detach();
     }

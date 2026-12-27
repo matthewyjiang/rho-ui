@@ -1,0 +1,8 @@
+{
+  "$schema": "https://matthewyjiang.github.io/rho-ui/schemas/panel.json",
+  "title": "To do",
+  "icon": "list-checks",
+  "command": ["python3", "todo.py"],
+  "windows": ["py", "todo.py"],
+  "components": 1
+}

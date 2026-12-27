@@ -17,7 +17,7 @@ use rho_ui_core::{
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
-use super::Panels;
+use super::{editor, Panels};
 
 /// The folder's name in the config folder.
 pub(crate) const NAME: &str = "panels";
@@ -32,8 +32,16 @@ pub(crate) fn path() -> Option<PathBuf> {
 
 /// Shows the panels as they are now.
 pub(super) fn reload(cx: &mut App) {
+    if let Some(panels) = path() {
+        show(&panels, cx);
+    }
+}
+
+/// Shows the panels in `panels` as they are now.
+pub(super) fn show(panels: &Path, cx: &mut App) {
     // What can't be listed now may be there still.
-    if let Some(Ok(folders)) = path().map(|folder| read(&folder)) {
+    if let Ok(folders) = read(panels) {
+        editor::write_first(panels, &folders);
         Panels::take(folders, cx);
     }
 }

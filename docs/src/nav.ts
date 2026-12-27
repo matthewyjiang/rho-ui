@@ -143,7 +143,13 @@ export const sidebar = [
       topic('Appearance', 'guide/appearance', [
         { label: 'Custom themes', slug: 'guide/custom-themes' },
       ]),
-      { label: 'Custom panels', slug: 'guide/custom-panels' },
+      topic('Custom panels', 'guide/custom-panels', [
+        { label: "A panel's program", slug: 'guide/panel-program' },
+        { label: "A panel's view", slug: 'guide/panel-view' },
+        { label: 'Panel components', slug: 'guide/panel-components' },
+        { label: 'Panel controls', slug: 'guide/panel-controls' },
+        { label: 'Share a panel', slug: 'guide/panel-sharing' },
+      ]),
       { label: 'Providers and sign-in', slug: 'guide/providers' },
       { label: 'Usage limits', slug: 'guide/limits' },
       { label: 'Source control', slug: 'guide/source-control' },

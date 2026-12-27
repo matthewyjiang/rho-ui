@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "docs:dev": "astro dev --root docs",
-    "docs:build": "astro build --root docs && node docs/check-urls.mjs && node docs/check-guide.mjs",
+    "docs:build": "astro build --root docs && node docs/check-urls.mjs && node docs/check-guide.mjs && node docs/check-panel-examples.mjs",
     "docs:preview": "astro preview --root docs"
   },
   "devDependencies": {
@@ -13,6 +13,7 @@
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "astro": "^7.4.14",
-    "mermaid": "^13.0.0"
+    "mermaid": "^13.0.0",
+    "typescript": "^7.1.2"
   }
 }
