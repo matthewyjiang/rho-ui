@@ -1806,3 +1806,92 @@ fn discord_avatars_follow_the_writer() {
     ui.settle();
     ui.shot("recovered");
 }
+
+/// A bot's folder is no project: a new session from its private chat, a
+/// subagent of it or a channel's session starts where one would with
+/// nothing on screen, as rho opens no other session in that folder.
+#[test]
+fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
+    let mut ui = open_bot("bot-new-session", &["c-agents"]);
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    start_outside(&mut ui, "a draft from the chat");
+
+    ui.click("bot-local");
+    ui.wait_for_session("the chat again", |session| !session.is_replaying());
+    ui.send("subagent");
+    ui.wait_for_session("its subagent running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    open_from_menu(&mut ui, "Background work · 1 running");
+    ui.settle();
+    ui.click("panel-background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1" && !session.is_replaying()
+    });
+    start_outside(&mut ui, "a draft from its subagent");
+
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the channel's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    start_outside(&mut ui, "a draft from the channel");
+}
+
+/// Starts a new session from the one on screen, as `what`, which opens in
+/// the folder rho-ui was launched with.
+fn start_outside(ui: &mut Harness, what: &'static str) {
+    ui.click("new-session");
+    ui.settle();
+    ui.wait_until(what, |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == std::env::temp_dir() && draft.session_key().is_some()
+        })
+    });
+    close_project_window(ui);
+}
+
+/// After a restart, a new session starts outside the bot's folder also
+/// while its machine has yet to say that the session on screen is its
+/// bot's.
+#[test]
+fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
+    let home = tempfile::tempdir().expect("a home");
+    let rho_home = home.path().join(".rho");
+    let machines = || Machines {
+        dir: Some(LaunchDir::Default(None)),
+        rho_home: Some(rho_home.clone()),
+        ..Machines::default()
+    };
+    let daemon = FakeDaemon::start(Script {
+        bot: BotMethods::Served,
+        // Names the daemon, so the app reopens its last session.
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let target = daemon.target();
+    let mut ui = Harness::open_with("bot-unknown", target, Some(daemon), machines());
+    ui.wait_until("the bot", |window, _, _| is_visible(window, "bot-local"));
+    ui.click("bot-local");
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let chat = ui.session().id().clone();
+
+    ui.fake().hold(Answers::BotCalls);
+    let mut ui = ui.reopen_on("bot-unknown-restart", machines());
+    ui.wait_for_session("the chat again", |session| {
+        *session.id() == chat && !session.is_replaying()
+    });
+    ui.click("new-session");
+    ui.wait_until("a draft in no project", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.session_key().is_some()
+        })
+    });
+}

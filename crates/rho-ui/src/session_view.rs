@@ -1721,11 +1721,20 @@ impl SessionView {
         }
     }
 
-    /// Whether the session is in no project, as a lead and a session in a
-    /// scratch folder are ([`no_project::in_no_project`]): its folder is no
-    /// project to start a new session in.
+    /// Whether the session is in no project, as a lead, a session in a
+    /// scratch folder ([`no_project::in_no_project`]) and a bot's are: its
+    /// folder is no project to start a new session in.
     pub(crate) fn in_no_project(&self, cx: &App) -> bool {
-        no_project::in_no_project(self.kind(cx), self.workspace.read(cx))
+        self.in_bots_folder(cx) || no_project::in_no_project(self.kind(cx), self.workspace.read(cx))
+    }
+
+    /// Whether it or a view above it is a bot's: a bot's subagent works in
+    /// the bot's folder, where rho opens no other session.
+    fn in_bots_folder(&self, cx: &App) -> bool {
+        self.bot_session().is_some()
+            || self
+                .parent()
+                .is_some_and(|parent| parent.read(cx).in_bots_folder(cx))
     }
 
     /// rho's title, or until it sends one (rho names a session after its

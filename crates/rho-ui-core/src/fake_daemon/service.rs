@@ -1235,6 +1235,7 @@ fn open_session(
     engine: AgentRuntime,
     asked: Asked,
 ) -> Result<SessionNewResponse, RpcError> {
+    state.check_bot_folder(&params.cwd)?;
     let model = params.setup.model.take().map(|setup| setup.model);
     if engine == AgentRuntime::Rho
         && model.is_none()
