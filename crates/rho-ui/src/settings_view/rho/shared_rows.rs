@@ -35,7 +35,7 @@ use super::{
     setting_description,
     shared_lines::{
         asks, differing_text, effects, from_names, lines, read_machine, review_lines, settles,
-        use_words, Answer, Does, Line, Settles,
+        use_verb, use_words, Answer, Does, Line, Settles,
     },
     specs, Control, Note, Place, SettingRef, Shows, CONTROL_REMS,
 };
@@ -104,15 +104,9 @@ pub(super) fn ask(
         ..Extras::default()
     };
     let (title, confirm) = match along {
-        Some(along) => (
-            format!("Share {} with all machines?", along.what),
-            "Share".to_owned(),
-        ),
-        None if value == NOT_SET => (format!("{label}: unset on all machines?"), use_words(value)),
-        None => (
-            format!("{label}: use {value} on all machines?"),
-            use_words(value),
-        ),
+        Some(along) => (format!("Share {} with all machines?", along.what), "Share"),
+        None if value == NOT_SET => (format!("{label}: unset on all machines?"), "Unset"),
+        None => (format!("{label}: use {value} on all machines?"), "Use"),
     };
     Confirmation {
         icon: if *turns_on_bypass {
@@ -569,19 +563,15 @@ impl SettingsView {
         let (title, confirm, is_theirs) = match does {
             Does::RemoveOverride(_) => (
                 format!("Remove override on {name}?"),
-                "Remove override".to_owned(),
+                "Remove override",
                 false,
             ),
             Does::Use(_, value) => (
                 format!("{} on {name}?", use_words(value)),
-                use_words(value),
+                use_verb(value),
                 false,
             ),
-            _ => (
-                format!("Allow this change on {name}?"),
-                "Allow".to_owned(),
-                true,
-            ),
+            _ => (format!("Allow this change on {name}?"), "Allow", true),
         };
         let Some(changes) = review_lines(reading, held, side, &allows) else {
             return;
@@ -593,16 +583,7 @@ impl SettingsView {
             .into_iter()
             .chain([changes])
             .collect();
-        let kept = held.local().filter(|_| is_theirs).map(|local| {
-            let has = differing_text(reading, row, local, &[&side.value]);
-            let keep = shared.keeping(at, vec![machine.clone()]);
-            let label = if has == NOT_SET {
-                "Keep unset".to_owned()
-            } else {
-                format!("Keep {has}")
-            };
-            (label, keep)
-        });
+        let kept = is_theirs.then(|| shared.keeping(at, vec![machine.clone()]));
         let (scope, key) = (setting.scope.clone(), setting.key.clone());
         // The machines as they are on screen now: a change that arrives
         // while the question is open is refused, not agreed to.
@@ -624,10 +605,11 @@ impl SettingsView {
             consequence: consequence.join("\n").into(),
             confirm: confirm.into(),
         };
-        let other = kept.map(|(label, keep)| {
+        let other = kept.map(|keep| {
             let keep = sends(keep);
             let chosen: Chosen = Box::new(move |_, cx| keep(cx));
-            (label.into(), chosen)
+            // What that is, the change above says.
+            ("Keep current".into(), chosen)
         });
         let warning = turns_on_bypass.then(|| BYPASS_ALLOWS.into());
         let extras = Extras { warning, other };
@@ -885,11 +867,12 @@ fn offered(at: At, choices: Vec<Choice>, on: Vec<(MachineId, SharedValue)>) -> C
             let from = choice.offer.from.join(", ");
             let opens = if choice.asks { "…" } else { "" };
             let name = format!("{}{opens}", use_words(&choice.text));
+            let says = format!("{from}: {}", choice.text);
             let id = format!("setting-{}-use-{ix}", setting.key);
             let button = Button::new(SharedString::from(id))
                 .outline()
                 .small()
-                .label(name.clone())
+                .label(format!("{}{opens}", use_verb(&choice.text)))
                 .accessibility_label(format!("{name}, from {from}"))
                 .disabled(at.busy)
                 .on_click(move |_, window, cx| {
@@ -906,7 +889,15 @@ fn offered(at: At, choices: Vec<Choice>, on: Vec<(MachineId, SharedValue)>) -> C
             h_flex()
                 .justify_end()
                 .gap(space::SIBLING)
-                .child(div().min_w_0().text_sm().text_color(muted).child(from))
+                .child(
+                    div()
+                        .min_w_0()
+                        // Longer ones wrap, to leave the setting's name its room.
+                        .max_w(rems(CONTROL_REMS))
+                        .text_sm()
+                        .text_color(muted)
+                        .child(says),
+                )
                 .child(button)
         };
         v_flex()
