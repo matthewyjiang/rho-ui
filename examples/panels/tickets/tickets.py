@@ -15,9 +15,9 @@ tickets = [
     {"id": "T-2", "title": "Coffee machine asks for a password", "note": ""},
 ]
 if FILE.exists():
-    tickets = json.loads(FILE.read_text())
+    tickets = json.loads(FILE.read_text(encoding="utf-8"))
 
-verb, asked = sys.argv[-1], json.load(sys.stdin)
+verb, asked = sys.argv[-1], json.load(sys.stdin.buffer)
 answer = {"data": {"tickets": tickets}}
 if verb == "act" and asked["name"] == "reply":
     if asked["args"]["text"] == "fail":
@@ -26,7 +26,7 @@ if verb == "act" and asked["name"] == "reply":
         for ticket in tickets:
             if ticket["id"] == asked["args"]["id"]:
                 ticket["note"] = asked["args"]["text"]
-        FILE.write_text(json.dumps(tickets))
+        FILE.write_text(json.dumps(tickets), encoding="utf-8")
 elif verb != "show":
     answer = {"error": f"This panel can't {verb}."}
 print(json.dumps(answer))

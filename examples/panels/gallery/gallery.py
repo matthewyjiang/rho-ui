@@ -45,17 +45,17 @@ def act(state, name, args):
         raise ValueError(f"This panel can't {name}.")
 
 
-verb, asked = sys.argv[-1], json.load(sys.stdin)
+verb, asked = sys.argv[-1], json.load(sys.stdin.buffer)
 if verb == "act":
     # The work. Another call may change the builds meanwhile, so they are read after it.
     time.sleep(2 if asked["name"] == "run" else 1)
-state = json.loads(FILE.read_text()) if FILE.exists() else START
+state = json.loads(FILE.read_text(encoding="utf-8")) if FILE.exists() else START
 try:
     if verb == "act":
         act(state, asked["name"], asked["args"])
         # In one step, for a call that reads it now.
         new = FILE.with_suffix(".new")
-        new.write_text(json.dumps(state))
+        new.write_text(json.dumps(state), encoding="utf-8")
         new.replace(FILE)
     answer = {"data": state}
 except ValueError as error:
