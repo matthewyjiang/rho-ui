@@ -1079,7 +1079,6 @@ mod tests {
         ];
         let ready = MachineStatus::Ready {
             version: "3.1.0".into(),
-            pid: 7,
             fit: crate::machines::Fit::Fits,
             serves: crate::machines::Serves::Host,
             updates_rho: true,

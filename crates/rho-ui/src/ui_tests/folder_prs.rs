@@ -226,7 +226,7 @@ fn a_folder_without_pull_requests_says_so() {
         fake.hold_repositories(session, none().to_vec());
     });
     open_list(&mut ui);
-    let nothing = "No pull requests on the branches of this folder's repositories.";
+    let nothing = "No pull requests on the branches of this folder's repositories";
     ui.wait_for_label("pr-empty", nothing);
     shots(&mut ui, "empty");
     ui.fake().edit_pull_requests(&key.id, |set| {

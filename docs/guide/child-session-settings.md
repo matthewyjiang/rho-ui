@@ -2,7 +2,7 @@
 title: Child session settings
 ---
 
-A session's child sessions open in the permission mode, on the runtime and model, and at the reasoning level you choose for them under **Child Sessions** in its settings, apart from its own. With none chosen, they open in the mode from Rho's config, on Rho's own loop, with the model and reasoning level from Rho's config.
+A session's child sessions open in the permission mode, on the runtime and model, and at the reasoning level you choose for them under **Child sessions** in its settings, apart from its own. With none chosen, they open in the mode from Rho's config, on Rho's own loop, with the model and reasoning level from Rho's config.
 
 On the same machine, child sessions inherit that choice for their own children. If you change a lead's choice while an orchestrator is working, the next worker it starts takes the new choice, even during the same turn. **A looser permission mode, including Bypass, passes down too.** Sessions already open keep their own settings.
 

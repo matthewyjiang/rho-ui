@@ -488,7 +488,7 @@ impl SettingsView {
                         .ghost()
                         .with_size(size)
                         .icon(Lucide::Close)
-                        .tooltip("Remove from the list")
+                        .tooltip("Remove from list")
                         .accessibility_label("Remove")
                         .disabled(busy)
                         .on_click(move |_, _, cx| {

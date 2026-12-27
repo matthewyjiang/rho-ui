@@ -461,11 +461,9 @@ pub(crate) fn unnamed_label(cx: &App) -> SharedString {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MachineStatus {
     Connecting,
-    /// Connected to a daemon of this rho version, such as `3.0.0`, which
-    /// runs as process `pid` there.
+    /// Connected to a daemon of this rho version, such as `3.0.0`.
     Ready {
         version: SharedString,
-        pid: u32,
         /// How that Rho fits rho-ui.
         fit: Fit,
         serves: Serves,
@@ -1548,7 +1546,6 @@ mod tests {
         }]);
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
-            pid: 7,
             fit: Fit::Fits,
             serves: Serves::Host,
             updates_rho: true,
@@ -1605,7 +1602,6 @@ mod tests {
         }]);
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
-            pid: 7,
             fit: Fit::Fits,
             serves: Serves::Host,
             updates_rho: true,

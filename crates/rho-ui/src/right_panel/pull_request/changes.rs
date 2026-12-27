@@ -577,10 +577,10 @@ impl Changes {
         let has_files = has_diff || !found.left_out.is_empty();
         if !has_files {
             return if found.files == 0 {
-                message("No changes.", None)
+                message("No changes", None)
             } else {
                 // The line over it leads to the pull request's page.
-                message("No files to show.", None)
+                message("No files to show", None)
             };
         }
         let inset = self.about.inset;

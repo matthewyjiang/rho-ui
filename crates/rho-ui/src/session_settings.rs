@@ -652,7 +652,7 @@ impl SessionSettings {
     }
 
     /// Says which agent the session runs as, which names the panel's tab
-    /// for its own model, a lead's "Lead Session", and keeps a lead's list
+    /// for its own model, a lead's "Lead session", and keeps a lead's list
     /// off other runtimes.
     pub(crate) fn set_agent(
         &mut self,

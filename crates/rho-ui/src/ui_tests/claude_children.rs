@@ -1,6 +1,6 @@
 //! What sessions on Claude Code start, on a daemon that lets them, as rho
 //! 3.30 does (`RuntimeMethods::ClaudeDelegates`): an orchestrator among a
-//! lead's agents, and what Child Sessions offers and keeps.
+//! lead's agents, and what Child sessions offers and keeps.
 
 use rho_ui_core::{
     fake_daemon::{PermissionClassifier, RuntimeMethods, PERMISSION_CLASSIFIER},
@@ -82,7 +82,7 @@ fn an_orchestrator_on_claude_code_is_one_before_it_has_workers() {
     shots(&mut ui, "agents");
 }
 
-/// Child Sessions on a Claude Code session lists rho's models under Rho and
+/// Child sessions on a Claude Code session lists rho's models under Rho and
 /// names the config's beside Default, and either runtime's can be picked.
 /// The reasoning levels are the picked model's, and the modes are those of
 /// the runtime the child sessions run on.

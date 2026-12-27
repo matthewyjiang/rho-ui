@@ -921,7 +921,7 @@ fn empty(
             Seen::Looking => ("pr-looking", "Looking for a pull request…".into()),
             Seen::Pr(_) | Seen::Nothing(_) if holds_repos(set) => (
                 "pr-empty",
-                "No pull requests on the branches of this folder's repositories.".into(),
+                "No pull requests on the branches of this folder's repositories".into(),
             ),
             Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", "No linked pull requests".into()),
         }

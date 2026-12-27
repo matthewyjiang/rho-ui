@@ -2299,7 +2299,7 @@ fn failed_read(
 impl Render for RightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = match self.set() {
-            None => message("No session open.", None),
+            None => message("No session open", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {
                 Some(tab) => Self::render_surface(set, tab, window, cx),
                 None => self.render_list(set, cx).into_any_element(),

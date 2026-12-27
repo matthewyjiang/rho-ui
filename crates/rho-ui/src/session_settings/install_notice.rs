@@ -1,6 +1,6 @@
 //! Installing a runtime's program beside a message that it is missing: a
 //! draft whose session was refused, a failed turn's card and the settings
-//! panel's Child Sessions. The model list has its own row for it
+//! panel's Child sessions. The model list has its own row for it
 //! ([`super::install`]), and every place shows the same install.
 //!
 //! rho says that the program is missing only in words, in a refusal or a

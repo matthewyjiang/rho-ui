@@ -14,7 +14,7 @@ A lead is a session that runs as Rho's `lead` agent. It takes a goal to merged p
 
 A lead can run on Claude Code instead of Rho's own loop, and so can the sessions it starts. Pick one of Claude Code's models before the first message.
 
-- **Auto and Allow edits don't work there.** Child sessions open in the mode from Rho's config, so when that is one of the two, choose another under [**Child Sessions**](./child-session-settings) or each of them fails to start.
+- **Auto and Allow edits don't work there.** Child sessions open in the mode from Rho's config, so when that is one of the two, choose another under [**Child sessions**](./child-session-settings) or each of them fails to start.
 - **A lead can't move between runtimes.** If Claude Code loses its conversation, **Start fresh** opens a new lead in the same folder, which reads the same brief. Sessions the old lead started still report to the old one.
 - **Your own `lead` agent may stay on Rho**, as one that names a model does. The picker then offers only Rho's models.
 

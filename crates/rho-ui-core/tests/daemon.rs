@@ -1641,7 +1641,6 @@ fn a_daemon_that_needs_a_restart_says_what_it_costs() {
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         assert_eq!(daemon.info().skew(), Some(cost));
-        assert_eq!(daemon.info().pid(), std::process::id(), "the fake's pid");
         daemon.restart().await.expect("the restart");
         let (daemon, _events) = connect(&fake).await;
         assert_eq!(daemon.info().skew(), None, "the restart ran this build");

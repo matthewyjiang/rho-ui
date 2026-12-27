@@ -502,7 +502,7 @@ fn a_lead_signs_claude_code_in() {
     assert_eq!(ui.fake().added_dirs(&id), Some(vec![project]));
 }
 
-/// Child Sessions set back to Default in a lead's draft on Claude Code stays
+/// Child sessions set back to Default in a lead's draft on Claude Code stays
 /// Default in the lead sent, which Rho opens with Claude Code chosen.
 #[test]
 fn a_lead_starts_with_its_drafts_choice_for_child_sessions() {
