@@ -47,7 +47,7 @@ runs:
       run: |
         packages="libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev"
         if [ "$LAVAPIPE" = true ]; then
-          packages="$packages libvulkan1 mesa-vulkan-drivers"
+          packages="$packages libvulkan1 mesa-vulkan-drivers fonts-dejavu-mono"
         fi
         if [ "$FFMPEG" = true ]; then
           packages="$packages libavcodec60 libpulse0"
