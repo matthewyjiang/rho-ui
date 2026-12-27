@@ -550,9 +550,10 @@ mod tests {
         assert_eq!(ids, [on(&mac(), "worker")]);
     }
 
-    /// A deleted worker goes at once, though its starter's daemon still
-    /// names it, and an older list of its own daemon's doesn't bring it
-    /// back. That list keeps one renamed or marked, as it is.
+    /// An older list of its own daemon's keeps a worker renamed or marked
+    /// that only its starter's daemon names, as it is. Once that daemon
+    /// listed all, a deleted worker goes at once, though still named, and
+    /// an older list doesn't bring it back.
     #[test]
     fn an_older_list_keeps_a_worker_another_machine_names_unless_deleted() {
         use crate::SessionMark;
@@ -561,12 +562,7 @@ mod tests {
         list.set_daemon(&mac(), Some(&daemon(2)));
         list.set_saved(&workstation(), vec![lead()]);
         list.set_remote(&workstation(), vec![heard_worker(None)]);
-        list.set_saved(&mac(), vec![worker()]);
         let id = on(&mac(), "worker");
-        list.remove(&id);
-        rebuild(&mut list, 30);
-        assert!(list.row(&id).is_none(), "gone at once, though still named");
-
         let pinned = Some(SessionMark::Pinned { at: 11 });
         let before = || {
             vec![SavedSession {
@@ -574,15 +570,22 @@ mod tests {
                 ..worker()
             }]
         };
-        let (this, none) = (HashSet::from([id]), HashSet::new());
-        let mut saved = before();
-        list.keep_changed(&none, &this, &mut saved);
-        assert!(saved.is_empty(), "deleted");
+        let (this, none) = (HashSet::from([id.clone()]), HashSet::new());
 
+        rebuild(&mut list, 30);
+        assert!(list.row(&id).expect("named").only_heard());
         let mut saved = before();
         list.keep_changed(&this, &none, &mut saved);
         let said = (saved[0].title.as_deref(), saved[0].mark);
         assert_eq!(said, (Some("Build the Swift app"), pinned));
+
+        list.set_saved(&mac(), vec![worker()]);
+        list.remove(&id);
+        rebuild(&mut list, 30);
+        assert!(list.row(&id).is_none(), "gone at once, though still named");
+        let mut saved = before();
+        list.keep_changed(&none, &this, &mut saved);
+        assert!(saved.is_empty(), "deleted");
     }
 
     /// The lead's daemon lists its worker on the mac while rho-ui can't
