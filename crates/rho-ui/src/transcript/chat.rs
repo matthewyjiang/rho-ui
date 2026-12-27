@@ -30,17 +30,16 @@ use rho_ui_core::{
 };
 
 use super::{
-    code_actions,
     find::{CardPart, Field},
     finished::Cut,
-    message_style, reason, small_text, Action, ActionHandler, Handlers, Place, Transcript,
+    message_style, message_text, reason, small_text, Action, ActionHandler, Handlers, Place,
+    Transcript,
 };
 use crate::{
     bot::Details,
     bot_face::{self, face},
-    decoded,
     design::space,
-    emoji, link_menu,
+    emoji,
     rail::{Link, OpenHandler},
     words::counted,
 };
@@ -694,12 +693,16 @@ impl Transcript {
         let parts = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
         v_flex()
             .gap(space::SIBLING)
-            .children(parts.iter().map(|part| {
-                decoded::text_view(&part.text)
-                    .style(message_style(small_text(cx), cx))
-                    .code_block_actions(code_actions)
-                    .on_link_click(link_menu::on_url_click(&self.links))
-                    .selectable(true)
+            .children(parts.iter().enumerate().map(|(n, part)| {
+                message_text(
+                    &part.text,
+                    message_style(small_text(cx), cx),
+                    ix,
+                    self.shown_videos(ix, n),
+                    &self.pictures,
+                    &self.links,
+                    &self.find,
+                )
             }))
     }
 

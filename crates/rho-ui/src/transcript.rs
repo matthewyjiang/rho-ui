@@ -78,7 +78,7 @@ use gpui_kit::component::{
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
-    text::{MarkdownExtensions, TextViewMotion, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextView, TextViewMotion, TextViewState, TextViewStyle},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -157,6 +157,30 @@ fn message_extensions(
             links: links.clone(),
         })
     }
+}
+
+/// The Markdown `text` of message `entry` in `style`: a prompt's, a reply's
+/// or a bot's, which all draw the same things. `videos` plays its videos.
+fn message_text(
+    text: &Entity<TextViewState>,
+    style: TextViewStyle,
+    entry: usize,
+    videos: Option<&video::Source>,
+    pictures: &Entity<Pictures>,
+    links: &Entity<PathLinks>,
+    search: &Find,
+) -> TextView {
+    let extensions = message_extensions(pictures, links, entry, search);
+    let extensions = match videos {
+        Some(source) => extensions.plugin(source.plugin(entry, text, pictures)),
+        None => extensions,
+    };
+    decoded::text_view(text)
+        .style(style)
+        .code_block_actions(code_actions)
+        .markdown_extensions(extensions)
+        .on_link_click(link_menu::on_url_click(links))
+        .selectable(true)
 }
 
 /// How tall an image attached to a user message or made by a tool is, in
@@ -897,21 +921,24 @@ impl Transcript {
         self.clock.running_turn().is_none() || ix + 1 < entries.len()
     }
 
-    /// Finds the paths entry `ix` mentions, if its text is final, and has
-    /// them checked: a message's in its text, a tool call's in its line.
+    /// Finds the paths entry `ix` mentions and has them checked: a tool
+    /// call's in its line, a message's, a bot's too, in its text once final.
     fn scan(&self, ix: usize, entries: &[Entry], cx: &mut App) {
-        let settled = self.is_settled(ix, entries);
         match entries.get(ix) {
-            Some(entry @ (Entry::User(_) | Entry::Agent(_) | Entry::Handoff(_))) if settled => {
+            Some(Entry::Tool(tool)) if tool.post().is_none() => {
+                self.links.update(cx, |links, cx| {
+                    if let Some((_, target)) = path_links::card_target(tool) {
+                        links.want([target.path.as_str()], cx);
+                    }
+                });
+            }
+            Some(
+                entry @ (Entry::User(_) | Entry::Agent(_) | Entry::Handoff(_) | Entry::Tool(_)),
+            ) if self.is_settled(ix, entries) => {
                 let parts = markdown_parts(entry, ix, self.release.as_ref(), &[]);
                 self.links
                     .update(cx, |links, cx| links.scan(ix, &parts, cx));
             }
-            Some(Entry::Tool(tool)) => self.links.update(cx, |links, cx| {
-                if let Some((_, target)) = path_links::card_target(tool) {
-                    links.want([target.path.as_str()], cx);
-                }
-            }),
             _ => {}
         }
     }
@@ -1371,12 +1398,17 @@ impl Transcript {
         Some(&self.markdown.get(ix)?.get(part)?.text)
     }
 
-    /// Whether part `part` of entry `ix`, in `turn`, shows its videos.
-    fn shows_video(&self, turn: Option<usize>, ix: usize, part: usize) -> bool {
-        self.feed == Feed::Live
+    /// What plays the videos of part `part` of entry `ix`, if it shows
+    /// them: once its turn ended.
+    fn shown_videos(&self, ix: usize, part: usize) -> Option<&video::Source> {
+        let row = self.timeline.row_of(ix);
+        let turn = row.and_then(|row| self.timeline.turn_of(row));
+        let running = self.clock.running_turn();
+        let shows = self.feed == Feed::Live
             // A long running turn can start on a page we haven't loaded.
-            && (turn.is_some() || self.clock.running_turn().is_none())
-            && self.has_video(ix, part)
+            && (running.is_none() || (turn.is_some() && turn != running))
+            && self.has_video(ix, part);
+        shows.then_some(&self.videos)
     }
 
     /// Whether part `part` of entry `ix` may show a video. Kit parses a text
@@ -1842,8 +1874,7 @@ impl Transcript {
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
                         offer: offer.as_ref(),
-                        videos: (!running && self.shows_video(turn, *entry, part))
-                            .then_some(&self.videos),
+                        videos: self.shown_videos(*entry, part),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
@@ -2348,21 +2379,10 @@ fn reply_part(
     };
     let reach = Reach::new(MESSAGE_GROUP);
     let text = text.map(|text| {
-        let extensions = message_extensions(pictures, links, ix.now, search);
-        let extensions = match videos {
-            Some(source) => extensions.plugin(source.plugin(ix.now, text, pictures)),
-            None => extensions,
-        };
-        decoded::text_view(text)
-            .style(style)
-            .code_block_actions(code_actions)
-            .markdown_extensions(extensions)
-            .on_link_click(link_menu::on_url_click(links))
-            .selectable(true)
-            .motion(match phase {
-                Phase::Live => motion::stream_fade(cx),
-                Phase::Settled => TextViewMotion::default(),
-            })
+        message_text(text, style, ix.now, videos, pictures, links, search).motion(match phase {
+            Phase::Live => motion::stream_fade(cx),
+            Phase::Settled => TextViewMotion::default(),
+        })
     });
     let text = div()
         .id(SharedString::from(format!("{id}-text")))
@@ -2582,16 +2602,15 @@ fn render_message(
                     div()
                         .id(SharedString::from(format!("user-{ix}")))
                         .test_support()
-                        .child(
-                            decoded::text_view(text)
-                                .style(message_style(small_text(cx), cx))
-                                .code_block_actions(code_actions)
-                                .markdown_extensions(message_extensions(
-                                    pictures, links, ix.now, search,
-                                ))
-                                .on_link_click(link_menu::on_url_click(links))
-                                .selectable(true),
-                        ),
+                        .child(message_text(
+                            text,
+                            message_style(small_text(cx), cx),
+                            ix.now,
+                            None,
+                            pictures,
+                            links,
+                            search,
+                        )),
                 )
             });
             let mut switcher = offer.and_then(|offer| {

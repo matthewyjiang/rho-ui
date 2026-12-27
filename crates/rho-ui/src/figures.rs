@@ -163,7 +163,8 @@ fn byte(channel: f32) -> u8 {
 
 /// A block figure, centered, at its own size or scaled down to fit its
 /// text's column, keeping its proportions. `id` names its row, the
-/// column's width; `picture` wraps the figure in it.
+/// column's width, and a bubble around it is as wide as the figure;
+/// `picture` wraps the figure in it.
 fn block<E: IntoElement>(
     id: SharedString,
     drawn: &Drawn,
@@ -177,7 +178,7 @@ fn block<E: IntoElement>(
         .justify_center()
         .my_2()
         .child(
-            div().w_full().max_w(width).child(picture(
+            div().w(width).max_w_full().child(picture(
                 div()
                     .w_full()
                     .aspect_ratio(width / height)

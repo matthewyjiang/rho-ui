@@ -1151,18 +1151,20 @@ impl Plugin {
         let expected = self.pictures.read(cx).expected.get(&wanted.src).copied();
         let id = SharedString::from(format!("image-{start}-{n}"));
         let theme = cx.theme();
+        // What is in the row takes its own width, up to the row's: a bubble is
+        // only as wide as what it holds.
         let row = h_flex().id(id).test_support().w_full().justify_center();
         match load {
             Load::Read(preview) => {
                 let (widest, aspect) = wanted.room(preview.pixels(), window);
                 let shown = div()
-                    .w_full()
-                    .max_w(widest)
+                    .w(widest)
+                    .max_w_full()
                     .aspect_ratio(aspect)
                     .rounded(theme.radius)
                     .overflow_hidden()
                     .child(slot.image(&preview, Shape::default()));
-                row.child(div().w_full().max_w(widest).child(lightbox::opens(
+                row.child(div().w(widest).max_w_full().child(lightbox::opens(
                     "picture",
                     &preview,
                     wanted.name(),
@@ -1175,8 +1177,8 @@ impl Plugin {
                     let (widest, aspect) = wanted.room(pixels, window);
                     row.child(
                         div()
-                            .w_full()
-                            .max_w(widest)
+                            .w(widest)
+                            .max_w_full()
                             .aspect_ratio(aspect)
                             .rounded(theme.radius)
                             .bg(theme.muted),
