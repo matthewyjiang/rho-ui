@@ -11,12 +11,13 @@ The title bar’s PR and links to any PR the session machine’s Rho can read op
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 
 - **The session machine's Rho reads it** and acts on it, through its forge for the PR's host, such as a signed-in `gh` for GitHub. See [Source control](./source-control).
-- **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until that host is in [`[forges]`](./source-control#github-enterprise).
+- **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until it's in [`[forges]`](./source-control#github-enterprise).
 - **Over several sessions, what needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review holding it up), other open PRs, then running CI.
 - **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so any Rho UI shows them, and those its agent links or watches.
 - **Only Unlink unlinks a PR**, ending the agent's watch.
-- **Merge shows once nothing holds the PR up**; until then it is in the **…** menu. A merge fails if any repository's head moved since you saw it. It doesn't delete the branch.
-- **Changes shows up to 8 MiB of diff**, and names or counts the files left out. New commits wait for **Refresh**. Of several repositories, it shows the PR's own.
+- **Merge shows once nothing holds the PR up**; until then it's under **…**. A merge fails if any repository's head moved since you saw it. It doesn't delete the branch.
+- **Changes shows up to 8 MiB of diff**, and names or counts files left out. New commits wait for **Refresh**. Of several repositories, it shows the PR's own.
+- **Overview ends with the first 100 GitHub [artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts).**
 - **A watched PR wakes its session** when it changes. The session reads **Watching** instead of Done, unless you prompted the turn that ended. See [status](./session-status).
 
 ## How fresh it is
@@ -28,5 +29,5 @@ The title bar’s PR and links to any PR the session machine’s Rho can read op
 ## Pictures
 
 - **Profile pictures and images come from the session's machine.** Images on the PR's own host are fetched signed in with that machine's `gh`.
-- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link, and `data:` images as a note.
-- **Refresh**, or a click on one, retries those that didn't load.
+- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link, and `data:` images as a note.
+- **Refresh**, or a click on one, retries failed ones.

@@ -3,7 +3,8 @@
 //! to which it adds those of the `forges` table, which Settings writes,
 //! and reads back how often they were listed and what was done to which
 //! pull request. What a pull request changes is scripted too
-//! ([`super::FakeDaemon::set_changes`]), read at the head its detail has. An
+//! ([`super::FakeDaemon::set_changes`]), read at the head its detail has,
+//! and so are its artifacts ([`super::FakeDaemon::set_artifacts`]). An
 //! action on a host with no forge fails, as rho's does.
 //! Apart from scripted Discord avatars, a fetch reads a picture over plain HTTP from the tests'
 //! own server on this machine ([`TEST_SERVER`]), and refuses any other
@@ -13,11 +14,12 @@
 use std::collections::HashMap;
 
 use rho_protocol::{
-    Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeDiff, ForgeDiffParams,
-    ForgeFetchParams, ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse,
-    ForgePullRequestAction, ForgeService, ForgeShowParams, ForgeSource, ForgeState,
-    ForgeStatusParams, GhFoundBy, GhState, GhStatus, HostPath, HostStreamWriter, LeftOutFile,
-    LeftOutWhy, ListedForge, PullRequestDetail, PullRequestId, RpcError,
+    Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeArtifactsParams,
+    ForgeArtifactsResponse, ForgeDiff, ForgeDiffParams, ForgeFetchParams, ForgeFetchResponse,
+    ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction, ForgeService,
+    ForgeShowParams, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy, GhState, GhStatus,
+    HostPath, HostStreamWriter, LeftOutFile, LeftOutWhy, ListedForge, PullRequestArtifact,
+    PullRequestDetail, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -45,6 +47,8 @@ pub(super) struct FakeForge {
     pub(super) changes: HashMap<PullRequestId, FakeChanges>,
     /// Each pull request whose changes were asked for, oldest first.
     pub(super) changes_asked: Vec<PullRequestId>,
+    /// Each pull request's artifacts, as a test scripts them.
+    pub(super) artifacts: HashMap<PullRequestId, Vec<PullRequestArtifact>>,
 }
 
 /// What a pull request changes ([`FakeDaemon::set_changes`]).
@@ -87,6 +91,7 @@ impl Default for FakeForge {
             fetched: Vec::new(),
             changes: HashMap::new(),
             changes_asked: Vec::new(),
+            artifacts: HashMap::new(),
         }
     }
 }
@@ -364,6 +369,24 @@ impl ForgeService for Fake {
         };
         stream_out(writer, bytes, end);
         Ok(ForgeDiff::patch(head_oid, files, left_out, stream))
+    }
+
+    async fn artifacts(
+        &self,
+        _: Caller,
+        params: ForgeArtifactsParams,
+    ) -> Result<ForgeArtifactsResponse, RpcError> {
+        let (artifacts, wait) = {
+            let mut state = self.lock();
+            let artifacts = state.host.forge.artifacts.get(&params.pull_request);
+            let artifacts = artifacts.cloned();
+            let wait = state.answer_holds.of(Answers::ForgeArtifacts).arrive();
+            (artifacts, wait)
+        };
+        released(wait).await?;
+        // As a host without them.
+        let artifacts = artifacts.ok_or_else(|| failed("Not Found (HTTP 404)"))?;
+        Ok(ForgeArtifactsResponse::new(artifacts))
     }
 
     async fn fetch(

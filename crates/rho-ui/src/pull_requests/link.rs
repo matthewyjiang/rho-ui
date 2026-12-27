@@ -53,6 +53,8 @@ pub(crate) enum PrPart {
     Checks,
     /// The files it changes.
     Changes,
+    /// Its artifacts, or one of them.
+    Artifacts,
     /// A comment, a review or one of a thread, by its address's fragment.
     Post(String),
 }
@@ -69,8 +71,17 @@ impl PrPart {
             let page = (page.strip_suffix("/files")).or_else(|| page.strip_suffix("/changes"));
             page.filter(|_| fragment.is_empty())
         };
+        let artifacts = || {
+            page.strip_suffix("/artifacts").or_else(|| {
+                let (page, number) = page.rsplit_once('/')?;
+                number.parse::<u64>().ok()?;
+                page.strip_suffix("/artifacts")
+            })
+        };
         if let Some(page) = page.strip_suffix("/checks") {
             (page, Some(Self::Checks))
+        } else if let Some(page) = artifacts() {
+            (page, Some(Self::Artifacts))
         } else if let Some(page) = changes() {
             (page, Some(Self::Changes))
         } else if fragment.is_empty() {
@@ -83,7 +94,7 @@ impl PrPart {
 
 #[cfg(test)]
 mod tests {
-    use super::id_at;
+    use super::{id_at, PrPart};
 
     /// Each forge's own address of a pull request names it; other pages, and
     /// what only looks like one, don't.
@@ -110,6 +121,26 @@ mod tests {
         for (page, id) in cases {
             let found = id_at(page);
             assert_eq!(found.map(|id| id.to_string()).as_deref(), id, "{page}");
+        }
+    }
+
+    /// The page of a pull request's artifacts, or of one, is a part of it;
+    /// what only looks like one stays an address of its own.
+    #[test]
+    fn an_artifacts_page_is_a_part_of_its_pull_request() {
+        let pr = "https://github.com/o/rho/pull/12";
+        for part in [
+            "/artifacts",
+            "/artifacts/",
+            "/artifacts/3",
+            "/artifacts/3?w=1",
+        ] {
+            let url = format!("{pr}{part}");
+            assert_eq!(PrPart::split(&url), (pr, Some(PrPart::Artifacts)));
+        }
+        for part in ["/artifacts/new", "/artifacts/3/raw", "/commits/3"] {
+            let url = format!("{pr}{part}");
+            assert_eq!(PrPart::split(&url), (url.as_str(), None));
         }
     }
 }

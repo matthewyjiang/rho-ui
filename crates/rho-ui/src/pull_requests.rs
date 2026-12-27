@@ -21,9 +21,9 @@ use rho_ui_core::{
     found_pr, same_pr,
     session_list::{PrTree, TreePr},
     set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
-    ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestDetail,
-    PullRequestError, PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary,
-    PullRequestTarget, SessionId, SessionPullRequests,
+    ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestArtifact,
+    PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
+    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
@@ -41,6 +41,7 @@ use crate::{
     workspaces::Workspaces,
 };
 
+mod artifacts;
 mod avatars;
 mod changes;
 mod link;
@@ -406,6 +407,8 @@ struct MachinePrs {
     /// Each pull request's detail, from the last `show` that carried one:
     /// per machine, as two machines may read one PR as two accounts.
     details: HashMap<PullRequestId, PullRequestDetail>,
+    /// Each one's artifacts, as last read ([`artifacts`]).
+    artifacts: HashMap<PullRequestId, Vec<PullRequestArtifact>>,
     /// Why the daemon itself last failed to answer, until it answers: what
     /// befell the machine, not what it refused of one request, which goes
     /// back to whoever asked.
@@ -657,6 +660,8 @@ pub(crate) struct PullRequests {
     show_refused: HashMap<Shown, SharedString>,
     focus: Focus,
     avatars: Avatars,
+    /// The read of the artifacts of the PR last shown.
+    artifacts: Task<()>,
     _forges_changed: gpui_kit::Subscription,
 }
 
@@ -688,6 +693,7 @@ impl PullRequests {
             show_refused: HashMap::new(),
             focus: Focus::Focused,
             avatars: Avatars::default(),
+            artifacts: Task::ready(()),
             _forges_changed: forges_changed,
         }
     }
@@ -710,6 +716,7 @@ impl PullRequests {
                 serving: Serving::Asking,
                 sessions: HashMap::new(),
                 details: HashMap::new(),
+                artifacts: HashMap::new(),
                 failed: None,
                 list: Cadence::new(),
                 listed_at: HashMap::new(),
@@ -1444,11 +1451,13 @@ impl PullRequests {
         let before = entry.health();
         let mut stored = false;
         let mut read = None;
+        let mut detailed = None;
         let refused = match entry.take(machine, answer) {
             Ok((set, detail)) => {
                 stored = set.is_some_and(|set| entry.answered(&shown.session.id, set, asked));
                 if let Some(detail) = detail {
                     let id = detail.summary.id.clone();
+                    detailed = Some(id.clone());
                     if entry.details.get(&id) != Some(&*detail) {
                         entry.details.insert(id.clone(), *detail);
                         read = Some(id);
@@ -1472,6 +1481,9 @@ impl PullRequests {
         if changed {
             cx.notify();
             self.fetch_next_avatar(cx);
+        }
+        if let Some(id) = detailed {
+            self.read_artifacts(machine, id, cx);
         }
         if stored {
             self.show_if_moved(&shown.session, cx);

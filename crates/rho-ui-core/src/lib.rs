@@ -241,12 +241,12 @@ pub use rho_protocol::{
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as
 /// rho-protocol has them.
 pub use rho_protocol::{
-    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestActionKind, PullRequestCheck,
-    PullRequestCheckStatus, PullRequestDetail, PullRequestId, PullRequestLinkOrigin,
-    PullRequestMergeMethod, PullRequestMergeable, PullRequestPost, PullRequestRead,
-    PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTarget,
-    PullRequestThread, PullRequestThreadSide, PullRequestThreadState, PullRequestTrouble,
-    PullRequestVerdict, RepoPullRequest, SessionPullRequestLinkResponse,
+    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestActionKind, PullRequestArtifact,
+    PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
+    PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestMergeable, PullRequestPost,
+    PullRequestRead, PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary,
+    PullRequestTarget, PullRequestThread, PullRequestThreadSide, PullRequestThreadState,
+    PullRequestTrouble, PullRequestVerdict, RepoPullRequest, SessionPullRequestLinkResponse,
     SessionPullRequestShowResponse, SessionPullRequests,
 };
 /// A session's browser, as [`Session::browser`] keeps it, a watch's frames

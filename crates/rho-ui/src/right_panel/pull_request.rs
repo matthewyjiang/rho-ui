@@ -2,8 +2,8 @@
 //! ([`tree`]), and the selected PR's detail, or that of one a link led to,
 //! which the list leaves out. Only the detail watches a PR.
 //! Over two tabs it says what the PR is and what stops it ([`header`]).
-//! Overview has what to do next ([`actions`]), its checks ([`checks`]) and
-//! its description; Conversation has its threads on the code and what was
+//! Overview has what to do next ([`actions`]), its checks ([`checks`]), its
+//! description and its artifacts ([`artifacts`]); Conversation has its threads on the code and what was
 //! said, with a box to comment in ([`conversation`]). Changes, where the
 //! machine can read them, has its files and their diff ([`changes`]). The
 //! images in its
@@ -15,6 +15,7 @@
 //! ([`scroll`]).
 
 mod actions;
+mod artifacts;
 mod changes;
 mod checks;
 mod conversation;
@@ -97,7 +98,8 @@ pub(super) struct PullRequestSurface {
     /// Whether it is on screen: the tab shown in a panel that shows.
     visibility: Visibility,
     /// The Markdown of the PR on screen, parsed once per text it has: its
-    /// description under [`DESCRIPTION`], and each post under its URL.
+    /// description under [`DESCRIPTION`], and each artifact and post under
+    /// its URL.
     texts: HashMap<SharedString, (SharedString, Entity<TextViewState>)>,
     /// The diagrams in those texts.
     diagrams: DiagramState,
@@ -305,12 +307,13 @@ impl PullRequestSurface {
                 fragment: fragment.clone(),
                 asked: false,
             }),
-            Some(PrPart::Checks | PrPart::Changes) | None => None,
+            Some(PrPart::Checks | PrPart::Changes | PrPart::Artifacts) | None => None,
         };
         self.open(target, sought, cx);
         match link.part {
             Some(PrPart::Checks) => self.turn_to_top(PrTab::Overview, cx),
             Some(PrPart::Changes) => self.turn_to(PrTab::Changes, cx),
+            Some(PrPart::Artifacts) => self.turn_to(PrTab::Overview, cx),
             Some(PrPart::Post(_)) | None => {}
         }
     }
@@ -648,19 +651,27 @@ impl PullRequestSurface {
                     SharedString::from(DESCRIPTION),
                     SharedString::from(detail.body.clone()),
                 );
+                let artifacts = self.shown_artifacts(detail, cx).iter();
+                let artifacts = artifacts.filter_map(|artifact| {
+                    let body = SharedString::from(artifact.body.clone()?);
+                    Some((SharedString::from(artifact.url.clone()), body))
+                });
                 std::iter::once(description)
+                    .chain(artifacts)
                     .chain(posts)
                     .filter(|(_, text)| !text.trim().is_empty())
                     .collect()
             });
         let mut parsed = std::mem::take(&mut self.texts);
         let mut changed = false;
+        let mut edited = Vec::new();
         let order = wanted.iter().map(|(_, text)| text.clone()).collect();
         for (key, text) in wanted {
             let state = match parsed.remove(&key) {
                 Some((shown, state)) if shown == text => state,
                 Some((_, state)) => {
                     changed = true;
+                    edited.push(key.clone());
                     state.update(cx, |state, cx| state.set_text(&text, cx));
                     state
                 }
@@ -670,6 +681,17 @@ impl PullRequestSurface {
                 }
             };
             self.texts.insert(key, (text, state));
+        }
+        // A report published again after each push has new pictures each
+        // time: its old ones would use up what a PR may load.
+        let republished = self.shown_detail(cx).is_some_and(|detail| {
+            let artifacts = self.shown_artifacts(detail, cx);
+            edited
+                .iter()
+                .any(|key| artifacts.iter().any(|shown| *key == shown.url))
+        });
+        if republished {
+            self.pictures.update(cx, |pictures, cx| pictures.clear(cx));
         }
         match self.visibility {
             Visibility::Hidden => self.diagrams.stop(),
@@ -696,6 +718,8 @@ impl PullRequestSurface {
                 let linked = prs.read(cx).at_url(&tree, url, cx);
                 let has = |part: &PrPart| match part {
                     PrPart::Checks | PrPart::Changes => true,
+                    // Its name in Overview leads to its own page.
+                    PrPart::Artifacts => false,
                     PrPart::Post(fragment) => shown
                         .as_ref()
                         .and_then(|shown| prs.read(cx).detail(&machine, shown))
@@ -783,6 +807,8 @@ impl PullRequestSurface {
                 content
                     .child(now)
                     .child(section("Description", None, description, cx))
+                    // Last, as they come after the rest.
+                    .children(self.artifacts(detail, cx))
                     .into_any_element()
             }
             PrTab::Conversation => {

@@ -1,14 +1,14 @@
 //! A machine's source control forges, through its daemon (`rho/forge/*`):
 //! which there are and whether each works, acting on a pull request
-//! through the one that serves its host, reading what it changes, and
-//! fetching a forge's pictures.
+//! through the one that serves its host, reading what it changes and its
+//! artifacts, and fetching a forge's pictures.
 
 use std::path::Path;
 
 use rho_protocol::{
-    methods, ErrorCode, ForgeActParams, ForgeDiff, ForgeDiffParams, ForgeFetchParams,
-    ForgeListParams, ForgeStatusParams, GhStatus, LeftOutFile, ListedForge, PullRequestId,
-    FORGE_FETCH_MAX_BYTES,
+    methods, ErrorCode, ForgeActParams, ForgeArtifactsParams, ForgeDiff, ForgeDiffParams,
+    ForgeFetchParams, ForgeListParams, ForgeStatusParams, GhStatus, LeftOutFile, ListedForge,
+    PullRequestArtifact, PullRequestId, FORGE_FETCH_MAX_BYTES,
 };
 
 use super::{host_path, Host, HostError, Pieces, ReadMode, Streamed};
@@ -162,6 +162,26 @@ impl Host {
             })),
             _ => Err(HostError::Unknown),
         }
+    }
+
+    /// The artifacts of pull request `id`, in the forge's order; none from a
+    /// forge that has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails in the forge's own words if it fails, as on a host without
+    /// them, if the daemon is from before it read them, and if the
+    /// connection is gone.
+    pub async fn pull_request_artifacts(
+        &self,
+        id: PullRequestId,
+    ) -> Result<Vec<PullRequestArtifact>, HostError> {
+        let params = ForgeArtifactsParams::new(id);
+        let answer = self
+            .client
+            .request::<methods::ForgeArtifacts>(&params)
+            .await?;
+        Ok(answer.artifacts)
     }
 
     /// Fetches the picture at `url` for the forge on `host`, up to

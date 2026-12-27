@@ -172,6 +172,9 @@ pub enum Answers {
     /// `rho/forge/diff`, read as it is asked but answered once released, as a
     /// slow read from the forge is.
     ForgeDiffs,
+    /// `rho/forge/artifacts`, read as it is asked but answered once released,
+    /// as a slow read from the forge is.
+    ForgeArtifacts,
     /// The writes of the global instructions, prompt templates and per-model
     /// prompts, made and answered once released, as over a slow link.
     GlobalFileWrites,
