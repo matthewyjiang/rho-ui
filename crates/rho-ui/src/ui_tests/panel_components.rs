@@ -10,10 +10,11 @@ use gpui_kit::component::{
     select::{Select, SelectState},
     switch::Switch,
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, IndexPath, Selectable as _,
+    v_flex, ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, AnyWindowHandle, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    div, AnyElement, AnyWindowHandle, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _,
 };
 use serde_json::json;
 
@@ -248,7 +249,10 @@ const OFF: u8 = 24;
 fn a_panels_components_look_like_kits() {
     let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
     ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
-    let panel = ui.act(|window, _| window.find("panel-view").bounds());
+    let panel = ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.find("panel-view").bounds())
+        .expect("window is open");
     let twin = open_twin(&mut ui, panel.size);
     for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
         ui.cx.update(|cx| {
