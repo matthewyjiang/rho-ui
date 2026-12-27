@@ -9,8 +9,8 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 enum LinkIcon {
@@ -96,7 +96,7 @@ impl MarkdownPlugin for Plugin {
         &self,
         node: &MarkdownNode,
         context: &InlineRenderContext,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let resource = node.data::<Resource>()?;
@@ -104,42 +104,78 @@ impl MarkdownPlugin for Plugin {
             LinkIcon::Resource(name) => Icon::new(name),
             LinkIcon::Provider(svg) => Icon::default().data(svg),
         };
-        let size = context.font_size();
-        let start = node.source_range()?.start;
+        let icon = icon
+            .with_size(context.font_size() * 0.9)
+            .flex_shrink_0()
+            .into_any_element();
         let url = resource.url.clone();
-        let open = link_menu::on_url_click(&self.links);
-        let aux = link_menu::on_url_click(&self.links);
-        let aux_url = url.clone();
-        let tip = url.clone();
-        let color = cx.theme().link;
-        let link = gpui_kit::base::Link::new(SharedString::from(format!("web-icon-{start}")))
-            .accessibility_label(node.as_text().to_owned())
-            .tooltip(crate::tooltip::unless_menu(move || {
-                Tooltip::new(tip.clone())
-            }))
-            .text_size(size)
-            .text_color(color)
-            .cursor_pointer()
-            .hover(move |this| this.text_decoration_1().text_decoration_color(color))
-            .on_aux_click(move |event, window, cx| {
-                cx.stop_propagation();
-                aux(&aux_url, event, window, cx);
-            })
-            .on_activate(move |event, window, cx| {
-                cx.stop_propagation();
-                if event.click_count() <= 1 {
-                    open(&url, event, window, cx);
-                }
-            })
-            .child(
-                h_flex()
-                    .id("content")
-                    .test_support()
-                    .aria_label(node.as_text().to_owned())
-                    .gap(size * 0.2)
-                    .child(icon.with_size(size * 0.9).flex_shrink_0())
-                    .child(node.as_text().to_owned()),
-            );
-        Some(InlineElement::new(link))
+        Some(icon_link(
+            format!("web-icon-{}", node.source_range()?.start),
+            Some(icon),
+            node.as_text().to_owned().into(),
+            &url,
+            url.clone(),
+            &self.links,
+            context,
+            window,
+            cx,
+        ))
     }
+}
+
+/// How wide a link that can't wrap gets: it fits a list in a bot's message
+/// on a phone 390 px wide.
+const WIDEST: Rems = Rems(16.);
+
+/// A link to `url` in a line of text, `icon` before its `label`, which is cut
+/// where it is too long for a line. Hovering shows `tip`.
+#[expect(clippy::too_many_arguments, reason = "two plugins draw it")]
+pub(super) fn icon_link(
+    id: String,
+    icon: Option<AnyElement>,
+    label: SharedString,
+    url: &SharedString,
+    tip: SharedString,
+    links: &Entity<PathLinks>,
+    context: &InlineRenderContext,
+    window: &Window,
+    cx: &App,
+) -> InlineElement {
+    let size = context.font_size();
+    // The interface can be scaled past what a phone's width holds.
+    let widest = (WIDEST.to_pixels(context.rem_size())).min(window.viewport_size().width * 0.6);
+    let open = link_menu::on_url_click(links);
+    let aux = link_menu::on_url_click(links);
+    let (url, aux_url) = (url.clone(), url.clone());
+    let color = cx.theme().link;
+    let link = gpui_kit::base::Link::new(SharedString::from(id))
+        .accessibility_label(label.clone())
+        .tooltip(crate::tooltip::unless_menu(move || {
+            Tooltip::new(tip.clone())
+        }))
+        .text_size(size)
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |this| this.text_decoration_1().text_decoration_color(color))
+        .on_aux_click(move |event, window, cx| {
+            cx.stop_propagation();
+            aux(&aux_url, event, window, cx);
+        })
+        .on_activate(move |event, window, cx| {
+            cx.stop_propagation();
+            if event.click_count() <= 1 {
+                open(&url, event, window, cx);
+            }
+        })
+        .child(
+            h_flex()
+                .id("content")
+                .test_support()
+                .aria_label(label.clone())
+                .max_w(widest)
+                .gap(size * 0.2)
+                .children(icon)
+                .child(div().min_w_0().truncate().child(label)),
+        );
+    InlineElement::new(link)
 }

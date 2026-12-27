@@ -76,6 +76,7 @@ use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
     bot::{BotKey, Bots},
+    bot_face::face,
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
@@ -3249,6 +3250,29 @@ fn first_list(state: &SidebarState, cx: &App) -> SessionList {
         }
     }
     list
+}
+
+impl SidebarView {
+    /// What leads `row`, for element `id` in a line of text, `side` square:
+    /// its projects' badges, or its bot. `None` in no project.
+    pub(crate) fn inline_mark(
+        &self,
+        id: String,
+        row: &Row,
+        side: Rems,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        if let Some(of) = row.bot {
+            return Some(face(of, side).into_any_element());
+        }
+        if row.in_channel {
+            let bot = Icon::new(Lucide::Bot).size(side).flex_shrink_0();
+            return Some(bot.into_any_element());
+        }
+        let projects = self.row_projects(row, cx);
+        let stack = ProjectStack::new(id, &projects, side).untipped().still();
+        (!projects.is_empty()).then(|| stack.into_any_element())
+    }
 }
 
 /// Marks row `element_id` as of a session that a bot answers in on Discord,

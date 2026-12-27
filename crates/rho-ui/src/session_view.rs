@@ -173,9 +173,9 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Chat, Feed, Handlers, HandoffRetry,
-        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
-        Transcript, WheelTurn,
+        find::Direction, latest_handoff, session_links::linked_id, ActionHandler, Chat, Feed,
+        Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText,
+        RetryHandler, Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
     usage::UsageRing,
@@ -214,6 +214,8 @@ pub(crate) enum SessionEvent {
     GoToSession(SessionId),
     /// Open a session on a linked machine.
     GoToSessionOn(DaemonId, SessionId),
+    /// Open a session a message links to, as its sidebar row does.
+    GoToRow(SessionKey),
     /// Show a session: one above this one, from the title bar, or this
     /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
@@ -1126,6 +1128,7 @@ impl SessionView {
             this.sync_listed(cx);
             this.sync_bot(window, cx);
         });
+        (self.transcript.links()).update(cx, |links, _| links.set_sidebar(sidebar.clone()));
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
@@ -1358,6 +1361,7 @@ impl SessionView {
         {
             cx.notify();
         }
+        self.transcript.sync_session_links(cx);
     }
 
     fn on_composer_input(
@@ -3642,6 +3646,15 @@ impl SessionView {
                 cx.emit(SessionEvent::Panel(PanelRequest::File(target.clone())));
             }
             LinksEvent::Url(url) => {
+                if let Some(id) = linked_id(url) {
+                    let links = self.transcript.links().read(cx);
+                    let key = links.session(id, cx).map_or_else(
+                        || SessionKey::new(links.machine().clone(), id.into()),
+                        |(_, row)| row.id.clone(),
+                    );
+                    cx.emit(SessionEvent::GoToRow(key));
+                    return;
+                }
                 let pr = self.linked_pull_request(url, cx);
                 match link_menu::left_click(url, pr.as_ref(), self.link_here(cx)) {
                     Some(pick) => self.pick(pick, window, cx),

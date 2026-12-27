@@ -38,6 +38,7 @@ mod outputs;
 mod reason;
 mod scroll;
 mod scrollbar;
+pub(crate) mod session_links;
 pub(crate) mod streaming;
 mod texts;
 pub(crate) mod turn_rail;
@@ -153,9 +154,13 @@ fn message_extensions(
     if search.open {
         extensions
     } else {
-        extensions.plugin(web_icons::Plugin {
-            links: links.clone(),
-        })
+        extensions
+            .plugin(web_icons::Plugin {
+                links: links.clone(),
+            })
+            .plugin(session_links::Plugin {
+                links: links.clone(),
+            })
     }
 }
 
@@ -444,6 +449,8 @@ struct Markdown {
     /// The Markdown the text was last given: the part's, with its
     /// confirmed paths written as links ([`path_links::mention::mark`]).
     shown: String,
+    /// The sessions it may link to, by ID.
+    sessions: Vec<String>,
     /// Remeasures the text's item when it lays out anew: its parse arrived.
     _relayout: Subscription,
 }
@@ -514,6 +521,9 @@ pub(crate) struct Transcript {
     /// The sessions its steps and children's cards link to, as the
     /// sidebar says or last said them ([`Self::set_sessions`]).
     sessions: HashMap<SessionId, Linked>,
+    /// Each session its messages link to, by ID, with the title its links
+    /// show, if the sidebar lists it ([`Self::sync_session_links`]).
+    linked_titles: HashMap<String, Option<Arc<str>>>,
     /// Titles for messages sent without one from a linked machine, by message id.
     senders: HashMap<String, SharedString>,
     /// Per entry: a message's text, or a card's body, with one for each
@@ -587,6 +597,7 @@ impl Transcript {
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links,
             sessions: HashMap::new(),
+            linked_titles: HashMap::new(),
             senders: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
@@ -875,6 +886,27 @@ impl Transcript {
         self.senders = senders;
         self.remeasure_children(entries, cx);
         true
+    }
+
+    /// Draws and measures again the messages whose links to sessions show
+    /// another title than when this last ran, as it can take another line.
+    pub(crate) fn sync_session_links(&mut self, cx: &mut App) {
+        let mut titles = HashMap::new();
+        for markdown in self.markdown.iter().flatten() {
+            for id in &markdown.sessions {
+                titles.entry(id.clone()).or_insert_with(|| {
+                    let row = self.links.read(cx).session(id, cx);
+                    row.map(|(_, row)| row.title())
+                });
+            }
+        }
+        for markdown in self.markdown.iter().flatten() {
+            let mut ids = markdown.sessions.iter();
+            if ids.any(|id| titles.get(id) != self.linked_titles.get(id)) {
+                markdown.text.update(cx, |_, cx| cx.notify());
+            }
+        }
+        self.linked_titles = titles;
     }
 
     /// Measures the children's cards again, as what one says changed.
@@ -1330,6 +1362,7 @@ impl Transcript {
         Markdown {
             text,
             row,
+            sessions: session_links::linked_ids(&source),
             shown: source,
             _relayout: relayout,
         }
@@ -1353,6 +1386,7 @@ impl Transcript {
                 markdown
                     .text
                     .update(cx, |state, cx| state.set_text(&source, cx));
+                markdown.sessions = session_links::linked_ids(&source);
                 markdown.shown = source;
             }
         }

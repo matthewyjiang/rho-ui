@@ -2108,16 +2108,26 @@ impl SessionList {
     /// the same daemon ID, so nothing tells which copy is meant.
     pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
         let (session, whereabouts) = control.acts_on()?;
-        let mut found = self.rows.iter().filter(|row| {
-            let here = row.id.machine == *machine;
-            row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
-        });
-        let row = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
+        let row = self.only(session, |on| {
+            (on == machine) == (whereabouts == Whereabouts::Here)
+        })?;
         let title: &str = row.title.as_ref()?;
         Some(visible_line(&plain_title(title.to_owned())))
+    }
+
+    /// The session a message on `machine` mentions by its `id` alone, as an
+    /// agent links one (`rho:session/ID`): that machine's own, else another's
+    /// if no two list it, as for [`Self::title_acted_on`].
+    pub fn mentioned(&self, machine: &MachineId, id: &str) -> Option<&Row> {
+        self.only(id, |on| on == machine)
+            .or_else(|| self.only(id, |on| on != machine))
+    }
+
+    /// The one row of session `id` on the machines `on` takes.
+    fn only(&self, id: &str, on: impl Fn(&MachineId) -> bool) -> Option<&Row> {
+        let mut found =
+            (self.rows.iter()).filter(|row| row.id.id.as_str() == id && on(&row.id.machine));
+        found.next().filter(|_| found.next().is_none())
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -2541,6 +2551,23 @@ mod tests {
                 list.title_acted_on(&here(), &control).as_deref(),
                 title,
                 "{session} in {folder}"
+            );
+        }
+        // A message mentions one by its ID alone: its own machine's first.
+        let (this, attic, laptop) = (here(), MachineId::from("attic"), MachineId::from("box"));
+        for (machine, session, on) in [
+            (&this, "near", Some(&this)),
+            (&laptop, "near", Some(&this)),
+            (&this, "far", Some(&laptop)),
+            (&this, "copied", None),
+            (&attic, "copied", Some(&attic)),
+            (&this, "gone", None),
+        ] {
+            let found = list.mentioned(machine, session);
+            assert_eq!(
+                found.map(|row| &row.id.machine),
+                on,
+                "{session} on {machine:?}"
             );
         }
     }

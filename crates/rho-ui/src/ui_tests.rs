@@ -214,6 +214,7 @@ mod seen;
 mod select_past_view;
 mod server_link;
 mod session_card;
+mod session_links;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;

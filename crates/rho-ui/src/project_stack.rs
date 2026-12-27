@@ -176,6 +176,7 @@ pub(crate) struct ProjectStack {
     /// background unless [`Self::on`] says.
     surface: Option<Hsla>,
     receded: bool,
+    fans: bool,
 }
 
 impl ProjectStack {
@@ -193,6 +194,7 @@ impl ProjectStack {
             side,
             surface: None,
             receded: false,
+            fans: true,
         }
     }
 
@@ -205,6 +207,12 @@ impl ProjectStack {
     /// Lists no names on hover, where something else lists them.
     pub(crate) fn untipped(mut self) -> Self {
         self.tooltip = false;
+        self
+    }
+
+    /// Keeps the stack overlapped on hover, where text runs on beside it.
+    pub(crate) fn still(mut self) -> Self {
+        self.fans = false;
         self
     }
 
@@ -254,7 +262,11 @@ impl RenderOnce for ProjectStack {
         let side = self.side.to_pixels(rem);
         let ring = rems(RING_REMS).to_pixels(rem);
         let hovered = window.use_keyed_state((self.id.clone(), "hovered"), cx, |_, _| false);
-        let target = if *hovered.read(cx) { 1. } else { 0. };
+        let target = if self.fans && *hovered.read(cx) {
+            1.
+        } else {
+            0.
+        };
         let policy = cx.theme().motion_tokens().spring_control;
         let fanned: f32 = spring((self.id.clone(), "fan"), target, policy, window, cx);
         let step = stack_step(side, space::PART.to_pixels(rem), fanned);
