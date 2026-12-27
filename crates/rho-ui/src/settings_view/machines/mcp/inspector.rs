@@ -213,9 +213,9 @@ impl SettingsView {
             rows.push(Row::new("Server", note("Off", cx)).into_any_element());
         }
         for (index, server) in serve.servers.iter().enumerate() {
-            let command = match server.transport {
-                McpServeTransport::Http { .. } => "rho mcp serve --http",
-                _ => "rho mcp serve",
+            let over = match server.transport {
+                McpServeTransport::Http { .. } => "HTTP",
+                _ => "stdio",
             };
             let on = h_flex()
                 .id(SharedString::from(format!("mcp-server-{machine}={index}")))
@@ -227,7 +227,7 @@ impl SettingsView {
                 .text_color(theme.success)
                 .child(div().size_2().rounded_full().bg(theme.success))
                 .child("On");
-            let since = format!("{command} · since {}", clock(server.started_at));
+            let since = format!("{over} · since {}", clock(server.started_at));
             rows.push(
                 Row::new("Server", on)
                     .description(Some(since))
