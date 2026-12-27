@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
 };
 use rho_ui_core::{said_with, Entry, SessionId, Side};
 
@@ -28,7 +28,7 @@ use crate::{
     design::{space, CONTENT_WIDTH},
     time,
     transcript::{
-        messaged::{mark, Party, MARK},
+        messaged::{aside, mark, Party, MARK},
         Transcript,
     },
 };
@@ -154,20 +154,16 @@ impl SessionView {
             }));
         let view = cx.entity().downgrade();
         let list = MessageScroller::new("messages-list", messages.scroller.clone(), {
-            move |ix, window, cx| Self::message_row(&view, ix, window, cx)
+            move |ix, _, cx| {
+                let view = view.upgrade();
+                let row = view.and_then(|view| view.read(cx).message_row(ix, cx));
+                row.unwrap_or_else(div).into_any_element()
+            }
         })
         .with_row_style(StyleRefinement::default().pb_0())
         .with_list_style(crate::transcript::pad_row(StyleRefinement::default()).py_0())
         .jump_button(false)
         .size_full();
-        let float = || {
-            h_flex()
-                .absolute()
-                .left_0()
-                .right_0()
-                .px_4()
-                .justify_center()
-        };
         Some(
             div()
                 .id("messages")
@@ -180,11 +176,15 @@ impl SessionView {
                 .bg(cx.theme().background)
                 .child(list)
                 .child(
-                    float()
-                        .top(space::GROUP)
-                        .child(self.render_between(&messages.other, cx)),
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .p(space::GROUP)
+                        .items_center()
+                        .justify_between()
+                        .child(self.render_between(&messages.other, cx))
+                        .child(close),
                 )
-                .child(float().bottom(space::GROUP).child(close))
                 .into_any_element(),
         )
     }
@@ -244,34 +244,28 @@ impl SessionView {
     }
 
     fn party(&self, session: &SessionId, cx: &App) -> Party {
-        let called = || {
-            if session == self.session.id() {
-                return self.title().into();
-            }
-            Transcript::called(session, self.session.entries())
+        let called = || match self.session.id() {
+            own if own == session => self.title().into(),
+            _ => Transcript::called(session, self.session.entries()),
         };
         Party::of(session, called, self.transcript.links(), cx)
     }
 
-    fn message_row(view: &WeakEntity<Self>, ix: usize, _: &mut Window, cx: &mut App) -> AnyElement {
-        let Some(view) = view.upgrade() else {
-            return div().into_any_element();
-        };
-        let this = view.read(cx);
-        let Some(messages) = &this.messages else {
-            return div().into_any_element();
-        };
-        let row = div()
+    fn message_row(&self, ix: usize, cx: &App) -> Option<Div> {
+        let messages = self.messages.as_ref()?;
+        let row = v_flex()
             .w_full()
             .max_w(CONTENT_WIDTH)
             .mx_auto()
             // Clear of the names and the button that float over the list.
             .when(ix == 0, Styled::pt_16)
+            .gap_3()
             .pb_3();
         let Some(part) = messages.parts.get(ix) else {
-            let status = this.party(&messages.other, cx).status;
-            let doing = status.map(|status| aside("messages-status", status.word().into(), cx));
-            return row.pb_16().children(doing).into_any_element();
+            let status = self.party(&messages.other, cx).status;
+            let doing =
+                status.map(|status| said_aside("messages-status".into(), status.word(), cx));
+            return Some(row.pb_16().children(doing));
         };
         let minute = |at: Option<DateTime<Utc>>| at.map(|at| at.timestamp() / 60);
         let above = ix.checked_sub(1).map(|above| &messages.parts[above]);
@@ -281,30 +275,19 @@ impl SessionView {
             .map(|at| {
                 let at = u64::try_from(at.timestamp()).unwrap_or_default();
                 let now = u64::try_from(time::now_unix()).unwrap_or_default();
-                let said = time::clock_beside(at, now);
-                div()
-                    .pb_3()
-                    .child(aside(format!("said-{ix}-time"), said.into(), cx))
+                said_aside(format!("said-{ix}-time"), time::clock_beside(at, now), cx)
             });
-        let said = this.render_said(ix, part, messages, cx);
-        row.child(v_flex().children(when).child(said))
-            .into_any_element()
+        let said = self.render_said(ix, part, messages, cx);
+        Some(row.children(when).child(said))
     }
 
     fn render_said(&self, ix: usize, part: &Part, messages: &Messages, cx: &App) -> AnyElement {
+        use {BubbleVariant as Bubbles, MessageAlignment as At};
         let id = format!("said-{ix}");
         let (alignment, variant, speaker) = match part.side {
-            Side::Rho => return aside(id, part.source.clone(), cx),
-            Side::Ours => (
-                MessageAlignment::End,
-                BubbleVariant::Muted,
-                self.session.id(),
-            ),
-            Side::Theirs => (
-                MessageAlignment::Start,
-                BubbleVariant::Outline,
-                &messages.other,
-            ),
+            Side::Rho => return said_aside(id, part.source.clone(), cx),
+            Side::Ours => (At::End, Bubbles::Muted, self.session.id()),
+            Side::Theirs => (At::Start, Bubbles::Outline, &messages.other),
         };
         let links = self.transcript.links();
         let avatar = mark(format!("{id}-mark"), speaker, MARK, links, cx);
@@ -334,15 +317,8 @@ impl SessionView {
 }
 
 /// `said` in the middle, between the messages.
-fn aside(id: impl Into<SharedString>, said: SharedString, cx: &App) -> AnyElement {
-    h_flex()
-        .id(id.into())
-        .test_support()
-        .aria_label(said.clone())
-        .w_full()
-        .justify_center()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(div().min_w_0().child(said))
-        .into_any_element()
+fn said_aside(id: String, said: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let said = said.into();
+    let line = aside(id, &said, cx);
+    line.child(div().min_w_0().child(said)).into_any_element()
 }

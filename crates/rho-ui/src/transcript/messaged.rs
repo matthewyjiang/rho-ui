@@ -2,7 +2,7 @@
 //! place of their steps: it opens what was said with one, or lists them. One
 //! that didn't arrive has a line of its own.
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -13,8 +13,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use rho_ui_core::{CallLink, Entry, Row as Drawn, SessionId, ToolCall, ToolFact};
 
@@ -50,10 +51,8 @@ impl Party {
         links: &Entity<PathLinks>,
         cx: &App,
     ) -> Self {
-        let row = links
-            .read(cx)
-            .session(session.bare(), cx)
-            .map(|(_, row)| row);
+        let row = links.read(cx).session(session.bare(), cx);
+        let row = row.map(|(_, row)| row);
         Self {
             name: row.map_or_else(otherwise, |row| row.display_title().into()),
             is_bot: row.is_some_and(|row| row.bot.is_some() || row.in_channel),
@@ -134,15 +133,11 @@ impl Transcript {
         let turn = turn.map_or(0..entries.len(), |turn| {
             self.timeline.entries_of(turn..turn + 1)
         });
-        let mut to: Vec<&SessionId> = Vec::new();
-        for session in entries[turn]
-            .iter()
+        let mut named = BTreeSet::new();
+        let to: Vec<&SessionId> = (entries[turn].iter())
             .filter_map(|entry| self.messaged(entry))
-        {
-            if to.iter().all(|to| to.bare() != session.bare()) {
-                to.push(session);
-            }
-        }
+            .filter(|to| named.insert(to.bare()))
+            .collect();
         let bots = to.iter().filter(|to| party(to).is_bot).count();
         let whom: SharedString = match to.as_slice() {
             [one] => party(one).name,
@@ -184,27 +179,21 @@ impl Transcript {
         } else {
             let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
             let (open, links) = (Rc::clone(open), self.links.clone());
-            let list = move |menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
-                parties
-                    .iter()
-                    .cloned()
-                    .enumerate()
-                    .fold(menu, |menu, (n, (session, party))| {
-                        let (open, links) = (Rc::clone(&open), links.clone());
-                        let (name, link) =
-                            (party.name.clone(), Link::Messages(session.clone(), ix));
-                        let item = PopupMenuItem::element(move |_, cx| {
-                            recipient(n, &session, &party, &links, cx)
-                        });
-                        menu.item(
-                            item.accessibility_label(name)
-                                .on_click(move |_, window, cx| {
-                                    // Once the list gave the keyboard back to the line.
-                                    let (open, link) = (Rc::clone(&open), link.clone());
-                                    window.defer(cx, move |window, cx| open(&link, window, cx));
-                                }),
-                        )
-                    })
+            let list = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
+                for (n, (session, party)) in parties.iter().cloned().enumerate() {
+                    let (open, links) = (Rc::clone(&open), links.clone());
+                    let (name, link) = (party.name.clone(), Link::Messages(session.clone(), ix));
+                    let item = PopupMenuItem::element(move |_, cx| {
+                        recipient(n, &session, &party, &links, cx)
+                    });
+                    let item = item.accessibility_label(name);
+                    menu = menu.item(item.on_click(move |_, window, cx| {
+                        // Once the list gave the keyboard back to the line.
+                        let (open, link) = (Rc::clone(&open), link.clone());
+                        window.defer(cx, move |window, cx| open(&link, window, cx));
+                    }));
+                }
+                menu
             };
             button
                 .dropdown_menu_with_anchor(Anchor::BottomCenter, list)
@@ -236,22 +225,27 @@ impl Transcript {
             ToolFact::Error(why) => Some(format!(": {why}")),
             _ => None,
         });
-        let said = format!("Couldn't message {to}{}", why.unwrap_or_default());
-        let said = SharedString::from(said);
-        h_flex()
-            .id(SharedString::from(format!("messaged-{}", self.ix(ix))))
-            .test_support()
-            .aria_label(said.clone())
-            .w_full()
-            .justify_center()
+        let said = format!("Couldn't message {to}{}", why.unwrap_or_default()).into();
+        aside(format!("messaged-{}", self.ix(ix)), &said, cx)
             .py(space::PART)
-            .gap(space::SIBLING)
-            .text_xs()
             .text_color(cx.theme().danger)
             .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
             .child(div().min_w_0().child(said))
             .into_any_element()
     }
+}
+
+/// A line in the middle, for its text `said`.
+pub(crate) fn aside(id: String, said: &SharedString, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(SharedString::from(id))
+        .test_support()
+        .aria_label(said.clone())
+        .w_full()
+        .justify_center()
+        .gap(space::SIBLING)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
 }
 
 /// What `tool`'s card calls the session it messaged.

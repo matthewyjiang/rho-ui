@@ -2,7 +2,7 @@
 //! messages, the list of whom they went to, and the conversation it opens.
 
 use rho_ui_core::{
-    fake_daemon::{Delivered, Pose, Started, REPORTED},
+    fake_daemon::{Answers, Delivered, Pose, Started, REPORTED},
     Entry,
 };
 
@@ -139,6 +139,53 @@ fn a_bots_chat_shows_whom_it_messaged() {
     tour(&mut ui, &id, Sender::Bot);
 }
 
+/// A page of older history can bring earlier messages of a turn whose later
+/// ones show already: its line moves up to the first of them, and what follows
+/// stays drawn.
+#[test]
+fn an_older_page_moves_the_line_to_its_turns_first_message() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.deliver_messages(
+        &"old".into(),
+        &[
+            Delivered::Prompt("Tell all three."),
+            Delivered::Tell("prompt", SCROLL, "Wait.", Ok(())),
+            Delivered::Tell("prompt", MENU, "Wait.", Ok(())),
+            Delivered::Tell("prompt", DOCS, "Wait.", Ok(())),
+        ],
+        "All three wait.",
+    );
+    fake.open_from("old", "t-turn-1-2");
+    fake.hold(Answers::HistoryPages);
+    let target = fake.target();
+    let mut ui = Harness::open("messages-paged", target, Some(fake), Projects::default());
+    ui.open_old_session();
+    let drawn = |ui: &mut Harness| -> Vec<bool> {
+        ui.settle();
+        let session = ui.session();
+        let sent = session.entries().iter().enumerate();
+        let sent: Vec<usize> = sent
+            .filter(|(_, entry)| entry.sent_to().is_some())
+            .map(|(ix, _)| ix)
+            .collect();
+        let lines: Vec<_> = (sent.iter())
+            .map(|ix| ui.entry_id("messaged", *ix))
+            .collect();
+        let mut drawn = Vec::new();
+        ui.act(|window, _| {
+            drawn.extend(lines.iter().map(|line| is_visible(window, line.clone())));
+        });
+        drawn
+    };
+    assert_eq!(drawn(&mut ui), [true, false]);
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("the whole history", |session| session.earlier().is_none());
+    assert_eq!(drawn(&mut ui), [true, false, false]);
+    let last = ui.session().entries().len() - 1;
+    let reply = ui.entry_id("message", last);
+    ui.act(|window, _| assert!(is_visible(window, reply)));
+}
+
 /// Opens what was said by the button or line `id`.
 fn open(ui: &mut Harness, id: &'static str) {
     ui.click(id);
@@ -156,7 +203,8 @@ fn wait_shut(ui: &mut Harness) {
 
 /// A session's card opens what was said since it started. Back and Escape
 /// shut that, before Escape stops a turn, and give the line the keyboard it
-/// had. A request that comes meanwhile can be answered beside it.
+/// had. Page Down scrolls it. A request that comes meanwhile can be answered
+/// beside it, which leaves the keyboard there.
 #[test]
 fn a_conversation_leaves_requests_and_the_keyboard_where_they_were() {
     let mut ui = Harness::start("messages-keys", Script::default());
@@ -226,4 +274,29 @@ fn a_conversation_leaves_requests_and_the_keyboard_where_they_were() {
     wait_shut(&mut ui);
     ui.settle();
     ui.act(|window, _| assert!(is_usable(window, "approval-allow-once")));
+
+    scale_window(&mut ui, 100, SIZES[0].0);
+    ui.settle();
+    open(&mut ui, card);
+    ui.click("approval-allow-once");
+    ui.wait_until("the request answered", |window, _, _| {
+        window.try_find("approval-allow-once").is_none()
+    });
+    ui.settle();
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_shut(&mut ui);
+
+    scale_window(&mut ui, 100, (390., 400.));
+    ui.settle();
+    open(&mut ui, card);
+    let mut top = Pixels::ZERO;
+    ui.act(|window, _| top = window.find("said-0").bounds().top());
+    ui.act(|window, cx| window.press("pagedown", cx));
+    ui.settle();
+    ui.act(|window, cx| {
+        assert!(window.find("said-0").bounds().top() < top);
+        window.press("pageup", cx);
+    });
+    ui.settle();
+    ui.act(|window, _| assert_eq!(window.find("said-0").bounds().top(), top));
 }

@@ -4719,9 +4719,8 @@ impl SessionView {
     }
 
     /// Opens what a card on the rail or a transcript step links: a session,
-    /// what was said with one,
-    /// a tab of the session's browser in the right panel, or a pull request
-    /// in the right panel if that shows it, else in the system's browser.
+    /// what was said with one, a tab of the session's browser in the right
+    /// panel, or a pull request there if it shows it, else in the browser.
     pub(crate) fn open_link(
         &mut self,
         link: rail::Link,

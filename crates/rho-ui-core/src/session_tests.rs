@@ -2322,10 +2322,11 @@ fn told(id: &str, to: &str, input: &serde_json::Value) -> SessionUpdate {
     )
 }
 
-/// A call is a step until its opening, in older history, says that it sent
-/// another session a message: its row is then built again.
+/// A call whose opening, in older history, says that it sent another session a
+/// message stays the step it was, so no row changes under the reader. What
+/// was said has the message.
 #[test]
-fn older_history_that_opens_a_message_builds_its_row_again() {
+fn a_message_opened_in_older_history_stays_a_step() {
     let mut session = Session::new(SessionId::from("s1"));
     let mut attach = attach_response(JobState::Idle, 0);
     attach.answer.earlier = Some(EntryId::new("e0"));
@@ -2350,12 +2351,11 @@ fn older_history_that_opens_a_message_builds_its_row_again() {
     session
         .prepend_history(HistoryPage::from_wire(through, page))
         .expect("the page joins");
-    let sent = session
-        .entries()
-        .iter()
-        .position(|entry| entry.sent_to().is_some());
-    assert_eq!(sent, Some(1));
-    assert_eq!(session.take_removed(), sent);
+    assert!(session.entries()[1].as_step().is_some());
+    assert_eq!(session.take_removed(), None);
+    let said = said_with(session.entries(), &"w1".into());
+    let said: Vec<_> = said.iter().map(|said| (said.entry, said.text)).collect();
+    assert_eq!(said, [(1, "Go on.")]);
 }
 
 /// What was said with a session is the messages to it and from it, under

@@ -50,13 +50,13 @@ impl Sending {
             Input::New { prompt } => (None, prompt),
             Input::Prompt { session, prompt } => (Some(session), prompt),
             Input::Answer { session, answers } => {
-                let picked = answers
-                    .unwrap_or_default()
-                    .into_values()
-                    .map(|picked| picked.join(", "));
-                let text = picked.collect::<Vec<_>>().join("\n\n");
-                let declined = text.is_empty().then(|| "Declined to answer".to_owned());
-                (Some(session), declined.unwrap_or(text))
+                let answers = answers.unwrap_or_default();
+                let picked: Vec<_> = answers.values().map(|picked| picked.join(", ")).collect();
+                let declined = picked.is_empty().then(|| "Declined to answer".to_owned());
+                (
+                    Some(session),
+                    declined.unwrap_or_else(|| picked.join("\n\n")),
+                )
             }
         };
         Some(Self {
@@ -178,18 +178,12 @@ pub fn said_with<'a>(entries: &'a [Entry], other: &SessionId) -> Vec<Said<'a>> {
                     NotificationSubject::Session { id } if is_other(&id.clone().into()) => {}
                     _ => return None,
                 }
-                let text = notice.description();
-                let spoke = notice.items().iter().any(|item| speaks(item.outcome));
-                let side = if spoke && text.is_some() {
-                    Side::Theirs
-                } else {
-                    Side::Rho
+                let own = notice.items().iter().any(|item| speaks(item.outcome));
+                let (side, text) = match notice.description() {
+                    Some(text) if own => (Side::Theirs, text),
+                    text => (Side::Rho, text.unwrap_or_else(|| notice.title())),
                 };
-                (
-                    notice.arrived(),
-                    side,
-                    text.unwrap_or_else(|| notice.title()),
-                )
+                (notice.arrived(), side, text)
             }
             _ => return None,
         };
@@ -213,13 +207,8 @@ fn answers(entries: &[Entry], asks: impl Fn(&Entry) -> bool) -> Vec<usize> {
     let mut from = 0;
     for (ix, entry) in entries.iter().enumerate() {
         let Some(end) = entry.end() else { continue };
-        let rest = &entries[ix + 1..];
-        let until = ix
-            + 1
-            + rest
-                .iter()
-                .position(Entry::opens_turn)
-                .unwrap_or(rest.len());
+        let next = entries[ix + 1..].iter().position(Entry::opens_turn);
+        let until = next.map_or(entries.len(), |next| ix + 1 + next);
         let turn = &entries[from..until];
         if end.answered && turn.iter().any(&asks) {
             answers.extend(turn.iter().rposition(is_text).map(|at| from + at));
