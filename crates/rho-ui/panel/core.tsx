@@ -125,8 +125,7 @@ function drawing(name: string) {
     icons.set(name, here);
     host.call("icon", name).then(
       (svg) => here.set(`data:image/svg+xml,${encodeURIComponent(svg as string)}`),
-      // It draws nothing. An editor marks such a name, as `rho-ui.d.ts` lists them all.
-      (error: Error) => console.warn(error.message),
+      report,
     );
   }
   return source();
