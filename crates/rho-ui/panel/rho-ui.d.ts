@@ -86,7 +86,11 @@ export type Tone = "muted" | "success" | "warning" | "danger";
 /** Text that can be selected. */
 export function Text(props: { children?: Children; tone?: Tone; strong?: boolean }): JSX.Element;
 
-/** A list of any length, which keeps its place as its items change. */
+/**
+ * A list of any length, which keeps its place as its items change. An item may move
+ * to another list while one of its controls is busy, but not between lists that are
+ * themselves in items of a `List`.
+ */
 export function List<T>(props: {
   items: readonly T[];
   /** What it says with nothing in it. */
