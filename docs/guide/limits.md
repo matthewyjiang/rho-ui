@@ -12,7 +12,7 @@ In **All machines**, identical complete readings for a provider share one set of
 
 CLIProxyAPI subscriptions stay separate per monitor. Account numbers apply to one reading. Each window counts zero but skips missing percentages. One report stands alone.
 
-With multiple reports, **~** marks an estimate: it weights each percentage by the plan’s relative allowance for that window. If any reporting account’s weight is unknown, Claude’s counts each reporting account equally, so it’s not an estimate of combined capacity. For other providers, compare individual readings instead.
+With multiple reports, **~** marks a figure worked out from them. It normally weights each percentage by the plan’s relative allowance for that window. If any reporting account’s weight is unknown, Claude’s is a plain average instead, so it doesn’t estimate combined capacity. For other providers, compare individual readings instead.
 
 A paired device can see only the [anonymous monitor readings](./providers#cliproxyapi-quota) that machine shares with it. Rho UI never combines anonymous accounts or windows.
 
