@@ -172,8 +172,8 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, session_links::linked_id, ActionHandler, Chat, Feed,
-        Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText,
+        find::Direction, latest_handoff, session_links::linked_id, ActionHandler, Chat, CopyText,
+        Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler,
         RetryHandler, Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
@@ -4556,17 +4556,15 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
             })
         };
-        let reply_text: ReplyText = {
+        let copy_text: CopyText = {
             let view = view.clone();
             Rc::new(move |ix, cx| {
                 let text = view.upgrade().and_then(|view| {
                     let this = view.read(cx);
-                    match this.loading.drawn(&this.session)?.get(ix)? {
-                        Entry::Agent(reply) => Some(reply.text().to_owned().into()),
-                        _ => None,
-                    }
+                    let entries = this.loading.drawn(&this.session)?;
+                    this.transcript.copied(ix, entries)
                 });
-                text.unwrap_or_default()
+                text.unwrap_or_default().into()
             })
         };
         let moves: MoveHandler = {
@@ -4614,7 +4612,7 @@ impl SessionView {
         Handlers {
             act,
             open,
-            reply_text,
+            copy_text,
             moves,
             retry_older,
             whole,

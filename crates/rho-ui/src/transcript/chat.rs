@@ -9,6 +9,7 @@ pub(super) use participant::Avatars;
 
 use std::{collections::HashMap, rc::Rc};
 
+use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -32,15 +33,17 @@ use rho_ui_core::{
 use super::{
     find::{CardPart, Field},
     finished::Cut,
-    message_style, message_text, reason, small_text, Action, ActionHandler, Handlers, Place,
-    Transcript,
+    message_style, message_text, more, reach_line, reason, small_text, Action, ActionHandler,
+    CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP, REACH_LINE_IN_GAP,
 };
 use crate::{
     bot::Details,
     bot_face::{self, face},
     design::space,
     emoji,
+    on_reach::Reach,
     rail::{Link, OpenHandler},
+    window_fit::Room,
     words::counted,
 };
 
@@ -119,6 +122,21 @@ fn reaction(entry: &Entry) -> Option<&str> {
         Entry::Tool(tool) => tool.reaction(),
         _ => None,
     }
+}
+
+/// Whether `text` @s `name`, where Rho puts the account as it posts: in any
+/// case, but not within a longer name, as `@al` is not in `@alex` or `@al.b`.
+fn ats(text: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices('@').any(|(at, _)| {
+        let Some((said, rest)) = text[at + 1..].split_at_checked(name.len()) else {
+            return false;
+        };
+        let rest = rest.strip_prefix(['.', '-']).unwrap_or(rest);
+        said.eq_ignore_ascii_case(name)
+            && !rest.starts_with(is_word)
+            && !text[..at].ends_with(is_word)
+    })
 }
 
 /// How many of these `messages`, the oldest, fold.
@@ -217,10 +235,31 @@ impl Transcript {
         changed
     }
 
+    /// The account `who`, as `@john`, by name where that is known.
+    fn at(&self, who: &str) -> String {
+        format!("@{}", self.discord.get(who).map_or(who, String::as_str))
+    }
+
     /// The accounts `post` @s, `@john @sam`, by name where that is known.
     pub(super) fn mentions(&self, post: &Post) -> String {
-        let name = |who| format!("@{}", self.discord.get(who).unwrap_or(who));
-        post.mentions.iter().map(name).collect::<Vec<_>>().join(" ")
+        let names: Vec<_> = post.mentions.iter().map(|who| self.at(who)).collect();
+        names.join(" ")
+    }
+
+    /// `post` as its Copy takes it: the accounts it @s above its Markdown, as
+    /// they are drawn, but for those the text itself @s.
+    pub(super) fn posted(&self, post: &Post) -> String {
+        let is_said = |who: &str| {
+            let name = self.discord.get(who);
+            ats(&post.text, who) || name.is_some_and(|name| ats(&post.text, name))
+        };
+        let above = post.mentions.iter().filter(|who| !is_said(who));
+        let above: Vec<_> = above.map(|who| self.at(who)).collect();
+        if above.is_empty() {
+            post.text.clone()
+        } else {
+            format!("{}\n{}", above.join(" "), post.text)
+        }
     }
 
     /// The connected machines, by their daemons, whose sessions open from
@@ -418,10 +457,10 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            Entry::Tool(tool) => Some(self.render_post(ix, tool, window, cx)),
-            Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
+            Entry::Tool(tool) => Some(self.render_post(ix, tool, &handlers.copy_text, window, cx)),
+            Entry::Agent(message) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
-                    self.render_unsent(ix, cx)
+                    self.render_unsent(ix, message.arrived(), &handlers.copy_text, window, cx)
                 } else {
                     // Its last part has it whole, in one box.
                     div().into_any_element()
@@ -590,7 +629,14 @@ impl Transcript {
 
     /// Entry `ix`, at `row`: the message `tool` sent as the bot. One on its
     /// way or refused, which shows with details, doesn't look sent.
-    fn render_post(&self, ix: usize, tool: &ToolCall, window: &Window, cx: &App) -> AnyElement {
+    fn render_post(
+        &self,
+        ix: usize,
+        tool: &ToolCall,
+        copy_text: &CopyText,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
         // The names are other people's text, so not part of the Markdown.
         let mentions = tool.post().map_or_default(|post| self.mentions(post));
@@ -613,10 +659,13 @@ impl Transcript {
                     let (id, said) = (format!("{id}-to"), format!("Posted to {name}"));
                     note(id.into(), Lucide::Send, said, theme.muted_foreground)
                 });
+                // The call's last news is that it was sent.
+                let (ix, sent) = (self.ix(ix), tool.updated());
+                let post = Self::bot_box("post", ix, (body, None), sent, copy_text, window, cx);
                 let bubble = v_flex()
                     .gap(space::PART)
                     .children(to)
-                    .child(Self::bot_box(id, body))
+                    .child(post)
                     .into_any_element();
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
@@ -662,30 +711,42 @@ impl Transcript {
             .when(
                 tool.post()
                     .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
-                |line| line.child(Self::reply(body)),
+                |line| line.child(Self::reply(body, None)),
             )
             .into_any_element()
     }
 
     /// Entry `ix`, at `row`: what the bot wrote and sent to nobody. That it
     /// wasn't sent is of no use to its reader, so only the details say it.
-    fn render_unsent(&self, ix: usize, cx: &App) -> AnyElement {
-        let id = SharedString::from(format!("unsent-{}", self.ix(ix)));
+    fn render_unsent(
+        &self,
+        ix: usize,
+        arrived: Option<DateTime<Utc>>,
+        copy_text: &CopyText,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let written = self.written(ix, cx);
         let muted = cx.theme().muted_foreground;
         let note = (!self.is_plain_chat()).then(|| {
             note(
-                format!("{id}-note").into(),
+                format!("unsent-{}-note", self.ix(ix)).into(),
                 Lucide::CircleMinus,
                 "Not sent as a message".to_owned(),
                 muted,
             )
-        });
-        v_flex()
-            .gap(space::PART)
-            .child(Self::bot_box(id, written))
-            .children(note)
             .into_any_element()
+        });
+        let ix = self.ix(ix);
+        Self::bot_box(
+            "unsent",
+            ix,
+            (written, note),
+            arrived,
+            copy_text,
+            window,
+            cx,
+        )
     }
 
     /// The Markdown of entry `ix`, whole.
@@ -706,21 +767,55 @@ impl Transcript {
             }))
     }
 
-    fn bot_box(id: SharedString, body: impl IntoElement) -> AnyElement {
-        div()
-            .id(id)
+    /// The box of `kind` message `ix`, the bot's, with `note` under it, and what
+    /// shows once it is reached for ([`more`]): in the room the bubble leaves
+    /// beside it, or on a phone's page on a line under it.
+    fn bot_box(
+        kind: &str,
+        ix: Ix,
+        (body, note): (impl IntoElement, Option<AnyElement>),
+        arrived: Option<DateTime<Utc>>,
+        copy_text: &CopyText,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("{kind}-{ix}"));
+        let reach = Reach::new(MESSAGE_GROUP);
+        let body = div()
+            .id(SharedString::from(format!("{id}-text")))
             .test_support()
-            .child(Self::reply(body))
-            .into_any_element()
+            .child(body);
+        let more = more(kind, ix, &reach, copy_text, arrived, cx);
+        let row = v_flex()
+            .id(id.clone())
+            .test_support()
+            .w_full()
+            .gap(space::PART);
+        let row = match Room::of(window) {
+            Room::Sides => row.child(Self::reply(body, Some(more))).children(note),
+            Room::Page => row
+                .child(Self::reply(body, None))
+                .children(note)
+                .mb(-REACH_LINE_IN_GAP)
+                .child(reach_line(kind, ix, &reach, [Some(more)], None, cx)),
+        };
+        reach.row(id, row).into_any_element()
     }
 
-    fn reply(body: impl IntoElement) -> Message {
+    /// `body` in the bot's bubble, and what is `beside` that.
+    fn reply(body: impl IntoElement, beside: Option<AnyElement>) -> Message {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
             .child(body);
         // Size the bubble across first. In a column its height can be set
         // before it shrinks to the longest line, making the reply wrap again.
-        Message::new().content(MessageContent::new().flex_row().bubble(bubble))
+        let row = MessageContent::new()
+            .flex_row()
+            .items_center()
+            .gap(space::SIBLING)
+            .bubble(bubble)
+            .children(beside);
+        Message::new().content(row)
     }
 
     /// The row of `turn` that how it ended stands under: its last, but for a
@@ -823,4 +918,25 @@ fn note_of(
         .text_color(color)
         .child(Icon::new(icon).small().flex_shrink_0().mt(rems(0.25)))
         .child(div().min_w_0().child(words))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ats;
+
+    /// Copy leaves out a name only where Rho put the account in the text.
+    #[test]
+    fn a_text_ats_a_whole_name() {
+        for (text, is_in) in [
+            ("John, thanks. @Matt, ready?", true),
+            ("Ask @matt.", true),
+            ("Ask @matt.smith or @matt-lee", false),
+            ("Ask @matthew", false),
+            ("Mail me@matt", false),
+            ("Ask matt", false),
+            ("@m\u{e9}", false),
+        ] {
+            assert_eq!(ats(text, "matt"), is_in, "{text}");
+        }
+    }
 }

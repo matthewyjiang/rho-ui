@@ -10,8 +10,8 @@ use rho_protocol::{
 };
 
 use super::{
-    export::Exports, git::git, BotMethods, FakeChanges, FakeDaemon, McpConfigSeed, MeshMethods,
-    Pose, Script, SharedSettings,
+    export::Exports, git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed,
+    MeshMethods, Pose, Script, SharedSettings,
 };
 
 impl FakeDaemon {
@@ -82,7 +82,8 @@ impl FakeDaemon {
 
     /// Has the machine of [`Self::start_with_tally`] in `folder` keep a bot,
     /// as another client would: on Discord with one channel, and with a
-    /// memory beside `folder`. Its private chat asks to start work.
+    /// memory beside `folder`. Its private chat has a message and its answer,
+    /// and asks to start work.
     ///
     /// # Panics
     ///
@@ -112,6 +113,11 @@ impl FakeDaemon {
         assert_eq!(id.as_str(), "fake-1", "it had a bot");
         let opened = self.service.lock().open_chat(Some(&id));
         let opened = opened.expect("it has a bot");
+        let said = [
+            Delivered::Prompt("Count the words."),
+            Delivered::Post("", "There are **12**.", Ok(())),
+        ];
+        self.deliver_messages(&opened.session.as_str().into(), &said, "");
         self.pose(
             opened.session.as_str(),
             Pose::Work("Count the letters too."),

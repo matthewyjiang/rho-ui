@@ -11,7 +11,12 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::{handoff, history::tap, main_sessions::told, *};
+use super::{
+    handoff,
+    history::{hover, tap},
+    main_sessions::told,
+    *,
+};
 use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
@@ -1009,6 +1014,150 @@ fn a_post_to_a_channel_is_no_private_answer() {
     ui.wait_for_session("its end", |session| !session.state().is_busy());
     ui.settle();
     ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
+}
+
+/// The text on the clipboard.
+fn copied(ui: &mut Harness) -> String {
+    let item = ui.cx.update(|cx| cx.read_from_clipboard());
+    item.and_then(|item| item.text()).unwrap_or_default()
+}
+
+/// Whether `id` can be seen once `ui` is at rest.
+fn shows(ui: &mut Harness, id: &'static str) -> bool {
+    ui.settle();
+    let mut shows = false;
+    ui.act(|window, _| shows = is_visible(window, id));
+    shows
+}
+
+/// In a bot's chat each message has a ⋯ menu beside its time, for a mouse, a
+/// finger and the keyboard, and both stay while the menu is open. Copy there
+/// takes the message as it was written, with whom it @s. Nothing moves as they
+/// come, and an old message still has its time after a restart.
+#[test]
+fn a_bots_chat_copies_its_messages_from_a_menu() {
+    const TOLD: &str = "Tell #agents that the **fix** is out.";
+    const POSTED: &str = "The fix is out in **0.34.1**.\n\n- Update with `rho update`.";
+    let places = |ui: &mut Harness| {
+        ["user-0", "post-1", "post-1-text", "post-2", "post-2-text"].map(|id| ui.bounds_of(id))
+    };
+    let mut ui = open_bot("bot-copy", &["c-agents"]);
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    let told = [
+        Delivered::Prompt(TOLD),
+        Delivered::PostTo("c-agents", "u-matt", POSTED),
+        // It has John in its text, so not above it again.
+        Delivered::Post("john", "@john it is out.", Ok(())),
+    ];
+    ui.fake().deliver_messages(&id, &told, "");
+    ui.wait_until("the posts", |window, _, _| is_visible(window, "post-2"));
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    let mut ui = ui.reopen_on(
+        "bot-copy",
+        Machines {
+            dir: Some(LaunchDir::Default(None)),
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the chat again", |window, _, _| {
+        is_visible(window, "post-2")
+    });
+
+    let messages = [
+        (
+            "post-1",
+            "post-1-more",
+            "post-1-menu",
+            format!("@matt\n{POSTED}"),
+        ),
+        (
+            "post-2",
+            "post-2-more",
+            "post-2-menu",
+            "@john it is out.".to_owned(),
+        ),
+        ("user-0", "user-0-more", "user-0-menu", TOLD.to_owned()),
+    ];
+    for (size, step) in [((1200., 800.), "wide"), (narrow_window::PHONE, "phone")] {
+        let phone = step == "phone";
+        let reach = |ui: &mut Harness, id: &'static str| {
+            if phone {
+                tap(ui, &id.into());
+            } else {
+                hover(ui, id.into());
+            }
+        };
+        scale_window(&mut ui, 100, size);
+        for (row, more, menu, text) in &messages {
+            // Nothing is under the pointer, nor was it tapped.
+            reach(&mut ui, "composer");
+            assert!(!shows(&mut ui, more), "{more} at rest, {step}");
+            let was = places(&mut ui);
+            reach(&mut ui, row);
+            assert!(shows(&mut ui, more), "{more} once reached for, {step}");
+            assert_eq!(places(&mut ui), was, "{row} once reached for, {step}");
+            if *row == "post-1" {
+                shots(&mut ui, step);
+            }
+            if phone {
+                tap(&mut ui, &(*menu).into());
+            } else {
+                ui.click(menu);
+            }
+            ui.wait_until("the menu", |window, _, _| {
+                !window.find_all_by_role(gpui_kit::Role::MenuItem).is_empty()
+            });
+            if !phone {
+                // On its way to the menu the pointer leaves the row.
+                hover(&mut ui, "composer".into());
+            }
+            assert!(shows(&mut ui, more), "{more} under its menu, {step}");
+            if *row == "post-1" {
+                shots(&mut ui, &format!("{step}-menu"));
+            }
+            click_menu_item(&mut ui, "Copy");
+            assert_eq!(&copied(&mut ui), text, "{row}, {step}");
+        }
+    }
+
+    // The keyboard reaches it too.
+    scale_window(&mut ui, 100, (1200., 800.));
+    hover(&mut ui, "composer".into());
+    let mut presses = 0;
+    while !shows(&mut ui, "post-1-more") {
+        ui.act(|window, cx| window.press("tab", cx));
+        presses += 1;
+        assert!(presses < 100, "Tab never reached the message's menu");
+    }
+    for key in ["enter", "down", "enter"] {
+        ui.act(|window, cx| window.press(key, cx));
+        ui.settle();
+    }
+    assert_eq!(copied(&mut ui), messages[0].3);
+}
+
+/// On a phone, how a turn ended stands clear of the line with the time and the
+/// menu under the turn's last message.
+#[test]
+fn a_turns_ending_stands_clear_of_its_last_messages_menu() {
+    let (mut ui, id) = open_chat("bot-ending-menu");
+    scale_window(&mut ui, 100, narrow_window::PHONE);
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    let done = rho_ui_core::ToolStatus::Done;
+    ui.fake()
+        .stream(&id, StreamPart::Post(done, Some("On it.")));
+    ui.fake().stream(&id, StreamPart::FailedWith("no route"));
+    ui.wait_until("that it failed", |window, _, _| {
+        is_visible(window, "ending-0")
+    });
+    tap(&mut ui, &"post-1".into());
+    ui.settle();
+    shots(&mut ui, "phone");
+    assert!(ui.bounds_of("post-1-more").bottom() <= ui.bounds_of("ending-0").top());
 }
 
 /// A bot's message draws what a reply does: a picture by path shows, at its own

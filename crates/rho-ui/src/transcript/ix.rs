@@ -59,6 +59,12 @@ impl Names {
         }
     }
 
+    /// Where the entry that was named `ix` is now, for what kept the name
+    /// while pages came, as an open menu does.
+    pub(super) fn now(&self, ix: Ix) -> Option<usize> {
+        (ix.now + self.entries).checked_sub(ix.paged)
+    }
+
     pub(super) fn turn(&self, now: usize) -> Ix {
         Ix {
             now,
@@ -92,16 +98,19 @@ mod tests {
     use super::Names;
 
     /// A run of work that two pages join keeps its name, and so do an entry
-    /// and a turn; what a page brought is named below them.
+    /// and a turn; what a page brought is named below them. A name from before
+    /// a page still finds its entry.
     #[test]
     fn pages_change_no_name() {
         let mut names = Names::default();
         assert_eq!(names.run(&(0..2)).to_string(), "0");
+        let kept = names.entry(1);
         names.prepend(5, 1);
         names.prepend(3, 0);
         // Its first entry came with the second page.
         assert_eq!(names.run(&(2..10)).to_string(), "0");
         assert_eq!(names.entry(9).to_string(), "1");
+        assert_eq!(names.now(kept), Some(9));
         assert_eq!(names.turn(1).to_string(), "0");
         assert_eq!(names.run(&(0..2)).to_string(), "-8");
         // Its first entry from before went, and one of the first page's is
