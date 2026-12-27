@@ -83,17 +83,20 @@ fn the_project_window_keeps_its_ways_on_in_a_short_window() {
     }
 }
 
-/// Element `id` is drawn whole, inside the dialog on top.
+/// Element `id` is drawn whole, inside the dialog it is part of.
 pub(super) fn is_in_dialog(ui: &mut Harness, id: &'static str) -> bool {
     let mut inside = false;
     ui.act(|window, _| {
         let elements = window.elements();
-        let dialog = elements
-            .iter()
-            .rfind(|it| it.path().last() == Some(&"surface".into()))
-            .expect("a dialog")
-            .bounds();
         inside = window.try_find(id).is_some_and(|it| {
+            let dialog = elements
+                .iter()
+                .find(|dialog| {
+                    dialog.path().last() == Some(&"surface".into())
+                        && it.path().starts_with(dialog.path())
+                })
+                .expect("a dialog around it")
+                .bounds();
             let at = it.bounds();
             dialog.contains(&at.origin) && dialog.contains(&at.bottom_right())
         });

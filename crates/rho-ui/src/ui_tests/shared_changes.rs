@@ -17,6 +17,7 @@ use rho_ui_core::{
 use super::ask_first::question;
 use super::configured::{scroll_page, End};
 use super::shared_setup::{all_read, machine, mode, open, PERMISSION_MODE};
+use super::short_dialogs::is_in_dialog;
 use super::*;
 use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS, shared_setup::ANSWER_LIMIT};
 
@@ -827,6 +828,27 @@ fn joins(fake: &FakeDaemon, other: &FakeDaemon) {
     other.pass_settings_to(fake);
 }
 
+/// Scrolls the page down from its top until control `id` shows.
+fn scroll_to(ui: &mut Harness, id: &'static str) {
+    scroll_page(ui, End::Top);
+    ui.poll(
+        WAIT,
+        id,
+        |ui| {
+            let mut shows = false;
+            ui.act(|window, _| shows = is_visible(window, id));
+            // Once more when it shows, as only its edge may.
+            let delta = gpui_kit::point(px(0.), px(-100.));
+            let delta = gpui_kit::ScrollDelta::Pixels(delta);
+            ui.act(|window, cx| window.scroll("settings-view", delta, cx));
+            ui.cx.advance_clock(Duration::from_secs(2));
+            ui.frame();
+            shows
+        },
+        Harness::labels_seen,
+    );
+}
+
 /// Where several machines wait for approval of the shared value, picking it
 /// asks for one after the other.
 #[test]
@@ -850,23 +872,7 @@ fn a_value_that_several_machines_wait_to_allow_is_reviewed_on_each() {
     open_all(&mut ui);
     for fake in [lab, mac] {
         let shared = "setting-internal_agents.permission-classifier-use-0";
-        scroll_page(&mut ui, End::Top);
-        ui.poll(
-            WAIT,
-            "the classifier's values",
-            |ui| {
-                let mut shows = false;
-                ui.act(|window, _| shows = is_visible(window, shared));
-                // Once more when it shows, as only its edge may.
-                let delta = gpui_kit::point(px(0.), px(-100.));
-                let delta = gpui_kit::ScrollDelta::Pixels(delta);
-                ui.act(|window, cx| window.scroll("settings-view", delta, cx));
-                ui.cx.advance_clock(Duration::from_secs(2));
-                ui.frame();
-                shows
-            },
-            Harness::labels_seen,
-        );
+        scroll_to(&mut ui, shared);
         ui.click(shared);
         question(&mut ui);
         assert_eq!(fake.agent_setting(PERMISSION_CLASSIFIER), None);
@@ -925,6 +931,94 @@ fn a_value_picked_for_a_joined_machine_says_that_it_needs_approval() {
         },
         Harness::labels_seen,
     );
+}
+
+/// Whether control `id` lies between the sides of the element `within`. A
+/// page scrolls down to it, but never across.
+fn is_between_sides(ui: &mut Harness, id: &'static str, within: &'static str) -> bool {
+    let mut inside = false;
+    ui.act(|window, _| {
+        let page = window.find(within).bounds();
+        let at = window.find(id).bounds();
+        inside = page.left() <= at.left() && at.right() <= page.right();
+    });
+    inside
+}
+
+/// However long the values are, each button that answers for one stays in
+/// its question or on its page, in a wide window and on a phone, and the
+/// question says both values whole.
+#[test]
+fn buttons_stay_in_sight_beside_long_values() {
+    const SHARED: &str = "accounts/example/models/qwen3-coder-480b-a35b-instruct-long-context";
+    const OWN: &str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0-extended-thinking-preview";
+    const PICKS: [&str; 2] = [
+        "setting-internal_agents.permission-classifier-use-0",
+        "setting-internal_agents.permission-classifier-use-1",
+    ];
+    const APPROVE: &str = "review-internal_agents.permission-classifier-node0";
+    const USE: &str = "use-shared-internal_agents.permission-classifier-lab";
+
+    // node0 waits for approval, and lab joins with another value.
+    let [local, node0, lab] = [(); 3].map(|()| classified(Some(OWN)));
+    for (a, b) in [(&local, &node0), (&local, &lab), (&node0, &lab)] {
+        a.link_with(b);
+    }
+    sync_all(
+        &[("workstation", &local), ("node0", &node0)],
+        Answer::Use(0),
+    );
+    edit_elsewhere(&local, PERMISSION_CLASSIFIER, model(SHARED));
+    local.pass_settings_to(&node0);
+    joins(&lab, &local);
+    let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
+    let mut ui = open("shared-long", local, &others);
+    open_all(&mut ui);
+
+    let mut cut_off = Vec::new();
+    for (page, opens, on_page, answers) in [
+        (
+            "All machines",
+            APPROVE,
+            &[PICKS[0], PICKS[1], APPROVE][..],
+            &["confirm-cancel", "confirm-other", "confirm-ok"][..],
+        ),
+        ("lab", USE, &[USE], &["confirm-cancel", "confirm-ok"]),
+    ] {
+        show_machine(&mut ui, page);
+        for (size, name) in [(DESKTOP, "wide"), (PHONE, "phone")] {
+            scale_window(&mut ui, 100, size);
+            scroll_page(&mut ui, End::Bottom);
+            let step = format!("{page}-{name}").replace(' ', "-");
+            shots(&mut ui, &step);
+            for &id in on_page {
+                if !is_between_sides(&mut ui, id, "settings-view") {
+                    cut_off.push(format!("{step}: {id}"));
+                }
+            }
+        }
+        scale_window(&mut ui, 100, DESKTOP);
+        scroll_to(&mut ui, opens);
+        ui.click(opens);
+        let asked = question(&mut ui);
+        let change = format!("fake/{OWN} → fake/{SHARED}");
+        assert!(asked.contains(&change), "{asked}");
+        for (size, name) in [(DESKTOP, "wide"), (PHONE, "phone")] {
+            scale_window(&mut ui, 100, size);
+            let step = format!("{page}-{name}-question").replace(' ', "-");
+            shots(&mut ui, &step);
+            for &id in answers {
+                if !is_in_dialog(&mut ui, id) {
+                    cut_off.push(format!("{step}: {id}"));
+                }
+            }
+        }
+        scale_window(&mut ui, 100, DESKTOP);
+        ui.click("confirm-cancel");
+        ui.settle();
+        scroll_page(&mut ui, End::Top);
+    }
+    assert_eq!(cut_off, Vec::<String>::new());
 }
 
 /// A looser mode from another machine waits until a person was shown what it
