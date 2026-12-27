@@ -21,7 +21,6 @@ const MODULES: &[(&str, &str)] = &[
     ("rho-ui/notice", include_str!("../../panel/notice.tsx")),
     ("rho-ui/panel", include_str!("../../panel/panel.tsx")),
     ("rho-ui/row", include_str!("../../panel/row.tsx")),
-    ("rho-ui/spinner", include_str!("../../panel/spinner.tsx")),
     ("rho-ui/words", include_str!("../../panel/words.tsx")),
 ];
 

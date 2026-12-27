@@ -4,7 +4,6 @@ import { Button as Base, Menu as BaseMenu, MenuItem as BaseItem, MenuSeparator, 
 import { action, place, Where } from "rho-ui/action";
 import { self } from "rho-ui/bars";
 import { Icon } from "rho-ui/core";
-import { Spinner } from "rho-ui/spinner";
 import type * as Panels from "rho-ui";
 
 type Props<F extends (props: never) => unknown> = Parameters<F>[0];
@@ -38,6 +37,11 @@ const LOOK: Record<Look, { rest: string; live: string; ink: string }> = {
     ink: "secondary-foreground",
   },
 };
+
+/** Kit's spinner: a turn in 0.8 s. */
+const Spinner = (props: { size?: 12 | 14 | 16; class?: string }) => (
+  <View class="shrink-0 animate-spin"><Icon name="loader" size={props.size} class={props.class} /></View>
+);
 
 interface Drawn {
   label?: string; icon?: string; name?: string; look: Look;
