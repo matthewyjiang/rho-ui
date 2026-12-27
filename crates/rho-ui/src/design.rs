@@ -12,19 +12,20 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     clipboard::Clipboard,
-    h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
+    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, FontFeatures, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window,
+    div, font, AnyElement, App, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledText,
+    TextRun, Window,
 };
 
 mod touch;
@@ -151,22 +152,44 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
         .hover_foreground(theme.foreground)
 }
 
-/// A notice in a row, tinted in the color of its `mark`: what it `says`,
-/// drawn as `text`, an action, and `close`, which this makes a cross, if it
-/// can be closed. Kit's
-/// Alert takes no action beside its close.
-pub(crate) fn notice_row(
+/// How grave a [`Notice`] is, which its icon and color show.
+#[derive(Clone, Copy)]
+pub(crate) enum Tone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl Tone {
+    fn mark(self, cx: &App) -> (IconName, Hsla) {
+        let theme = cx.theme();
+        match self {
+            Self::Info => (IconName::Info, theme.info),
+            Self::Success => (IconName::CircleCheck, theme.success),
+            Self::Warning => (IconName::TriangleAlert, theme.warning),
+            Self::Error => (IconName::CircleX, theme.danger),
+        }
+    }
+}
+
+/// The least a [`Notice`]'s text takes beside its buttons, 224 pixels: with
+/// less room they go under it.
+const NOTICE_TEXT_LEAST: Rems = Rems(14.);
+
+/// How much of its color a notice's background has.
+pub(crate) const NOTICE_FILL: f32 = 0.08;
+
+/// The box every notice stands in, tinted in `color`, which `says` what it
+/// holds.
+fn notice_box(
     id: impl Into<ElementId>,
-    (icon, color): (IconName, Hsla),
+    color: Hsla,
     says: SharedString,
-    text: impl IntoElement,
-    action: Option<impl IntoElement>,
-    close: Option<Button>,
     cx: &App,
-) -> impl Styled + IntoElement {
+) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .test_support()
         // GPUI keeps an element with no role out of the accessibility tree.
         .role(Role::Alert)
         .aria_label(says)
@@ -178,9 +201,121 @@ pub(crate) fn notice_row(
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(color.opacity(0.35))
-        .bg(color.opacity(0.08))
+        .bg(color.opacity(NOTICE_FILL))
+        .text_sm()
+}
+
+/// What the user should know, with the ways on at its right edge. Only the
+/// icon, the title and the box have the color of its tone. Kit's Alert takes
+/// no buttons.
+#[derive(IntoElement)]
+pub(crate) struct Notice {
+    id: ElementId,
+    tone: Tone,
+    title: Option<SharedString>,
+    text: SharedString,
+    bold: Vec<Range<usize>>,
+    ways: Vec<AnyElement>,
+}
+
+impl Notice {
+    pub(crate) fn new(id: impl Into<ElementId>, tone: Tone, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            title: None,
+            text: text.into(),
+            bold: Vec::new(),
+            ways: Vec::new(),
+        }
+    }
+
+    pub(crate) fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets the text's `ranges`, in bytes, in bold.
+    pub(crate) fn bold(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.bold = ranges;
+        self
+    }
+
+    /// Adds `buttons`, which stand under the text where there is no room
+    /// beside it.
+    pub(crate) fn ways(mut self, buttons: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        let buttons = buttons.into_iter().map(IntoElement::into_any_element);
+        self.ways.extend(buttons);
+        self
+    }
+}
+
+impl RenderOnce for Notice {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (icon, color) = self.tone.mark(cx);
+        let says = match &self.title {
+            Some(title) => format!("{title}: {}", self.text).into(),
+            None => self.text.clone(),
+        };
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let bold = self.bold.into_iter().map(|range| (range, bold));
+        let title = self
+            .title
+            .map(|title| div().font_semibold().text_color(color).child(title));
+        let said = v_flex()
+            .flex_1()
+            .min_w_0()
+            .children(title)
+            .child(StyledText::new(self.text).with_highlights(bold));
+        let said = h_flex()
+            .flex_grow_1()
+            .flex_basis(NOTICE_TEXT_LEAST)
+            .min_w_0()
+            .items_start()
+            .gap(space::SIBLING)
+            // As tall as the first line, to stay beside it.
+            .child(
+                h_flex()
+                    .h(ROW_LINE)
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).small().text_color(color)),
+            )
+            .child(said);
+        let ways = (!self.ways.is_empty()).then(|| {
+            h_flex()
+                .ml_auto()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::SIBLING)
+                .children(self.ways)
+        });
+        notice_box(self.id, color, says, cx)
+            .test_support()
+            .flex_wrap()
+            .child(said)
+            .children(ways)
+    }
+}
+
+/// A notice on one line, in the color of its `mark`: what it `says`,
+/// drawn as `text`, an action, and `close`, which this makes a cross, if it
+/// can be closed.
+pub(crate) fn notice_row(
+    id: impl Into<ElementId>,
+    (icon, color): (IconName, Hsla),
+    says: SharedString,
+    text: impl IntoElement,
+    action: Option<impl IntoElement>,
+    close: Option<Button>,
+    cx: &App,
+) -> impl Styled + IntoElement {
+    notice_box(id, color, says, cx)
+        .test_support()
         .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
-        .child(div().flex_1().min_w_0().text_sm().child(text))
+        .child(div().flex_1().min_w_0().child(text))
         .children(action)
         .children(close.map(|close| {
             close

@@ -9,21 +9,20 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffState},
-    h_flex,
     input::{EditorState, Escape, Paste, TabSize},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, EntityInputHandler as _,
-    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::text_patch;
 
 use super::{markdown::Markdown, FilesSurface, MarkdownPreview, OpenFile, Part, Read, Shown};
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::{space, TOOL},
+    design::{Notice, Tone, TOOL},
     folders::NoHost,
     keys,
     live_diff::LiveDiff,
@@ -475,7 +474,7 @@ impl FilesSurface {
                 Some(Trouble::Changed(Now::Gone)) => {
                     let text = "The file was deleted or renamed after you opened it.";
                     let ways = vec![overwrite("Save as new file")];
-                    Some(notice(Tone::Warning, None, text, ways, cx))
+                    Some(notice(Tone::Warning, None, text, ways))
                 }
                 Some(Trouble::Changed(now)) => {
                     let mut ways = vec![button("files-load", "Load new version")
@@ -494,23 +493,19 @@ impl FilesSurface {
                         ways.push(compare.into_any_element());
                     }
                     let text = "The file changed after you opened it.";
-                    Some(notice(Tone::Warning, None, text, ways, cx))
+                    Some(notice(Tone::Warning, None, text, ways))
                 }
-                Some(Trouble::Refused(why)) => Some(notice(
-                    Tone::Error,
-                    Some("Not saved"),
-                    why.clone(),
-                    vec![],
-                    cx,
-                )),
+                Some(Trouble::Refused(why)) => {
+                    Some(notice(Tone::Error, Some("Not saved"), why.clone(), vec![]))
+                }
                 Some(Trouble::Unconnected) => {
                     let why = NoHost::Unconnected.to_string();
-                    Some(notice(Tone::Error, Some("Not saved"), why, vec![], cx))
+                    Some(notice(Tone::Error, Some("Not saved"), why, vec![]))
                 }
                 Some(Trouble::Lost) => {
                     let text = "The connection dropped first.";
                     let title = Some("This may not have saved");
-                    Some(notice(Tone::Warning, title, text, vec![], cx))
+                    Some(notice(Tone::Warning, title, text, vec![]))
                 }
                 None => None,
             };
@@ -520,7 +515,7 @@ impl FilesSurface {
             if !kept {
                 let text = "This tab has no room to keep your unsaved changes. \
                             Save before you reload or close it.";
-                return Some(notice(Tone::Warning, None, text, vec![], cx));
+                return Some(notice(Tone::Warning, None, text, vec![]));
             }
         }
         let why = read_only.filter(|_| open.tried)?;
@@ -530,15 +525,15 @@ impl FilesSurface {
                     .loading(open.is_reading() && open.part == Part::All)
                     .on_click(cx.listener(|this, _, _, cx| this.show_all(cx)));
                 let text = "Only the first part of the file shows. Show all of it to edit it.";
-                notice(Tone::Info, None, text, vec![all.into_any_element()], cx)
+                notice(Tone::Info, None, text, vec![all.into_any_element()])
             }
             ReadOnly::NotUtf8 => {
                 let text = "This file isn't UTF-8 text, so it can't be edited here.";
-                notice(Tone::Info, None, text, vec![], cx)
+                notice(Tone::Info, None, text, vec![])
             }
             ReadOnly::Older(why) => {
                 let update = UpdateRho::new("files-edit", machine).into_any_element();
-                notice(Tone::Info, None, why.to_string(), vec![update], cx)
+                notice(Tone::Info, None, why.to_string(), vec![update])
             }
         })
     }
@@ -572,66 +567,17 @@ impl OpenFile {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Tone {
-    Info,
-    Warning,
-    Error,
-}
-
-impl Tone {
-    fn look(self, cx: &App) -> (Hsla, IconName) {
-        match self {
-            Self::Info => (cx.theme().info, IconName::Info),
-            Self::Warning => (cx.theme().warning, IconName::TriangleAlert),
-            Self::Error => (cx.theme().danger, IconName::CircleX),
-        }
-    }
-}
-
-/// A box saying `text` with the ways on. Kit's Alert takes no buttons, so
-/// this draws one as it looks, as Settings' file dialog does.
+/// A notice over the text, with the ways on.
 fn notice(
     tone: Tone,
     title: Option<&'static str>,
     text: impl Into<SharedString>,
     ways: Vec<AnyElement>,
-    cx: &App,
 ) -> AnyElement {
-    let (color, icon) = tone.look(cx);
-    let text = text.into();
-    let label = title.map_or_else(|| text.to_string(), |title| format!("{title}: {text}"));
-    let said = h_flex()
-        .id("files-notice")
-        .aria_label(label)
-        .test_support()
-        .w_full()
-        .items_start()
-        .gap(space::SIBLING)
-        .px_2()
-        .py_2()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(color.opacity(0.35))
-        .bg(color.opacity(0.08))
-        .text_sm()
-        .text_color(color)
-        .child(div().pt(space::PART).child(Icon::new(icon).small()))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(space::PART)
-                .children(title.map(|title| div().font_weight(FontWeight::SEMIBOLD).child(title)))
-                .child(text)
-                .children((!ways.is_empty()).then(|| {
-                    h_flex()
-                        .flex_wrap()
-                        .pt(space::PART)
-                        .gap(space::SIBLING)
-                        .children(ways)
-                })),
-        );
+    let mut said = Notice::new("files-notice", tone, text).ways(ways);
+    if let Some(title) = title {
+        said = said.title(title);
+    }
     div().flex_shrink_0().p_2().child(said).into_any_element()
 }
 

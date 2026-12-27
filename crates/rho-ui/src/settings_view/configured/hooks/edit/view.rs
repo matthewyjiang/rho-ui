@@ -3,7 +3,6 @@
 //! the daemon refused, and its buttons.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
@@ -23,7 +22,7 @@ use gpui_kit::{
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
 use super::{HookForm, LABEL_REMS};
-use crate::design::space;
+use crate::design::{space, Tone};
 use crate::settings_view::configured::form::{alerted, lined, Lines};
 use crate::settings_view::{exit, settle};
 
@@ -272,7 +271,7 @@ impl Render for HookForm {
         let trust = self.target.spot(&self.file).untrusted.then(|| {
             alerted(
                 "hooks-form-untrusted",
-                AlertVariant::Warning,
+                Tone::Warning,
                 Some("Not trusted yet"),
                 format!("Rho on {place} skips this project's hooks."),
             )

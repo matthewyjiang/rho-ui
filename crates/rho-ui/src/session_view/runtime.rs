@@ -3,17 +3,12 @@
 //! fresh for a new session on the same runtime and project, or for a lead,
 //! a new one in the same folder with the same projects.
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::{
-    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _,
-};
+use gpui_kit::component::{button::Button, Sizable as _};
+use gpui_kit::{AnyElement, Context, IntoElement as _};
 use rho_ui_core::{RunState, Runtime};
 
 use super::{SessionEvent, SessionView};
-use crate::design::{space, TOOL};
+use crate::design::{Notice, Tone, TOOL};
 
 impl SessionView {
     /// Whether the session's runtime lost its own copy of the
@@ -41,42 +36,13 @@ impl SessionView {
                 }))
         });
         let name = runtime.map_or("Its runtime", Runtime::name);
-        let theme = cx.theme();
-        let card = v_flex()
-            .id("not-restored")
-            .test_support()
-            .w_full()
-            .gap(space::SIBLING)
-            .p_3()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.warning)
-            .bg(theme.secondary)
-            .child(
-                h_flex()
-                    .gap(space::SIBLING)
-                    .min_w_0()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        Icon::new(Lucide::TriangleAlert)
-                            .small()
-                            .flex_shrink_0()
-                            .text_color(theme.warning),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(format!("{name} couldn't restore this conversation")),
-                    ),
-            )
-            .children((!why.is_empty()).then(|| {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(why.to_owned()))
-            }))
-            .child(h_flex().gap(space::SIBLING).children(fresh));
-        Some(card.into_any_element())
+        let said = format!("{name} couldn't restore this conversation");
+        let id = "not-restored";
+        let notice = if why.is_empty() {
+            Notice::new(id, Tone::Warning, said)
+        } else {
+            Notice::new(id, Tone::Warning, why.to_owned()).title(said)
+        };
+        Some(notice.ways(fresh).into_any_element())
     }
 }

@@ -3,7 +3,6 @@
 //! row's menu pushes: how it connected, or what stopped it, with the end
 //! of what a command wrote to its standard error.
 
-use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     h_flex,
     notification::{Notification, NotificationType},
@@ -15,7 +14,8 @@ use gpui_kit::{
 use rho_ui_core::{McpProbeError, McpProbeOutcome};
 
 use crate::{
-    failure, machines::MachineId, settings_view::configured::form::alerted, updates::UpdateRho,
+    design, failure, machines::MachineId, settings_view::configured::form::alerted,
+    updates::UpdateRho,
 };
 
 /// How many tools a result names before it says how many more.
@@ -162,10 +162,10 @@ impl Tested {
 
     /// Its alert, `id`, labelled with its title and text for tests.
     pub(super) fn alert(&self, id: &'static str, cx: &App) -> impl IntoElement {
-        let variant = match self.tone {
-            Tone::Good => AlertVariant::Success,
-            Tone::Missing => AlertVariant::Warning,
-            Tone::Bad => AlertVariant::Error,
+        let tone = match self.tone {
+            Tone::Good => design::Tone::Success,
+            Tone::Missing => design::Tone::Warning,
+            Tone::Bad => design::Tone::Error,
         };
         // Kit has no block of preformatted output.
         let tail = self.tail.clone().map(|tail| {
@@ -180,9 +180,9 @@ impl Tested {
         });
         // The dialog's save button signs it in, which says what to do.
         let alert = if self.needs_sign_in {
-            alerted(id, variant, None, self.title.clone())
+            alerted(id, tone, None, self.title.clone())
         } else {
-            alerted(id, variant, Some(&self.title), self.text.clone())
+            alerted(id, tone, Some(&self.title), self.text.clone())
         };
         let update = (self.outdated.as_ref()).map(|machine| UpdateRho::new(id, machine));
         v_flex()
