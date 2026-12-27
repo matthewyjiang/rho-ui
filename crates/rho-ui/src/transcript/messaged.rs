@@ -31,7 +31,7 @@ use crate::{
 const MARKS: usize = 3;
 
 /// A mark in the line, and in the list and the conversation.
-const SMALL: Rems = Rems(1.);
+pub(super) const SMALL: Rems = Rems(1.);
 pub(crate) const MARK: Rems = Rems(1.25);
 
 /// A session messages went to or came from, as the sidebar's row has it.
@@ -125,9 +125,6 @@ impl Transcript {
         cx: &App,
     ) -> AnyElement {
         let id = SharedString::from(format!("messaged-{}", self.ix(ix)));
-        let party = |session: &SessionId| {
-            Party::of(session, || Self::called(session, entries), &self.links, cx)
-        };
         let turn = match self.timeline.turn_of(row) {
             Some(turn) => self.timeline.entries_of(turn..turn + 1),
             // Its prompt is in older history.
@@ -138,15 +135,37 @@ impl Transcript {
             .filter_map(|entry| self.messaged(entry))
             .filter(|to| named.insert(to.bare()))
             .collect();
-        let bots = to.iter().filter(|to| party(to).is_bot).count();
-        let whom: SharedString = match to.as_slice() {
-            [one] => party(one).name,
+        let to: Vec<_> = (to.into_iter())
+            .map(|to| (to.clone(), Self::called(to, entries)))
+            .collect();
+        self.exchange_line(id.to_string(), "Messaged".into(), ix, &to, open, cx)
+    }
+
+    /// The line of messages to or from `to`, each with what to call it where
+    /// the sidebar doesn't list it.
+    pub(super) fn exchange_line(
+        &self,
+        id: String,
+        verb: SharedString,
+        ix: usize,
+        to: &[(SessionId, SharedString)],
+        open: &OpenHandler,
+        cx: &App,
+    ) -> AnyElement {
+        let id = SharedString::from(id);
+        let parties: Rc<[_]> = to
+            .iter()
+            .map(|(to, name)| (to.clone(), Party::of(to, || name.clone(), &self.links, cx)))
+            .collect();
+        let bots = parties.iter().filter(|(_, party)| party.is_bot).count();
+        let whom: SharedString = match &*parties {
+            [(_, one)] => one.name.clone(),
             many if bots == many.len() => format!("{bots} bots").into(),
             many => format!("{} sessions", many.len()).into(),
         };
         // One for all the sessions of a project, which show the same.
         let mut leads = Vec::new();
-        let marks = to.iter().filter(|to| {
+        let marks = to.iter().map(|(to, _)| to).filter(|to| {
             let row = self.links.read(cx).session(to.bare(), cx);
             let lead = row.map(|(_, row)| (row.bot, row.own_project(), row.added.clone()));
             let is_new = !leads.contains(&lead);
@@ -160,24 +179,23 @@ impl Transcript {
             .custom(design::quiet(cx))
             .small()
             .max_w_full()
-            .accessibility_label(format!("Messaged {whom}"))
+            .accessibility_label(format!("{verb} {whom}"))
             .child(
                 h_flex()
                     .min_w_0()
                     .gap(space::SIBLING)
                     .text_xs()
-                    .child("Messaged")
+                    .child(verb.clone())
                     .child(h_flex().flex_shrink_0().gap(space::PART).children(marks))
                     .child(div().min_w_0().truncate().child(whom)),
             );
-        let button = if let [one] = to.as_slice() {
-            let link = Link::Messages((*one).clone(), ix);
+        let button = if let [(one, _)] = to {
+            let link = Link::Messages(one.clone(), ix);
             let open = Rc::clone(open);
             button
                 .on_click(move |_, window, cx| open(&link, window, cx))
                 .into_any_element()
         } else {
-            let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
             let (open, links) = (Rc::clone(open), self.links.clone());
             let list = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
                 for (n, (session, party)) in parties.iter().cloned().enumerate() {

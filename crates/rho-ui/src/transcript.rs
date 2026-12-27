@@ -44,6 +44,7 @@ pub(crate) mod session_links;
 pub(crate) mod streaming;
 pub(crate) mod tail;
 mod texts;
+pub(crate) mod told;
 pub(crate) mod turn_rail;
 mod video;
 mod video_block;
@@ -1183,6 +1184,9 @@ impl Transcript {
 
     /// `entry` on the rail, if it sits there ([`Railed::of`]).
     fn railed<'a>(&self, entry: &'a Entry) -> Option<Railed<'a>> {
+        if told::is_trial() {
+            return None;
+        }
         Railed::of(
             entry,
             |message| self.senders.get(message.id()).cloned(),
@@ -1996,6 +2000,11 @@ impl Transcript {
         };
         if let Some(said) = self.render_said(place, entries, handlers, window, cx) {
             return said;
+        }
+        if let Row::Message(ix) = drawn {
+            if let Some(told) = self.render_told(row, *ix, entries, &handlers.open, cx) {
+                return told;
+            }
         }
         let room = Room::of(window);
         let phase = if ends_row {

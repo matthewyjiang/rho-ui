@@ -171,6 +171,7 @@ mod narrow_window;
 mod needs_you;
 mod new_session;
 mod no_cap;
+mod no_rail_trial;
 mod older;
 mod onboarding;
 mod open_scroll;

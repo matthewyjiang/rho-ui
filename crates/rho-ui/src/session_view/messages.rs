@@ -21,7 +21,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
 };
-use rho_ui_core::{said_with, Entry, SessionId, Side};
+use rho_ui_core::{said_with, Entry, Said, SessionId, Side};
 
 use super::{SessionEvent, SessionView};
 use crate::{
@@ -41,9 +41,60 @@ struct Part {
     text: Entity<TextViewState>,
 }
 
+/// Design trial: what news entry `at` brought, each time, and what this
+/// session answered.
+fn said_of(entries: &[Entry], at: usize) -> Vec<Said<'_>> {
+    let subject = |entry: &Entry| match entry {
+        Entry::Notice(notice) => notice.items().first().map(|item| item.subject.clone()),
+        _ => None,
+    };
+    let about = subject(&entries[at]);
+    let mut said = Vec::new();
+    for (ix, entry) in entries.iter().enumerate() {
+        let Entry::Notice(notice) = entry else {
+            continue;
+        };
+        if ix != at && (about.is_none() || subject(entry) != about) {
+            continue;
+        }
+        said.push(Said {
+            entry: ix,
+            at: notice.arrived(),
+            side: Side::Theirs,
+            text: notice.description().unwrap_or_else(|| notice.title()),
+        });
+        let opens = |entry: &Entry| matches!(entry, Entry::Wake(_) | Entry::User(_));
+        let after = &entries[ix + 1..];
+        let quiet = after
+            .iter()
+            .take_while(|entry| matches!(entry, Entry::Notice(_)))
+            .count();
+        let from = quiet + usize::from(after.get(quiet).is_some_and(opens));
+        let turn = after[from..]
+            .iter()
+            .take_while(|entry| !opens(entry))
+            .enumerate();
+        let answer = turn.filter_map(|(n, entry)| match entry {
+            Entry::Agent(message) if !message.text().trim().is_empty() => Some((n, message)),
+            _ => None,
+        });
+        if let Some((n, message)) = answer.last() {
+            said.push(Said {
+                entry: ix + 1 + from + n,
+                at: message.arrived(),
+                side: Side::Ours,
+                text: message.text(),
+            });
+        }
+    }
+    said
+}
+
 /// The conversation with one session, while it is open.
 pub(super) struct Messages {
     other: SessionId,
+    /// Design trial: the news it shows instead.
+    news: Option<usize>,
     parts: Vec<Part>,
     scroller: Entity<MessageScrollerState>,
     pub(super) focus: FocusHandle,
@@ -54,7 +105,10 @@ pub(super) struct Messages {
 impl Messages {
     /// Takes what was said since, and keeps what is laid out.
     fn sync(&mut self, entries: &[Entry], cx: &mut App) {
-        let said = said_with(entries, &self.other);
+        let said = match self.news {
+            Some(at) => said_of(entries, at),
+            None => said_with(entries, &self.other),
+        };
         let kept = (self.parts.iter().zip(&said))
             .take_while(|(a, b)| (a.side, a.at, &*a.source) == (b.side, b.at, b.text))
             .count();
@@ -93,6 +147,12 @@ impl Messages {
 }
 
 impl SessionView {
+    /// Design trial: opens what the news of entry `at` says.
+    pub(super) fn open_news(&mut self, at: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let own = self.session.id().clone();
+        self.open_with(own, Some(at), at, window, cx);
+    }
+
     /// Opens what was said with `other`, at the message of entry `at` or the
     /// next one to it.
     pub(super) fn open_messages(
@@ -102,9 +162,21 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.open_with(other, None, at, window, cx);
+    }
+
+    fn open_with(
+        &mut self,
+        other: SessionId,
+        news: Option<usize>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let focus = cx.focus_handle();
         let mut messages = Messages {
             other,
+            news,
             parts: Vec::new(),
             scroller: cx.new(|cx| MessageScrollerState::new(1, cx)),
             before: window.focused(cx),
@@ -182,7 +254,7 @@ impl SessionView {
                         .p(space::GROUP)
                         .items_center()
                         .justify_between()
-                        .child(self.render_between(&messages.other, cx))
+                        .child(self.render_between(&messages.other, cx).into_any_element())
                         .child(close),
                 )
                 .into_any_element(),
@@ -197,10 +269,28 @@ impl SessionView {
         let own = self.session.id();
         let own_name = self.party(own, cx).name;
         let session = other.clone();
+        let news = self.news(cx);
+        let (name, link) = match &news {
+            Some((_, name, link)) => (name.clone(), link.clone()),
+            None => (party.name.clone(), None),
+        };
+        let icon = match &news {
+            Some((icon, ..)) => Icon::new(icon.clone())
+                .small()
+                .flex_shrink_0()
+                .into_any_element(),
+            None => mark("messages-other".to_owned(), other, MARK, links, cx),
+        };
+        let goes = news.is_none() || link.is_some();
+        let opens = if news.is_none() {
+            "Open session"
+        } else {
+            "Open"
+        };
         h_flex()
             .id("messages-between")
             .test_support()
-            .aria_label(format!("{own_name} and {}", party.name))
+            .aria_label(format!("{own_name} and {name}"))
             .max_w_full()
             .min_w_0()
             .p(space::PART)
@@ -227,20 +317,31 @@ impl SessionView {
                     .rounded_full()
                     .min_w_0()
                     .flex_shrink(1.)
-                    .accessibility_label("Open session")
-                    .tooltip("Open session")
+                    .accessibility_label(opens)
+                    .when(goes, |button| button.tooltip(opens))
                     .child(
                         h_flex()
                             .min_w_0()
                             .gap(space::SIBLING)
-                            .child(mark("messages-other".to_owned(), other, MARK, links, cx))
-                            .child(div().min_w_0().truncate().child(party.name))
-                            .child(Icon::new(Lucide::ArrowUpRight).xsmall().flex_shrink_0()),
+                            .child(icon)
+                            .child(div().min_w_0().truncate().child(name))
+                            .children(
+                                goes.then(|| {
+                                    Icon::new(Lucide::ArrowUpRight).xsmall().flex_shrink_0()
+                                }),
+                            ),
                     )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SessionEvent::GoToSession(session.clone()));
+                    .on_click(cx.listener(move |this, _, window, cx| match &link {
+                        Some(link) => this.open_link(link.clone(), window, cx),
+                        None if goes => cx.emit(SessionEvent::GoToSession(session.clone())),
+                        None => {}
                     })),
             )
+    }
+
+    fn news(&self, _: &App) -> Option<(Lucide, SharedString, Option<crate::rail::Link>)> {
+        let at = self.messages.as_ref()?.news?;
+        self.transcript.news_of(at, self.session.entries())
     }
 
     fn party(&self, session: &SessionId, cx: &App) -> Party {
@@ -262,7 +363,9 @@ impl SessionView {
             .gap_3()
             .pb_3();
         let Some(part) = messages.parts.get(ix) else {
-            let status = self.party(&messages.other, cx).status;
+            let status = (messages.news.is_none())
+                .then(|| self.party(&messages.other, cx).status)
+                .flatten();
             let doing =
                 status.map(|status| said_aside("messages-status".into(), status.word(), cx));
             return Some(row.pb_16().children(doing));
@@ -290,9 +393,16 @@ impl SessionView {
             Side::Theirs => (At::Start, Bubbles::Outline, &messages.other),
         };
         let links = self.transcript.links();
-        let avatar = mark(format!("{id}-mark"), speaker, MARK, links, cx);
+        let theirs = self.news(cx).filter(|_| part.side == Side::Theirs);
+        let avatar = match &theirs {
+            Some((icon, ..)) => Icon::new(icon.clone()).small().into_any_element(),
+            None => mark(format!("{id}-mark"), speaker, MARK, links, cx),
+        };
         let name = (part.side == Side::Theirs).then(|| {
-            let name = self.party(speaker, cx).name;
+            let name = match theirs {
+                Some((_, name, _)) => name,
+                None => self.party(speaker, cx).name,
+            };
             MessageHeader::new().child(div().min_w_0().truncate().child(name))
         });
         let text = div()

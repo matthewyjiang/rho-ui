@@ -553,6 +553,7 @@ pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
+pub use rho_protocol::display::{NotificationTone as Tone, NotificationUrgency as Asks};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
@@ -3938,7 +3939,7 @@ impl FakeSession {
     }
 
     fn start_background(&mut self, id: String) {
-        self.start_process(id, "sleep 30");
+        self.start_process(id, "cargo test -p rho-ui");
     }
 
     /// Starts a background process `npm run dev` with ID `id` as a

@@ -617,7 +617,10 @@ type StartProcess = fn(&mut FakeSession, String);
 /// `npm run dev`.
 fn starts_process(prompt: &str) -> Option<(StartProcess, &'static str)> {
     match prompt {
-        "background" => Some((FakeSession::start_background, "Started `sleep 30`.")),
+        "background" => Some((
+            FakeSession::start_background,
+            "Started `cargo test -p rho-ui`.",
+        )),
         "service" => Some((FakeSession::start_service, "Started `npm run dev`.")),
         _ => None,
     }

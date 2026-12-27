@@ -288,6 +288,10 @@ pub(crate) enum Link {
     Session(SessionId),
     /// What was said with another session, from the entry it was opened at.
     Messages(SessionId, usize),
+    /// Design trial: the story of the news of this entry.
+    News(usize),
+    /// Design trial: a process's output.
+    Output(String),
     /// A session on a linked machine.
     SessionOn(DaemonId, SessionId),
     /// A tab of the session's browser, to show in the panel.

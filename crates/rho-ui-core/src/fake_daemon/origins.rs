@@ -26,6 +26,10 @@ pub enum Delivered<'a> {
     /// A `sessions` call with this action and message, to the session named
     /// by its id and title: taken, or refused with why.
     Tell(&'a str, (&'a str, &'a str), &'a str, Result<(), &'a str>),
+    /// Design trial: a finished command.
+    Tool(&'a str),
+    /// Design trial: a plain notice.
+    Notice(&'a str),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
     /// A user message with this text, which the person wrote.
@@ -192,6 +196,24 @@ impl FakeSession {
                     let input = serde_json::json!({ "emoji": emoji });
                     self.bot_call(&format!("t-{id}-{n}"), "react", input, *taken);
                 }
+                Delivered::Tool(command) => {
+                    let card = super::card(
+                        ToolStatus::Completed,
+                        ToolFamily::Default,
+                        ToolHeader::call("bash", Some((*command).to_owned())),
+                    );
+                    self.tool(
+                        &ToolCallId::new(format!("t-{id}-{n}")),
+                        (command, ToolKind::Execute),
+                        ToolStatus::Completed,
+                        vec![super::text("ok")],
+                        card,
+                    );
+                    self.save_and_mark();
+                }
+                Delivered::Notice(text) => self.publish(SessionEvent::Notice {
+                    text: (*text).to_owned(),
+                }),
                 Delivered::Prompt(text) => {
                     let id = MessageId::new(format!("u-{id}-{n}"));
                     self.publish_as(typed(id, text), Stamp::Timed(None), None);

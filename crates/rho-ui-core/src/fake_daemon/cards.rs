@@ -33,6 +33,8 @@ pub enum FakeSubject {
     Subagent(&'static str),
     /// A background process, by its id.
     Process(&'static str),
+    /// Design trial: a trigger, by its name.
+    Trigger(&'static str),
     /// The project's hooks, which the session didn't load.
     ProjectHooks,
     /// How work the bot asked its person for ended: with this session, on
@@ -63,6 +65,9 @@ impl FakeSubject {
                 session: None,
             },
             Self::Process(id) => NotificationSubject::Process { id: id.to_owned() },
+            Self::Trigger(name) => NotificationSubject::Trigger {
+                name: name.to_owned(),
+            },
             Self::ProjectHooks => NotificationSubject::ProjectHooks,
             Self::BotApproval(session, machine) => NotificationSubject::BotApproval {
                 session: Some(SessionId::new(session)),
@@ -90,6 +95,7 @@ impl FakeSubject {
             Self::Session(id) => (id, "parent", Some(id.to_owned()), None),
             Self::Subagent(run) => ("explorer", "parent", Some(run.to_owned()), None),
             Self::Process(id) => ("process", "parent", Some(id.to_owned()), Some("ran 1m 32s")),
+            Self::Trigger(name) => ("trigger", "session", Some(name.to_owned()), None),
             Self::ProjectHooks => {
                 let why = "\"Trust projects' hooks\" was never set";
                 ("Rho", "you", None, Some(why))

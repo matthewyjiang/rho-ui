@@ -293,11 +293,17 @@ impl Transcript {
     /// message to another session that its turn's line has.
     pub(super) fn is_hidden(&self, row: usize, entries: &[Entry]) -> bool {
         self.is_in_line(row, entries)
-            || self.is_plain_chat()
-                && matches!(
-                    self.chat_row(row, entries),
-                    ChatRow::NotSent | ChatRow::Detail
-                )
+            || self.is_untold(row, entries)
+            || !self.is_told(row, entries) && self.is_chat_detail(row, entries)
+    }
+
+    /// Whether `row` is what a bot's chat leaves out.
+    pub(super) fn is_chat_detail(&self, row: usize, entries: &[Entry]) -> bool {
+        self.is_plain_chat()
+            && matches!(
+                self.chat_row(row, entries),
+                ChatRow::NotSent | ChatRow::Detail
+            )
     }
 
     /// Whether `row` stands under a chat's boxes ([`aside`]).
@@ -311,6 +317,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row)?;
         let folds = self.timeline.folds_in_working(turn, row, entries)
             && !self.is_plain_chat()
+            && !self.stays_told(row, entries)
             && !(self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Unsent);
         folds.then_some(turn)
     }

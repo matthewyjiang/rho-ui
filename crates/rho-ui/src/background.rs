@@ -408,7 +408,10 @@ impl BackgroundList {
     ) -> Option<Self> {
         let running: Vec<_> = work
             .iter()
-            .filter(|work| work.status() == BackgroundStatus::Running)
+            .filter(|work| {
+                work.status() == BackgroundStatus::Running
+                    || crate::transcript::told::is_trial() && failed(work)
+            })
             .map(|work| sources.listed(work))
             .collect();
         let put_off: Vec<_> = put_off.iter().map(Row::put_off).collect();

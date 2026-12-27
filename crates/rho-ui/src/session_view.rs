@@ -4771,6 +4771,12 @@ impl SessionView {
                 SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
             rail::Link::Messages(other, at) => return self.open_messages(other, at, window, cx),
+            rail::Link::News(at) => return self.open_news(at, window, cx),
+            rail::Link::Output(id) => {
+                self.processes
+                    .update(cx, |processes, cx| processes.follow(&id, cx));
+                SessionEvent::Panel(PanelRequest::Surface(Surface::Background))
+            }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
