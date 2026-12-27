@@ -239,9 +239,9 @@ fn an_unread_link_offers_retry_where_it_can_help() {
     assert_eq!(shows(&ui, &key), [PullRequestRead::Fresh]);
 }
 
-/// A link in the brief to one of the lead's PRs opens it in the panel, as
-/// the transcript's do; with a modifier held, or to another PR, it opens
-/// in the browser. The brief is `BRIEF.md`, also beside an older `brief.md`.
+/// A link in the brief to a PR, one of the lead's or not, opens it in the
+/// panel, as the transcript's do; with a modifier held, it opens in the
+/// browser. The brief is `BRIEF.md`, also beside an older `brief.md`.
 #[test]
 fn a_briefs_pr_link_opens_in_the_panel() {
     let (mut ui, _rho_home) = start_lead("brief-links");
@@ -305,9 +305,19 @@ fn a_briefs_pr_link_opens_in_the_panel() {
         page("https://github.com/acme/widgets/pull/12/"),
         page("https://github.com/acme/tools/pull/9"),
     );
-    click(&mut ui, theirs_at, Modifiers::default());
+    click(&mut ui, theirs_at, Modifiers::control());
     click(&mut ui, ours_at, Modifiers::control());
     assert_eq!(*ui.handed.borrow(), [theirs.clone(), ours.clone()]);
+
+    click(&mut ui, theirs_at, Modifiers::default());
+    // The fake has no such PR, which the panel says.
+    ui.wait_until("their PR's place in the panel", |window, _, _| {
+        is_visible(window, "pull-request-open-page")
+    });
+    ui.click("panel-tab-brief");
+    ui.wait_until("the brief again", |window, _, _| {
+        is_visible(window, "brief-text")
+    });
 
     click(&mut ui, ours_at, Modifiers::default());
     ui.wait_until("the PR in the panel", |window, _, _| {

@@ -275,6 +275,10 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
         view.update(cx, |view, cx| view.open_link(link, cx));
     });
     assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
+    // Nor does that rho read a PR no session has.
+    ui.handed.take();
+    let url = pr_tree::open_link(&mut ui, "acme/widgets/pull/99");
+    assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
 
     let (mut ui, _) = open_pr_surface("pr-changes-cant", None);
     show_pr_tab(&mut ui, "Pull request changes");

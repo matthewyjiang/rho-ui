@@ -87,9 +87,10 @@ impl PullRequestSurface {
         };
         let linked = match which {
             Which::Branch | Which::Repo(_) => None,
-            Which::Linked(id) => Some(id),
+            Which::Linked(id) | Which::Unlinked(id) => Some(id),
         };
-        // A linked PR is named before it is found; a branch's once it is.
+        // One named by itself shows its name before it is found; a branch's
+        // once it is.
         let id: Option<&PullRequestId> = pr.map(|pr| &pr.id).or(linked);
         let page = pr.and_then(|pr| Some((site_name(&pr.id.host), web_url(&pr.url)?)));
         let open = page.map(|(site, url)| {

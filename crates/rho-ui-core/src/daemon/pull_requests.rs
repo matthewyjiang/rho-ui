@@ -9,10 +9,10 @@
 //! set arrives as an update ([`crate::SessionUpdate::pull_requests`]).
 
 use rho_protocol::{
-    methods, ClientError, ErrorCode, PullRequestRead, PullRequestTarget,
-    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
-    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequests,
+    methods, methods::ForgeShowParams, ClientError, ErrorCode, PullRequestDetail, PullRequestId,
+    PullRequestRead, PullRequestTarget, SessionPullRequestLinkParams,
+    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestShowParams,
+    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams, SessionPullRequests,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -34,6 +34,7 @@ pub enum PullRequestError {
     Unserved,
     /// The daemon refused what was asked (`InvalidParams`): text that names
     /// no pull request, a host it does not read, or a link the session lacks.
+    /// Or its read of one no session links failed (`HostCallFailed`).
     /// Holds its message, which is meant for people.
     #[error("{0}")]
     Invalid(String),
@@ -47,7 +48,7 @@ pub enum PullRequestError {
 fn refusal(error: ClientError) -> PullRequestError {
     match error.error_code() {
         Some(ErrorCode::MethodNotFound) => PullRequestError::Unserved,
-        Some(ErrorCode::InvalidParams) => {
+        Some(ErrorCode::InvalidParams | ErrorCode::HostCallFailed) => {
             PullRequestError::Invalid(DaemonError::from(error).to_string())
         }
         Some(ErrorCode::SessionNotFound) => {
@@ -115,6 +116,25 @@ impl Daemon {
         params.read = read;
         self.client
             .request::<methods::SessionPullRequestShow>(&params)
+            .await
+            .map_err(refusal)
+    }
+
+    /// Reads pull request `id` from its forge now, whether or not a session
+    /// links it. It links nothing, and the daemon doesn't go on reading it.
+    /// Only a daemon that reads those ([`crate::DaemonInfo::reads_unlinked`])
+    /// serves it.
+    ///
+    /// # Errors
+    ///
+    /// [`PullRequestError::Invalid`], saying why, if it can't be read;
+    /// [`PullRequestError::Daemon`] if the connection is gone.
+    pub async fn read_pull_request(
+        &self,
+        id: PullRequestId,
+    ) -> Result<PullRequestDetail, PullRequestError> {
+        self.client
+            .request::<methods::ForgeShow>(&ForgeShowParams::new(id))
             .await
             .map_err(refusal)
     }

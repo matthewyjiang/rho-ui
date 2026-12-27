@@ -644,6 +644,12 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::ForgeDiff)
     }
 
+    /// Whether it reads a pull request no session links
+    /// ([`crate::Daemon::read_pull_request`]; `forge_show`).
+    pub fn reads_unlinked(&self) -> bool {
+        self.features.contains(&DaemonFeature::ForgeShow)
+    }
+
     /// Whether it updates the rho it runs from, for a person's frontend
     /// (`daemon_update`, rho 3.11 on).
     pub fn updates_rho(&self) -> bool {

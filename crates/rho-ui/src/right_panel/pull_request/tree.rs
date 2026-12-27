@@ -411,6 +411,7 @@ impl PullRequestSurface {
         let how = match shown.pr {
             Selection::Branch(_) => "On the branch of",
             Selection::Linked(_) => "Linked by",
+            Selection::Unlinked(..) => return None,
             Selection::Repo(..) => "In the folder of",
         };
         let name = if member.listed == Listing::Row {

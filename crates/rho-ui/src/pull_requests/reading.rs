@@ -75,11 +75,15 @@ impl PullRequests {
             trouble: refused.clone(),
             link: None,
         };
-        let Some(set) = entry.sessions.get(&shown.session.id) else {
-            return looking;
-        };
-        let (seen, trouble, link) = match &shown.which {
-            Which::Branch => {
+        let set = entry.sessions.get(&shown.session.id);
+        let (seen, trouble, link) = match (&shown.which, set) {
+            (Which::Unlinked(id), _) => {
+                let detail = entry.details.get(id);
+                let seen = detail.map_or(Seen::Looking, |detail| Seen::Pr(&detail.summary));
+                (seen, None, None)
+            }
+            (_, None) => return looking,
+            (Which::Branch, Some(set)) => {
                 let Some(branch) = &set.branch else {
                     return looking;
                 };
@@ -96,7 +100,7 @@ impl PullRequests {
                     .and_then(|pr| set.linked.iter().find(|link| same_pr(&pr.id, &link.id)));
                 (seen, branch.trouble.as_ref(), link)
             }
-            Which::Linked(id) => {
+            (Which::Linked(id), Some(set)) => {
                 let Some(link) = set.link(id) else {
                     // Not in the set yet, or just unlinked: the surface moves on.
                     return looking;
@@ -110,7 +114,7 @@ impl PullRequests {
                     (None, trouble) => (Seen::Looking, trouble.as_ref(), Some(link)),
                 }
             }
-            which @ Which::Repo(_) => {
+            (which @ Which::Repo(_), Some(set)) => {
                 let Some(branch) = which.branch(set) else {
                     return looking;
                 };

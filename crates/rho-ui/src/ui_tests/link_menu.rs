@@ -106,14 +106,18 @@ fn list_item(ui: &mut Harness, reply: &'static str, n: u8) -> Point<Pixels> {
     })
 }
 
-fn check_pr_link(ui: &mut Harness, reply: &'static str) {
-    let pr = read(ui, |window, _| {
+fn pr_link(ui: &mut Harness, reply: &'static str) -> Point<Pixels> {
+    read(ui, |window, _| {
         window
             .within(reply)
             .find_by_label("Merged PR #12")
             .bounds()
             .center()
-    });
+    })
+}
+
+fn check_pr_link(ui: &mut Harness, reply: &'static str) {
+    let pr = pr_link(ui, reply);
     ui.act(|window, cx| {
         use gpui_kit::{InputEvent as _, MouseDownEvent, MouseUpEvent};
         window.pointer_move(pr, None, cx);
@@ -150,12 +154,17 @@ fn check_pr_link(ui: &mut Harness, reply: &'static str) {
         .cx
         .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some("https://github.com/o/rho/pull/12"));
-    press(ui, pr, MouseButton::Middle);
-    press(ui, pr, MouseButton::Left);
-    assert_eq!(
-        handed(ui).last(),
-        Some(&Handed::Page("https://github.com/o/rho/pull/12".to_owned()))
-    );
+    for button in [MouseButton::Middle, MouseButton::Left] {
+        let pr = pr_link(ui, reply);
+        press(ui, pr, button);
+        ui.wait_for_panel();
+        // The fake has no such PR, which the panel says.
+        ui.wait_until("the PR's place in the panel", |window, _, _| {
+            is_visible(window, "pull-request-open-page")
+        });
+        assert_eq!(handed(ui), [], "not in the browser");
+        ui.toggle_panel_key();
+    }
 }
 
 pub(super) fn press(ui: &mut Harness, at: Point<Pixels>, button: MouseButton) {
@@ -214,7 +223,8 @@ fn handed(ui: &Harness) -> Vec<Handed> {
 /// Files panel, in the desktop's app, or in its file manager, and copies
 /// its paths; a file gone since it linked says so instead of going to the
 /// desktop. A web link's menu opens it in the desktop's browser; a click
-/// does too, but a link of another scheme opens nothing.
+/// does too, but one on a pull request's opens the panel, and a link of
+/// another scheme opens nothing.
 #[test]
 fn a_links_menu_offers_what_this_machine_can_do_with_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -320,7 +330,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         step(&mut ui);
     }
     ui.shot("gone");
-    assert_eq!(handed(&ui).len(), 5, "nothing more went to the desktop");
+    assert_eq!(handed(&ui).len(), 3, "nothing more went to the desktop");
 }
 
 /// Downloads the PDF `reply` links, until a notice says why it can't.

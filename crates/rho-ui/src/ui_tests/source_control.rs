@@ -11,13 +11,15 @@ use crate::desktop::Handed;
 #[test]
 fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     let pictures = serve_pictures();
-    let (mut ui, _) = open_pr_surface_with("source-control-actions", None, |fake, session| {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.hold(Answers::ForgeLists);
+    let (mut ui, _) = open_pr_session_in("source-control-actions", daemon, |fake, session| {
         fake.open_pull_request(session, &pictures);
         fake.edit_pull_request_details(|detail| {
             detail.actions = vec![PullRequestActionKind::Draft];
         });
-        fake.hold(Answers::ForgeLists);
     });
+    show_branch_pr(&mut ui);
     show_pr_tab(&mut ui, "Conversation");
     ui.wait_until("what was said", |window, _, _| {
         is_visible(window, "pull-request-post-c1")
@@ -98,14 +100,16 @@ fn a_prs_images_dont_wait_for_the_forges() {
     let why = "GitHub refused its token.".to_owned();
     let refused = GhAccount::new("github.com", "", true, GhAuth::Refused { why });
     let refused = gh_forge("github.com", ForgeSource::BuiltIn).with_accounts(vec![refused]);
-    let (mut ui, key) = open_pr_surface_with("source-control-images", None, |fake, session| {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.set_forges(vec![refused]);
+    daemon.hold(Answers::ForgeLists);
+    let (mut ui, key) = open_pr_session_in("source-control-images", daemon, |fake, session| {
         fake.open_pull_request_with_images(session, &pictures.address);
         fake.edit_pull_request_details(|detail| {
             detail.body = detail.body.replace("/gone.png", "/login.png");
         });
-        fake.set_forges(vec![refused]);
-        fake.hold(Answers::ForgeLists);
     });
+    show_branch_pr(&mut ui);
     let id = PullRequestId::new("github.com", "acme", "widgets", 12);
     let body = ui.cx.update(|cx| {
         let prs = ui.app.read(cx).pull_requests().read(cx);

@@ -7752,10 +7752,20 @@ fn open_pr_session_on(
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
     let daemon = FakeDaemon::start(script);
-    keep(&daemon, &["s1"]);
     if let Some(gh) = gh {
         gh.install(&daemon);
     }
+    open_pr_session_in(name, daemon, open)
+}
+
+/// [`open_pr_session`], on `daemon`, for what it must do before a session
+/// is followed.
+fn open_pr_session_in(
+    name: &'static str,
+    daemon: FakeDaemon,
+    open: impl FnOnce(&FakeDaemon, &SessionId),
+) -> (Harness, SessionKey) {
+    keep(&daemon, &["s1"]);
     let mut ui = Harness::open(name, daemon.target(), Some(daemon), Projects::default());
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
