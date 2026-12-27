@@ -58,6 +58,8 @@ export default () => (
 
 /// The same from Kit.
 struct Twin {
+    /// The controls of the last frame.
+    names: Vec<&'static str>,
     name: Entity<InputState>,
     empty: Entity<InputState>,
     off: Entity<InputState>,
@@ -70,6 +72,7 @@ impl Twin {
         let first = Some(IndexPath::default());
         let branches = vec!["main".into(), "next".into()];
         Self {
+            names: Vec::new(),
             name: cx.new(|cx| InputState::new(window, cx).default_value("nightly")),
             empty: cx.new(|cx| InputState::new(window, cx).placeholder("Anything")),
             off: cx.new(|cx| InputState::new(window, cx).default_value("nightly")),
@@ -209,6 +212,7 @@ impl Render for Twin {
         let tabs = TabBar::new("tabs").underline().selected_index(0);
         let tabs = tabs.children(["Builds", "Settings"].map(|label| Tab::new().label(label)));
         let controls = self.controls(window, cx);
+        self.names = controls.iter().map(|(name, _)| *name).collect();
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -306,14 +310,8 @@ fn differences(
     let (scale, rows) = ui
         .cx
         .update_window(*window, |_, window, cx| {
-            let names: Vec<&str> = twin
-                .update(cx, |view, cx| view.controls(window, cx))
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-            let rows = names
-                .into_iter()
-                .map(|name| (name, window.find(name).bounds()));
+            let rows = twin.read(cx).names.iter();
+            let rows = rows.map(|name| (*name, window.find(*name).bounds()));
             (window.scale_factor(), rows.collect::<Vec<_>>())
         })
         .expect("Kit's window is open");

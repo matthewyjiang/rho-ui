@@ -17,7 +17,7 @@ const TYPED = "selection:bg-selection min-w-0 flex-1 text-(length:--field-text) 
 /** `control` under its label. */
 export const Labelled = (props: { label: string; children: JSX.Element }) => (
   <View class="shrink-0 gap-1">
-    <Text class="text-sm font-medium text-foreground">{props.label}</Text>
+    <Text class="text-sm leading-[1.618] font-medium text-foreground">{props.label}</Text>
     {props.children}
   </View>
 );
@@ -47,7 +47,7 @@ export function Field(props: Props<typeof Panels.Field>) {
         <Input value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled} focusable={!props.disabled}
           multiline={tall()} submitBehavior={tall() ? "newline" : "submit"} onSubmit={() => { if (!tall()) confirm?.(); }}
           accessibilityLabel={props.label} accessibilityState={{ invalid: !!props.error, disabled: props.disabled }} accessibilityDescribedBy={props.error ? wrong() ?? null : null}
-          class={`px-(--field-side) ${tall() ? "py-(--field-top)" : "h-full"} ${props.disabled ? "text-muted-foreground" : "text-foreground"} ${TYPED}`}
+          class={`px-(--field-side) ${tall() ? "py-(--field-top)" : "h-full"} ${props.disabled ? "text-disabled-foreground" : "text-foreground"} ${TYPED}`}
           style={tall() ? { height: (props.lines ?? 1) * 20 + 16 } : {}} />
       </View>
       {!!props.error && <Text ref={wrong.set} accessibilityElementsHidden class="text-xs leading-[1.5] text-destructive">{props.error}</Text>}
