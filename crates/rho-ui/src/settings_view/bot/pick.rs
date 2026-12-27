@@ -93,7 +93,13 @@ pub(super) fn open(
     let view = cx.new(|cx| {
         cx.spawn_in(window, async move |this, cx| {
             let read = read(daemon, cx).await;
-            let _ = this.update(cx, |this: &mut Picker, cx| {
+            let _ = this.update_in(cx, |this: &mut Picker, window, cx| {
+                // Enter alone doesn't take the lead away.
+                let removes = |choice: &Choice| choice.change == BotChannelChange::Lead(None);
+                if matches!(&read, Ok(choices) if choices.first().is_some_and(removes)) {
+                    this.state
+                        .update(cx, |state, cx| state.set_selected_index(None, window, cx));
+                }
                 this.offers = match read {
                     Ok(choices) => Offers::Read(choices),
                     Err(error) => Offers::Failed(error.to_string().into()),

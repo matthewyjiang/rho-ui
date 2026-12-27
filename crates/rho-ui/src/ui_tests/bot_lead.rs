@@ -112,6 +112,32 @@ fn a_channels_lead_is_apart_from_the_notes_it_reads() {
     assert_eq!(folders(&local), shared);
 }
 
+/// With no other lead to pick, Enter as the palette opens leaves the one
+/// there is: only picking "None" removes it.
+#[test]
+fn enter_alone_keeps_the_only_lead() {
+    let local = keeper();
+    local.save_lead("only", Path::new("/leads/only"), "Only", &[]);
+    let bot = local.add_bot(approval_bot());
+    local.set_channel_lead(&bot, "c-agents", Some("only"));
+    let remote = FakeDaemon::start(Script::default());
+    let mut ui = open_channel("bot-lead-only", &local, &remote);
+    ui.click(LEAD);
+    ui.wait_until("what there is", |window, _, _| {
+        is_visible(window, "bot-pick-none")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert_eq!(
+        local.channel_lead(&bot, "c-agents").as_deref(),
+        Some("only")
+    );
+    bot::pick(&mut ui, "none");
+    ui.wait_until("no lead", |window, _, _| {
+        is_usable(window, LEAD) && leads(window, "None")
+    });
+}
+
 /// A lead that Rho refuses shows only until the answer, and then the one
 /// before it does, not what was asked for.
 #[test]
