@@ -196,3 +196,5 @@
 /rho-ui/guide/session-links.html
 /rho-ui/guide/triggers
 /rho-ui/guide/triggers.html
+/rho-ui/guide/session-messages
+/rho-ui/guide/session-messages.html

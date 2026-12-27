@@ -332,6 +332,10 @@ impl Transcript {
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
+            entry if self.messaged(entry).is_some() && !self.leads_messages(row, entries) => {
+                ChatRow::Detail
+            }
+            entry if self.messaged(entry).is_some() => ChatRow::Said,
             Entry::Tool(tool) if tool.sent().is_some() => ChatRow::Said,
             Entry::Agent(_) => {
                 let turn = self.timeline.turn_of(row);
@@ -458,12 +462,12 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
+            entry if self.messaged(entry).is_some() => {
+                Some(self.render_messaged(row, ix, entries, &handlers.open, window, cx))
+            }
             Entry::Tool(tool) => Some(match tool.sent() {
-                Some(SentMessage::To(_)) => {
-                    self.render_messaged(row, ix, entries, &handlers.open, window, cx)
-                }
                 Some(SentMessage::Failed(to)) => self.render_undelivered(ix, tool, to, cx),
-                None => self.render_post(ix, tool, &handlers.copy_text, window, cx),
+                _ => self.render_post(ix, tool, &handlers.copy_text, window, cx),
             }),
             Entry::Agent(message) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {

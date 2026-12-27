@@ -9,20 +9,19 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    list::ListItem,
-    popover::Popover,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Entity, InteractiveElement as _, IntoElement,
+    div, rems, Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Entry, SessionId, ToolCall, ToolFact};
+use rho_ui_core::{CallLink, Entry, Row as Drawn, SessionId, ToolCall, ToolFact};
 
 use super::Transcript;
 use crate::{
     design::{self, space},
-    menus::{fit_popover, scrolled},
+    menus::fit,
     path_links::PathLinks,
     rail::{Link, OpenHandler},
     session_list::{Row, Status},
@@ -36,6 +35,7 @@ const SMALL: Rems = Rems(1.);
 pub(crate) const MARK: Rems = Rems(1.25);
 
 /// A session messages went to or came from, as the sidebar's row has it.
+#[derive(Clone)]
 pub(crate) struct Party {
     pub(crate) name: SharedString,
     pub(crate) is_bot: bool,
@@ -52,7 +52,7 @@ impl Party {
     ) -> Self {
         let row = links
             .read(cx)
-            .session(bare(session), cx)
+            .session(session.bare(), cx)
             .map(|(_, row)| row);
         Self {
             name: row.map_or_else(otherwise, |row| row.display_title().into()),
@@ -60,13 +60,6 @@ impl Party {
             status: row.and_then(Row::status),
         }
     }
-}
-
-/// The ID `session` has on its own machine: rho's tools name one on another
-/// `machine:id`.
-pub(crate) fn bare(session: &SessionId) -> &str {
-    let id = session.as_str();
-    id.rsplit_once(':').map_or(id, |(_, id)| id)
 }
 
 /// What leads `session`'s row in the sidebar, for element `id`.
@@ -77,7 +70,7 @@ pub(crate) fn mark(
     links: &Entity<PathLinks>,
     cx: &App,
 ) -> AnyElement {
-    let row = links.read(cx).session(bare(session), cx);
+    let row = links.read(cx).session(session.bare(), cx);
     row.and_then(|(sidebar, row)| sidebar.inline_mark(id, row, side, cx))
         .unwrap_or_else(|| {
             Icon::new(Lucide::MessageSquare)
@@ -89,16 +82,39 @@ pub(crate) fn mark(
 
 impl Transcript {
     /// What to call `session` where the sidebar doesn't list it: as the last
-    /// call that named it did.
+    /// message to it did.
     pub(crate) fn called(session: &SessionId, entries: &[Entry]) -> SharedString {
         let named = entries.iter().rev().find_map(|entry| {
             let Entry::Tool(tool) = entry else {
                 return None;
             };
-            entry.sent_to().filter(|to| *to == session)?;
+            tool.reached().filter(|to| to.bare() == session.bare())?;
             named_by(tool)
         });
         named.unwrap_or_else(|| "Session".into())
+    }
+
+    /// The session a message went to with `entry`, if the line of its turn's
+    /// messages counts it. Only a plain chat, which has no cards, counts one
+    /// that the message started.
+    pub(super) fn messaged<'a>(&self, entry: &'a Entry) -> Option<&'a SessionId> {
+        match entry {
+            Entry::Child(call) if self.is_plain_chat() => match call.link() {
+                CallLink::Started(session) => Some(session),
+                CallLink::Named(_) | CallLink::Subagent { .. } => None,
+            },
+            entry => entry.sent_to(),
+        }
+    }
+
+    /// Whether `row`, which has a message to another session, is the first
+    /// of its turn that does, and so the line of them all.
+    pub(super) fn leads_messages(&self, row: usize, entries: &[Entry]) -> bool {
+        let turn = self.timeline.turn_of(row);
+        let first = turn.map_or(0, |turn| self.timeline.turns()[turn]);
+        !self.timeline.rows()[first..row].iter().any(
+            |above| matches!(above, Drawn::Message(ix) if self.messaged(&entries[*ix]).is_some()),
+        )
     }
 
     /// Entry `ix`, at `row`: the line of its turn's messages.
@@ -115,7 +131,19 @@ impl Transcript {
         let party = |session: &SessionId| {
             Party::of(session, || Self::called(session, entries), &self.links, cx)
         };
-        let to = self.timeline.sent_to(row, entries);
+        let turn = self.timeline.turn_of(row);
+        let turn = turn.map_or(0..entries.len(), |turn| {
+            self.timeline.entries_of(turn..turn + 1)
+        });
+        let mut to: Vec<&SessionId> = Vec::new();
+        for session in entries[turn]
+            .iter()
+            .filter_map(|entry| self.messaged(entry))
+        {
+            if to.iter().all(|to| to.bare() != session.bare()) {
+                to.push(session);
+            }
+        }
         let bots = to.iter().filter(|to| party(to).is_bot).count();
         let whom: SharedString = match to.as_slice() {
             [one] => party(one).name,
@@ -124,20 +152,16 @@ impl Transcript {
         };
         // One for all the sessions of a project, which show the same.
         let mut leads = Vec::new();
-        let mut marks = Vec::new();
-        for to in &to {
-            let row = self
-                .links
-                .read(cx)
-                .session(bare(to), cx)
-                .map(|(_, row)| row);
-            let lead = row.map(|row| (row.bot, row.own_project(), row.added.clone()));
-            if marks.len() < MARKS && !leads.contains(&lead) {
-                let id = format!("{id}-mark-{}", marks.len());
-                marks.push(mark(id, to, SMALL, &self.links, cx));
-                leads.push(lead);
-            }
-        }
+        let marks = to.iter().filter(|to| {
+            let row = self.links.read(cx).session(to.bare(), cx);
+            let lead = row.map(|(_, row)| (row.bot, row.own_project(), row.added.clone()));
+            let is_new = !leads.contains(&lead);
+            leads.push(lead);
+            is_new
+        });
+        let marks: Vec<_> = (marks.take(MARKS).enumerate())
+            .map(|(n, to)| mark(format!("{id}-mark-{n}"), to, SMALL, &self.links, cx))
+            .collect();
         let button = Button::new(id.clone())
             .custom(design::quiet(cx))
             .small()
@@ -161,26 +185,29 @@ impl Transcript {
         } else {
             let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
             let (open, links) = (Rc::clone(open), self.links.clone());
-            fit_popover(Popover::new(format!("{id}-list")), window)
-                .anchor(Anchor::BottomCenter)
-                .p_1()
-                .trigger(button)
-                .content(move |_, _, cx| {
-                    let popover = cx.entity();
-                    let rows = parties.iter().enumerate().map(|(n, (session, party))| {
-                        let (open, popover) = (Rc::clone(&open), popover.clone());
-                        let link = Link::Messages(session.clone(), ix);
-                        ListItem::new(SharedString::from(format!("messaged-to-{n}")))
-                            .accessibility_label(party.name.clone())
-                            .rounded(cx.theme().radius)
-                            .on_click(move |_, window, cx| {
-                                popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                open(&link, window, cx);
-                            })
-                            .child(recipient(n, session, party, &links, cx))
-                    });
-                    scrolled(v_flex().w(rems(20.)).max_w_full().children(rows))
-                })
+            let list = move |menu: PopupMenu, window: &mut Window, _: &mut Context<'_, _>| {
+                parties.iter().cloned().enumerate().fold(
+                    fit(menu, window),
+                    |menu, (n, (session, party))| {
+                        let (open, links) = (Rc::clone(&open), links.clone());
+                        let (name, link) =
+                            (party.name.clone(), Link::Messages(session.clone(), ix));
+                        let item = PopupMenuItem::element(move |_, cx| {
+                            recipient(n, &session, &party, &links, cx)
+                        });
+                        menu.item(
+                            item.accessibility_label(name)
+                                .on_click(move |_, window, cx| {
+                                    // Once the list gave the keyboard back to the line.
+                                    let (open, link) = (Rc::clone(&open), link.clone());
+                                    window.defer(cx, move |window, cx| open(&link, window, cx));
+                                }),
+                        )
+                    },
+                )
+            };
+            button
+                .dropdown_menu_with_anchor(Anchor::BottomCenter, list)
                 .into_any_element()
         };
         h_flex()
@@ -204,16 +231,13 @@ impl Transcript {
             || "a new session".into(),
             |to| Party::of(to, named, &self.links, cx).name,
         );
-        let why = tool.card().and_then(|card| {
-            card.facts().iter().find_map(|fact| match fact {
-                ToolFact::Error(why) => Some(why.as_str()),
-                _ => None,
-            })
+        let facts = tool.card().map_or(&[][..], |card| card.facts());
+        let why = facts.iter().find_map(|fact| match fact {
+            ToolFact::Error(why) => Some(format!(": {why}")),
+            _ => None,
         });
-        let said = SharedString::from(match why {
-            Some(why) => format!("Couldn't message {to}: {why}"),
-            None => format!("Couldn't message {to}"),
-        });
+        let said = format!("Couldn't message {to}{}", why.unwrap_or_default());
+        let said = SharedString::from(said);
         h_flex()
             .id(SharedString::from(format!("messaged-{}", self.ix(ix))))
             .test_support()
@@ -252,7 +276,9 @@ fn recipient(
             .child(SharedString::from(status.word()))
     });
     h_flex()
-        .w_full()
+        .id(SharedString::from(format!("messaged-to-{n}")))
+        .test_support()
+        .w(rems(18.))
         .gap(space::SIBLING)
         .text_sm()
         .child(mark(format!("to-mark-{n}"), session, MARK, links, cx))

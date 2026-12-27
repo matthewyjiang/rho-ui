@@ -4,6 +4,8 @@ title: Bots
 
 A bot's Rho chat is your chat with it in Rho. Work with it there to keep the noise out of its Discord channels. It is the same bot in both, with one memory.
 
+In place of cards and steps, the chat has one line a turn for the [sessions the bot messaged or started](./session-messages).
+
 When someone asks in a channel, the bot can look things up in its whole Rho chat and tell them. That includes command output and files it read there, not only your messages. It is told not to post passwords, keys or other secrets, but nothing filters them.
 
 You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.

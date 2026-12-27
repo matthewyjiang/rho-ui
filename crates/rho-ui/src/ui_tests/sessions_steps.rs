@@ -15,7 +15,8 @@ use crate::{projects::Projects, work::Disclosure};
 
 /// The element IDs of the session's steps, in the order the fake daemon
 /// makes the calls, and of the work rows that hold them: the first call
-/// on the worker places its card after it, which ends a work row.
+/// on the worker places its card after it, which ends a work row, as the
+/// line of the turn's messages does; the later messages take no row.
 fn steps_and_rows(ui: &mut Harness) -> (Vec<&'static str>, Vec<&'static str>) {
     let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
     let session = ui.session();
@@ -25,8 +26,15 @@ fn steps_and_rows(ui: &mut Harness) -> (Vec<&'static str>, Vec<&'static str>) {
             .get(ix)
             .is_some_and(|entry| entry.as_step().is_some())
     };
+    let sent = |ix: &usize| entries[*ix].sent_to().is_some();
+    let line = (0..entries.len()).find(sent);
     let steps = (0..entries.len()).filter(|&ix| is_step(ix));
-    let rows = steps.clone().filter(|&ix| ix == 0 || !is_step(ix - 1));
+    let rows = steps.clone().filter(|&ix| {
+        let above = (0..ix)
+            .rev()
+            .find(|above| !sent(above) || Some(*above) == line);
+        !above.is_some_and(is_step)
+    });
     (
         steps.map(|ix| leak(format!("step-{ix}"))).collect(),
         rows.map(|ix| leak(format!("work-{ix}"))).collect(),
@@ -64,8 +72,8 @@ fn toggle_step(ui: &mut Harness, step: &'static str, to: Disclosure) {
 }
 
 /// The steps of calls that acted on a session link it, and show what it
-/// does as the sidebar says, as that changes; the others, a list, a
-/// search and a failed call, link nothing. The link opens the session.
+/// does as the sidebar says, as that changes; the others, a list and a
+/// search, link nothing. Its messages are no steps. The link opens the session.
 #[test]
 fn sessions_steps_link_the_sessions_they_acted_on() {
     let fake = FakeDaemon::start(Script::default());
@@ -101,10 +109,8 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
             .map(|step| label_in(window, step, "session-link").is_some())
             .collect();
     });
-    // A list, then eight calls on the worker, a search, and a failed prompt.
-    let mut want = vec![false];
-    want.extend([true; 8]);
-    want.extend([false, false]);
+    // A list, then five calls on the worker that aren't messages, and a search.
+    let want = [false, true, true, true, true, true, false];
     assert_eq!(linked, want, "which steps link a session");
     let third = steps[2];
     ui.wait_until("the worker shown working", |window, _, _| {

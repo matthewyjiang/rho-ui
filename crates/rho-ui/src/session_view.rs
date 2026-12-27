@@ -5197,20 +5197,24 @@ impl Render for SessionView {
             .when(!self.is_side(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
+            .children(self.find.as_ref().map(|bar| {
+                let progress = self.find_progress(cx);
+                bar.render(self.transcript.found(), progress, window, cx)
+            }))
             .child(
                 v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .children(self.find.as_ref().map(|bar| {
-                        let progress = self.find_progress(cx);
-                        bar.render(self.transcript.found(), progress, window, cx)
-                    }))
                     .child(self.render_transcript(window, cx))
-                    .child(self.surfaces.watch_pointer())
-                    .child(self.render_footer(window, cx))
                     .children(self.render_messages(cx)),
             )
+            .child(self.surfaces.watch_pointer())
+            // What was said with a session takes its room, unless a request
+            // waits there.
+            .when(self.messages.is_none() || self.card.is_some(), |this| {
+                this.child(self.render_footer(window, cx))
+            })
             .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();

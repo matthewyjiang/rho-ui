@@ -1,6 +1,6 @@
-//! What this session and another said to each other, over the transcript and
-//! the composer: opened from the line of a turn's messages
-//! (`transcript/messaged.rs`), and read from the same entries, so it follows
+//! What this session and another said to each other, over the transcript:
+//! opened from the line of a turn's messages (`transcript/messaged.rs`) or
+//! a started session's card, and read from the same entries, so it follows
 //! them live and needs nothing of the other session.
 
 use chrono::{DateTime, Utc};
@@ -21,27 +21,17 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, WeakEntity, Window,
 };
-use rho_ui_core::{said_with, Entry, NoticeTone, Said, SessionId};
+use rho_ui_core::{said_with, Entry, SessionId, Side};
 
 use super::{SessionEvent, SessionView};
 use crate::{
-    bot_face::face,
     design::{space, CONTENT_WIDTH},
-    machines::SessionKey,
-    session_list::Status,
     time,
-    transcript::messaged::{bare, mark, Party, MARK},
-};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Ours,
-    Theirs,
-    /// Rho's own words of the other session.
-    News {
-        failed: bool,
+    transcript::{
+        messaged::{mark, Party, MARK},
+        Transcript,
     },
-}
+};
 
 struct Part {
     entry: usize,
@@ -66,30 +56,21 @@ impl Messages {
     fn sync(&mut self, entries: &[Entry], cx: &mut App) {
         let said = said_with(entries, &self.other);
         let mut kept = 0;
-        for (n, (entry, at, said)) in said.iter().enumerate() {
-            let (side, source) = match said {
-                Said::Ours(text) => (Side::Ours, *text),
-                Said::Theirs(text) => (Side::Theirs, *text),
-                Said::News(notice) => {
-                    let failed = notice.tone() == NoticeTone::Error;
-                    let said = notice.description().unwrap_or_else(|| notice.title());
-                    (Side::News { failed }, said)
-                }
-            };
+        for (n, said) in said.iter().enumerate() {
             if let Some(part) = self.parts.get_mut(n) {
-                if part.side == side && part.source == source {
-                    part.entry = *entry;
+                if part.side == said.side && part.source == said.text {
+                    part.entry = said.entry;
                     kept = n + 1;
                     continue;
                 }
                 self.parts.truncate(n);
             }
             self.parts.push(Part {
-                entry: *entry,
-                side,
-                at: *at,
-                source: source.to_owned().into(),
-                text: cx.new(|cx| TextViewState::markdown(source, cx)),
+                entry: said.entry,
+                side: said.side,
+                at: said.at,
+                source: said.text.to_owned().into(),
+                text: cx.new(|cx| TextViewState::markdown(said.text, cx)),
             });
         }
         self.parts.truncate(said.len());
@@ -147,9 +128,8 @@ impl SessionView {
         let Some(messages) = self.messages.take() else {
             return false;
         };
-        if let Some(before) = messages.before {
-            window.focus(&before, cx);
-        }
+        let before = messages.before;
+        window.focus(&before.unwrap_or_else(|| self.focus_target(window, cx)), cx);
         cx.notify();
         true
     }
@@ -186,9 +166,6 @@ impl SessionView {
                 .test_support()
                 .aria_label("Messages")
                 .track_focus(&messages.focus)
-                .on_action(cx.listener(|this, _: &crate::GoBack, window, cx| {
-                    this.close_messages(window, cx);
-                }))
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -207,17 +184,11 @@ impl SessionView {
     /// Who speaks here: this session, and `other`, which it opens.
     fn render_between(&self, other: &SessionId, cx: &Context<'_, Self>) -> impl IntoElement {
         let links = self.transcript.links();
-        let party = self.other_party(other, cx);
+        let party = self.party(other, cx);
         let theme = cx.theme();
-        let (own, own_name) = self.own_mark(cx);
-        let key = {
-            let links = links.read(cx);
-            let id = bare(other);
-            links.session(id, cx).map_or_else(
-                || SessionKey::new(links.machine().clone(), id.into()),
-                |(_, row)| row.id.clone(),
-            )
-        };
+        let own = self.session.id();
+        let own_name = self.party(own, cx).name;
+        let session = other.clone();
         h_flex()
             .id("messages-between")
             .test_support()
@@ -233,7 +204,7 @@ impl SessionView {
             .bg(theme.popover)
             .shadow_md()
             .text_sm()
-            .child(own)
+            .child(mark("messages-own".to_owned(), own, MARK, links, cx))
             .child(div().min_w_0().truncate().child(own_name))
             .child(
                 Icon::new(Lucide::ArrowLeftRight)
@@ -259,34 +230,19 @@ impl SessionView {
                             .child(Icon::new(Lucide::ArrowUpRight).xsmall().flex_shrink_0()),
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SessionEvent::GoToRow(key.clone()));
+                        cx.emit(SessionEvent::GoToSession(session.clone()));
                     })),
             )
     }
 
-    fn other_party(&self, other: &SessionId, cx: &App) -> Party {
-        let called = || crate::transcript::Transcript::called(other, self.session.entries());
-        Party::of(other, called, self.transcript.links(), cx)
-    }
-
-    /// This session's mark and name: its bot's, where it is one's.
-    fn own_mark(&self, cx: &App) -> (AnyElement, SharedString) {
-        match &self.bot.session {
-            Some(bot) => (
-                face(bot.face, MARK).into_any_element(),
-                bot.name.clone().unwrap_or_else(|| self.title().into()),
-            ),
-            None => (
-                mark(
-                    "messages-own".to_owned(),
-                    self.session.id(),
-                    MARK,
-                    self.transcript.links(),
-                    cx,
-                ),
-                self.title().into(),
-            ),
-        }
+    fn party(&self, session: &SessionId, cx: &App) -> Party {
+        let called = || {
+            if session == self.session.id() {
+                return self.title().into();
+            }
+            Transcript::called(session, self.session.entries())
+        };
+        Party::of(session, called, self.transcript.links(), cx)
     }
 
     fn message_row(view: &WeakEntity<Self>, ix: usize, _: &mut Window, cx: &mut App) -> AnyElement {
@@ -304,18 +260,13 @@ impl SessionView {
             // Clear of the names and the button that float over the list.
             .when(ix == 0, Styled::pt_16)
             .pb_3();
-        let muted = cx.theme().muted_foreground;
         let Some(part) = messages.parts.get(ix) else {
-            let status = this.other_party(&messages.other, cx).status;
-            let doing = status
-                .filter(|status| is_under_way(*status))
-                .map(|status| aside("messages-status", status.word().into(), muted));
+            let status = this.party(&messages.other, cx).status;
+            let doing = status.map(|status| aside("messages-status", status.word().into(), cx));
             return row.pb_16().children(doing).into_any_element();
         };
         let minute = |at: Option<DateTime<Utc>>| at.map(|at| at.timestamp() / 60);
-        let above = ix
-            .checked_sub(1)
-            .and_then(|above| messages.parts.get(above));
+        let above = ix.checked_sub(1).map(|above| &messages.parts[above]);
         let when = part
             .at
             .filter(|_| above.is_none_or(|above| minute(above.at) != minute(part.at)))
@@ -325,7 +276,7 @@ impl SessionView {
                 let said = time::clock_beside(at, now);
                 div()
                     .pb_3()
-                    .child(aside(format!("said-{ix}-time"), said.into(), muted))
+                    .child(aside(format!("said-{ix}-time"), said.into(), cx))
             });
         let said = this.render_said(ix, part, messages, cx);
         row.child(v_flex().children(when).child(said))
@@ -334,35 +285,23 @@ impl SessionView {
 
     fn render_said(&self, ix: usize, part: &Part, messages: &Messages, cx: &App) -> AnyElement {
         let id = format!("said-{ix}");
-        let (alignment, variant, avatar) = match part.side {
-            Side::News { failed } => {
-                let theme = cx.theme();
-                let color = if failed {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                };
-                return aside(id, part.source.clone(), color);
-            }
+        let (alignment, variant, speaker) = match part.side {
+            Side::Rho => return aside(id, part.source.clone(), cx),
             Side::Ours => (
                 MessageAlignment::End,
                 BubbleVariant::Muted,
-                self.own_mark(cx).0,
+                self.session.id(),
             ),
             Side::Theirs => (
                 MessageAlignment::Start,
                 BubbleVariant::Outline,
-                mark(
-                    format!("{id}-mark"),
-                    &messages.other,
-                    MARK,
-                    self.transcript.links(),
-                    cx,
-                ),
+                &messages.other,
             ),
         };
+        let links = self.transcript.links();
+        let avatar = mark(format!("{id}-mark"), speaker, MARK, links, cx);
         let name = (part.side == Side::Theirs).then(|| {
-            let name = self.other_party(&messages.other, cx).name;
+            let name = self.party(speaker, cx).name;
             MessageHeader::new().child(div().min_w_0().truncate().child(name))
         });
         let text = div()
@@ -386,24 +325,8 @@ impl SessionView {
     }
 }
 
-/// Whether more may come of the session without another message to it.
-fn is_under_way(status: Status) -> bool {
-    match status {
-        Status::Working(_)
-        | Status::NeedsYou(_)
-        | Status::Asking
-        | Status::Background
-        | Status::Queued(_) => true,
-        Status::Watching
-        | Status::Done
-        | Status::CantRestore
-        | Status::Failed
-        | Status::Ended(_) => false,
-    }
-}
-
 /// `said` in the middle, between the messages.
-fn aside(id: impl Into<SharedString>, said: SharedString, color: gpui_kit::Hsla) -> AnyElement {
+fn aside(id: impl Into<SharedString>, said: SharedString, cx: &App) -> AnyElement {
     h_flex()
         .id(id.into())
         .test_support()
@@ -411,7 +334,7 @@ fn aside(id: impl Into<SharedString>, said: SharedString, color: gpui_kit::Hsla)
         .w_full()
         .justify_center()
         .text_xs()
-        .text_color(color)
+        .text_color(cx.theme().muted_foreground)
         .child(div().min_w_0().child(said))
         .into_any_element()
 }

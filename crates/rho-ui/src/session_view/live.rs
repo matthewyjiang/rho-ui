@@ -17,7 +17,9 @@ use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
 use crate::transcript::Beside;
-use crate::{CycleStreaming, FindInTranscript, NextNeedsYou, NextTurn, PreviousTurn, StopTurn};
+use crate::{
+    CycleStreaming, FindInTranscript, GoBack, NextNeedsYou, NextTurn, PreviousTurn, StopTurn,
+};
 
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
@@ -63,7 +65,15 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
             }),
         )
         .on_action(
+            window.listener_for(session, |this, _: &GoBack, window, cx| {
+                if !this.close_messages(window, cx) {
+                    cx.propagate();
+                }
+            }),
+        )
+        .on_action(
             window.listener_for(session, |this, _: &FindInTranscript, window, cx| {
+                this.close_messages(window, cx);
                 this.open_find(window, cx);
             }),
         )

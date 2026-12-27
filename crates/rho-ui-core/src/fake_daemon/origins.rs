@@ -23,8 +23,6 @@ use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 pub enum Delivered<'a> {
     /// A notification card, as a rho that types them sends it.
     Card(&'a FakeCard),
-    /// A sessions call naming the child it started.
-    Started(&'a str),
     /// A `sessions` call with this action and message, to the session named
     /// by its id and title: taken, or refused with why.
     Tell(&'a str, (&'a str, &'a str), &'a str, Result<(), &'a str>),
@@ -171,9 +169,6 @@ impl FakeSession {
         for (n, item) in delivered.iter().enumerate() {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
-                Delivered::Started(child) => {
-                    self.start_through_sessions(&format!("t-{id}-{n}"), child, "session");
-                }
                 Delivered::Tell(action, to, text, taken) => {
                     self.tell(&format!("t-{id}-{n}"), action, *to, text, *taken);
                 }

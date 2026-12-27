@@ -384,7 +384,7 @@ pub use session::{
     Handoff, HandoffAsk, HandoffMove, HandoffSide, HandoffState, HistoryPage, Message, ModelChange,
     Notice, NoticeTone, Origin, OutputKind, OutputRef, PendingSteer, PermissionModeChange,
     PlanItem, PlanStatus, Post, Recovery, RetryReason, RhoNotice, RunState, Said, SentMessage,
-    Session, SessionSetup, SessionUpdate, SteerId, Switch, ToolCall, ToolContent, ToolKind,
+    Session, SessionSetup, SessionUpdate, Side, SteerId, Switch, ToolCall, ToolContent, ToolKind,
     ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
 };
 pub use session_control::SessionControl;

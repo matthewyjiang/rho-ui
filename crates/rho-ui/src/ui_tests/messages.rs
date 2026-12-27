@@ -1,7 +1,10 @@
 //! What a session and others said to each other: the line of a turn's
 //! messages, the list of whom they went to, and the conversation it opens.
 
-use rho_ui_core::fake_daemon::{Delivered, Started, REPORTED};
+use rho_ui_core::{
+    fake_daemon::{Delivered, Pose, Started, REPORTED},
+    Entry,
+};
 
 use super::*;
 
@@ -32,7 +35,8 @@ enum Sender {
 }
 
 /// Has session `id` message one worker, hear back, then message three and
-/// fail to message one more, and shows it all.
+/// fail to message one more, and shows it all. A bot starts two of them,
+/// which its chat, without their cards, counts as messages.
 fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
     for (parent, (id, title), started) in [
         ("s1", SCROLL, Started::Working),
@@ -42,15 +46,19 @@ fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
         ui.fake().start_session(parent, id, title, started);
     }
     let post = |text| Delivered::Post("", text, Ok(()));
+    let starts = match sender {
+        Sender::Bot => "new",
+        Sender::Session => "prompt",
+    };
     let mut first = vec![
         Delivered::Prompt("Scrolling is slow on my phone."),
-        Delivered::Tell("prompt", SCROLL, ASK, Ok(())),
+        Delivered::Tell(starts, SCROLL, ASK, Ok(())),
     ];
     let mut heard = vec![Delivered::Card(&REPORTED)];
     let mut more = vec![
         Delivered::Prompt("Yes, open it. And get the menu and the guide done too."),
         Delivered::Tell("prompt", SCROLL, "Yes, open the pull request.", Ok(())),
-        Delivered::Tell("prompt", MENU, "Escape should close the menu.", Ok(())),
+        Delivered::Tell(starts, MENU, "Escape should close the menu.", Ok(())),
         Delivered::Tell("prompt", DOCS, "Describe leads in the guide.", Ok(())),
         Delivered::Tell(
             "prompt",
@@ -74,23 +82,25 @@ fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
         ui.fake().deliver_messages(id, turn, reply);
         ui.settle();
     }
-    ui.wait_until("the messages", |_, cx, app| {
-        app.active_session().is_some_and(|view| {
-            let entries = view.read(cx).session().entries();
-            entries
-                .iter()
-                .filter(|entry| entry.sent_to().is_some())
-                .count()
-                == 4
-        })
+    let tells = |entry: &Entry| entry.sent_to().is_some() || matches!(entry, Entry::Child(_));
+    ui.wait_for_session("the messages", |session| {
+        session
+            .entries()
+            .iter()
+            .filter(|entry| tells(entry))
+            .count()
+            == 4
     });
-    let lines: Vec<&'static str> = {
-        let session = ui.session();
-        let sent = session.entries().iter().enumerate();
-        sent.filter(|(_, entry)| entry.sent_to().is_some())
-            .map(|(ix, _)| &*format!("messaged-{ix}").leak())
-            .collect()
-    };
+    let lines: Vec<&'static str> = (ui.session().entries().iter().enumerate())
+        .filter(|(_, entry)| tells(entry))
+        .map(|(ix, _)| &*format!("messaged-{ix}").leak())
+        .collect();
+    // One line a turn.
+    ui.settle();
+    ui.act(|window, _| {
+        let drawn = lines.iter().map(|line| window.try_find(*line).is_some());
+        assert_eq!(drawn.collect::<Vec<_>>(), [true, true, false, false]);
+    });
     at_each_size(ui, "line");
     for (size, name) in SIZES {
         scale_window(ui, 100, size);
@@ -127,4 +137,93 @@ fn a_session_shows_what_it_said_to_others() {
 fn a_bots_chat_shows_whom_it_messaged() {
     let (mut ui, id) = bot::open_chat("messages-bot");
     tour(&mut ui, &id, Sender::Bot);
+}
+
+/// Opens what was said by the button or line `id`.
+fn open(ui: &mut Harness, id: &'static str) {
+    ui.click(id);
+    ui.wait_until("the conversation", |window, _, _| {
+        is_usable(window, "messages-close")
+    });
+}
+
+/// Waits until it is shut, with the session still on screen.
+fn wait_shut(ui: &mut Harness) {
+    ui.wait_until("the transcript", |window, _, _| {
+        window.try_find("messages").is_none() && is_visible(window, "session-view")
+    });
+}
+
+/// A session's card opens what was said since it started. Back and Escape
+/// shut that, before Escape stops a turn, and give the line the keyboard it
+/// had. A request that comes meanwhile can be answered beside it.
+#[test]
+fn a_conversation_leaves_requests_and_the_keyboard_where_they_were() {
+    let mut ui = Harness::start("messages-keys", Script::default());
+    ui.wait_until("the session", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("its messages", |session| !session.is_replaying());
+    ui.fake()
+        .start_session("s1", SCROLL.0, SCROLL.1, Started::Idle);
+    let id = SessionId::from("s1");
+    let asked = [
+        Delivered::Prompt("Fix the scrolling, and tell the themes session."),
+        Delivered::Tell("new", SCROLL, ASK, Ok(())),
+        // One deleted since, which the list no longer has.
+        Delivered::Tell("prompt", ("w9", "Port the themes"), "Wait for it.", Ok(())),
+    ];
+    ui.fake().deliver_messages(&id, &asked, "Both know.");
+    ui.wait_for_session("the messages", |session| {
+        !session.state().is_busy()
+            && session
+                .entries()
+                .iter()
+                .any(|entry| entry.sent_to().is_some())
+    });
+    ui.settle();
+    let (mut card, mut line) = ("", "");
+    for (ix, entry) in ui.session().entries().iter().enumerate() {
+        if matches!(entry, Entry::Child(_)) {
+            card = format!("child-{ix}-messages").leak();
+        } else if entry.sent_to().is_some() {
+            line = format!("messaged-{ix}").leak();
+        }
+    }
+    ui.shot("card");
+    open(&mut ui, card);
+    ui.act(|window, cx| {
+        assert!(is_visible(window, "said-0"));
+        window.press(key("alt-left", "cmd-["), cx);
+    });
+    wait_shut(&mut ui);
+
+    // By the keyboard, from the line.
+    for _ in 0..60 {
+        ui.act(|window, cx| {
+            if window.find(line).focused() != Some(true) {
+                window.press("tab", cx);
+            }
+        });
+    }
+    ui.act(|window, cx| {
+        assert_eq!(window.find(line).focused(), Some(true), "Tab reaches it");
+        window.press("enter", cx);
+    });
+    ui.wait_for_label("messages-between", "first and Port the themes");
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_shut(&mut ui);
+    ui.act(|window, _| assert_eq!(window.find(line).focused(), Some(true)));
+
+    open(&mut ui, card);
+    ui.fake().pose("s1", Pose::Approval("cargo test"));
+    ui.wait_until("the request beside it", |window, _, _| {
+        is_usable(window, "approval-allow-once") && is_usable(window, "messages-close")
+    });
+    at_each_size(&mut ui, "request");
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_shut(&mut ui);
+    ui.settle();
+    ui.act(|window, _| assert!(is_usable(window, "approval-allow-once")));
 }

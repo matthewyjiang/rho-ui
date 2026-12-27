@@ -174,7 +174,7 @@ impl Entry {
         }
     }
 
-    fn opens_turn(&self) -> bool {
+    pub(super) fn opens_turn(&self) -> bool {
         matches!(self, Self::User(_) | Self::Wake(_))
     }
 

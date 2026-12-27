@@ -139,22 +139,6 @@ impl Timeline {
             .any(|row| matches!(row, Row::Message(ix) if entries[*ix].sent_to().is_some()))
     }
 
-    /// The sessions that the messages of the line at `row` went to, each once,
-    /// in the order they were first sent one.
-    pub fn sent_to<'a>(&self, row: usize, entries: &'a [Entry]) -> Vec<&'a SessionId> {
-        let run = match self.turn_of(row) {
-            Some(turn) => self.entries_of(turn..turn + 1),
-            None => 0..self.entries_of(0..0).start,
-        };
-        let mut to = Vec::new();
-        for session in entries[run].iter().filter_map(Entry::sent_to) {
-            if !to.contains(&session) {
-                to.push(session);
-            }
-        }
-        to
-    }
-
     /// Forgets the rows of entries from `from` on, as when entries there
     /// went or moved; [`Self::sync`] then places what is there now.
     /// Returns how many rows are left. Turns opened by forgotten rows go

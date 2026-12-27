@@ -74,6 +74,17 @@ impl FakeDaemon {
             },
         );
         fake.save_session("tally", folder, "Count the words");
+        let counts = ("counts", "Check the counts");
+        fake.deliver_messages(
+            &"checks".into(),
+            &[
+                Delivered::Prompt("Have the counts checked."),
+                Delivered::Tell("new", counts, "Check the counts.", Ok(())),
+                Delivered::Tell("prompt", counts, "Skip the blank lines.", Ok(())),
+                Delivered::Tell("prompt", ("tally", "Count the words"), "Wait.", Ok(())),
+            ],
+            "Both know.",
+        );
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
         fake.put_trigger(tally_trigger());

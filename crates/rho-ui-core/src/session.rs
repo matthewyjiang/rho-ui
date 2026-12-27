@@ -72,7 +72,7 @@ pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use ending::{CutShort, Recovery};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
-pub use messages::{said_with, Said, Sent as SentMessage};
+pub use messages::{said_with, Said, Sent as SentMessage, Side};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 pub use switch::{HandoffAsk, ModelChange, Switch};
 

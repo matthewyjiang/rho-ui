@@ -249,6 +249,10 @@ impl Session {
             let ix = shown[call];
             std::mem::swap(&mut self.entries[ix], &mut older.entries[at]);
             self.split.joined.push(ix);
+            // Its opening says that it sent a message, which has another row.
+            if matches!(&self.entries[ix], Entry::Tool(tool) if tool.sent().is_some()) {
+                self.mark_removed(ix);
+            }
         }
         // The cards and surfaces the updates placed again are shown already.
         older.entries.truncate(paged);

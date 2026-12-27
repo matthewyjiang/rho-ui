@@ -130,7 +130,7 @@ fn session_links_cross_machines() {
         &"s1".into(),
         &[
             Delivered::Prompt("Build"),
-            Delivered::Started("lab:mac:worker"),
+            Delivered::Tell("new", ("lab:mac:worker", "Build"), "Build it", Ok(())),
         ],
         "Started.",
     );
@@ -183,7 +183,10 @@ fn session_links_cross_machines() {
         .expect("a child card");
     ui.wait_for_label(format!("child-{ix}").leak(), "Swift build");
     ui.wait_for_label(format!("child-{ix}-status").leak(), "Done");
-    ui.click(format!("child-{ix}-open").leak());
+    // What was said with it names it so too, and opens it.
+    ui.click(format!("child-{ix}-messages").leak());
+    ui.wait_for_label("messages-between", &format!("{title} and Swift build"));
+    ui.click("messages-open-session");
     ui.wait_for_session("the worker", |s| {
         s.id().as_str() == "worker" && !s.is_replaying()
     });

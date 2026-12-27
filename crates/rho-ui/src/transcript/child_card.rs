@@ -223,11 +223,20 @@ pub(crate) fn render(
         .children(pr)
         .children(status.map(|status| sidebar::status_mark(&id, status, theme)))
         .when_some(target.clone(), |line, target| {
+            let messages = match call.link() {
+                CallLink::Started(session) => Some(Link::Messages(session.clone(), 0)),
+                CallLink::Named(_) | CallLink::Subagent { .. } => None,
+            };
+            let button =
+                |part, icon, label, target| card_button(&id, part, icon, label, target, open);
             line.child(
-                div()
+                h_flex()
                     .flex_shrink_0()
                     .ml(space::SIBLING)
-                    .child(open_button(&id, target, open_label, open)),
+                    .children(messages.map(|messages| {
+                        button("messages", Lucide::MessageSquare, "Messages", messages)
+                    }))
+                    .child(button("open", Lucide::PanelLeftOpen, open_label, target)),
             )
         });
     let glyph = lead(&id, call.link(), theme);
@@ -343,7 +352,8 @@ impl Transcript {
             return None;
         };
         match entries.get(*entry)? {
-            Entry::Child(call) => Some((*entry, call)),
+            // A plain chat has the line of messages instead ([`Self::messaged`]).
+            Entry::Child(call) if !self.is_plain_chat() => Some((*entry, call)),
             _ => None,
         }
     }
@@ -423,14 +433,21 @@ pub(crate) fn excerpt(call: &ChildCall) -> Option<SharedString> {
     plain::lead(call.result()?.text.as_deref()?, plain::Lead::Paragraph)
 }
 
-/// Opens the child, as a click anywhere on its card does: a button, so
-/// the keyboard reaches it too. `label` says what for.
-fn open_button(id: &SharedString, target: Link, label: &'static str, open: &OpenHandler) -> Button {
+/// Opens `target`: the child, as a click anywhere on its card does, so the
+/// keyboard reaches it too, or what was said with it. `label` says what for.
+fn card_button(
+    id: &SharedString,
+    part: &str,
+    icon: Lucide,
+    label: &'static str,
+    target: Link,
+    open: &OpenHandler,
+) -> Button {
     let open = Rc::clone(open);
-    Button::new(SharedString::from(format!("{id}-open")))
+    Button::new(SharedString::from(format!("{id}-{part}")))
         .ghost()
         .xsmall()
-        .icon(Icon::new(Lucide::PanelLeftOpen))
+        .icon(Icon::new(icon))
         .accessibility_label(label)
         .tooltip(label)
         .on_click(move |_, window, cx| {
