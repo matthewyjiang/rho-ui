@@ -7,7 +7,8 @@ import { docsSchema } from '@astrojs/starlight/schema';
 
 // The pages stay where they always were (docs/*.md, docs/guide/*.md), so the
 // repo's links to docs/guide/, docs/architecture.md and docs/testing.md hold.
-const pages = glob({ base: '.', pattern: ['*.md', 'guide/*.md'] });
+// AGENTS.md is for agents, not a page.
+const pages = glob({ base: '.', pattern: ['*.md', '!AGENTS.md', 'guide/*.md'] });
 
 // Starlight's build only reads git dates for pages under src/content/docs, so
 // this loader gives each page its last commit date itself, as `lastUpdated`.
