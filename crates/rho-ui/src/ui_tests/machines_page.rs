@@ -1,6 +1,6 @@
-//! The Machines page's ways in: Add machine, the Advanced menu, the page
-//! without other machines, the last step of first-run setup, and what a
-//! settings search finds (`settings_view/machines.rs`).
+//! The Machines page's ways in: Add machine, the Advanced menu, the last
+//! step of first-run setup, and what a settings search finds
+//! (`settings_view/machines.rs`).
 
 use super::machine_links::{chip, linking, node, open_machines};
 use super::narrow_window::is_in_settings;
@@ -176,32 +176,6 @@ fn copy_settings_fits_a_phone_at_the_largest_text() {
             assert!(right <= edge, "{id} ends at {right}, past {edge}");
         }
     });
-}
-
-/// With no other machine, the page's own Add machine opens the form, in
-/// the graph and in the list, and stays in sight on a phone.
-#[test]
-fn a_page_without_machines_offers_to_add_one() {
-    let local = FakeDaemon::start(linking());
-    let mut ui = open_machines("machines-none", &local, &[], WIDE, StateDb::in_memory());
-    ui.wait_until("this machine's node", |window, _, _| {
-        is_visible(window, node("local")) && is_visible(window, "machines-none-add")
-    });
-    ui.settle();
-    shots(&mut ui, "graph");
-    for view in ["machines-view-graph", "machines-view-list"] {
-        ui.click(view);
-        ui.click("machines-none-add");
-        ui.wait_until("the form to add a machine", |window, _, _| {
-            is_visible(window, "new-machine-host")
-        });
-        ui.click("machine-inspector-close");
-    }
-    ui.settle();
-    shots(&mut ui, "list");
-    scale_window(&mut ui, 100, PHONE);
-    ui.act(|window, _| assert!(is_in_settings(window, "machines-none-add")));
-    shots(&mut ui, "phone");
 }
 
 /// A settings search finds the page by its tools' names, and by the names

@@ -18,7 +18,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    group_box::GroupBoxVariant,
+    group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
     h_flex,
     input::{InputEvent, InputState},
     menu::PopupMenuItem,
@@ -31,7 +31,8 @@ use gpui_kit::{
     div, point, rems, size, Anchor, AnyElement, App, AppContext as _, BorrowAppContext as _,
     ClickEvent, Context, Div, Entity, FontWeight, Global, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use rho_ui_core::{server::wire::LinkedAsk, KeyThere};
 use rho_ui_widgets::graph::{GraphModel, GraphState};
@@ -43,9 +44,9 @@ use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
 use self::mcp::McpFields;
 use self::setup::SetupFields;
-use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
+use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
-    design::space,
+    design::{space, LIST_ROW},
     keys::in_page,
     machines::{
         self, tell_key_stays, MachineId, Machines, PageServer, Reach, RemoteMachine, Unused,
@@ -330,10 +331,6 @@ const TOOLBAR_ROW: Rems = rems(2.);
 fn toolbar_stacks(across: Rems) -> bool {
     across.0 < TOOLBAR_SMALL.0
 }
-
-/// What [`SettingsView::no_machines`] takes of the graph's height, while
-/// that leaves the graph what the shortest dialog gives it.
-const NO_MACHINES: Rems = rems(6.);
 
 /// Reserve the top of the inspector alongside the fitted network. In a
 /// short window leave its two-line heading, in taller ones its first rows.
@@ -689,20 +686,11 @@ impl SettingsView {
         let inspector = inspected
             .clone()
             .and_then(|inspected| self.inspector(inspected, &entity, window, cx));
-        // Only while nothing is selected.
-        let none = inspector
-            .is_none()
-            .then(|| self.no_machines(shown, cx))
-            .flatten();
         let view = match shown {
-            View::List => self.list_view(room, inspector, none, &entity, cx),
+            View::List => self.list_view(room, inspector, &entity, cx),
             View::Graph => {
                 let height = if inspector.is_some() {
                     inspected_height(fill)
-                } else if none.is_some() {
-                    // The view's gap is 1 rem.
-                    let least = fill.0.min(MIN_HEIGHT_REMS - AROUND_VIEW.0);
-                    rems((fill.0 - NO_MACHINES.0 - 1.).max(least))
                 } else {
                     fill
                 };
@@ -740,7 +728,6 @@ impl SettingsView {
                     .track_scroll(scroll)
                     .overflow_y_scroll()
                     .child(drawn)
-                    .children(none)
                     .children(inspector.map(|inspector| inspector.w_full().flex_shrink_0()));
                 div()
                     .relative()
@@ -759,24 +746,27 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The list in `room`, with `none` under it, and `inspector` beside it,
-    /// or below it where that is too narrow.
+    /// The list in `room`, and `inspector` beside it, or below it where that
+    /// is too narrow.
     fn list_view(
         &self,
         room: Size<Rems>,
         inspector: Option<ObservedElement<Stateful<Div>>>,
-        none: Option<AnyElement>,
         entity: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
         let (across, fill) = (room.width, room.height);
         let beside = inspector.is_some() && across.0 >= list::WIDTH.0 + 1. + INSPECTOR_LEAST.0;
         let height = if inspector.is_some() && !beside {
-            rems((fill.0 - INSPECTOR_IN_SIGHT.0).max(crate::design::LIST_ROW.0))
+            rems((fill.0 - INSPECTOR_IN_SIGHT.0).max(LIST_ROW.0))
         } else {
             fill
         };
-        let list = self.machine_rows(height, entity, cx);
+        let height = rems((height.0 - 2. * space::PART.0).max(0.));
+        let list = GroupBox::new()
+            .fill()
+            .content_style(StyleRefinement::default().p(space::PART))
+            .child(self.machine_rows(height, entity, cx));
         h_flex()
             .w_full()
             .flex_wrap()
@@ -791,8 +781,7 @@ impl SettingsView {
                             slot.w_full()
                         }
                     })
-                    .child(list)
-                    .children(none),
+                    .child(list),
             )
             .children(inspector.map(|inspector| inspector.flex_1().min_w_0()))
             .into_any_element()
@@ -870,8 +859,10 @@ impl SettingsView {
             .label("Pair device…")
             .with_size(size)
             .when(!narrow, |pair| pair.icon(Lucide::Smartphone));
-        let add = Self::add_machine_button("machines-add", cx)
-            .primary()
+        let add = Button::new("machines-add")
+            .label("Add machine")
+            .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx)))
+            .outline()
             .with_size(size)
             .when(!narrow, |add| add.icon(Lucide::Plus));
         let views = div().when(links, |slot| {
@@ -950,44 +941,6 @@ impl SettingsView {
                         }),
                 )
             })
-    }
-
-    /// Opens the page to add a machine.
-    fn add_machine_button(id: &'static str, cx: &mut Context<'_, Self>) -> Button {
-        Button::new(id)
-            .label("Add machine")
-            .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx)))
-    }
-
-    /// What the page says, under this machine, while Rho UI has no other
-    /// and `view` shows none linked with it. The graph also shows one that
-    /// unlinked itself.
-    fn no_machines(&self, view: View, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
-        let linked = match view {
-            View::List => !self.peers(cx).is_empty(),
-            View::Graph => !self.mesh(cx).peers.is_empty(),
-        };
-        if linked || !cx.global::<Settings>().machines.is_empty() {
-            return None;
-        }
-        let none = v_flex()
-            .id("machines-none")
-            .test_support()
-            .w_full()
-            .h(NO_MACHINES)
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child("No machines")
-            .child(
-                Self::add_machine_button("machines-none-add", cx)
-                    .outline()
-                    .small(),
-            );
-        Some(none.into_any_element())
     }
 }
 
