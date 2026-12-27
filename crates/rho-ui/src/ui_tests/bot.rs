@@ -1019,7 +1019,8 @@ fn a_bots_message_draws_its_picture_and_links_its_file() {
     let plot = home.join("bot/plot.png");
     std::fs::create_dir(home.join("bot")).expect("make the bot's folder");
     std::fs::write(&plot, crate::attachments::png(640, 320, BLUE)).expect("write the picture");
-    let plot = plot.display();
+    // Markdown reads a Windows path's `\.` as an escaped dot.
+    let plot = plot.display().to_string().replace('\\', "/");
     let ui = open_page("bot-picture");
     ui.fake().set_rho_home(&home);
     let (mut ui, id) = open_chat_from(ui);
