@@ -378,12 +378,13 @@ struct SettingsView {
 
 impl SettingsView {
     fn new(app: AppState, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let trigger_fields = TriggersFields::new(&app, cx);
         let AppState {
             machines,
             rho_settings,
             auths,
             worktrees,
-            triggers,
+            triggers: _,
             bots,
             configured,
             machine,
@@ -396,7 +397,7 @@ impl SettingsView {
             installs,
             updates,
             new_session,
-            open_session,
+            open_session: _,
             open_bot,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
@@ -442,15 +443,9 @@ impl SettingsView {
                 cx,
             ),
             configured: ConfiguredFields::new(
-                &machines,
-                configured,
-                project,
-                session,
-                projects,
-                workspaces.clone(),
-                cx,
+                &machines, configured, project, session, projects, workspaces, cx,
             ),
-            triggers: TriggersFields::new(triggers, sidebar.clone(), workspaces, open_session, cx),
+            triggers: trigger_fields,
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             shared_setup: SharedSetupFields::new(&machines, &rho_settings, cx),

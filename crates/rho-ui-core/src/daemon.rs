@@ -493,8 +493,7 @@ impl From<rho_protocol::SessionId> for SessionId {
     }
 }
 
-/// For a [`ListedTrigger`] a test makes.
-#[cfg(feature = "test-support")]
+/// For a [`rho_protocol::Trigger`] that runs in the session.
 impl From<SessionId> for rho_protocol::SessionId {
     fn from(id: SessionId) -> Self {
         id.to_wire()

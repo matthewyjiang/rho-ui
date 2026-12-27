@@ -206,7 +206,7 @@ impl Fake {
     }
 
     /// Waits while a test holds [`Answers::EntryWrites`].
-    async fn entry_write(&self) -> Result<(), RpcError> {
+    pub(super) async fn entry_write(&self) -> Result<(), RpcError> {
         let wait = self.lock().answer_holds.of(Answers::EntryWrites).arrive();
         hold::released(wait).await
     }
@@ -1430,7 +1430,12 @@ impl Service for Fake {
             features.insert(DaemonFeature::WorktreeDelete);
         }
         if state.triggers.served() {
-            features.insert(DaemonFeature::Triggers);
+            features.extend([
+                DaemonFeature::Triggers,
+                DaemonFeature::TriggerDailyLimit,
+                DaemonFeature::TriggerAgentAndMode,
+                DaemonFeature::TriggerOnce,
+            ]);
         }
         if state.bot.methods == BotMethods::Multiple {
             features.insert(DaemonFeature::MultipleBots);

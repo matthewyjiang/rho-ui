@@ -1,17 +1,29 @@
-//! A trigger in words, the same as rho's own (`app/triggers/wording.rs`
-//! there): when it runs, and how it stands.
+//! A trigger in words: when it runs, as the form that sets it says it, and
+//! how it stands, as rho's own (`app/triggers/wording.rs` there).
 
 use gpui_kit::{component::Theme, Hsla};
 use rho_ui_core::{JobState, ListedTrigger, TriggerHold, TriggerTime};
 
 use crate::time::{clock_beside, now_unix};
 
-/// "Every hour", "Every 5 minutes", "Every day at 09:00" or "By hand".
+/// What runs only when a person runs it.
+pub(crate) const BY_HAND: &str = "Only when I run it";
+
+/// What runs once, as soon as its check prints something.
+pub(crate) const ONCE_FOUND: &str = "Once, when a check finds something";
+
+/// "Every hour", "Every 5 minutes", "Every day at 09:00", "Once, at Dec 27
+/// 09:00", [`ONCE_FOUND`] or [`BY_HAND`].
 pub(crate) fn when(time: Option<&TriggerTime>) -> String {
     match time {
-        None => "By hand".to_owned(),
+        None => BY_HAND.to_owned(),
         Some(TriggerTime::Every { seconds }) => every(*seconds),
         Some(TriggerTime::Daily { at }) => format!("Every day at {at}"),
+        Some(TriggerTime::Once {
+            at: Some(at),
+            every_seconds: None,
+        }) => format!("Once, at {}", clock_beside(*at, now())),
+        Some(TriggerTime::Once { .. }) => ONCE_FOUND.to_owned(),
         // A kind a newer rho sends.
         Some(_) => "On a schedule".to_owned(),
     }
@@ -40,8 +52,16 @@ pub(crate) fn last_ran(listed: &ListedTrigger) -> Option<String> {
     })
 }
 
-/// When `listed` next runs by itself: "next 16:00".
+/// When `listed` next runs by itself: "next 16:00". Nothing for one that
+/// runs once at a time, which [`when`] says.
 pub(crate) fn next_runs(listed: &ListedTrigger) -> Option<String> {
+    if let Some(TriggerTime::Once {
+        every_seconds: None,
+        ..
+    }) = listed.trigger.when
+    {
+        return None;
+    }
     let next = clock_beside(listed.next_run?, now());
     Some(format!("next {next}"))
 }

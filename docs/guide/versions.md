@@ -24,10 +24,10 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
 | 3.32 | [Kiro](./kiro). It and Devin need [switching on](./settings#experimental). [Editing files](./files-and-changes). **Conflicts** and **Ready to merge** on [pull requests](./pull-requests). Turn ticks for every turn, right after Rho UI starts and in a session opened while it works. An edit's changed lines in a reopened session, if Rho 3.32+ ran it. |
-| 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). Triggers, in a session's title bar and **Settings → Triggers**. Merging [multi-repository PRs](./pull-requests). PRs of [a folder's repositories](./pull-requests). [Multi-repository changes](./files-and-changes). [Sync settings](./sync-settings). Earlier turns' endings. |
+| 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). [Triggers](./triggers). Merging [multi-repository PRs](./pull-requests). PRs of [a folder's repositories](./pull-requests). [Multi-repository changes](./files-and-changes). [Sync settings](./sync-settings). Earlier turns' endings. |
 | 3.34 | [Automatic compaction](./settings#rho). [Suggested next message](./suggested-message). |
-| 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). |
-| 3.36 | [Multiple bots](./sessions#private-bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). |
+| 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). Trigger [daily limits](./triggers). |
+| 3.36 | [Multiple bots](./sessions#private-bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). [Triggers](./triggers): one-time, agent, permissions. |
 | 3.37 | [Discord: web, shell, post approval and default mode](./settings#work-requests-in-discord). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
