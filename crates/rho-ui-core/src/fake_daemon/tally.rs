@@ -6,7 +6,8 @@ use std::{path::Path, time::Duration};
 use rho_protocol::{
     Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer,
     BotWorkApproval, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PermissionMode,
-    PullRequestId, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
+    PullRequestId, SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime,
+    WorktreeVerdict,
 };
 
 use super::{
@@ -85,6 +86,11 @@ impl FakeDaemon {
             ],
             "Both know.",
         );
+        // Saved, so not Done: its row stays under Working.
+        let mut state = fake.service.lock();
+        let checks = state.sessions.get_mut("checks").expect("saved above");
+        checks.seen = SessionSeen::default();
+        drop(state);
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
         fake.put_trigger(tally_trigger());
