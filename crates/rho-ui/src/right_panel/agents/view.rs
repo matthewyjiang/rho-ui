@@ -283,8 +283,8 @@ impl AgentsSurface {
                     let workers = stream.workers.iter().copied();
                     std::iter::once(stream.row).chain(workers)
                 });
-                // One too deep in the tree for these still asks the person.
-                for ix in family.chain(tree.asks.iter().map(|line| line.row)) {
+                // One too deep in the tree for these still waits for the person.
+                for ix in family.chain(tree.waiting.iter().copied()) {
                     if !carded.insert(ix) {
                         continue;
                     }
