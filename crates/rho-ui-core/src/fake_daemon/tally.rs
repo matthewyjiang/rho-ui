@@ -98,6 +98,8 @@ impl FakeDaemon {
         let mut channel =
             BotChannel::new("c-agents", "agents", server.clone(), home.join("agents"));
         channel.work_approval = Some(BotWorkApproval::new(true, "first".into()));
+        channel.post_approval = Some(BotWorkApproval::new(true, "first".into()));
+        channel.web_access = Some(false);
         channel.accounts = vec![BotAccount::new("u-john", "john", BotLevel::Ask)];
         let mut discord = BotDiscord::new("app-1", "matt", "https://discord.com/x");
         discord.connection = BotConnection::Connected;

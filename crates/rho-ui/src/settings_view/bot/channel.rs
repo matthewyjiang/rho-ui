@@ -90,6 +90,20 @@ pub(super) struct ChannelRow {
     unfolded: bool,
 }
 
+/// A setting of the channel that is on or off.
+struct Toggle {
+    /// Its part of the switch's id.
+    id: &'static str,
+    label: &'static str,
+    /// What to know before changing it.
+    help: &'static str,
+    /// What a refusal says couldn't be changed.
+    what: &'static str,
+    on: bool,
+    /// What a click asks for.
+    change: BotChannelChange,
+}
+
 impl ChannelRow {
     pub(super) fn new(
         fields: &BotFields,
@@ -154,7 +168,10 @@ impl ChannelRow {
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
                 .child(part("Access", self.access(options, cx), options, cx))
-                .children(self.work_approval(options, cx))
+                .children(
+                    self.switches()
+                        .map(|toggle| self.switch(toggle, options, cx)),
+                )
                 .children(self.lead(options, cx))
                 .child(part("Folders", self.can_read(options, cx), options, cx))
         });
@@ -169,27 +186,60 @@ impl ChannelRow {
             .into_any_element()
     }
 
-    fn work_approval(&self, options: &RenderOptions, cx: &App) -> Option<Div> {
-        const LABEL: &str = "Require approval for work requests";
-        const HELP: &str =
-            "Ask me before starting a new session or sending a message to the designated lead.";
-        self.key.id.as_ref()?;
-        let approval = self.channel.work_approval.as_ref()?;
-        let change = BotChannelChange::WorkApproval {
-            revision: approval.revision.clone(),
-            required: !approval.required,
-        };
-        let pending = self
-            .bots
-            .read(cx)
-            .pending(&self.key, &self.channel.id, &change);
-        let submit = self.changes(
+    /// What the owner switches on or off here, but for what this Rho is too
+    /// old to change.
+    fn switches(&self) -> impl Iterator<Item = Toggle> + '_ {
+        let work = self.channel.work_approval.as_ref().map(|approval| Toggle {
+            id: "work-approval",
+            label: "Require approval for work requests",
+            help:
+                "Ask me before starting a new session or sending a message to the designated lead.",
+            what: "work approval",
+            on: approval.required,
+            change: BotChannelChange::WorkApproval {
+                revision: approval.revision.clone(),
+                required: !approval.required,
+            },
+        });
+        let posts = self.channel.post_approval.as_ref().map(|approval| Toggle {
+            id: "post-approval",
+            label: "Require approval for posts",
+            help: "Ask me before the bot sends a post I asked for in its private chat.",
+            what: "post approval",
+            on: approval.required,
+            change: BotChannelChange::PostApproval {
+                revision: approval.revision.clone(),
+                required: !approval.required,
+            },
+        });
+        let web = self.channel.web_access.map(|allowed| Toggle {
+            id: "web-access",
+            label: "Web access",
+            help: "Anyone who can ask here can have the bot search the web at your cost. \
+                   What it reads here could end up in a search.",
+            what: "web access",
+            on: allowed,
+            change: BotChannelChange::WebAccess(!allowed),
+        });
+        let switches = [work, posts, web].into_iter().flatten();
+        switches.filter(|_| self.key.id.is_some())
+    }
+
+    fn switch(&self, toggle: Toggle, options: &RenderOptions, cx: &App) -> Div {
+        let Toggle {
+            id,
+            label,
+            help,
+            what,
+            on,
             change,
-            format!("Couldn't change work approval for {}", self.name),
-        );
-        let switch = Switch::new(self.id("work-approval"))
-            .accessibility_label(format!("{LABEL} in {}", self.name))
-            .checked(approval.required)
+        } = toggle;
+        let bots = self.bots.read(cx);
+        let pending = bots.pending(&self.key, &self.channel.id, &change);
+        let submit = self.changes(change, format!("Couldn't change {what} for {}", self.name));
+        let switch = Switch::new(self.id(id))
+            .accessibility_label(format!("{label} in {}", self.name))
+            .checked(on)
             .disabled(pending)
             .with_size(options.size())
             .on_click(move |_, window, cx| submit(window, cx));
@@ -197,18 +247,16 @@ impl ChannelRow {
             .flex_1()
             .min_w_0()
             .gap(space::PART)
-            .child(LABEL)
-            .child(hint(HELP, cx));
-        Some(
-            h_flex()
-                .items_start()
-                .gap(space::GROUP)
-                .when(!options.layout().is_vertical(), |row| {
-                    row.pl(PART_WIDTH + space::GROUP)
-                })
-                .child(text)
-                .child(switch),
-        )
+            .child(label)
+            .child(hint(help, cx));
+        h_flex()
+            .items_start()
+            .gap(space::GROUP)
+            .when(!options.layout().is_vertical(), |row| {
+                row.pl(PART_WIDTH + space::GROUP)
+            })
+            .child(text)
+            .child(switch)
     }
 
     fn chevron(&self) -> Button {

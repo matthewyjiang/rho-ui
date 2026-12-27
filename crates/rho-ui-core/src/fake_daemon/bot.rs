@@ -8,11 +8,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
     BotChannelLeadParams, BotChannelLeadResponse, BotChannelLevelParams, BotChannelOpenResponse,
-    BotChannelParams, BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse,
-    BotConnection, BotDiscord, BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder,
-    BotGetParams, BotId, BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval,
-    BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse,
-    BotState, BotVisibleChannel, BotWatch, DaemonIdentity, ErrorCode, RpcError, SessionId,
+    BotChannelParams, BotChannelWebAccessParams, BotChannelWorkApprovalParams,
+    BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord,
+    BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder, BotGetParams, BotId,
+    BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval, BotRemovalParams,
+    BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse, BotState,
+    BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -179,6 +180,24 @@ impl FakeBot {
             None => self.leads.remove(&of),
         };
         Ok(())
+    }
+
+    /// Changes the approval that `of` picks, unless it changed since the
+    /// client read it.
+    fn set_approval(
+        &self,
+        params: BotChannelWorkApprovalParams,
+        of: impl FnOnce(&mut BotChannel) -> Option<&mut BotWorkApproval>,
+    ) -> Result<BotChangeResponse, RpcError> {
+        self.change(Some(&params.bot_id), &params.channel, |channel| {
+            let approval = of(channel)
+                .filter(|approval| approval.revision == params.revision)
+                .ok_or_else(|| failed("The approval setting changed."))?;
+            approval.required = params.required;
+            approval.revision = format!("next-{}", params.revision);
+            Ok(())
+        })?;
+        Ok(BotChangeResponse::default())
     }
 
     /// Has `change` made to `channel`, one the bot answers in.
@@ -541,19 +560,31 @@ impl BotService for Fake {
 
     async fn set_work_approval(
         &self,
-        params: rho_protocol::BotChannelWorkApprovalParams,
+        params: BotChannelWorkApprovalParams,
+    ) -> Result<BotChangeResponse, RpcError> {
+        self.bot_call().await?;
+        let of = |channel: &mut BotChannel| channel.work_approval.as_mut();
+        self.lock().bot.set_approval(params, of)
+    }
+
+    async fn set_post_approval(
+        &self,
+        params: BotChannelWorkApprovalParams,
+    ) -> Result<BotChangeResponse, RpcError> {
+        self.bot_call().await?;
+        let of = |channel: &mut BotChannel| channel.post_approval.as_mut();
+        self.lock().bot.set_approval(params, of)
+    }
+
+    async fn set_web_access(
+        &self,
+        params: BotChannelWebAccessParams,
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         self.lock()
             .bot
             .change(Some(&params.bot_id), &params.channel, |channel| {
-                let approval = channel
-                    .work_approval
-                    .as_mut()
-                    .filter(|approval| approval.revision == params.revision)
-                    .ok_or_else(|| failed("Work approval changed."))?;
-                approval.required = params.required;
-                approval.revision = format!("next-{}", params.revision);
+                channel.web_access = Some(params.allowed);
                 Ok(())
             })?;
         Ok(BotChangeResponse::default())
