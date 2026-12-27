@@ -246,8 +246,8 @@ impl PullRequestSurface {
             .map(|detail| {
                 // The forge gives a picture only with what its person posts.
                 let picture = every_post(detail)
-                    .find(|post| post.author == detail.author)
-                    .and_then(|post| post.avatar_url.as_deref());
+                    .filter(|post| post.author == detail.author)
+                    .find_map(|post| post.avatar_url.as_deref());
                 div()
                     .id("pull-request-author")
                     .test_support()
