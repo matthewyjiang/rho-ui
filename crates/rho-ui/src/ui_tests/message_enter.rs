@@ -4,7 +4,7 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::{px, ListOffset, Pixels};
 use rho_ui_core::{fake_daemon::Script, Entry};
 
-use super::{is_visible, Harness};
+use super::{history::open_menu, is_visible, menu_labels, Harness};
 
 /// The space between the reply before the user message `ix` and the message,
 /// which only the message's entrance changes.
@@ -73,4 +73,17 @@ fn a_sent_message_rises_into_place() {
     // Older history paged in above it, so it moved down the entries.
     let ix = newest(&mut ui);
     assert_eq!(gap(&mut ui, ix), rest, "back, it is at rest");
+}
+
+/// The menu of a message just sent stays open as the message comes to rest.
+#[test]
+fn a_menu_outlasts_its_messages_entrance() {
+    let mut ui = Harness::start("message-enter-menu", Script::default());
+    ui.open_old_session();
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    let ix = newest(&mut ui);
+    let message = ui.entry_id("user", ix);
+    open_menu(&mut ui, &message);
+    ui.act(|window, _| assert_eq!(menu_labels(window), ["Copy"]));
 }

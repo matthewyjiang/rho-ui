@@ -1863,9 +1863,9 @@ impl Transcript {
 
     /// The row of `message`, which rises into place if it is the user's
     /// message that just came. Drawn again after that, as when scrolled
-    /// back to, it is at rest. The entrance wraps the row while it may
-    /// play, so the row's element IDs change once as it ends; its text keeps
-    /// its state, which lives in an entity.
+    /// back to, it is at rest, under the same ID: were that to go as the
+    /// entrance ends, the IDs in the row would change, and its menu, if
+    /// open, would shut.
     fn with_entrance(&self, message: &Entry, row: AnyElement, cx: &App) -> AnyElement {
         let Entry::User(message) = message else {
             return row;
@@ -1877,11 +1877,13 @@ impl Transcript {
                 .saturating_duration_since(*at);
             id == message.id() && motion::still_entering(ago, cx)
         });
-        if !entering {
-            return row;
-        }
         let id = ElementId::Name(format!("enter-{}", message.id()).into());
-        motion::enter(id, div().w_full().child(row), cx).into_any_element()
+        let row = div().w_full().child(row);
+        if entering {
+            motion::enter(id, row, cx).into_any_element()
+        } else {
+            row.id(id).into_any_element()
+        }
     }
 
     /// The card of the child `call` started, entry `entry`, at `row`.
