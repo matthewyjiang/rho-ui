@@ -6,7 +6,7 @@ use rho_ui_core::fake_daemon::Pose;
 use super::*;
 
 /// The second lead, which the first started, has its own row and all that
-/// is under it. The first's Agents tab keeps one plain row for it, which
+/// is under it. The first's Agents tab keeps one row for it, which
 /// opens it as a lead, with nothing above it to go back to.
 #[test]
 fn a_lead_another_lead_started_is_a_main_session() {
@@ -52,6 +52,10 @@ fn a_lead_another_lead_started_is_a_main_session() {
             assert!(!is_visible(window, id), "{id} is the second lead's");
         }
     });
+    assert_eq!(
+        ui.label("agents-item-local-second-rollup").as_deref(),
+        Some("2 agents · 1 needs you")
+    );
     shots(&mut ui, "sidebar");
 
     ui.click("agents-item-local-second");

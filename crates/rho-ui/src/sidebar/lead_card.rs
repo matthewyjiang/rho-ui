@@ -65,9 +65,9 @@ pub(crate) fn rollup_line(
     }
     let own = rollup.says.and_then(|says| match says {
         Says::Status(status) => Some(status),
-        Says::Note(_) | Says::State(_) => None,
+        Says::Note(_) | Says::State(_) | Says::Idle => None,
     });
-    let under = (rollup.under).and_then(|counts| Under::of(counts, own, theme));
+    let under = (rollup.under).and_then(|counts| Under::in_agents(counts, own, theme));
     let says = rollup.says.map(|says| says_shown(says, theme));
     let label = [
         rollup.progress.map(|progress| {
@@ -103,7 +103,7 @@ pub(crate) fn rollup_line(
             .min_w_0()
             .gap_1()
             .text_color(color)
-            .child(Icon::new(icon).xsmall().flex_shrink_0())
+            .children(icon.map(|icon| Icon::new(icon).xsmall().flex_shrink_0()))
             .child(div().min_w_0().truncate().child(word))
     });
     let line = h_flex()
@@ -162,17 +162,18 @@ fn checks_dot(id: &str, check: Check, theme: &Theme) -> impl IntoElement {
         .test_support()
 }
 
-/// How what a rollup says reads, its word, icon and color: a session's status
-/// as its row in the sidebar has it, and a pull request's note and state as
-/// the Pull request surface does.
-pub(crate) fn says_shown(says: Says, theme: &Theme) -> (SharedString, Lucide, Hsla) {
-    let pr = |(word, icon, color): (&'static str, _, _)| (word.into(), icon, color);
+/// How what a rollup says reads, its word, icon if any, and color: a
+/// session's status as its row in the sidebar has it, and a pull request's
+/// note and state as the Pull request surface does.
+pub(crate) fn says_shown(says: Says, theme: &Theme) -> (SharedString, Option<Lucide>, Hsla) {
+    let pr = |(word, icon, color): (&'static str, _, _)| (word.into(), Some(icon), color);
     match says {
         Says::Status(status) => {
             let (icon, color) = status_icon(status, theme);
-            (status.word().into(), icon, color)
+            (status.word().into(), Some(icon), color)
         }
         Says::Note(note) => pr(note_shown(note, theme)),
         Says::State(state) => pr(state_shown(state, theme)),
+        Says::Idle => ("Idle".into(), None, theme.muted_foreground),
     }
 }

@@ -231,7 +231,7 @@ fn a_session_at_rest_says_what_the_panel_notes() {
                         let says = rollup.says.expect("how it stands");
                         assert_eq!(
                             sidebar::says_shown(says, &theme),
-                            (word.into(), icon, color),
+                            (word.into(), Some(icon), color),
                             "{subject}: {state:?}, {checks:?}, {merge:?}, {review:?}"
                         );
                     }
@@ -242,8 +242,9 @@ fn a_session_at_rest_says_what_the_panel_notes() {
 }
 
 /// A row says its session's status with the sidebar's word, icon and color,
-/// whatever its place in the tree and whatever its pull request says. So it
-/// does what is under its session: instead of how its pull request stands,
+/// but for Done (see `rho-ui-core`'s tests of the lead's tree), whatever its
+/// place in the tree and whatever its pull request says. It also says who
+/// under its session needs the user: instead of how its pull request stands,
 /// or as an icon beside its own status.
 #[test]
 fn every_status_shows_as_in_the_sidebar() {
@@ -258,7 +259,6 @@ fn every_status_shows_as_in_the_sidebar() {
         Status::Asking,
         Status::Background,
         Status::Watching,
-        Status::Done,
         Status::Failed,
         Status::CantRestore,
         Status::Queued(None),
@@ -271,7 +271,7 @@ fn every_status_shows_as_in_the_sidebar() {
             let row = list.row(&SessionKey::local(subject)).expect("listed");
             assert_eq!(row.status(), Some(status), "{subject}'s row in the sidebar");
             let (icon, color) = sidebar::status_icon(status, &theme);
-            let want = (SharedString::from(status.word()), icon, color);
+            let want = (SharedString::from(status.word()), Some(icon), color);
             for pr in [None, Some(failing), Some(merged)] {
                 let says = rolled_up(&list, subject, pr).says.expect("a status");
                 assert_eq!(
@@ -294,7 +294,8 @@ fn every_status_shows_as_in_the_sidebar() {
             let case = format!("{subject}, {own:?}");
             assert_eq!(rollup.says, own.map(Says::Status), "{case}");
             assert_eq!(rollup.check, Some(Check::Failing), "{case}");
-            let shown = Under::of(rollup.under.expect("a count"), own, &theme).expect("one waits");
+            let shown =
+                Under::in_agents(rollup.under.expect("a count"), own, &theme).expect("one waits");
             assert_eq!(shown.words.as_deref(), words, "{case}");
             let look = sidebar::status_icon(waits, &theme);
             assert_eq!((shown.icon, shown.color), look, "{case}");

@@ -78,6 +78,7 @@ use crate::{
 };
 
 mod add_setup;
+mod agent_results;
 mod agent_sign_in;
 mod agents;
 mod agents_settings;
