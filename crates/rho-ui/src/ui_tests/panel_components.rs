@@ -39,7 +39,7 @@ export default () => (
     <Button icon="plus" label="Outline" onPress={no} />
     <Button label="Outline" disabled onPress={no} />
     <Button look="ghost" label="Ghost" onPress={no} />
-    <Button look="ghost" icon="ellipsis" name="More" onPress={no} />
+    <Button look="ghost" icon="trash" name="Delete" onPress={no} />
     <Button look="danger" icon="trash" label="Danger" onPress={no} />
     <Checkbox label="Off" checked={false} onChange={no} />
     <Checkbox label="On" checked onChange={no} />
@@ -191,10 +191,7 @@ fn buttons() -> Vec<(&'static str, AnyElement)> {
         ),
         (
             "icon button",
-            button("f")
-                .ghost()
-                .icon(Lucide::Ellipsis)
-                .into_any_element(),
+            button("f").ghost().icon(Lucide::Trash).into_any_element(),
         ),
         (
             "danger button",
@@ -254,9 +251,10 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
     opened.expect("open Kit's window")
 }
 
-/// How much of a control may look other than Kit's: a share of its pixels,
-/// each off by more than [`OFF`] of 255 in a color.
-const SHARE: f64 = 0.02;
+/// How much of what is drawn of a control may look other than Kit's: a share
+/// of its pixels, each off by more than [`OFF`] of 255 in a color. The edges of
+/// icons are smoothed otherwise: that was 3.3 % at the most.
+const SHARE: f64 = 0.06;
 const OFF: u8 = 24;
 
 /// Every component of a panel is drawn as Kit draws the control it is named
@@ -283,7 +281,11 @@ fn a_panels_components_look_like_kits() {
             ui.poll(
                 WAIT,
                 "a panel that looks like Kit's controls",
-                |ui| differences(ui, &twin, panel, name).is_empty(),
+                |ui| {
+                    // The controls fade to the new colors.
+                    ui.cx.advance_clock(Duration::from_millis(50));
+                    differences(ui, &twin, panel, name).is_empty()
+                },
                 |ui| differences(ui, &twin, panel, name).join(", "),
             );
         }
@@ -324,25 +326,38 @@ fn differences(
             .find(|pixel| f64::from(*pixel) >= at)
             .unwrap_or(0)
     };
-    rows.into_iter()
-        .filter_map(|(name, at)| {
-            let (mut off, mut all) = (0_u32, 0_u32);
+    let left = device(panel.left());
+    let top = device(panel.top());
+    let blank = kits.get_pixel(0, 0).0;
+    let off = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > OFF);
+    // nsh makes a line of text a whole number of pixels high, which Kit
+    // doesn't, so each control may stand a device pixel further down.
+    let mut lower = 0;
+    let mut wrong = Vec::new();
+    for (name, at) in rows {
+        let share = |lower: u32| {
+            let (mut other, mut drawn) = (0_u32, 0_u32);
             for y in device(at.top())..device(at.bottom()) {
                 for x in device(at.left())..device(at.right()) {
                     let kit = kits.get_pixel(x, y).0;
-                    let our = ours
-                        .get_pixel(x + device(panel.left()), y + device(panel.top()))
-                        .0;
-                    all += 1;
-                    off += u32::from(
-                        kit.iter()
-                            .zip(our)
-                            .any(|(kit, our)| kit.abs_diff(our) > OFF),
-                    );
+                    let mut ours = (0..3).map(|near| {
+                        let y = (top + y + lower + near).saturating_sub(1);
+                        ours.get_pixel(left + x, y).0
+                    });
+                    if off(kit, blank) || ours.clone().nth(1).is_some_and(|our| off(our, blank)) {
+                        drawn += 1;
+                        other += u32::from(ours.all(|our| off(kit, our)));
+                    }
                 }
             }
-            let share = f64::from(off) / f64::from(all);
-            (share > SHARE).then(|| format!("{name}: {:.1} % of its pixels", share * 100.))
-        })
-        .collect()
+            f64::from(other) / f64::from(drawn.max(1))
+        };
+        let (here, below) = (share(lower), share(lower + 1));
+        lower += u32::from(below < here);
+        let share = here.min(below);
+        if share > SHARE {
+            wrong.push(format!("{name}: {:.1} % of its pixels", share * 100.));
+        }
+    }
+    wrong
 }

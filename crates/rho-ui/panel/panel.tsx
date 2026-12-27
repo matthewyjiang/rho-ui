@@ -62,7 +62,7 @@ export const Text = (props: Props<typeof Panels.Text>) => (
   </Line>
 );
 
-export function List<T>(props: { items: readonly T[]; empty: string; id?: (item: T) => string | number; children: (item: () => T) => Children }) {
+export function List<T>(props: Parameters<typeof Panels.List<T>>[0]) {
   const where = place();
   const id = (item: T) => String(props.id ? props.id(item) : (item as { id: string | number }).id);
   return (

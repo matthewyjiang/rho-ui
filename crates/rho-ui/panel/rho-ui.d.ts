@@ -90,9 +90,9 @@ export function Row(props: {
   note?: string;
   /** A control at the end. */
   end?: Children;
-  /** `MenuItem`s, for a menu of its own at the end. */
+  /** `MenuItem`s, for a menu of its own at the end. Leave it out where there are none. */
   menu?: Children;
-  /** What it opens to when pressed. */
+  /** What it opens to when pressed. Leave it out for a line that doesn't open. */
   children?: Children;
 }): JSX.Element;
 

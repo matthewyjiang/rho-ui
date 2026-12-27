@@ -18,17 +18,17 @@ export const RING = "focus-visible:border-ring focus-visible:ring-3 focus-visibl
 /** Each look at rest, and what it does under the pointer. A busy button keeps its look and doesn't answer the pointer. */
 const LOOK: Record<Look, { rest: string; live: string; ink: string }> = {
   primary: {
-    rest: "bg-primary shadow-xs disabled:bg-primary-disabled disabled:shadow-none",
+    rest: "bg-primary disabled:bg-primary-disabled",
     live: "hover:bg-primary-hover active:bg-primary-active",
     ink: "primary-foreground",
   },
   danger: {
-    rest: "bg-danger shadow-xs disabled:bg-danger-disabled disabled:shadow-none",
+    rest: "bg-danger disabled:bg-danger-disabled",
     live: "hover:bg-danger-hover active:bg-danger-active",
     ink: "danger-foreground",
   },
   outline: {
-    rest: "border border-input bg-field shadow-xs disabled:border-input/50 disabled:bg-field/50 disabled:shadow-none aria-expanded:bg-outline-active",
+    rest: "border border-input bg-field disabled:border-input/50 disabled:bg-field/50 aria-expanded:bg-outline-active",
     live: "hover:bg-outline-hover active:bg-outline-active",
     ink: "outline-foreground",
   },
