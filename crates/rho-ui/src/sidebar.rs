@@ -902,14 +902,14 @@ impl SidebarView {
 
     /// Replaces the sessions with work under way in `machine`'s daemon,
     /// and what its child sessions, at work or at rest, are to their
-    /// parents.
+    /// parents. Returns what [`SessionList::set_jobs`] does.
     pub(crate) fn set_jobs(
         &mut self,
         machine: &MachineId,
         jobs: &[Job],
         children: &HashMap<SessionId, Child>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> Vec<SessionKey> {
         let children = children
             .iter()
             .map(|(id, child)| (SessionKey::new(machine.clone(), id.clone()), child.clone()))
@@ -930,15 +930,16 @@ impl SidebarView {
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                     parent_address: job.parent_address().cloned(),
                     started_by: job.started_by_machine().cloned(),
+                    kind: job.kind(),
                     runtime: job.runtime(),
                     updated: job.updated(),
                     asks: job.person_requests().to_vec(),
                 })
                 .collect()
         });
-        self.list
-            .set_jobs(machine, jobs, TurnInstant::now(), time::now_unix());
+        let ended = (self.list).set_jobs(machine, jobs, TurnInstant::now(), time::now_unix());
         self.rebuild(cx);
+        ended
     }
 
     /// `machine`'s daemon refused to list its saved sessions: see
@@ -965,12 +966,13 @@ impl SidebarView {
     /// Replaces how the last turn of each of `machine`'s sessions stands,
     /// as its daemon's jobs say: which are Done, and which failed.
     /// The session on screen is seen, while the window has the focus.
+    /// Returns whether they name a new session ([`SessionList::begins`]).
     pub(crate) fn set_last_turns(
         &mut self,
         machine: &MachineId,
         turns: &HashMap<SessionId, LastTurn>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> bool {
         if let Some(replay) = self
             .replay
             .as_mut()
@@ -989,6 +991,7 @@ impl SidebarView {
             .iter()
             .map(|(id, turn)| (SessionKey::new(machine.clone(), id.clone()), *turn))
             .collect();
+        let begins = self.list.begins(machine, &turns);
         let changed = self.list.set_last_turns(machine, turns);
         if changed {
             self.rebuild(cx);
@@ -1002,6 +1005,7 @@ impl SidebarView {
         if self.mark_active_seen(look, cx) {
             self.rebuild(cx);
         }
+        begins
     }
 
     /// Whether session `id` shows as an unloaded replay.
@@ -1073,10 +1077,12 @@ impl SidebarView {
 
     /// Forgets what an open session's view says of it, once the app stops
     /// following the session: its row follows the daemon's jobs again, until
-    /// the view follows it again and catches up.
-    pub(crate) fn forget_live(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
-        self.list.forget_live(id);
+    /// the view follows it again and catches up. Returns whether the next
+    /// list may have it as none has yet ([`SessionList::forget_live`]).
+    pub(crate) fn forget_live(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) -> bool {
+        let ended = self.list.forget_live(id);
         self.rebuild(cx);
+        ended
     }
 
     /// Session `id` waits for the person to open it

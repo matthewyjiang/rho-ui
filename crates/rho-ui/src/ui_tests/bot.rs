@@ -1738,9 +1738,7 @@ fn the_bot_asks_before_it_starts_work() {
     assert!(!ui.labels_seen().contains(other.title));
 
     // The work's own session says whose it is.
-    ui.wait_until("its row", |window, _, _| {
-        is_visible(window, "session-local-work")
-    });
+    next_list_shows(&mut ui, "session-local-work");
     click_label(&mut ui, "Open session");
     ui.wait_for_session("the work", |session| {
         session.id().as_str() == "work" && !session.is_replaying()

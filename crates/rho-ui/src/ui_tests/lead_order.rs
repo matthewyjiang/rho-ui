@@ -68,10 +68,10 @@ fn only_a_leads_own_turns_and_questions_move_it() {
         advance_until(&mut ui, step, "the worker's report", |ui| !working(ui));
     }
     ui.fake().set_mark("o-a", &NewSessionMark::Done);
-    // Lead B's worker starts a turn, so the sidebar reads the daemon's list
-    // again. A new title on the lead lets us wait for that read.
+    // A new title on the lead lets us wait for the next list.
     ui.fake().retitle("lead-a", "Ship the sidebar, reported");
     ui.fake().pose("w-b", Pose::Working);
+    ui.fake().say_sessions_changed();
     advance_until(&mut ui, step, "the list after the reports", |ui| {
         ui.label("session-local-lead-a-title").as_deref() == Some("Ship the sidebar, reported")
     });
@@ -89,6 +89,11 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     });
 
     // Its next turn doesn't sink it: the list dates its last one newest.
+    ui.fake().retitle("lead-a", "Ship the sidebar, done");
+    ui.fake().say_sessions_changed();
+    advance_until(&mut ui, step, "the list after its turn", |ui| {
+        ui.label("session-local-lead-a-title").as_deref() == Some("Ship the sidebar, done")
+    });
     ui.fake().retitle("lead-a", "Ship the sidebar, again");
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work again", |ui| {

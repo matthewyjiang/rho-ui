@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(
             list.agent_counts(&id("lead")),
             Some(Counts {
-                agents: 2,
+                agents: 3,
                 working: 1,
                 in_progress: 1,
                 done: 1,
@@ -872,9 +872,9 @@ mod tests {
             .collect();
         assert_eq!(active, ["other", "w1", "lead"]);
 
-        list.set_query("test");
+        list.set_query("w2");
         rebuild(&mut list, 100);
-        assert_eq!(shown(&list), ["Test"]);
+        assert_eq!(shown(&list), ["job w2"]);
         list.set_query("");
         rebuild(&mut list, 200);
         assert_eq!(list.family(&id("lead")), [id("lead"), id("w3"), id("w1")]);
@@ -889,9 +889,9 @@ mod tests {
         list.toggle(Part::Settled);
         rebuild(&mut list, 300);
         assert_eq!(shown(&list)[2..], ["[Settled 1]", "Lead"]);
-        list.set_query("test");
+        list.set_query("w2");
         rebuild(&mut list, 300);
-        assert_eq!(shown(&list), ["[Settled 1]", "Test"]);
+        assert_eq!(shown(&list), ["[Settled 1]", "job w2"]);
         list.set_query("");
 
         // Snoozed together, then woken by Write's turn.
@@ -979,14 +979,14 @@ mod tests {
         list.set_last_turns(&here(), ended(&["w1", "lead"]));
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 15);
         rebuild(&mut list, 15);
-        assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
+        assert_eq!(shown(&list)[..3], ["[Leads]", "job lead", "Next"]);
 
         // Kept to a project none of them is in.
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         rebuild(&mut list, 15);
-        let kept = ["[Leads]", "Lead", "Next", "~", "[Settled 1]"];
+        let kept = ["[Leads]", "job lead", "Next", "~", "[Settled 1]"];
         assert_eq!(shown(&list), kept);
     }
 
@@ -1084,7 +1084,8 @@ mod tests {
         assert_eq!(list.family(&id("second")), [id("second"), id("w2")]);
         mark(&mut list, "first", SessionMark::Done { at: 12 });
         rebuild(&mut list, 12);
-        assert_eq!(shown(&list), ["[Leads]", "Second", "~", "[Settled 1]"]);
+        let after = ["[Leads]", "job third", "Second", "~", "[Settled 1]"];
+        assert_eq!(shown(&list), after, "the list may be older than its end");
     }
 
     /// A match under a lead the search leaves out says which, even under a
@@ -1186,7 +1187,7 @@ mod tests {
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         relist(&mut list);
-        assert_eq!(shown(&list), ["Test the parser"]);
+        assert_eq!(shown(&list), ["job w2"]);
     }
 
     /// Whom a turn's end is news to: a person's turn to the user, in a child

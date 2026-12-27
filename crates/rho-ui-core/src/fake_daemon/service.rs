@@ -10,7 +10,7 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        JobId, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
+        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
@@ -2914,7 +2914,8 @@ fn created_at(place: usize) -> u64 {
 
 /// The job list `state` makes: a job for each session, then the runs no
 /// session writes. A child's job says what it is to its parent, with the
-/// agent it runs as, unless the daemon is from before 3.10.
+/// agent it runs as, and a session's its agent, unless the daemon is from
+/// before 3.10.
 pub(super) fn job_list(state: &State) -> JobListResponse {
     let child = |session: &FakeSession| {
         session.parent.as_ref()?;
@@ -2937,6 +2938,10 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
     // rho follows a subagent's run only while it is under way.
     let is_followed = |session: &FakeSession| {
         !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
+    };
+    let agent = |session: &FakeSession, kind| {
+        let names = kind == JobKind::Session && state.runtimes != RuntimeMethods::Absent;
+        names.then(|| session.agent.clone())
     };
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
@@ -2965,7 +2970,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         error: None,
         queue: session.queue,
         title: None,
-        agent: None,
+        agent: agent(session, session.jobs.kind()),
         engine: None,
         worktree: session.worktree.clone(),
         worktree_stale: false,
@@ -2987,6 +2992,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         jobs.extend(session.jobs.resting().iter().map(|job| JobSummary {
             id: job_id(id, job.place),
             kind: job.kind,
+            agent: agent(session, job.kind),
             state: job.state,
             created_at: created_at(job.place),
             updated_at: job.changed,

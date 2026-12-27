@@ -1,13 +1,11 @@
 //! Keeping the sidebar's jobs current for one connected daemon: by what a
-//! daemon that can pushes, else by asking every [`JobFeed::POLL`], and
-//! asking now and then for the upgrade it waits to run ([`UPGRADE_POLL`]).
+//! daemon that can pushes, else by asking every [`JobFeed::POLL`].
 
-use std::{pin::pin, time::Duration};
+use std::pin::pin;
 
 use futures::future::{self, Either};
 use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
 use rho_ui_core::{Daemon, DaemonError, FeedWait, JobFeed};
-use web_time::Instant;
 
 use super::{RhoApp, UPGRADE_POLL};
 use crate::machines::MachineId;
@@ -20,69 +18,42 @@ impl RhoApp {
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) -> Task<()> {
+        let status = follow_status(machine, daemon, cx);
         let (daemon, machine) = (daemon.clone(), machine.clone());
         cx.spawn(async move |this, cx| {
+            let _status = status;
             let Some(mut feed) = follow(&this, &daemon, &machine, cx).await else {
                 return;
             };
-            let mut asked_upgrade: Option<Instant> = None;
             loop {
                 let read = feed.refresh().await;
-                let changed = match read {
+                let shown = match read {
                     Ok(()) => {
                         let jobs = feed.jobs();
-                        let set = this.update(cx, |this, cx| {
-                            let changed = this.set_jobs(&machine, jobs, cx);
+                        this.update(cx, |this, cx| {
+                            this.set_jobs(&machine, jobs, cx);
                             this.prime_attention(&machine, cx);
-                            changed
-                        });
-                        match set {
-                            Ok(changed) => changed,
-                            Err(_) => return,
-                        }
+                        })
                     }
                     // The event pump reports the connection's end.
                     Err(DaemonError::Closed) => return,
                     // One refused listing is no reason to stop asking, but
                     // the sidebar says why its activity is stale.
                     Err(ref error) => {
-                        let shown =
-                            this.update(cx, |this, cx| this.jobs_failed(&machine, error, cx));
-                        if shown.is_err() {
-                            return;
-                        }
-                        false
+                        this.update(cx, |this, cx| this.jobs_failed(&machine, error, cx))
                     }
                 };
-                // What an upgrade waits on is the jobs, so it is asked
-                // after when they change, and now and then besides.
-                // On the executor's clock, which tests move.
-                let now = cx.background_executor().now();
-                let due = asked_upgrade.is_none_or(|at| now - at >= UPGRADE_POLL);
-                if changed || due {
-                    asked_upgrade = Some(now);
-                    if let Ok(status) = daemon.status().await {
-                        let set = this.update(cx, |this, cx| {
-                            this.told_status(&machine, status, cx);
-                        });
-                        if set.is_err() {
-                            return;
-                        }
-                    }
+                if shown.is_err() {
+                    return;
                 }
-                // A daemon that pushes its changes is asked again only for
-                // the upgrade and the work it doesn't push.
                 let timer = |wait| cx.background_executor().timer(wait);
                 let woke = match feed.next_wait(&read) {
                     FeedWait::Timer(wait) => {
                         timer(wait).await;
                         None
                     }
-                    FeedWait::Changed(work) => {
-                        let upgrade = asked_upgrade.map_or(Duration::ZERO, |at| {
-                            UPGRADE_POLL.saturating_sub(now.saturating_duration_since(at))
-                        });
-                        let wait = work.map_or(upgrade, |work| work.min(upgrade));
+                    FeedWait::Changed(None) => Some(feed.changed().await),
+                    FeedWait::Changed(Some(wait)) => {
                         match future::select(pin!(feed.changed()), timer(wait)).await {
                             Either::Left((changed, _)) => Some(changed),
                             Either::Right(_) => None,
@@ -98,6 +69,23 @@ impl RhoApp {
             }
         })
     }
+}
+
+/// Asks `daemon` at once and then every [`UPGRADE_POLL`] for its status, such
+/// as the upgrade it waits to run.
+fn follow_status(machine: &MachineId, daemon: &Daemon, cx: &mut Context<'_, RhoApp>) -> Task<()> {
+    let (daemon, machine) = (daemon.clone(), machine.clone());
+    cx.spawn(async move |this, cx| loop {
+        if let Ok(status) = daemon.status().await {
+            let set = this.update(cx, |this, cx| {
+                this.told_status(&machine, status, cx);
+            });
+            if set.is_err() {
+                return;
+            }
+        }
+        cx.background_executor().timer(UPGRADE_POLL).await;
+    })
 }
 
 /// Starts following `daemon`'s jobs, asking again every [`JobFeed::POLL`]

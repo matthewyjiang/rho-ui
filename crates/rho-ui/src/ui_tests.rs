@@ -7728,11 +7728,20 @@ fn linked_numbers(fake: &FakeDaemon, session: &SessionKey) -> Vec<u32> {
 }
 
 /// How far to move the clock at a time for a daemon's status to be asked
-/// again: past the app's status poll. The status is asked from the jobs
-/// loop, whose next timer starts only once the last status answers, which
-/// may be after a step.
+/// again: past the app's status poll, whose next timer starts only once the
+/// last status answers, which may be after a step.
 const UPGRADE_STEP: Duration =
     Duration::from_secs(crate::app::UPGRADE_POLL.as_secs() + rho_ui_core::JobFeed::POLL.as_secs());
+
+/// Lets the clock run until the next list of saved sessions, which waits for
+/// the last one to rest, shows `id`.
+fn next_list_shows(ui: &mut Harness, id: &'static str) {
+    advance_until(ui, Duration::from_secs(1), id, |ui| {
+        let mut shows = false;
+        ui.act(|window, _| shows = is_visible(window, id));
+        shows
+    });
+}
 
 /// Moves the clock on by `step` at a time until `ready` holds: for a
 /// timer that starts as an answer lands, which may still be on its way.
