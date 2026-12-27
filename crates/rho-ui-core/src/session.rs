@@ -38,8 +38,8 @@ use chrono::{DateTime, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
-    NotificationId, NotificationInfo, NotificationItem, NotificationSubject, NotificationTone,
-    NotificationUrgency, Presentation, ToolFamily,
+    NotificationCard, NotificationId, NotificationInfo, NotificationItem, NotificationSubject,
+    NotificationTone, NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
@@ -992,6 +992,16 @@ impl Notice {
             card: true,
             notification,
             absorbed: false,
+        }
+    }
+
+    /// What a card with these `texts` says. Over a card without a subtitle,
+    /// rho's text has a line of who sent it to whom, by their IDs, which tells
+    /// a reader nothing: the typed card, `shown`, has the body alone.
+    fn bodies(texts: [String; 2], shown: Option<&NotificationCard>) -> [String; 2] {
+        match shown {
+            Some(shown) if shown.subtitle.is_none() => [shown.markdown_body(), String::new()],
+            _ => texts,
         }
     }
 
@@ -2635,10 +2645,8 @@ impl Session {
                 tone,
                 display,
             } => {
-                // The markdown opens with the card's routing line, which a
-                // child's card has no use for: the typed card's body hasn't.
-                let body = display.map(|shown| shown.markdown_body());
-                let mut card = Notice::card(title, [markdown, plain], tone, notification, arrived);
+                let bodies = Notice::bodies([markdown, plain], display.as_deref());
+                let mut card = Notice::card(title, bodies, tone, notification, arrived);
                 // rho gives a card the same id wherever it sends it again,
                 // as a catch-up after a reattach may.
                 if self.has_card(&card) {
@@ -2651,7 +2659,7 @@ impl Session {
                     self.unopen(arrived);
                 }
                 // Joined to its child's card, it changes that card.
-                let joined = self.absorb_result(&mut card, body);
+                let joined = self.absorb_result(&mut card);
                 let pushed = self.push_notice(card);
                 Some(joined.unwrap_or(pushed))
             }

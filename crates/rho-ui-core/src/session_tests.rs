@@ -2431,6 +2431,39 @@ fn what_was_said_with_a_session_leaves_out_the_rest() {
     assert_eq!(said, want);
 }
 
+/// A card shows its body, without the line of IDs rho puts over it in the
+/// card's text. A subtitle of its own stays, and so does all the text of a rho
+/// that sends no typed card.
+#[test]
+fn a_cards_text_leaves_out_who_sent_it_to_whom() {
+    let display = |subtitle: Option<&str>| {
+        json!({"title": "Done", "sender": "w1", "recipient": "parent", "delivery": "received",
+            "tone": "success", "reference": "w1", "subtitle": subtitle, "body": "On main.",
+            "details": []})
+    };
+    let cases = [
+        ("w1 → parent · w1", display(None), "On main."),
+        ("ran 2m", display(Some("ran 2m")), "ran 2m\nOn main."),
+        (
+            "w1 → parent",
+            serde_json::Value::Null,
+            "w1 → parent\nOn main.",
+        ),
+    ];
+    for (first, display, want) in cases {
+        let mut session = session();
+        let text = format!("{first}\nOn main.");
+        session.apply(update(
+            json!({"type": "card", "title": "Done", "markdown": text,
+            "plain": text, "tone": "success", "display": display}),
+        ));
+        let Some(Entry::Notice(card)) = session.entries().last() else {
+            panic!("a card under {first:?}");
+        };
+        assert_eq!(card.description(), Some(want));
+    }
+}
+
 /// A window that starts in rho's own turn, after the result card that
 /// woke it or at it, opens that turn with its wake once older history comes,
 /// as a whole replay does: its work isn't the prompt's turn before.

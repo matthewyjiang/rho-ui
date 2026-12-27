@@ -115,6 +115,7 @@ fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
         });
         ui.settle();
         ui.shot(&format!("conversation-{name}"));
+        ui.wait_for_label("said-1", REPORTED.body);
         ui.act(|window, cx| window.press("escape", cx));
         ui.wait_until("the transcript", |window, _, _| {
             window.try_find("messages").is_none()

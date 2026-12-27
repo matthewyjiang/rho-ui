@@ -71,6 +71,44 @@ impl FakeSubject {
             },
         }
     }
+
+    /// Who sends a card about it to whom, by which reference, and its
+    /// subtitle if it has one, as rho says.
+    fn route(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        Option<String>,
+        Option<&'static str>,
+    ) {
+        match self {
+            Self::PullRequest { repo, number } => {
+                let reference = format!("{repo}#{number}");
+                ("github", "session", Some(reference), Some("head 4f2a91c"))
+            }
+            Self::Session(id) => (id, "parent", Some(id.to_owned()), None),
+            Self::Subagent(run) => ("explorer", "parent", Some(run.to_owned()), None),
+            Self::Process(id) => ("process", "parent", Some(id.to_owned()), Some("ran 1m 32s")),
+            Self::ProjectHooks => {
+                let why = "\"Trust projects' hooks\" was never set";
+                ("Rho", "you", None, Some(why))
+            }
+            Self::BotApproval(..) => ("Rho", "you", None, None),
+        }
+    }
+}
+
+/// `card`'s text as rho sends it beside the typed card: under its subtitle,
+/// or who sent it to whom where it has none.
+pub(super) fn text(card: &NotificationCard) -> String {
+    let route = || {
+        let reference = card.reference.iter().map(|id| format!(" · {id}"));
+        let reference: String = reference.collect();
+        format!("{} → {}{reference}", card.sender, card.recipient)
+    };
+    let first = card.subtitle.clone().unwrap_or_else(route);
+    format!("{first}\n{}", card.markdown_body())
 }
 
 /// A notification card, as the fake sends it.
@@ -301,25 +339,28 @@ impl FakeCard {
             NotificationTone::Error => CardTone::Error,
             _ => CardTone::Neutral,
         };
-        SessionEvent::Card {
+        let (sender, recipient, reference, subtitle) = self.subject.route();
+        let card = NotificationCard {
             title: self.title.to_owned(),
-            markdown: self.body.to_owned(),
-            plain: self.body.to_owned(),
+            sender: sender.to_owned(),
+            recipient: recipient.to_owned(),
+            delivery: NotificationDelivery::Received,
+            tone: display_tone,
+            preview: NotificationPreview::Truncated,
+            visibility: NotificationVisibility::Conversation,
+            reference,
+            subtitle: subtitle.map(str::to_owned),
+            body: self.body.to_owned(),
+            output: None,
+            details: Vec::new(),
+        };
+        let text = text(&card);
+        SessionEvent::Card {
+            title: card.title.clone(),
+            markdown: text.clone(),
+            plain: text,
             tone,
-            display: Some(Box::new(NotificationCard {
-                title: self.title.to_owned(),
-                sender: "github".to_owned(),
-                recipient: "session".to_owned(),
-                delivery: NotificationDelivery::Received,
-                tone: display_tone,
-                preview: NotificationPreview::Truncated,
-                visibility: NotificationVisibility::Conversation,
-                reference: None,
-                subtitle: None,
-                body: self.body.to_owned(),
-                output: None,
-                details: Vec::new(),
-            })),
+            display: Some(Box::new(card)),
         }
     }
 
