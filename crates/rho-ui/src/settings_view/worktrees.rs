@@ -551,13 +551,17 @@ fn describe(verdict: &WorktreeVerdict) -> (Concern, String, Option<String>) {
 }
 
 /// One worktree, named by its session's `title` when it has one, else its
-/// branch, with what a prune does with it. Its branch and path find it in
-/// the page's search.
+/// branch, with what a prune does with it. No dialog says more of it, so the
+/// row says all there is. Its branch and path find it in the page's search.
 fn worktree_item(worktree: &ReportedWorktree, title: Option<SharedString>) -> SettingItem {
     let branch = &worktree.worktree.branch;
     let (concern, verdict, error) = describe(&worktree.verdict);
-    let stale = worktree.stale.then(|| "Untouched for 14 days.".to_owned());
-    let description = error.or(stale);
+    let facts: Vec<&str> = (title.is_some().then_some(branch.as_str()).into_iter())
+        .chain(worktree.stale.then_some("Untouched for 14 days"))
+        .collect();
+    let facts = (!facts.is_empty()).then(|| facts.join(" · "));
+    let lines: Vec<String> = error.into_iter().chain(facts).collect();
+    let description = (!lines.is_empty()).then(|| lines.join("\n"));
     let title = title.unwrap_or_else(|| branch.clone().into());
     // A worktree's path is unique on its machine; its branch need not be.
     let id = SharedString::from(format!("worktree-{}", worktree.worktree.path.display()));
