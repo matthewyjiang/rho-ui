@@ -3,16 +3,16 @@
 //! of its own making. A test edits the bot as Discord or another client
 //! would ([`FakeDaemon::edit_bot`]).
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
-    BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWritersResponse,
-    BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams,
-    BotDiscordRemoveParams, BotEntry, BotFolder, BotGetParams, BotId, BotLevel, BotOpenParams,
-    BotOpenResponse, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotServer, BotService,
-    BotSetParams, BotSetResponse, BotState, BotVisibleChannel, BotWatch, DaemonIdentity, ErrorCode,
-    RpcError, SessionId,
+    BotChannelLeadParams, BotChannelLeadResponse, BotChannelLevelParams, BotChannelOpenResponse,
+    BotChannelParams, BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse,
+    BotConnection, BotDiscord, BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder,
+    BotGetParams, BotId, BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval,
+    BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse,
+    BotState, BotVisibleChannel, BotWatch, DaemonIdentity, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -25,6 +25,12 @@ use super::{
 
 /// The token the fake daemon's Discord refuses.
 pub const REFUSED_BOT_TOKEN: &str = "refused-token";
+
+/// Why a lead in a turn can't be designated, in rho's words.
+const BUSY_LEAD: &str = "The lead is busy. Try again when it is idle.";
+
+/// Why a session that isn't a built-in lead can't, in rho's words.
+const INELIGIBLE_LEAD: &str = "Choose an existing local session running the built-in lead.";
 
 /// The files someone put in the bot's folder.
 const BOT_FILES: [&str; 2] = ["papers.csv", "notes.md"];
@@ -60,6 +66,8 @@ pub(super) struct FakeBot {
     pub(super) methods: BotMethods,
     state: watch::Sender<Arc<BotState>>,
     next_id: u64,
+    /// Each channel's designated lead, by its bot and id.
+    leads: BTreeMap<(BotId, String), SessionId>,
     /// Why no work starts, if a test says so.
     pub(super) work_fails: Option<&'static str>,
 }
@@ -70,6 +78,7 @@ impl FakeBot {
             methods,
             state: watch::Sender::new(Arc::new(BotState::new(None, None))),
             next_id: 1,
+            leads: BTreeMap::new(),
             work_fails: None,
         }
     }
@@ -145,6 +154,31 @@ impl FakeBot {
         let changed = change(discord.ok_or_else(|| failed("The bot isn't on Discord."))?)?;
         self.set(id, Some(bot));
         Ok(changed)
+    }
+
+    /// Has `lead` get the work of `channel`. As rho does, gives the channel
+    /// another work approval revision if that changes it.
+    fn set_lead(
+        &mut self,
+        bot: &BotId,
+        channel: &str,
+        lead: Option<SessionId>,
+    ) -> Result<(), RpcError> {
+        let of = (bot.clone(), channel.to_owned());
+        if self.leads.get(&of) == lead.as_ref() {
+            return Ok(());
+        }
+        self.change(Some(bot), channel, |channel| {
+            if let Some(approval) = &mut channel.work_approval {
+                approval.revision = format!("next-{}", approval.revision);
+            }
+            Ok(())
+        })?;
+        match lead {
+            Some(lead) => self.leads.insert(of, lead),
+            None => self.leads.remove(&of),
+        };
+        Ok(())
     }
 
     /// Has `change` made to `channel`, one the bot answers in.
@@ -526,6 +560,40 @@ impl BotService for Fake {
         Ok(BotChangeResponse::default())
     }
 
+    async fn channel_lead(
+        &self,
+        params: BotChannelLeadParams,
+    ) -> Result<BotChannelLeadResponse, RpcError> {
+        self.bot_call().await?;
+        let mut state = self.lock();
+        let of = match params {
+            BotChannelLeadParams::Status { bot_id, channel } => (bot_id, channel),
+            BotChannelLeadParams::Remove { bot_id, channel } => {
+                state.bot.set_lead(&bot_id, &channel, None)?;
+                (bot_id, channel)
+            }
+            BotChannelLeadParams::Set {
+                bot_id,
+                channel,
+                session,
+            } => {
+                let lead = state.sessions.get(session.as_str());
+                let lead = lead.filter(|lead| lead.agent == crate::LEAD_AGENT);
+                let lead =
+                    lead.ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, INELIGIBLE_LEAD))?;
+                if lead.turn.is_some() {
+                    return Err(RpcError::new(ErrorCode::SessionBusy, BUSY_LEAD));
+                }
+                state.bot.set_lead(&bot_id, &channel, Some(session))?;
+                (bot_id, channel)
+            }
+            _ => return Err(failed("unknown lead action")),
+        };
+        Ok(BotChannelLeadResponse::new(
+            state.bot.leads.get(&of).cloned(),
+        ))
+    }
+
     async fn writers(
         &self,
         params: BotChannelParams,
@@ -628,6 +696,24 @@ impl FakeDaemon {
     /// A live bot, if it still exists.
     pub fn bot_by_id(&self, id: &BotId) -> Option<Bot> {
         self.service.lock().bot.bot(Some(id)).ok()
+    }
+
+    /// The id of the lead designated for `channel` of this bot.
+    pub fn channel_lead(&self, bot: &BotId, channel: &str) -> Option<String> {
+        let state = self.service.lock();
+        let lead = state.bot.leads.get(&(bot.clone(), channel.to_owned()));
+        lead.map(|lead| lead.as_str().to_owned())
+    }
+
+    /// Designates `lead` for `channel` of this bot, as `rho bot lead` in a
+    /// terminal does.
+    ///
+    /// # Panics
+    /// If the bot doesn't answer in the channel.
+    pub fn set_channel_lead(&self, bot: &BotId, channel: &str, lead: Option<&str>) {
+        let mut state = self.service.lock();
+        let set = state.bot.set_lead(bot, channel, lead.map(SessionId::new));
+        set.expect("a channel of the bot's");
     }
 
     /// Changes this bot as another client would. Set it to `None` to remove it.

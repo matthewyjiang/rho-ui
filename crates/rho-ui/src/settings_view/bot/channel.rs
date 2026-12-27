@@ -1,8 +1,9 @@
 //! A channel's row on the Bot page: its name, which opens its session, and
-//! who may do something there; unfolded, what each account may do and what
-//! the bot may read, each with what changes it.
+//! who may do something there; unfolded, what each account may do, the lead
+//! that gets its work and what the bot may read, each with what changes it.
 
 mod folders;
+mod lead;
 
 use std::rc::Rc;
 
@@ -41,7 +42,7 @@ use crate::{
 /// How wide the level's column is: "Can start work" and its caret.
 const LEVEL_WIDTH: Rems = rems(9.);
 
-/// How wide the names of the two parts are beside them.
+/// How wide the names of the parts are beside them.
 const PART_WIDTH: Rems = rems(5.5);
 
 /// The levels an account can be given, with what each lets it do.
@@ -154,6 +155,7 @@ impl ChannelRow {
                 .when(!narrow, Styled::pl_7)
                 .child(part("Access", self.access(options, cx), options, cx))
                 .children(self.work_approval(options, cx))
+                .children(self.lead(options, cx))
                 .child(part("Folders", self.can_read(options, cx), options, cx))
         });
         ruled(cx)
@@ -196,12 +198,7 @@ impl ChannelRow {
             .min_w_0()
             .gap(space::PART)
             .child(LABEL)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(HELP),
-            );
+            .child(hint(HELP, cx));
         Some(
             h_flex()
                 .items_start()
@@ -493,6 +490,14 @@ pub(super) fn ruled(cx: &App) -> Div {
         .pt_4()
         .border_t_1()
         .border_color(cx.theme().border)
+}
+
+/// What to know before changing a setting, under it.
+fn hint(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }
 
 /// `content`, named `name` on the line of its first row, or over it where
