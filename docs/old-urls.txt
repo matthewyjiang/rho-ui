@@ -104,6 +104,8 @@
 /rho-ui/guide/lead-projects.html
 /rho-ui/guide/workstreams
 /rho-ui/guide/workstreams.html
+/rho-ui/guide/bots
+/rho-ui/guide/bots.html
 /rho-ui/guide/mcp-servers
 /rho-ui/guide/mcp-servers.html
 /rho-ui/guide/hooks
