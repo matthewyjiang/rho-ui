@@ -88,7 +88,8 @@ jobs:
           - os: macos-15
             platform: aarch64-macos
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    # The build alone took 37 min on macOS and on Windows (run 52126793932).
+    timeout-minutes: 90
     # The install scripts find the unversioned files at releases/latest/download/NAME.
     env:
       NAME: rho-ui-${{ matrix.platform }}
@@ -150,7 +151,7 @@ jobs:
   windows:
     name: x86_64-windows
     runs-on: windows-2025
-    timeout-minutes: 50
+    timeout-minutes: 90 # As above.
     env:
       NAME: rho-ui-x86_64-windows
     steps:

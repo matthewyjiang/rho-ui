@@ -311,7 +311,12 @@ fn web(profile: Profile) -> Result<()> {
     };
     let out = match profile {
         Profile::Release => {
-            build.arg("--release");
+            // wasm-bindgen reads the features the wasm uses from a section
+            // that the profile's `strip` would drop too, and removes the
+            // function names itself (below).
+            build
+                .arg("--release")
+                .env("CARGO_PROFILE_RELEASE_STRIP", "debuginfo");
             "target/web"
         }
         Profile::Dev => {
