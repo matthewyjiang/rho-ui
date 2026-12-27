@@ -183,6 +183,52 @@ fn running_work_leaves_a_request_its_room() {
     });
 }
 
+/// Running work leaves the message its room over a phone's keyboard, with each
+/// piece's Stop a scroll away. All its rows are back on a taller page.
+#[test]
+fn running_work_leaves_the_message_its_room() {
+    const ROWS: [&str; 3] = ["background-0", "background-1", "background-2"];
+    const STOPS: [&str; 3] = [
+        "background-stop-0",
+        "background-stop-1",
+        "background-stop-2",
+    ];
+    let mut ui = start("phone-low-writing");
+    let _phone = OnPhone::new();
+    for (ix, work) in ["subagent", "background", "background"]
+        .into_iter()
+        .enumerate()
+    {
+        ui.send(work);
+        ui.wait_for_session("the work", |session| {
+            session.state() == &RunState::Idle && session.background().len() == ix + 1
+        });
+    }
+    ui.type_in("half a message");
+    ui.settle();
+    assert_whole(&mut ui, &ROWS);
+    let row = ui.bounds_of(ROWS[1]).top() - ui.bounds_of(ROWS[0]).top();
+
+    for size in [STRIP, (320., 228.)] {
+        scale_window(&mut ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "background-more"]);
+        ui.act(|window, _| {
+            let more = window.find("background-more");
+            assert_eq!(more.label(), Some("2 more"));
+        });
+        let first = ui.bounds_of(STOPS[0]);
+        for stop in STOPS {
+            assert_whole(&mut ui, &[stop]);
+            assert_eq!(ui.bounds_of(stop), first, "{stop} at {size:?}");
+            scroll_at(&mut ui, "background", -row);
+        }
+        scroll_at(&mut ui, "background", px(1000.));
+        scale_window(&mut ui, 100, PAGE);
+        assert_whole(&mut ui, &ROWS);
+    }
+}
+
 /// An open plan would take all of a request's middle on a phone's side: the
 /// command it asks to run shows instead, and the plan again on a taller page.
 #[test]
