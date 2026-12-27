@@ -1,5 +1,6 @@
 {
   "title": "Gallery",
-  "command": ["python3", "~/.config/rho-ui/panels/gallery/gallery.py"],
-  "icon": "palette"
+  "command": ["python3", "gallery.py"],
+  "icon": "palette",
+  "components": 1
 }
