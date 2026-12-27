@@ -793,6 +793,99 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     });
 }
 
+/// The owner's own messages are on the other side from everyone else's, also
+/// from those of someone with the same name, and still say who wrote them.
+/// Find doesn't stop at a name that isn't drawn.
+#[test]
+fn the_owners_messages_are_on_their_own_side() {
+    let mut ui = open_bot("bot-owner", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    let read = [
+        ("matt", "is it red?", false),
+        ("matt", "it is, since last night", false),
+        ("john", "on wake", false),
+        ("matt", "@helper which PR?", false),
+    ];
+    let Origin::Discord(mut asked) = from_discord("matt", &read) else {
+        unreachable!()
+    };
+    for own in [1, 3] {
+        asked.messages[own].owner = true;
+    }
+    let told = Delivered::Message(Origin::Discord(asked), "[Rho] Account 1 wrote:");
+    ui.fake().deliver_messages(&id, &[told], "Told.");
+    let own = "matt: @helper which PR?";
+    ui.wait_until("the messages", |window, _, _| {
+        window.try_find_by_label(own).is_some()
+    });
+    for size in [(1200., 800.), (390., 844.)] {
+        scale_window(&mut ui, 100, size);
+        ui.act(|window, _| {
+            let at = |said| window.try_find_by_label(said).expect(said).bounds();
+            let others = ["matt: is it red?", "john: on wake"].map(at);
+            for own in ["matt: it is, since last night", own].map(at) {
+                for other in others {
+                    assert!(own.left() > other.left(), "{size:?}");
+                    assert!(own.right() > other.right(), "{size:?}");
+                }
+            }
+        });
+    }
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("matt", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(label_of(window, "find-count").as_deref(), Some("1 of 1"));
+    });
+}
+
+/// A task the bot wrote for someone is the bot's, in its Markdown, and names
+/// who asked, but not as approved unless Rho says so. What another bot asked
+/// is that bot's own, as typed.
+#[test]
+fn a_task_is_told_from_what_a_bot_asked() {
+    let (mut ui, id) = open_chat("bot-task");
+    let told = |name, by, text| {
+        Delivered::Message(from_discord(name, &[(by, text, true)]), "for the model")
+    };
+    let task = told("john", "helper", "Find the **red** nightly.");
+    ui.fake().deliver_messages(&id, &[task], "Looking.");
+    ui.wait_until("who asked", |window, _, _| {
+        window.try_find("asked-0-asked-for").is_some()
+    });
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    let asked = told("robot", "robot", "Is **it** red?");
+    ui.fake().deliver_messages(&id, &[asked], "Yes.");
+    ui.wait_until("what the bot asked", |window, _, _| {
+        (window.try_find_by_label("robot (bot): Is **it** red?")).is_some()
+    });
+    let session = ui.session();
+    let from_user = |entry: &Entry| matches!(entry, Entry::User(_));
+    let ix = session.entries().iter().rposition(from_user);
+    let ix = ix.expect("what the bot asked");
+    let line = SharedString::from(format!("asked-{ix}-asked-for"));
+    ui.act(|window, _| assert!(window.try_find(line).is_none()));
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    // Each as it is drawn: the task without its marks, the question with them.
+    for (text, count) in [("the red nightly", "1 of 1"), ("**it**", "1 of 1")] {
+        ui.act(|window, cx| {
+            window.press("secondary-a", cx);
+            window.input(text, cx);
+        });
+        ui.settle();
+        ui.act(|window, _| {
+            assert_eq!(
+                label_of(window, "find-count").as_deref(),
+                Some(count),
+                "{text}"
+            );
+        });
+    }
+}
+
 /// As the app starts, every session shows at once, but the private chat not
 /// before Rho said that it is the bot's, or can't: it would look like any
 /// other until then.
@@ -1654,7 +1747,7 @@ fn the_bot_asks_before_it_starts_work() {
     });
     ui.wait_until("whose it is, over the task", |window, _, _| {
         let said = |label| !window.find_all_by_label(label).is_empty();
-        said("Asked for by john on Discord, approved by you")
+        said("Asked for by john in #agents, approved by you")
             && said("helper (bot): Fix the entries.")
     });
 }

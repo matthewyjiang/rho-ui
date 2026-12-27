@@ -103,7 +103,10 @@ tempfile = "3"
 # the folder's tests run on 9, so both build meanwhile.
 notify = "8"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.
-rquickjs = "0.11"
+# The exact version nsh pins (it will run custom panels, not used here yet):
+# move both together, as two versions of QuickJS in one program clash, and
+# no diagram draws.
+rquickjs = { package = "quickjs-jit", version = "=0.15.3" }
 # This machine's hostname, which a bridge names the token it pairs this
 # device with for (`machines.rs`). Already in the lock, under GPUI.
 gethostname = "1"

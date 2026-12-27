@@ -2419,8 +2419,10 @@ fn markdown_parts<'a>(
             }
             return parts::resplit(text, previous.iter().map(|part| part.shown.as_str()));
         }
-        // Its messages are other people's text, never Markdown.
-        Entry::User(message) if message.asked().is_some() => None,
+        // Only the bot's own words are Markdown, never other people's.
+        Entry::User(message) if message.asked().is_some() => {
+            chat::task(entry).filter(|text| !text.is_empty())
+        }
         Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
         Entry::Tool(tool) => {
             (tool.post().map(|post| post.text.as_str())).filter(|text| !text.is_empty())
