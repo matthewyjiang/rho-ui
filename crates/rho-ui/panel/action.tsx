@@ -3,40 +3,27 @@
 import { cleanup, computed, context, signal, type Signal } from "nsh";
 import type { Press } from "rho-ui";
 
-type Names = Signal<ReadonlySet<string>>;
-
-/** Adds `name` to `names`, or takes it out. */
-export function put(names: Names, name: string, on: boolean) {
-  const next = new Set(names());
-  if (on) next.add(name);
-  else next.delete(name);
-  names.set(next);
-}
-
-/** A control outside every other's place, or a list, with all that is in it. */
-interface Home {
-  /** Whether it left the view. */
-  gone: boolean;
-}
-
 /** What a control is known by, and which rows are open around it. */
 export interface Place {
   id: () => string;
-  home: Home;
+  /** Whether the outermost thing it stands in, such as a list, a row or itself, left the view. */
+  gone: Signal<boolean>;
+  /** In a list, says from now on whether the item it is in now left that list, maybe for another. */
+  left?: () => () => boolean;
   /** Whether `id` is a `List` item's own, so that of the row that draws it. */
   item?: boolean;
-  open: Names;
+  open: Signal<ReadonlySet<string>>;
 }
 
 /** The actions of this panel that run. They go on when their control leaves the view. */
-const running = signal<readonly { id: string; home: Home }[]>([]);
+const running = signal<readonly { id: string; gone: Signal<boolean>; left?: () => boolean }[]>([]);
 
 /**
- * Whether an action runs that `is` says yes to by its id, and that began in `where`'s home. One whose home is gone
- * counts too: what has its name now is that control, back in view.
+ * Whether an action runs that `is` says yes to by its id, and that began where `where` is. One that began in what
+ * left the view, or in an item that left its list, counts too: what has its name now is taken for that control.
  */
 export const runs = (where: Place, is: (id: string) => boolean) =>
-  running().some(({ id, home }) => (home === where.home || home.gone) && is(id));
+  running().some(({ id, gone, left }) => (gone === where.gone || gone() || left?.()) && is(id));
 
 /**
  * The place that the controls below it share. A `List` draws another item in a row that scrolled away, so a row's place
@@ -49,12 +36,9 @@ export function within(name: () => string, around = Where()): Place {
   if (around) return { ...around, id: () => `${around.id()}/${name()}`, item: false };
   // Its label may change while it is busy.
   const first = name();
-  const home = { gone: false };
-  cleanup(() => {
-    home.gone = true;
-    running.update((all) => [...all]);
-  });
-  return { id: () => first, home, open: signal<ReadonlySet<string>>(new Set()) };
+  const gone = signal(false);
+  cleanup(() => gone.set(true));
+  return { id: () => first, gone, open: signal<ReadonlySet<string>>(new Set()) };
 }
 
 /** Where a failed action says why: at the panel's top, or in the dialog around it. */
@@ -68,7 +52,7 @@ export function action(name: () => string, press: () => Press | undefined, aroun
   const run = async () => {
     if (going()) return false;
     // Its item may be another by the time it is done.
-    const mine = { id: where.id(), home: where.home };
+    const mine = { id: where.id(), gone: where.gone, left: where.left?.() };
     trouble.set("");
     try {
       const work = press()?.();

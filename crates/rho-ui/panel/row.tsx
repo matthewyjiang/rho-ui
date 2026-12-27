@@ -1,6 +1,6 @@
 // One line of a list, which may open.
 import { computed, Text, View } from "nsh";
-import { put, Where, within } from "rho-ui/action";
+import { Where, within } from "rho-ui/action";
 import { Bars, InLine } from "rho-ui/bars";
 import { Menu, Small } from "rho-ui/button";
 import { Icon } from "rho-ui/core";
@@ -15,11 +15,16 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
   const where = around?.item ? around : within(() => props.title, around);
   const opens = "children" in props;
   const open = computed(() => where.open().has(where.id()));
+  const toggle = () => where.open.update((all) => {
+    const next = new Set(all);
+    if (!next.delete(where.id())) next.add(where.id());
+    return next;
+  });
   // `end` and `menu` are built when they are read, so they are read once, where they go.
   return (
     <View class={`-mx-1 shrink-0 rounded-(--radius) ${opens ? (open() ? "bg-row-selected" : "hover:bg-row-hover") : ""}`}>
       <View class="h-8 min-h-(--finger) flex-row items-center gap-2 pr-2">
-        <View onPress={opens ? () => put(where.open, where.id(), !open()) : undefined} role={opens ? "button" : undefined}
+        <View onPress={opens ? toggle : undefined} role={opens ? "button" : undefined}
           accessibilityLabel={opens ? [props.title, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
           class="self-stretch min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) pl-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
           {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}

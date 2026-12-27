@@ -67,12 +67,17 @@ export const Text = (props: Props<typeof Panels.Text>) => (
 export function List<T>(props: Parameters<typeof Panels.List<T>>[0]) {
   const where = within(() => "list");
   const id = (item: T) => String(props.id ? props.id(item) : (item as { id: string | number }).id);
+  const leaves = (mine: string) => () => !props.items.some((item) => id(item) === mine);
   return (
     <Rows
       each={props.items} keyExtractor={id} viewport="parent" estimatedItemSize={touch() ? 44 : 32} class="shrink-0"
       empty={<View class="items-center justify-center p-6"><Line class="text-center text-sm text-muted-foreground">{props.empty}</Line></View>}
     >
-      {(item) => <Where.Provider value={{ ...where, id: () => `${where.id()}/${id(item())}`, item: true }}>{shown(props.children(item))}</Where.Provider>}
+      {(item) => (
+        <Where.Provider value={{ ...where, id: () => `${where.id()}/${id(item())}`, item: true, left: where.left ?? (() => leaves(id(item()))) }}>
+          {shown(props.children(item))}
+        </Where.Provider>
+      )}
     </Rows>
   );
 }
