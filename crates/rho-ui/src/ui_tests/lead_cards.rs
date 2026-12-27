@@ -648,9 +648,9 @@ fn a_pull_requests_number_opens_it_and_back_returns_to_the_lead() {
     }
 }
 
-/// On the board a waiting session is one card, which holds its question. A
-/// session too deep in the tree for a card still lists its question. In
-/// either layout a long question wraps, up to three lines.
+/// On the board a waiting session is one card, which holds its question,
+/// however deep in the tree it is. In either layout a long question wraps, up
+/// to three lines.
 #[test]
 fn a_waiting_session_is_on_the_board_once() {
     let mut tree = open("lead-asks", WIDE_REMS);
@@ -702,18 +702,26 @@ fn a_waiting_session_is_on_the_board_once() {
     ui.click("agents-layout");
     ui.settle();
     ui.act(|window, _| {
-        for id in sessions {
-            assert!(
-                !is_visible(window, format!("agents-ask-local-{id}-0")),
-                "{id}'s question on its own"
-            );
+        for id in sessions.into_iter().chain(["deep"]) {
             assert!(
                 is_visible(window, format!("agents-item-local-{id}-ask-0")),
                 "{id}'s question in its card"
             );
         }
-        assert!(is_visible(window, deep), "it has no card");
+        assert!(!is_visible(window, deep), "the list's row");
+        assert!(
+            is_visible(window, "agents-item-local-w-keys-pr"),
+            "its pull request is still a click away"
+        );
+        assert!(
+            !is_visible(window, "agents-item-local-w-fold-rollup"),
+            "its column says that it waits"
+        );
     });
+    assert_eq!(
+        ui.label("agents-needs-you").as_deref(),
+        Some("Needs you · 5")
+    );
     shots(ui, "board");
     scale_window(ui, 100, (960., 1000.));
     ui.shot("board-narrow");
