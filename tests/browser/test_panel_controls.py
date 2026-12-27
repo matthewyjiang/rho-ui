@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from page import LIMIT, middle
 from rho import ROOT
 from test_page import on_a_phone, open_session, open_session_on_a_phone
-from test_panels import Folder
+from test_panels import Folder, kept
 
 expect.set_options(timeout=LIMIT * 1000)
 
@@ -480,6 +480,27 @@ def test_a_panel_on_a_phone_has_room_for_a_finger_and_a_keyboard(page, machine):
         return box["y"] + box["height"] <= top
 
     page.wait("the field above the keyboard", is_above)
+
+
+def test_a_view_keeps_which_row_is_open(page, machine):
+    """The example has it in a `saved` value, so a reload finds it open."""
+    install(machine)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-gallery")
+    panel = page.tab.locator(".rho-panel")
+    row = panel.get_by_role("button", name=re.compile("Update the icons"))
+    row.click()
+    expect(row).to_have_attribute("aria-expanded", "true")
+    note = panel.get_by_role("textbox", name="Note")
+    note.fill("Ask first")
+    page.press("Enter")
+    expect(row).to_contain_text("Ask first")
+    page.wait("the server to keep it", lambda: '2' in kept(machine))
+    page.reload()
+    page.click("open-panel-gallery")
+    expect(row).to_have_attribute("aria-expanded", "true")
+    expect(note).to_have_value("Ask first")
 
 
 @on_a_phone

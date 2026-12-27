@@ -13,6 +13,8 @@ const part = signal("builds");
 const search = signal("");
 const state = saved("state", "all");
 const order = saved("order", "newest");
+/** The build whose row is open. */
+const opened = saved("opened", 0);
 const adding = signal(false);
 const title = signal("");
 const added = signal("");
@@ -66,6 +68,8 @@ const Builds = () => (
           title={build().title}
           detail={[`#${build().id}`, build().note].filter(Boolean).join(" · ")}
           note={build().took}
+          open={opened() === build().id}
+          onOpen={(open) => opened.set(open ? build().id : 0)}
           end={<Button look="ghost" icon="play" name="Run" onPress={() => act("run", { id: build().id })} />}
           menu={
             <>

@@ -14,12 +14,18 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
   // Right in a list's item, the row is that item.
   const where = around?.item ? around : within(() => props.title, around);
   const opens = "children" in props;
-  const open = computed(() => where.open().has(where.id()));
-  const toggle = () => where.open.update((all) => {
-    const next = new Set(all);
-    if (!next.delete(where.id())) next.add(where.id());
-    return next;
-  });
+  const open = computed(() => props.open ?? where.open().has(where.id()));
+  const toggle = () => {
+    const opening = !open();
+    where.open.update((all) => {
+      const next = new Set(all);
+      if (opening) next.add(where.id());
+      else next.delete(where.id());
+      return next;
+    });
+    // Last, as it may change the list, and with it the item that this row shows.
+    props.onOpen?.(opening);
+  };
   // `end` and `menu` are built when they are read, so they are read once, where they go.
   return (
     <View class={`-mx-1 shrink-0 rounded-(--radius) ${opens ? (open() ? "bg-row-selected" : "hover:bg-row-hover") : ""}`}>

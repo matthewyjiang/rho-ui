@@ -134,6 +134,10 @@ export function Row(props: {
   menu?: Children;
   /** What it opens to when pressed. Leave it out for a line that doesn't open. */
   children?: Children;
+  /** Whether it is open, where the view decides that, with `onOpen`. Without it the row does. */
+  open?: boolean;
+  /** It was pressed to open or to shut. */
+  onOpen?: (open: boolean) => void;
 }): JSX.Element;
 
 /** What the user should know. A failed action shows one by itself. */
