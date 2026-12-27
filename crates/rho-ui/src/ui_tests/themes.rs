@@ -56,7 +56,7 @@ fn the_palette_previews_reverts_and_keeps() {
     assert_eq!(showing(&mut ui), ("rho Dark".to_owned(), ThemeMode::Dark));
     press(&mut ui, "down");
     ui.wait_until("the next theme shown", |_, cx, _| {
-        Theme::global(cx).theme_name() == "Ayu Dark"
+        Theme::global(cx).theme_name() == "rho Blue"
     });
     assert_eq!(
         saved(&mut ui).dark_theme,

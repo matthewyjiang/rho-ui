@@ -80,6 +80,7 @@ fn a_worker_on_another_machine_counts_once() {
             ..Machines::default()
         },
     );
+    ui.use_docs_theme();
     ui.wait_for_label("session-local-s1-status", "Working");
     ui.shot("summary");
     ui.search_sidebar("Swift");

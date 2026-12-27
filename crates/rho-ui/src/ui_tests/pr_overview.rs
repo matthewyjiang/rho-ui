@@ -19,6 +19,7 @@ pub(super) fn resize(ui: &mut Harness, to: f32) {
 #[test]
 fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     let (mut ui, key) = open_pr_session("pr-overview", None, |_, _| {});
+    ui.use_docs_theme();
     ui.toggle_panel_key();
     #[cfg(target_os = "macos")]
     ui.act(|window, cx| window.press("cmd-t", cx));

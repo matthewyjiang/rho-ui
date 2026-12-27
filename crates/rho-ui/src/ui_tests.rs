@@ -1427,6 +1427,17 @@ impl Harness {
         });
     }
 
+    /// Shows rho Blue from here on, for a test whose shots the docs use
+    /// (`docs/shots.py`): it has the website's colors.
+    fn use_docs_theme(&mut self) {
+        self.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.dark_theme = crate::themes::RHO_BLUE.into();
+            settings.apply(cx);
+        });
+        self.frame();
+    }
+
     /// Keep the same frame sequence with or without the review gallery.
     fn shot(&mut self, step: &str) {
         if std::env::var("RHO_UI_SHOTS").as_deref() == Ok("1") {
@@ -7859,6 +7870,7 @@ fn click_pr_menu_item(ui: &mut Harness, label: &str) {
 #[test]
 fn the_pull_request_surface_shows_the_branchs_pr() {
     let (mut ui, key) = open_pr_surface("pull-request", None);
+    ui.use_docs_theme();
     // What [`FakeDaemon::open_pull_request`] opened.
     let id = PullRequestId::new("github.com", "acme", "widgets", 12);
     let set = ui.fake().pull_requests(&key.id);
