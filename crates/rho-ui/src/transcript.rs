@@ -2618,12 +2618,11 @@ fn user_bubble(
 ) -> AnyElement {
     let reach = Reach::new(MESSAGE_GROUP);
     let arrived = message.arrived();
-    let (actions, arrived) = match copy_text {
-        Some(text) => (Some(more("user", ix, &reach, text, arrived, cx)), None),
-        None => {
-            let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
-            (actions, arrived)
-        }
+    let (actions, arrived) = if let Some(text) = copy_text {
+        (Some(more("user", ix, &reach, text, arrived, cx)), None)
+    } else {
+        let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
+        (actions, arrived)
     };
     let row = match room {
         Room::Sides => h_flex()
