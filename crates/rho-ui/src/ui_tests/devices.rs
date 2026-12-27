@@ -349,7 +349,7 @@ fn a_bridge_without_its_service_says_what_to_run() {
     };
     for (service, says) in [
         (ServiceState::Off, "doesn't start by itself"),
-        (ServiceState::OtherRho, "starts another Rho"),
+        (ServiceState::ProgramGone, "is no longer there"),
         (ServiceState::EarlierBridge, "is from an older Rho"),
     ] {
         ui.fake().set_service(Some(service));

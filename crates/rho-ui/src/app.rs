@@ -74,6 +74,8 @@ pub(crate) mod export;
 mod jobs;
 mod limits;
 mod link;
+#[cfg(test)]
+pub(crate) use link::SERVICE_WAIT;
 mod links;
 #[cfg(test)]
 pub(crate) use links::LINKS_POLL;

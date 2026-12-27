@@ -23,13 +23,19 @@ use std::{rc::Rc, time::Duration};
 use gpui_kit::{Context, Task, Window};
 use rho_ui_core::{
     ConnectionFailure, Daemon, DaemonError, DaemonEvents, DaemonTarget, Redial, ServiceState,
-    Start, REDIAL_WAIT, RETRY_WAIT_MOST,
+    Start, DAEMON_RESTART_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
 use web_time::{Instant, SystemTime};
 
-use super::{pump, RhoApp};
+use super::{pump, Ending, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
 use crate::session_view::Link;
+
+/// How long a daemon that stopped is waited for where Rho's service starts
+/// it: the service looks every minute, and a daemon takes at most
+/// [`DAEMON_RESTART_TIMEOUT`] to answer.
+pub(crate) const SERVICE_WAIT: Duration =
+    DAEMON_RESTART_TIMEOUT.saturating_add(Duration::from_secs(60));
 
 /// What connecting to a daemon came to.
 pub(crate) type Connected = Result<(Daemon, DaemonEvents), DaemonError>;
@@ -75,9 +81,9 @@ enum After {
     /// Its daemon didn't come back from a restart, as its status says, in
     /// the words of a failure of this kind.
     NotBack(Redial),
-    /// Its daemon stopped, and Rho's service there starts it again. It says
-    /// it stopped meanwhile, with Start.
-    Stopped,
+    /// Its daemon stopped, and Rho's service there should have started it
+    /// again by `until`. It says it stopped meanwhile, with Start.
+    Stopped { until: Instant },
 }
 
 impl Redialing {
@@ -237,7 +243,13 @@ impl RhoApp {
         let redial = self.redialing(machine, token)?;
         let after = redial.after;
         let failed = match after {
-            After::Stopped => error.redial_awaited(),
+            After::Stopped { until } if now >= until => {
+                if let Some(connection) = self.connection_mut(machine) {
+                    connection.redial = None;
+                }
+                return None;
+            }
+            After::Stopped { .. } => error.redial_awaited(),
             _ => target.redial(error),
         };
         let ends = match (after, failed) {
@@ -297,6 +309,10 @@ impl RhoApp {
     ) {
         if let Some(connection) = self.connection_mut(machine) {
             connection.redial = None;
+            // It runs again, so the machine says why it can't connect.
+            if matches!(after, After::Stopped { .. }) {
+                connection.ending = Ending::Unexpected;
+            }
         }
         if let After::Link(Down::Stalled | Down::Silent) = after {
             if failed != Redial::Cut {
@@ -309,6 +325,13 @@ impl RhoApp {
             }
         }
         self.failed(machine, error, window, cx);
+    }
+
+    /// Whether `machine` is being tried again.
+    #[cfg(test)]
+    pub(crate) fn is_tried_again(&self, machine: &MachineId) -> bool {
+        self.connection(machine)
+            .is_some_and(|connection| connection.redial.is_some())
     }
 
     /// The user's Reconnect. While `machine`'s link is redialed, it tries
@@ -394,7 +417,7 @@ impl RhoApp {
     /// Reconnect tries at once ([`Self::connect_now`], which starts this
     /// over if it fails). A try that fails for good ends it, for the user to
     /// fix. A daemon that stopped is waited for only where Rho's service
-    /// starts it again.
+    /// starts it again, for [`SERVICE_WAIT`].
     pub(super) fn keep_trying(
         &mut self,
         machine: &MachineId,
@@ -412,7 +435,8 @@ impl RhoApp {
             (ConnectionFailure::Stopped, _)
                 if serviced && matches!(error.redial_awaited(), Redial::Again | Redial::Later) =>
             {
-                (After::Stopped, Start::Never)
+                let until = cx.background_executor().now() + SERVICE_WAIT;
+                (After::Stopped { until }, Start::Never)
             }
             (ConnectionFailure::Failed(_), Redial::Again) => {
                 (After::Unreached(failed), Start::IfNone)
@@ -448,7 +472,7 @@ impl RhoApp {
             .map(|redial| redial.after);
         if matches!(
             after,
-            Some(After::Unreached(_) | After::NotBack(_) | After::Stopped)
+            Some(After::Unreached(_) | After::NotBack(_) | After::Stopped { .. })
         ) {
             self.set_link(machine, &Link::Reconnecting, window, cx);
             // Its drafts wait for it, rather than fail again.

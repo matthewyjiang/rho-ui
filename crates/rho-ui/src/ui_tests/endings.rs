@@ -4,7 +4,7 @@
 
 use rho_ui_core::{ServiceState, REDIAL_WAIT, RESTART_DEADLINE};
 
-use crate::app::{EXITED, REPLACE_WAIT, RESTART_RETRY};
+use crate::app::{EXITED, REPLACE_WAIT, RESTART_RETRY, SERVICE_WAIT};
 
 use super::*;
 
@@ -116,7 +116,7 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
 
 /// Where Rho's service keeps the daemon running, Stop says it starts again,
 /// the machine shows as stopped until it has, and rho-ui then connects by
-/// itself, without having started it.
+/// itself. One that doesn't come back is given up on.
 #[test]
 fn a_stopped_daemon_its_service_starts_connects_by_itself() {
     let fake = FakeDaemon::start(Script::default());
@@ -169,4 +169,19 @@ fn a_stopped_daemon_its_service_starts_connects_by_itself() {
         ui.fake().hellos() == hellos + 1
     });
     connected(&mut ui, &local);
+
+    // As where the service was turned off since rho-ui last asked.
+    ui.fake().turn_away(usize::MAX);
+    ui.fake().stop();
+    ui.wait_until("the stop", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
+    });
+    let waited_for = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| app.read(cx).is_tried_again(&local))
+    };
+    assert!(waited_for(&mut ui), "it is waited for");
+    ui.cx.advance_clock(SERVICE_WAIT);
+    advance_until(&mut ui, REDIAL_WAIT, "the last try", |ui| !waited_for(ui));
+    assert!(stopped(&mut ui), "it stays stopped until started");
 }

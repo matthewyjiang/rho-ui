@@ -520,7 +520,9 @@ fn service_row(
     machines.bridge_url(machine)?;
     let wrong = match machines.service(machine)? {
         ServiceState::Off => format!("Rho on {label} doesn't start by itself after a reboot."),
-        ServiceState::OtherRho => format!("Rho's service on {label} starts another Rho."),
+        ServiceState::ProgramGone => {
+            format!("Rho's service on {label} starts a Rho that is no longer there.")
+        }
         ServiceState::EarlierBridge => format!("Rho's service on {label} is from an older Rho."),
         _ => return None,
     };
