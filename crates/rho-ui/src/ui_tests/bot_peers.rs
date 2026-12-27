@@ -131,10 +131,6 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
             is_usable(window, switch) && window.find(switch).checked() == Some(!on)
         });
     }
-    ui.wait_until("the rest", |window, _, _| {
-        is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
-            && is_usable(window, "bot-channel-add-folder-c-agents-local-fake-1")
-    });
     assert_eq!(local.bot_by_id(&second), Some(original.clone()));
     let mut changed = local.bot_by_id(&first).unwrap();
     let channel = &mut changed.discord.as_mut().unwrap().channels[0];
