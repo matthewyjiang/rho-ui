@@ -48,7 +48,7 @@ Linked machines reach each other's bridge, on port 8766 by default. If your Tail
 
 ## A linked machine shows unreachable
 
-It went quiet without saying it would sleep: its daemon or bridge stopped, it lost power, or the network between the two is down. Run `rho daemon start` there, and check that `rho machines` lists this machine. See [Online, asleep and unreachable](./machine-states).
+It went quiet without saying it would sleep: its daemon or bridge stopped, it lost power, or the network between the two is down. There, run `rho daemon start`, and check the bridge and `rho machines`. See [Online, asleep and unreachable](./machine-states).
 
 ## Two machines won't link again
 

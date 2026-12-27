@@ -44,7 +44,7 @@ A machine can also be reached over its daemon's WebSocket bridge, where ssh is s
 rho daemon bridge setup
 ```
 
-The daemon then listens there itself, a small service keeps it running, and setup prints a pairing string, once: one line that starts with `rho_pair_`. Paste it in **Add machine**, under **Pairing code**. It carries the bridge's address, the machine's name and a token. Running setup again prints a new string and ends the old one: paste the new one in the machine's **Token** row. If its address changed, the machine moves there. Where an older Rho set the bridge up as a service of its own, run `rho daemon service on` once after updating Rho: it moves the bridge into the daemon, and paired devices stay paired.
+It has a service keep the bridge running, also after a reboot, and prints a pairing string, once: one line that starts with `rho_pair_`. Paste it in **Add machine**, under **Pairing code**. It carries the bridge's address, the machine's name and a token. Running setup again prints a new string and ends the old one: paste the new one in the machine's **Token** row. If its address changed, the machine moves there. Where an older Rho set the bridge up as a service of its own, run `rho daemon service on` once after updating Rho: it moves the bridge into the daemon, and paired devices stay paired.
 
 A client already connected to the machine can make a one-time pairing string instead, for Rho UI to trade on the bridge for a token of its own. Paste it the same way; `rho machines pair` on the machine prints one too. It works once, within 10 minutes of being made, and the token it gets is named for this computer's hostname, unless the string chose a name. The machine needs Rho 3.12 or later.
 
