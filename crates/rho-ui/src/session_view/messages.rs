@@ -128,7 +128,7 @@ impl SessionView {
     }
 
     /// Closes it, if it is open; whether it was.
-    pub(super) fn close_messages(
+    pub(crate) fn close_messages(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,

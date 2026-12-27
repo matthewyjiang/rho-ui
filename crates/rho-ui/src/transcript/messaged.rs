@@ -13,9 +13,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, rems, Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use rho_ui_core::{CallLink, Entry, Row as Drawn, SessionId, ToolCall, ToolFact};
 
@@ -236,7 +235,11 @@ impl Transcript {
 }
 
 /// A line in the middle, for its text `said`.
-pub(crate) fn aside(id: String, said: &SharedString, cx: &App) -> Stateful<Div> {
+pub(crate) fn aside(
+    id: String,
+    said: &SharedString,
+    cx: &App,
+) -> impl IntoElement + ParentElement + Styled {
     h_flex()
         .id(SharedString::from(id))
         .test_support()
