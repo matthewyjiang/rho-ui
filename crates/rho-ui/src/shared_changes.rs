@@ -1004,7 +1004,7 @@ impl SharedChanges {
                 waiting.push_back(work);
                 continue;
             }
-            let send = work.send(self.setup.read(cx).daemons());
+            let send = work.send(self.setup.read(cx).daemons_in_time(cx));
             let why = work.why_not();
             let item = work.item.clone();
             let run = cx.spawn(async move |this, cx| {
