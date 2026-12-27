@@ -1534,20 +1534,22 @@ impl Outcome {
     /// don't yet. One made for the machine `asked` is made once that has it.
     fn of_all(settled: Vec<Settled>, asked: Option<&MachineId>) -> Self {
         let all_refused = refused(&settled);
-        let mut counts = settled
+        let counts: Vec<_> = settled
             .iter()
-            .filter(|settled| asked.is_none_or(|asked| settled.machine == *asked));
-        let why = counts.clone().find_map(|settled| match &settled.left {
+            .filter(|settled| asked.is_none_or(|asked| settled.machine == *asked))
+            .collect();
+        if counts.is_empty() {
+            return Self::failed(&plain(&DaemonError::Closed.to_string()));
+        }
+        // The one asked for may only lack what another was to pass on.
+        let mut each = counts.iter().copied().chain(&settled);
+        let why = each.find_map(|settled| match &settled.left {
             Some(Left::Refused(why)) => Some(why),
             _ => None,
         });
-        let failed = match why {
-            _ if counts.clone().next().is_none() => {
-                return Self::failed(&plain(&DaemonError::Closed.to_string()))
-            }
-            Some(why) if counts.all(lacks_it) => Some(not_saved(&refusal_words(why))),
-            _ => None,
-        };
+        let failed = why
+            .filter(|_| counts.iter().all(|settled| lacks_it(settled)))
+            .map(|why| not_saved(&refusal_words(why)));
         let items = settled
             .into_iter()
             .filter_map(|settled| Some((settled.machine, settled.item?)))

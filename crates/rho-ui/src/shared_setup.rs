@@ -34,11 +34,12 @@ use crate::{
 const SAVING_RETRY: Duration = Duration::from_secs(1);
 
 /// How long a run or a change waits for each answer, so that one whose Rho
-/// hangs keeps nobody from the page, or from the next change: a link that is alive never ends such a wait, nor
-/// does the client. As long as Rho gives two machines to exchange shared
-/// settings (its `EXCHANGE_TIMEOUT`), which rides out the 34 s of silence it
-/// measured on a live but lossy link. What was asked may still be done
-/// after: the machine then says so, and is read again.
+/// hangs keeps nobody from the page, or from the next change: a link that is
+/// alive never ends such a wait, nor does the client. As long as Rho gives
+/// two machines to exchange shared settings (its `EXCHANGE_TIMEOUT`), which
+/// rides out the 34 s of silence it measured on a live but lossy link. What
+/// was asked may still be done after: the machine then says so, and is read
+/// again.
 pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// One connected machine whose Rho knows shared settings.
