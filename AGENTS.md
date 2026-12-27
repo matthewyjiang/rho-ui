@@ -18,6 +18,7 @@ Repo skills live in `.agents/skills`:
 - `rust-review`: use it to review Rust changes before you hand them back.
 - `rust-port`: for porting code from another language to Rust.
 - `rho-ui-test-selection`: load it before adding, growing, reviewing, or deleting tests. Every test needs a failure mode, one owner layer, and a gap. Ported from rho's `rho-test-selection`; edit it here.
+- `file-pr`: load it before opening or updating a pull request, or writing its title or body. Ported from rho's `file-pr`; edit it here.
 
 The three Rust skills come from [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (MIT, commit `edd3e86`). Update them by copying the skill folders again; don't edit them in place.
 
