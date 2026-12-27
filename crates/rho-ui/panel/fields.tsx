@@ -1,7 +1,7 @@
 // What the user types and ticks.
 import { platform, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
-import { self } from "rho-ui/bars";
+import { InLine, self } from "rho-ui/bars";
 import { RING } from "rho-ui/button";
 import { Asking } from "rho-ui/dialog";
 import { Icon } from "rho-ui/core";
@@ -31,7 +31,7 @@ export const Labelled = (props: { label: string; children: JSX.Element }) => (
 export function Search(props: Props<typeof Panels.Search>) {
   const escape = escapes();
   return (
-    <View class={`h-8 min-h-(--finger) shrink grow basis-24 flex-row items-center gap-1.5 border-input bg-field px-(--field-side) ${FRAME} ${WITHIN}`}>
+    <View class={`h-8 min-h-(--finger) ${InLine() ? "shrink grow basis-24" : "shrink-0"} flex-row items-center gap-1.5 border-input bg-field px-(--field-side) ${FRAME} ${WITHIN}`}>
       <Icon name="search" size={14} />
       <Input {...escape} value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} accessibilityLabel={props.placeholder}
         autoCapitalize="none" autoCorrect={false} returnKeyType="search" class={`h-full text-foreground ${TYPED}`} />

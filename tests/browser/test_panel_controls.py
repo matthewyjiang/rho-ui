@@ -1,5 +1,5 @@
-"""The controls of a custom panel, in the example that uses each of them
-(`examples/panels/gallery`) with its own program."""
+"""The controls of a custom panel, most of it in the example that uses each of
+them (`examples/panels/gallery`) with its own program."""
 
 import re
 import shutil
@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from page import LIMIT
 from rho import ROOT
 from test_page import on_a_phone, open_session, open_session_on_a_phone
+from test_panels import Folder
 
 expect.set_options(timeout=LIMIT * 1000)
 
@@ -58,6 +59,70 @@ def test_a_panels_actions_say_how_they_went(page, machine):
     expect(dialog).to_have_count(0)
     expect(builds).to_have_count(before + 1)
     expect(panel.get_by_role("alert")).not_to_contain_text("already")
+
+
+EVERYWHERE = """
+import {
+  Button, Checkbox, Dialog, Field, Menu, MenuItem, Panel, Row, Search, Segmented, Select, signal, Switch, Tabs,
+} from "rho-ui";
+const no = () => {};
+const where = signal("Panel");
+const All = () => (
+  <>
+    <Search value="" placeholder="Search" onChange={no} />
+    <Select label="Select" choices={["a"]} value="a" onChange={no} />
+    <Segmented label="Segmented" choices={["one", "two"]} value="one" onChange={no} />
+    <Tabs label="Tabs" choices={["first", "second"]} value="first" onChange={no} />
+    <Field label="Field" value="" onChange={no} />
+    <Field label="Long" lines={3} value="" onChange={no} />
+    <Checkbox label="Checkbox" checked onChange={no} />
+    <Switch label="Switch" checked onChange={no} />
+    <Menu label="Menu"><MenuItem label="Item" onPress={no} /></Menu>
+    <Button label="Button" onPress={no} />
+  </>
+);
+export default () => (
+  <Panel>
+    {where() === "Panel" && <All />}
+    {where() === "Row" && <Row title="Open"><All /></Row>}
+    <Button label="In a row" onPress={() => where.set("Row")} />
+    <Button label="In a dialog" onPress={() => where.set("Dialog")} />
+    <Dialog open={where() === "Dialog"} title="Dialog" onClose={() => where.set("")}><All /></Dialog>
+  </Panel>
+);
+"""
+
+
+def test_a_control_is_as_high_wherever_it_stands(page, machine):
+    """Right in a panel, in what a row opens to and in a dialog. A panel's
+    column has height to spare, which none of them takes."""
+    Folder(machine, EVERYWHERE)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    names = {"textbox": ["Search", "Field", "Long"], "combobox": ["Select"], "radiogroup": ["Segmented"], "tablist": ["Tabs"],
+             "checkbox": ["Checkbox"], "switch": ["Switch"], "button": ["Menu", "Button"]}
+
+    def heights():
+        """Of each control, or of the frame around a text."""
+        found = {}
+        for role, those in names.items():
+            for name in those:
+                control = panel.get_by_role(role, name=name, exact=True)
+                control = control.locator("..") if role == "textbox" else control
+                found[name] = round(control.bounding_box()["height"])
+        return found
+
+    expect(panel.get_by_role("textbox", name="Search")).to_be_visible()
+    alone = heights()
+    assert max(high for name, high in alone.items() if name != "Long") < 40, alone
+    panel.get_by_role("button", name="In a row").click()
+    panel.get_by_role("button", name="Open", exact=True).click()
+    assert heights() == alone
+    panel.get_by_role("button", name="In a dialog").click()
+    expect(panel.get_by_role("dialog")).to_be_visible()
+    assert heights() == alone
 
 
 @on_a_phone

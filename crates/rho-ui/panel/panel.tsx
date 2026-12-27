@@ -39,18 +39,18 @@ export function Panel(props: Props<typeof Panels.Panel>) {
   );
 }
 
-export const Toolbar = (props: Props<typeof Panels.Toolbar>) => inBar("top", () => (
+export const Toolbar = (props: Props<typeof Panels.Toolbar>) => inBar("top", (room) => (
   <InLine.Provider value={true}>
-    <View role="toolbar" class="shrink-0 flex-row flex-wrap items-center gap-2 px-3 pt-2">
+    <View role="toolbar" class={`shrink-0 flex-row flex-wrap items-center gap-2 pt-2 ${room}`}>
       {shown(props.children)}
       {"end" in props && <View class="ml-auto flex-row items-center gap-2">{shown(props.end)}</View>}
     </View>
   </InLine.Provider>
 ));
 
-export const Footer = (props: Props<typeof Panels.Footer>) => inBar("bottom", () => (
+export const Footer = (props: Props<typeof Panels.Footer>) => inBar("bottom", (room) => (
   <InLine.Provider value={true}>
-    <View class="min-h-8 shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3">
+    <View class={`min-h-8 shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border ${room}`}>
       {shown(props.children, "text-xs text-muted-foreground")}
     </View>
   </InLine.Provider>

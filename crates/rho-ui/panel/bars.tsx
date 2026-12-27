@@ -23,8 +23,8 @@ export const InLine = context(false);
 
 export const self = () => (InLine() ? "self-center" : "self-start");
 
-/** Draws in the panel's bar, or here where there is none. */
-export const inBar = (where: "top" | "bottom", draw: () => JSX.Element) => {
+/** Draws in the panel's bar, or here where there is none. A bar has its sides' `room` of its own. */
+export const inBar = (where: "top" | "bottom", draw: (room: string) => JSX.Element) => {
   const bars = Bars();
-  return bars ? bars[where].hold(draw) : draw();
+  return bars ? bars[where].hold(() => draw("px-3")) : draw("");
 };

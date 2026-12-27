@@ -58,8 +58,8 @@ export function Select(props: Props) {
   );
 }
 
-export const Tabs = (props: Props) => inBar("top", () => (
-  <View class="shrink-0 px-3 pt-1"><View>
+export const Tabs = (props: Props) => inBar("top", (room) => (
+  <View class={`shrink-0 pt-1 ${room}`}><View>
     <View class="absolute inset-x-0 bottom-0 h-px bg-border" />
     <BaseTabs orientation="horizontal" accessibilityLabel={props.label} class="max-w-full shrink-0 flex-row gap-4 self-start" indicatorClass="bottom-0 h-0.5 bg-check">
       {choices(props).map(({ value, label }) => (
