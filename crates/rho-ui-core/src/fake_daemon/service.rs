@@ -206,7 +206,7 @@ impl Fake {
     }
 
     /// Waits while a test holds [`Answers::EntryWrites`].
-    async fn entry_write(&self) -> Result<(), RpcError> {
+    pub(super) async fn entry_write(&self) -> Result<(), RpcError> {
         let wait = self.lock().answer_holds.of(Answers::EntryWrites).arrive();
         hold::released(wait).await
     }

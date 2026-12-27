@@ -41,8 +41,8 @@ use crate::{
     typed::{waits_while, Waits},
 };
 use choices::{
-    agent_choices, choices, mode_choices, project_choices, run_choices, session_choices, Choice,
-    Choices,
+    agent_choices, choices, mode_choices, project_choices, run_choices, session_choices,
+    shown_project, Choice, Choices,
 };
 
 /// The dialog's width, in rems, as the hook dialog's.
@@ -178,6 +178,8 @@ pub(super) struct Sent {
     trigger: Trigger,
     /// The trigger of its name then.
     over: Option<Trigger>,
+    /// When the fields said it runs.
+    shown: Result<Option<TriggerTime>, Problem>,
 }
 
 /// The dialog's content.
@@ -189,8 +191,8 @@ pub(super) struct TriggerForm {
     takes: Takes,
     /// The trigger edited, or that a save whose answer was lost added.
     base: Option<Trigger>,
-    /// When it ran as the dialog opened, and what the fields then made of
-    /// that: they hold less, such as no seconds of a set time.
+    /// When it ran as the dialog opened or last saved, and what the fields
+    /// then made of that: they hold less, such as no seconds of a set time.
     opened: (Option<TriggerTime>, Result<Option<TriggerTime>, Problem>),
     /// Whether an agent added it, which limits its new sessions until a
     /// person saves it.
@@ -336,7 +338,8 @@ impl Settles for TriggerForm {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        self.opened = (base.when.clone(), self.when(cx));
+        // The fields as sent: the user may have changed them since.
+        self.opened = (base.when.clone(), sent.shown);
         self.base = Some(base);
         !self
             .draft(cx)
@@ -362,6 +365,7 @@ impl Settles for TriggerForm {
         let sent = Sent {
             trigger: trigger.clone(),
             over: over.map(|listed| listed.trigger.clone()),
+            shown: self.when(cx),
         };
         self.saves
             .keep_lost_if(|lost| lost.trigger.name == sent.trigger.name);
@@ -457,11 +461,9 @@ impl TriggerForm {
         {
             *at = start.checks_from;
         }
-        let projects = project_choices(fields, machine, start.path.as_ref(), cx);
         let sessions = session_choices(fields, machine, start.session.as_ref(), cx);
-        let shown = fields.project.as_ref();
-        let shown = shown.filter(|shown| shown.machine == *machine);
-        let path = start.path.or_else(|| shown.map(|shown| shown.path.clone()));
+        let path = start.path.or_else(|| shown_project(fields, machine, cx));
+        let projects = project_choices(fields, machine, path.as_ref(), cx);
         let agent = was.and_then(|was| was.agent.clone());
         let mode = was.and_then(|was| PermissionMode::from_wire(was.permission_mode?));
         let agents = agent_choices(agent.as_ref(), Vec::new());

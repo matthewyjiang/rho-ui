@@ -95,6 +95,7 @@ impl TriggerService for Fake {
     /// Refuses, as rho does, a trigger with no prompt or whose check, which
     /// stands for what comes of it as in a run, fails.
     async fn save(&self, params: TriggersSaveParams) -> Result<TriggersSaveResponse, RpcError> {
+        self.entry_write().await?;
         let trigger = params.trigger;
         let refused = |why: &str| Err(RpcError::new(ErrorCode::InvalidParams, why));
         if trigger.prompt.trim().is_empty() {

@@ -3,8 +3,8 @@
 //! form that adds and edits them.
 
 use rho_ui_core::{
-    fake_daemon::TriggerMethods, JobState, ListedTrigger, Trigger, TriggerRun, TriggerTarget,
-    TriggerTime,
+    fake_daemon::TriggerMethods, GitHead, JobState, ListedTrigger, Trigger, TriggerRun,
+    TriggerTarget, TriggerTime,
 };
 
 use super::{
@@ -251,6 +251,42 @@ fn a_trigger_is_added_once_rho_takes_it() {
     ui.click("trigger-form-save");
     ui.settle();
     assert_eq!(saved(&mut ui), [want]);
+}
+
+/// From a session in a worktree, a new trigger starts sessions in the
+/// worktree's project, also one that isn't in the project list.
+#[test]
+fn a_trigger_added_in_a_worktree_runs_in_its_project() {
+    let daemon = FakeDaemon::start(Script::default());
+    let head = GitHead::Branch {
+        reference: "refs/heads/fix".to_owned(),
+    };
+    let (tree, main) = (Path::new("/w/a"), Path::new("/w/main"));
+    daemon.add_checkout(tree, main, head, None);
+    keep(&daemon, &["s1"]);
+    let target = daemon.target();
+    let projects = Projects::of(["/w/b"]);
+    let mut ui = Harness::open("trigger-add-worktree", target, Some(daemon), projects);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_until("its project", |window, _, _| {
+        label_of(window, "title-project-names").is_some_and(|names| names == "main")
+    });
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Triggers");
+    ui.click("trigger-add");
+    ui.wait_until("the form", |window, _, _| {
+        is_visible(window, "trigger-form-save")
+    });
+    ui.act(|window, cx| window.input("issues", cx));
+    ui.click("trigger-form-prompt");
+    ui.act(|window, cx| window.input("Look", cx));
+    ui.click("trigger-form-save");
+    wait_gone(&mut ui, "trigger-form");
+    let target = TriggerTarget::Workspace { path: main.into() };
+    assert_eq!(ui.fake().triggers()[0].trigger.target, target);
 }
 
 /// Changing a trigger's prompt keeps all else it was set to, also what the

@@ -78,7 +78,24 @@ pub(super) fn mode_choices() -> Vec<Choice<Option<PermissionMode>>> {
         .collect()
 }
 
-/// `machine`'s projects, and the folder `used` by the trigger edited.
+/// The project on screen, if it is on `machine`: of a worktree, which may be
+/// gone by the time a trigger runs, its repository's main checkout.
+pub(super) fn shown_project(
+    fields: &TriggersFields,
+    machine: &MachineId,
+    cx: &App,
+) -> Option<PathBuf> {
+    let shown = fields.project.as_ref();
+    let shown = shown.filter(|shown| shown.machine == *machine)?;
+    let workspaces = fields.workspaces.read(cx);
+    let Some(at) = workspaces.find(&[shown]) else {
+        return Some(shown.path.clone());
+    };
+    let workspace = workspaces.get(at);
+    (!workspace.is_scratch()).then(|| workspace.root_path().to_path_buf())
+}
+
+/// `machine`'s projects, and the folder `used`, which the form starts from.
 pub(super) fn project_choices(
     fields: &TriggersFields,
     machine: &MachineId,
