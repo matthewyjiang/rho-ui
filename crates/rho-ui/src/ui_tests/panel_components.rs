@@ -10,7 +10,7 @@ use gpui_kit::component::{
     select::{Select, SelectState},
     switch::Switch,
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _,
+    v_flex, Disableable as _, IndexPath, StyledExt as _,
 };
 use gpui_kit::{
     div, AnyElement, AnyWindowHandle, Context, Entity, InteractiveElement as _, IntoElement,
@@ -87,55 +87,8 @@ impl Twin {
                 .child(control)
                 .into_any_element()
         };
-        let button = |id: &'static str| Button::new(id);
-        vec![
-            (
-                "primary button",
-                button("a").primary().label("Primary").into_any_element(),
-            ),
-            (
-                "disabled primary button",
-                button("b")
-                    .primary()
-                    .label("Primary")
-                    .disabled(true)
-                    .into_any_element(),
-            ),
-            (
-                "outline button",
-                button("c")
-                    .outline()
-                    .icon(Lucide::Plus)
-                    .label("Outline")
-                    .into_any_element(),
-            ),
-            (
-                "disabled outline button",
-                button("d")
-                    .outline()
-                    .label("Outline")
-                    .disabled(true)
-                    .into_any_element(),
-            ),
-            (
-                "ghost button",
-                button("e").ghost().label("Ghost").into_any_element(),
-            ),
-            (
-                "icon button",
-                button("f")
-                    .ghost()
-                    .icon(Lucide::Ellipsis)
-                    .into_any_element(),
-            ),
-            (
-                "danger button",
-                button("g")
-                    .danger()
-                    .icon(Lucide::Trash)
-                    .label("Danger")
-                    .into_any_element(),
-            ),
+        let mut all = buttons();
+        all.extend([
             (
                 "checkbox",
                 Checkbox::new("h").label("Off").into_any_element(),
@@ -188,8 +141,62 @@ impl Twin {
                     .close(Button::new("n"))
                     .into_any_element(),
             ),
-        ]
+        ]);
+        all
     }
+}
+
+fn buttons() -> Vec<(&'static str, AnyElement)> {
+    let button = |id: &'static str| Button::new(id);
+    vec![
+        (
+            "primary button",
+            button("a").primary().label("Primary").into_any_element(),
+        ),
+        (
+            "disabled primary button",
+            button("b")
+                .primary()
+                .label("Primary")
+                .disabled(true)
+                .into_any_element(),
+        ),
+        (
+            "outline button",
+            button("c")
+                .outline()
+                .icon(Lucide::Plus)
+                .label("Outline")
+                .into_any_element(),
+        ),
+        (
+            "disabled outline button",
+            button("d")
+                .outline()
+                .label("Outline")
+                .disabled(true)
+                .into_any_element(),
+        ),
+        (
+            "ghost button",
+            button("e").ghost().label("Ghost").into_any_element(),
+        ),
+        (
+            "icon button",
+            button("f")
+                .ghost()
+                .icon(Lucide::Ellipsis)
+                .into_any_element(),
+        ),
+        (
+            "danger button",
+            button("g")
+                .danger()
+                .icon(Lucide::Trash)
+                .label("Danger")
+                .into_any_element(),
+        ),
+    ]
 }
 
 impl Render for Twin {
@@ -302,7 +309,15 @@ fn differences(
             (window.scale_factor(), rows.collect::<Vec<_>>())
         })
         .expect("Kit's window is open");
-    let device = |at: Pixels| (f32::from(at) * scale).round() as u32;
+    // The first pixel at or past `at`.
+    let device = |at: Pixels| {
+        let pixels = 0..ours.width().max(ours.height());
+        let at = f64::from(at) * f64::from(scale) - 0.5;
+        pixels
+            .into_iter()
+            .find(|pixel| f64::from(*pixel) >= at)
+            .unwrap_or(0)
+    };
     rows.into_iter()
         .filter_map(|(name, at)| {
             let (mut off, mut all) = (0_u32, 0_u32);
