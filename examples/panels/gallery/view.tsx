@@ -29,7 +29,7 @@ const builds = computed(() => {
 const LOOK = {
   passed: { icon: "circle-check", tone: "success" },
   failed: { icon: "circle-x", tone: "danger" },
-  waiting: { icon: "circle-dashed", tone: "muted" },
+  waiting: { icon: "circle-dashed", tone: "warning" },
 } as const;
 
 async function add() {
@@ -74,7 +74,7 @@ const Builds = () => (
             </>
           }
         >
-          <Text muted>{build().state === "passed" ? "All tests passed." : build().state === "failed" ? "One test failed." : "Nothing ran yet."}</Text>
+          <Text tone="muted">{build().state === "passed" ? "All tests passed." : build().state === "failed" ? "One test failed." : "Nothing ran yet."}</Text>
         </Row>
       )}
     </List>

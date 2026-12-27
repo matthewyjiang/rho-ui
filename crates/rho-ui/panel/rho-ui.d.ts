@@ -65,8 +65,11 @@ export function Toolbar(props: {
 }): JSX.Element;
 /** A line at the bottom. */
 export function Footer(props: { children?: Children }): JSX.Element;
+/** What something means. Each has its color in the user's theme. */
+export type Tone = "muted" | "success" | "warning" | "danger";
+
 /** Text that can be selected. */
-export function Text(props: { children?: Children; muted?: boolean; strong?: boolean }): JSX.Element;
+export function Text(props: { children?: Children; tone?: Tone; strong?: boolean }): JSX.Element;
 
 /** A list of any length, which keeps its place as its items change. */
 export function List<T>(props: {
@@ -84,7 +87,7 @@ export function Row(props: {
   title: string;
   icon?: Icon;
   /** The icon's color. */
-  tone?: "muted" | "success" | "danger";
+  tone?: Tone;
   /** More about it, after the title. */
   detail?: string;
   /** A few words at the end, such as a time. */
@@ -101,7 +104,7 @@ export function Row(props: {
 export function Notice(props: {
   children?: Children;
   /** `info` unless given. */
-  tone?: "info" | "success" | "danger";
+  tone?: "info" | Exclude<Tone, "muted">;
   /** Gives it a cross. */
   onClose?: () => void;
 }): JSX.Element;

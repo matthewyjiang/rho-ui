@@ -559,6 +559,7 @@ fn look(window: &Window, cx: &App) -> Look {
         ("row-selected", theme.list_active),
         ("destructive", theme.danger),
         ("success", theme.success),
+        ("warning", theme.warning),
         ("info", theme.info),
         ("border", theme.border),
         ("input", theme.input),

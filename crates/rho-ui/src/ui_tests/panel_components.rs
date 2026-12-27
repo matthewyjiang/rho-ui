@@ -53,6 +53,7 @@ export default () => (
     <Field label="Notes" lines={3} value="One" onChange={no} />
     <Select label="Branch" choices={["main", "next"]} value="main" onChange={no} />
     <Notice tone="danger" onClose={no}>It failed.</Notice>
+    <Notice tone="warning">It may fail.</Notice>
   </Panel>
 );
 "#;
@@ -149,6 +150,10 @@ impl Twin {
                 Notice::new("m", Tone::Error, "It failed.")
                     .close(Button::new("n"))
                     .into_any_element(),
+            ),
+            (
+                "warning",
+                Notice::new("o", Tone::Warning, "It may fail.").into_any_element(),
             ),
         ]);
         all

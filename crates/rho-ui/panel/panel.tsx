@@ -56,8 +56,10 @@ export const Footer = (props: Props<typeof Panels.Footer>) => inBar("bottom", ()
   </InLine.Provider>
 ));
 
+const TONE = { muted: "text-muted-foreground", success: "text-success", warning: "text-warning", danger: "text-destructive" };
+
 export const Text = (props: Props<typeof Panels.Text>) => (
-  <Line class={`${WORDS} ${props.muted ? "text-muted-foreground" : "text-foreground"} ${props.strong ? "font-semibold" : ""}`}>
+  <Line class={`${WORDS} ${props.tone ? TONE[props.tone] : "text-foreground"} ${props.strong ? "font-semibold" : ""}`}>
     {props.children as JSX.Element}
   </Line>
 );

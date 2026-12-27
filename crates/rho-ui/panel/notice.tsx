@@ -6,6 +6,7 @@ import type * as Panels from "rho-ui";
 const TONE = {
   info: { icon: "info", ink: "tint-info", box: "border-info/35 bg-info/8" },
   success: { icon: "circle-check", ink: "tint-success", box: "border-success/35 bg-success/8" },
+  warning: { icon: "triangle-alert", ink: "tint-warning", box: "border-warning/35 bg-warning/8" },
   danger: { icon: "circle-x", ink: "tint-destructive", box: "border-destructive/35 bg-destructive/8" },
 } as const;
 

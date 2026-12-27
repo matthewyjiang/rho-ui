@@ -57,6 +57,7 @@
         "row-selected": "#888888",
         "destructive": "#888888",
         "success": "#888888",
+        "warning": "#888888",
         "info": "#888888",
         "border": "#888888",
         "input": "#888888",
