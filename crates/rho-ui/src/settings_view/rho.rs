@@ -955,15 +955,10 @@ fn reset_button(
 }
 
 /// What stands under the name of `spec`: why the file's value isn't used, how
-/// Rho chooses one while it is unset, in Rho's words, and when a change
-/// applies.
+/// Rho chooses one while it is unset, in Rho's words, and that a change waits
+/// for a restart.
 fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
-    let timing = match spec.applies {
-        Applies::NextTurn => Some("Next turn"),
-        Applies::NextSession => Some("New sessions"),
-        Applies::Restart => Some("After Rho restarts"),
-        _ => None,
-    };
+    let timing = (spec.applies == Applies::Restart).then_some("After Rho restarts");
     let rule = settings.can_be_automatic(&spec.key);
     let rule = rule.then(|| spec.help.clone());
     let lines: Vec<String> = file_problem(spec, settings)

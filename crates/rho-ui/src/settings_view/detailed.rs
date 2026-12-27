@@ -18,8 +18,9 @@ use gpui_kit::{
 
 use crate::design::space;
 
-/// Room for a description and its source, or a warning and context.
-const SHOWN: usize = 2;
+/// How many warnings a row has room for. Without any, it shows its first
+/// line alone.
+const WARNINGS: usize = 2;
 
 /// The dialog's width: 576 px at 100%. Beside the plugin dialog's labels,
 /// a line of small text holds about 65 characters (the `plugins-long-all`
@@ -32,9 +33,9 @@ type Controls = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
 /// What Show all opens in place of the row's lines, under its warnings.
 pub(super) type Facts = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-/// A row titled `title`: its warnings, then its other lines, under the
-/// title, and its controls at its end. Warnings come first, so the cap
-/// cuts the other lines before them, and the dialog shows them first.
+/// A row titled `title`, with its warnings under the title, or else the first
+/// of its other lines, and its controls at its end. The dialog shows every
+/// line, warnings first.
 pub(super) struct DetailedRow {
     id: SharedString,
     title: SharedString,
@@ -104,20 +105,21 @@ impl DetailedRow {
         self
     }
 
-    /// Every line, as the row shows them.
+    /// Every line, as the dialog shows them.
     fn all(&self) -> impl Iterator<Item = &SharedString> {
         self.warnings.iter().chain(&self.lines)
     }
 
-    /// The lines the row has room for, by their place in [`Self::all`].
+    /// The lines the row shows, by their place in [`Self::all`].
     fn shown(&self) -> impl Iterator<Item = (usize, &SharedString)> {
         let last = self.warnings.len().saturating_sub(1);
-        let crowded = self.wraps_last_warning && last >= SHOWN;
+        let crowded = self.wraps_last_warning && last >= WARNINGS;
+        let room = self.warnings.len().clamp(1, WARNINGS);
         self.all().enumerate().filter(move |(ix, _)| {
             if crowded {
-                *ix < SHOWN - 1 || *ix == last
+                *ix < WARNINGS - 1 || *ix == last
             } else {
-                *ix < SHOWN
+                *ix < room
             }
         })
     }

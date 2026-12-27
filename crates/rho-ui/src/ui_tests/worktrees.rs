@@ -396,6 +396,19 @@ fn a_double_click_on_delete_only_asks() {
     assert_eq!(ui.fake().worktree_deletes(), Vec::<Vec<_>>::new());
 }
 
+/// Clear unticks the rows, and Remove, which doesn't ask, takes its place:
+/// the second click of a double-click on Clear removes nothing.
+#[test]
+fn a_double_click_on_clear_removes_nothing() {
+    let mut ui = open("worktree-double-clear", vec![on_branch(3, 4), merged()]);
+    ui.click("worktree-tick-a-1");
+    ui.click("worktrees-clear");
+    let remove = ui.bounds_of("worktrees-remove").center();
+    second_click(&mut ui, remove);
+    ui.act(|window, _| assert!(is_usable(window, "worktrees-remove"), "no pass runs"));
+    assert_eq!(ui.fake().worktree_folders(), ["a-1", "a-5"]);
+}
+
 /// A merged worktree the prune couldn't remove says why, though the list
 /// after it has it merged as before.
 #[test]

@@ -944,8 +944,8 @@ fn status_mark(
         .child(div().min_w_0().truncate().child(text.into()))
 }
 
-/// The one row of a list with nothing in it, which `says` so.
-fn nothing(says: &'static str) -> SettingItem {
+/// A row that only `says` something, as of a list with nothing in it.
+fn nothing(says: impl Into<SharedString>) -> SettingItem {
     SettingItem::new(says, value("", Tone::Muted))
 }
 
