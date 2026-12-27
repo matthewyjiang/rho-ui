@@ -7,7 +7,7 @@ import { Icon } from "rho-ui/core";
 import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
 
-const TONE = { muted: "tint-muted-foreground", success: "tint-success", warning: "tint-warning", danger: "tint-destructive" };
+const TONE = { muted: "tint-muted-foreground", info: "tint-info", success: "tint-success", warning: "tint-warning", danger: "tint-destructive" };
 
 export function Row(props: Parameters<typeof Panels.Row>[0]) {
   const around = Where();

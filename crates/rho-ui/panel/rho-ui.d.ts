@@ -98,7 +98,7 @@ export function Toolbar(props: {
 /** A line at the bottom. */
 export function Footer(props: { children?: Children }): JSX.Element;
 /** What something means. Each has its color in the user's theme. */
-export type Tone = "muted" | "success" | "warning" | "danger";
+export type Tone = "muted" | "info" | "success" | "warning" | "danger";
 
 /** Text that can be selected. */
 export function Text(props: { children?: Children; tone?: Tone; strong?: boolean }): JSX.Element;
@@ -140,7 +140,7 @@ export function Row(props: {
 export function Notice(props: {
   children?: Children;
   /** `info` unless given. */
-  tone?: "info" | Exclude<Tone, "muted">;
+  tone?: Exclude<Tone, "muted">;
   /** Gives it a cross. */
   onClose?: () => void;
 }): JSX.Element;
