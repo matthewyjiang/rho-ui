@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
-    BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
+    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
+    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelWebAccessParams,
     BotChannelWorkApprovalParams, BotChannelsParams, BotDiscordAddParams, BotDiscordRemoveParams,
     BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
     BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
@@ -14,6 +14,7 @@ use rho_protocol::{
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
+use crate::PermissionMode;
 
 impl DaemonInfo {
     /// Whether it can sign in as a bot (`bot`).
@@ -64,6 +65,8 @@ pub enum BotChannelChange {
     },
     /// Whether the bot may search the web and read public pages there.
     WebAccess(bool),
+    /// Set the mode new work from it runs in, any but Plan.
+    DefaultMode(PermissionMode),
     /// Have the bot hand work to this session, a lead of its own machine, or
     /// to none. It cancels the requests that wait for the lead before.
     Lead(Option<SessionId>),
@@ -351,6 +354,16 @@ impl BotClient {
                 let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
                 client
                     .request::<methods::BotChannelSetWebAccess>(&params)
+                    .await?
+            }
+            BotChannelChange::DefaultMode(mode) => {
+                let params = BotChannelDefaultModeParams::new(
+                    self.named()?,
+                    channel.to_owned(),
+                    mode.to_wire(),
+                );
+                client
+                    .request::<methods::BotChannelSetDefaultMode>(&params)
                     .await?
             }
             BotChannelChange::Lead(session) => {

@@ -88,6 +88,8 @@
   "settings-bot-level": { "from": "settings-bot-add-account", "open": ["bot-pick-u-sam", "bot-level-c-agents-u-sam-local-fake-1"], "shows": "popup-menu" },
   "settings-bot-add-folder": { "from": "settings-bot-level", "open": ["bot-channel-add-folder-c-agents-local-fake-1"], "shows": "No projects or notes to add" },
   "settings-bot-lead": { "from": "settings-bot-kept", "open": ["bot-channel-fold-c-agents-local-fake-1", "bot-channel-choose-lead-c-agents-local-fake-1"], "shows": "No leads to choose on the bot's machine" },
+  "settings-bot-mode": { "from": "settings-bot-kept", "open": ["bot-channel-fold-c-agents-local-fake-1", "bot-channel-mode-c-agents-local-fake-1"], "shows": "popup-menu" },
+  "settings-bot-bypass": { "from": "settings-bot-mode", "open": ["Bypass…"], "shows": "confirm-ok" },
   "bot-rename": { "from": "bot-row-menu", "open": ["Rename…"], "shows": "bot-name" },
   "bot-chat": { "from": "bot-rename", "open": ["bot-add-cancel", "bot-local:fake-1"], "shows": "approval-allow-once" },
   "bot-memory": { "from": "bot-chat", "open": ["toggle-right-panel", "open-surface-memory"], "shows": "memory-room" },
