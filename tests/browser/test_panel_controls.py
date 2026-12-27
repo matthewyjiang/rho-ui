@@ -4,6 +4,7 @@ them (`examples/panels/gallery`) with its own program."""
 import re
 import shutil
 
+import pytest
 from playwright.sync_api import expect
 
 from page import LIMIT
@@ -111,7 +112,7 @@ def test_a_control_is_as_high_wherever_it_stands(page, machine):
             for name in those:
                 control = panel.get_by_role(role, name=name, exact=True)
                 control = control.locator("../..") if role == "textbox" else control
-                found[name] = round(control.bounding_box()["height"])
+                found[name] = control.bounding_box()["height"]
         return found
 
     expect(panel.get_by_role("textbox", name="Search")).to_be_visible()
@@ -119,10 +120,10 @@ def test_a_control_is_as_high_wherever_it_stands(page, machine):
     assert max(high for name, high in alone.items() if name != "Long") < 40, alone
     panel.get_by_role("button", name="In a row").click()
     panel.get_by_role("button", name="Open", exact=True).click()
-    assert heights() == alone
+    assert heights() == pytest.approx(alone, abs=1), "but for how a half pixel is rounded"
     panel.get_by_role("button", name="In a dialog").click()
     expect(panel.get_by_role("dialog")).to_be_visible()
-    assert heights() == alone
+    assert heights() == pytest.approx(alone, abs=1), "but for how a half pixel is rounded"
 
 
 @on_a_phone
