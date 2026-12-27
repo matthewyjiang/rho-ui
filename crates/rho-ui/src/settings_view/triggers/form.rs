@@ -256,7 +256,6 @@ pub(super) struct TriggerForm {
     tried: Tried,
     exit: Exit,
     waits: Waits,
-    #[expect(dead_code, reason = "held for their drop, which ends them")]
     edits: Vec<Subscription>,
 }
 
