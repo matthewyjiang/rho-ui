@@ -543,7 +543,7 @@ fn look(window: &Window, cx: &App) -> Look {
         ("secondary", theme.secondary),
         ("secondary-foreground", theme.secondary_foreground),
         ("field", theme.input_background()),
-        ("field-disabled", theme.input.mix_oklab(clear, 0.8)),
+        ("field-disabled", theme.input.opacity(0.4)),
         ("outline-foreground", theme.button_foreground),
         ("outline-hover", theme.input.mix_oklab(clear, 0.5)),
         ("outline-active", theme.input.mix_oklab(clear, 0.7)),
