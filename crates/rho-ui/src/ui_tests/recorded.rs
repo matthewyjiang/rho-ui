@@ -148,6 +148,7 @@ fn open_recorded(
             ..Machines::default()
         },
     );
+    ui.use_docs_theme();
     let rows: Vec<String> = local
         .sessions
         .iter()

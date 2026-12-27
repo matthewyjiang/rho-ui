@@ -1,7 +1,7 @@
-//! The themes rho-ui offers: its own light and dark ones,
-//! `themes/rho-ui.json`, and a few of GPUI Kit's, `themes/gpui-kit/`, all
-//! in Kit's theme file format. Which ones show follows
-//! [`crate::settings::Settings`]: a theme for each mode, and the mode.
+//! The themes rho-ui offers: its own, `themes/rho-ui.json`, and a few of
+//! GPUI Kit's, `themes/gpui-kit/`, all in Kit's theme file format. Which
+//! ones show follows [`crate::settings::Settings`]: a theme for each mode,
+//! and the mode.
 //!
 //! rho-ui keeps its own list rather than Kit's `ThemeRegistry`, and shows a
 //! theme by putting it in [`Theme::light_theme`] or [`Theme::dark_theme`]
@@ -33,6 +33,12 @@ use crate::{
 pub(crate) const DEFAULT_LIGHT: &str = "rho Light";
 pub(crate) const DEFAULT_DARK: &str = "rho Dark";
 
+/// The dark theme in the website's colors, which the docs' screenshots show.
+pub(crate) const RHO_BLUE: &str = "rho Blue";
+
+/// The themes in [`RHO_UI`], in the order they are listed.
+const OWN: [&str; 3] = [DEFAULT_DARK, DEFAULT_LIGHT, RHO_BLUE];
+
 /// rho-ui's own theme file.
 const RHO_UI: &str = include_str!("../themes/rho-ui.json");
 
@@ -53,9 +59,10 @@ const FILES: [&str; 9] = [
 /// The themes rho-ui offers from those files: its own, and Kit's with
 /// syntax colors of their own. Ten of Kit's dark themes share one
 /// placeholder set (keyword `#E19773`), so they're left out.
-const BUNDLED: [&str; 14] = [
+const BUNDLED: [&str; 15] = [
     DEFAULT_LIGHT,
     DEFAULT_DARK,
+    RHO_BLUE,
     "Ayu Light",
     "Ayu Dark",
     "Catppuccin Latte",
@@ -270,11 +277,11 @@ impl Themes {
     }
 }
 
-/// rho-ui's own first, then by name.
+/// rho-ui's own first, then the rest by name.
 fn sort(list: &mut [Offered]) {
     list.sort_by_key(|theme| {
-        let own = matches!(theme.name().as_ref(), DEFAULT_LIGHT | DEFAULT_DARK);
-        (!own, theme.name().to_lowercase())
+        let own = OWN.iter().position(|own| theme.name() == own);
+        (own.unwrap_or(OWN.len()), theme.name().to_lowercase())
     });
 }
 
@@ -609,7 +616,7 @@ mod tests {
         let set: ThemeSet = serde_json::from_str(RHO_UI).expect("Kit's theme schema");
         let read = serde_json::to_value(&set).expect("Kit's schema serializes");
         let names: Vec<&str> = set.themes.iter().map(|theme| theme.name.as_ref()).collect();
-        assert_eq!(names, [DEFAULT_DARK, DEFAULT_LIGHT]);
+        assert_eq!(names, OWN);
         let pairs = ours["themes"].as_array().into_iter().flatten();
         for (theme, kit) in pairs.zip(read["themes"].as_array().into_iter().flatten()) {
             let name = &theme["name"];

@@ -6,10 +6,15 @@
 
 `RHO_UI_SHOTS=1` enables the full gallery in `target/ui-shots/`; the docs
 use the few SHOTS names, each as the WebP it names in docs/public/shots/.
+Their tests draw them in rho Blue, the website's colors: a test whose shot
+is added here calls `Harness::use_docs_theme`.
 The README's and the Machines guide's are of a real session, recorded from
 a real rho (see docs/testing.md). Run it after a UI change the docs show:
 
     RHO_UI_SHOTS=1 cargo test -p rho-ui ui_tests && uv run docs/shots.py
+
+They are in DejaVu Sans and DejaVu Sans Mono. Where the tests draw in another
+font, name a fonts.conf that lists only DejaVu's folder in FONTCONFIG_FILE.
 """
 
 from pathlib import Path

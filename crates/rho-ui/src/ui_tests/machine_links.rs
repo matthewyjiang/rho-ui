@@ -183,6 +183,7 @@ fn dragging_from_a_machines_handle_onto_another_links_them() {
         size(px(1366.), px(1000.)),
         StateDb::in_memory(),
     );
+    ui.use_docs_theme();
     ui.wait_until("both machines' nodes", |window, _, _| {
         is_visible(window, node("local")) && is_visible(window, node("box"))
     });
@@ -683,6 +684,7 @@ fn inspect_the_link_to_mac(ui: &mut Harness) {
 #[test]
 fn a_grant_kept_on_a_sleeping_machine_is_read_only() {
     let (mut ui, _daemons) = open_with_the_mac_away("machine-link-asleep", AwayReason::Sleep);
+    ui.use_docs_theme();
     let says = node_says(&mut ui, "mac");
     assert!(
         says.as_deref()
