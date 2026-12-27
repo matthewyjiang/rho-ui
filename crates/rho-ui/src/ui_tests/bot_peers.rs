@@ -227,7 +227,7 @@ fn disconnecting_discord_keeps_the_bot() {
     ui.settle();
     let seen = ui.labels_seen();
     assert!(
-        seen.contains("Its Discord token") && !seen.contains("Its chat"),
+        seen.contains("Its Discord token") && !seen.contains("Its memory"),
         "what goes: {seen}"
     );
     for (size, name) in [((390., 844.), "ask-390"), ((1200., 800.), "ask-wide")] {
