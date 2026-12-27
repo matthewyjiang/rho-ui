@@ -64,7 +64,7 @@ const Builds = () => (
         <Row
           {...LOOK[build().state]}
           title={build().title}
-          detail={`#${build().id}`}
+          detail={[`#${build().id}`, build().note].filter(Boolean).join(" · ")}
           note={build().took}
           end={<Button look="ghost" icon="play" name="Run" onPress={() => act("run", { id: build().id })} />}
           menu={

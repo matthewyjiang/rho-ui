@@ -124,7 +124,7 @@ export function Row(props: {
   icon?: Icon;
   /** The icon's color. */
   tone?: Tone;
-  /** More about it, after the title. */
+  /** More about it, after the title, or below it where there is no room. */
   detail?: string;
   /** A few words at the end, such as a time. */
   note?: string;

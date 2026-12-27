@@ -513,3 +513,18 @@ def test_a_panels_dialog_stays_above_a_phones_keyboard(page, machine):
     page.wait("room for the keyboard", lambda: panel.bounding_box()["height"] < whole)
     for part in (dialog.get_by_role("textbox"), dialog.get_by_role("button", name="Add")):
         page.wait("the dialog above the keyboard", lambda part=part: inside(part))
+
+
+@on_a_phone
+def test_a_rows_detail_is_below_its_title_where_there_is_no_room(page, machine):
+    install(machine)
+    page.tab.set_viewport_size({"width": 320, "height": 568})
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-panel-gallery")
+    panel = page.tab.locator(".rho-panel")
+    row = panel.get_by_role("button", name=re.compile("Fix the login page")).bounding_box()
+    title = panel.get_by_text("Fix the login page", exact=True).bounding_box()
+    detail = panel.get_by_text("#4", exact=True).bounding_box()
+    assert detail["y"] >= title["y"] + title["height"] - 1
+    assert detail["y"] + detail["height"] <= row["y"] + row["height"], "it is cut off"

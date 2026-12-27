@@ -28,9 +28,9 @@ export function Row(props: Parameters<typeof Panels.Row>[0]) {
           accessibilityLabel={opens ? [props.title, props.detail, props.note].filter(Boolean).join(", ") : undefined} accessibilityState={opens ? { expanded: open() } : undefined}
           class="min-h-8 self-stretch min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) pl-2 cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
           {props.icon && <Icon name={props.icon} size={12} class={TONE[props.tone ?? "muted"]} />}
-          <View class="h-5.5 min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 overflow-hidden">
+          <View class="min-h-8 min-w-0 flex-1 flex-row flex-wrap content-center items-center gap-x-2 py-1">
             <Text class="min-w-0 shrink text-sm leading-[1.618] text-foreground" style={{ numberOfLines: 1 }}>{props.title}</Text>
-            {!!props.detail && <Text class="min-w-0 flex-1 basis-20 text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}
+            {!!props.detail && <Text class="min-w-0 shrink text-xs leading-[1.618] text-muted-foreground" style={{ numberOfLines: 1 }}>{props.detail}</Text>}
           </View>
           {!!props.note && <Text class="shrink-0 text-xs tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>{props.note}</Text>}
         </View>
