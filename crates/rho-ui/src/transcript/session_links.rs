@@ -32,7 +32,9 @@ pub(super) fn linked_ids(source: &str) -> Vec<String> {
     source
         .match_indices(SCHEME)
         .filter_map(|(at, _)| {
-            let url = source[at..].split([')', '>', ' ', '\n']).next()?;
+            let url = source[at..]
+                .split(|c: char| c.is_whitespace() || matches!(c, ')' | '>'))
+                .next()?;
             linked_id(url).map(str::to_owned)
         })
         .collect()

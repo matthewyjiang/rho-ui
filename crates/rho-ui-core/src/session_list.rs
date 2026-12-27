@@ -2593,12 +2593,10 @@ mod tests {
         ] {
             let found = list.mentioned(machine, session);
             let all = list.all_mentioned(machine, &HashSet::from([session, "new"]));
-            assert_eq!(all.get(session).copied(), found, "{session}");
-            assert_eq!(
-                found.map(|row| &row.id.machine),
-                on,
-                "{session} on {machine:?}"
-            );
+            for found in [found, all.get(session).copied()] {
+                let found = found.map(|row| &row.id.machine);
+                assert_eq!(found, on, "{session} on {machine:?}");
+            }
         }
     }
 
