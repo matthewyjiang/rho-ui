@@ -1,5 +1,6 @@
 //! A session's PR list, with the PRs of every session under it
-//! ([`tree`]), and the selected PR's detail. Only the latter watches a PR.
+//! ([`tree`]), and the selected PR's detail, or that of one a link led to,
+//! which the list leaves out. Only the detail watches a PR.
 //! Over two tabs it says what the PR is and what stops it ([`header`]).
 //! Overview has what to do next ([`actions`]), its checks ([`checks`]) and
 //! its description; Conversation has its threads on the code and what was
@@ -73,8 +74,8 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, OffersChanges, PrLink, PrPart, PullRequests, Reading, Seen, Selection,
-        SessionDeleted, Shown, Which,
+        self, every_post, site_name, OffersChanges, PrLink, PrPart, PullRequests, Reading, Seen,
+        Selection, SessionDeleted, Shown, Which,
     },
     settings_view::AddForge,
     time,
@@ -84,7 +85,7 @@ use crate::{
 };
 
 /// The Pull request surface of [`super::RightPanel`]: one PR of the
-/// session its tab belongs to, or of one under it.
+/// session its tab belongs to, of one under it, or one a link led to.
 pub(super) struct PullRequestSurface {
     prs: Entity<PullRequests>,
     /// Its session.
@@ -121,8 +122,9 @@ pub(super) struct PullRequestSurface {
 /// The PR the surface shows.
 #[derive(Clone, PartialEq, Eq)]
 struct Picked {
-    /// Whose it is: the panel's session, or one under it. It is read and
-    /// acted on through this one's machine.
+    /// Whose it is: the panel's session, or one under it; the panel's for
+    /// one that is nobody's. It is read and acted on through this one's
+    /// machine.
     session: SessionKey,
     /// Pin the identity even for a branch, which can change under us.
     pr: Selection,
@@ -286,12 +288,18 @@ impl PullRequestSurface {
         }
     }
 
-    /// Shows PR `link` of the session or one under it, as its row in the
-    /// list does, at the part it leads to.
+    /// Shows PR `link`, as its row in the list does if it has one, at the
+    /// part it leads to.
     pub(super) fn pick(&mut self, link: &PrLink, cx: &mut Context<'_, Self>) {
         let tree = self.tree(cx);
         let owner = self.prs.read(cx).owner(&tree, &link.id);
-        let target = owner.and_then(|owner| self.target(owner, &link.id, cx));
+        let listed = owner.and_then(|owner| self.target(owner, &link.id, cx));
+        let target = listed.or_else(|| {
+            Some(Picked {
+                session: self.session.clone(),
+                pr: Selection::Unlinked(link.id.clone(), link.page.clone()?),
+            })
+        });
         let sought = match &link.part {
             Some(PrPart::Post(fragment)) => Some(Sought {
                 fragment: fragment.clone(),
@@ -480,14 +488,22 @@ impl PullRequestSurface {
         let is_looked_up = |branch: &BranchPullRequest| {
             matches!(branch.lookup, rho_ui_core::BranchLookup::Looking)
         };
+        let target = self.target(&selected.session, selected.pr.id(), cx);
         let which = selected.pr.which();
+        if matches!(which, Which::Unlinked(_)) {
+            // Its session may have linked it since.
+            if target.is_some() {
+                self.select(target, cx);
+            }
+            return;
+        }
         if !matches!(which, Which::Linked(_))
             && (set.branch.as_ref().is_none_or(is_looked_up)
                 || which.branch(set).is_some_and(is_looked_up))
         {
             return;
         }
-        self.select(self.target(&selected.session, selected.pr.id(), cx), cx);
+        self.select(target, cx);
     }
 
     fn select(&mut self, target: Option<Picked>, cx: &mut Context<'_, Self>) {
@@ -677,7 +693,7 @@ impl PullRequestSurface {
         Arc::new(
             move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let tree = sidebar.read(cx).list().pr_tree(&session);
-                let linked = prs.read(cx).at_url(&tree, url);
+                let linked = prs.read(cx).at_url(&tree, url, cx);
                 let has = |part: &PrPart| match part {
                     PrPart::Checks | PrPart::Changes => true,
                     PrPart::Post(fragment) => shown
@@ -799,6 +815,7 @@ impl PullRequestSurface {
                 set.and_then(|set| which.branch(set)?.trouble.as_ref())
             }
             Which::Linked(_) => reading.link.and_then(|link| link.trouble.as_ref()),
+            Which::Unlinked(_) => None,
         };
         let host = match said {
             Some(PullRequestTrouble::NoForge { host }) => Some(host),
@@ -813,7 +830,19 @@ impl PullRequestSurface {
                 .label("Retry")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
         });
-        let can_help = retry.is_some() || host.is_some();
+        // Once it is read, the toolbar opens it.
+        let open = match (&reading.seen, self.selected.as_ref().map(|shown| &shown.pr)) {
+            (Seen::Looking, Some(Selection::Unlinked(id, page))) => Some((id, page.clone())),
+            _ => None,
+        };
+        let open = open.map(|(id, page)| {
+            Button::new("pull-request-open-page")
+                .outline()
+                .with_size(TOOL)
+                .label(format!("Open on {}", site_name(&id.host)))
+                .on_click(move |event, window, cx| web_link::open(&page, event, window, cx))
+        });
+        let can_help = retry.is_some() || host.is_some() || open.is_some();
         v_flex()
             .id("pull-request-trouble")
             .test_support()
@@ -824,7 +853,8 @@ impl PullRequestSurface {
                     h_flex()
                         .gap(space::SIBLING)
                         .children(retry)
-                        .children(host.map(|host| add_forge_button(&self.at().machine, host))),
+                        .children(host.map(|host| add_forge_button(&self.at().machine, host)))
+                        .children(open),
                 )
             })
             .into_any_element()

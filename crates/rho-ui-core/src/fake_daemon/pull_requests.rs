@@ -28,7 +28,10 @@ use rho_protocol::{
     SESSION_PULL_REQUEST_UNLINK,
 };
 
-use super::{host::HostMethods, FakeDaemon, State, UiSessionId};
+use super::{
+    host::{failed, HostMethods},
+    FakeDaemon, State, UiSessionId,
+};
 use crate::{found_pr, set_prs};
 
 /// Whether the fake daemon serves pull requests.
@@ -78,6 +81,8 @@ pub(super) struct FakePullRequests {
     /// The pull request each `show` it answered was of, by its session:
     /// `None` for a branch with none.
     shown: Vec<(String, Option<PullRequestId>)>,
+    /// The pull request each `rho/forge/show` named.
+    read: Vec<PullRequestId>,
     /// How many links clients made.
     links: u64,
 }
@@ -93,6 +98,7 @@ impl FakePullRequests {
             deleted: BTreeSet::new(),
             shows: Vec::new(),
             shown: Vec::new(),
+            read: Vec::new(),
             links: 0,
         }
     }
@@ -228,6 +234,16 @@ impl State {
     /// The detail of pull request `id`, if a test opened it.
     pub(super) fn pull_request_detail(&self, id: &PullRequestId) -> Option<&PullRequestDetail> {
         self.pull_requests.details.get(id)
+    }
+
+    /// `rho/forge/show`: the detail of `id`, if the fake has one.
+    pub(super) fn read_pull_request(
+        &mut self,
+        id: &PullRequestId,
+    ) -> Result<PullRequestDetail, RpcError> {
+        self.pull_requests.read.push(id.clone());
+        let detail = self.pull_request_detail(id).cloned();
+        detail.ok_or_else(|| failed("Could not resolve to a PullRequest."))
     }
 
     /// `rho/session/pull_request/list`: each session asked that the fake
@@ -428,6 +444,21 @@ impl FakeDaemon {
                 None,
             ));
         });
+    }
+
+    /// Has the detail of `acme/widgets#12`, as [`Self::open_pull_request`]
+    /// does, which no session links nor has on its branch.
+    pub fn publish_pull_request(&self, pictures: &str) {
+        let detail = widgets(pictures);
+        let mut state = self.service.lock();
+        let details = &mut state.pull_requests.details;
+        details.insert(detail.summary.id.clone(), detail);
+    }
+
+    /// The pull request each `rho/forge/show` clients sent named, oldest
+    /// first.
+    pub fn pull_requests_read(&self) -> Vec<PullRequestId> {
+        self.service.lock().pull_requests.read.clone()
     }
 
     /// Changes `session`'s pull requests with `edit`, as the daemon's read

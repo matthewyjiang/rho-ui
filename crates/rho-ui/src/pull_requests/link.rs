@@ -1,7 +1,10 @@
-//! What a web address says of a pull request: which page it is of, and the
+//! What a web address says of a pull request: which one it is of, and the
 //! part of it the address leads to.
 
+use gpui_kit::SharedString;
 use rho_ui_core::PullRequestId;
+
+use crate::web_link;
 
 /// A pull request to show, and what of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,12 +12,39 @@ pub(crate) struct PrLink {
     pub(crate) id: PullRequestId,
     /// `None` shows it where the user left it.
     pub(crate) part: Option<PrPart>,
+    /// Its own page, from the address of one the panel doesn't list.
+    pub(crate) page: Option<SharedString>,
 }
 
 impl From<PullRequestId> for PrLink {
     fn from(id: PullRequestId) -> Self {
-        Self { id, part: None }
+        Self {
+            id,
+            part: None,
+            page: None,
+        }
     }
+}
+
+/// The pull request whose own page is at `page`, as [`PrPart::split`] gives
+/// it: `/pull/N` on GitHub, `/pulls/N` on Gitea and `/-/merge_requests/N` on
+/// GitLab, whose groups nest. Whether a forge serves its host is not said.
+pub(super) fn id_at(page: &str) -> Option<PullRequestId> {
+    let (_, rest) = web_link::web_url(page)?.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let (path, number) = path.rsplit_once('/')?;
+    let (repo, is_nested) = match path.strip_suffix("/-/merge_requests") {
+        Some(repo) => (repo, true),
+        None => (
+            path.strip_suffix("/pull").or(path.strip_suffix("/pulls"))?,
+            false,
+        ),
+    };
+    let (owner, name) = repo.rsplit_once('/')?;
+    let number = number.parse().ok().filter(|number| *number > 0)?;
+    let is_named = !name.is_empty() && !owner.split('/').any(str::is_empty);
+    (is_named && (is_nested || !owner.contains('/')))
+        .then(|| PullRequestId::new(host.to_ascii_lowercase(), owner, name, number))
 }
 
 /// A part of a pull request that has an address of its own.
@@ -47,6 +77,39 @@ impl PrPart {
             (page, None)
         } else {
             (page, Some(Self::Post(fragment.to_owned())))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id_at;
+
+    /// Each forge's own address of a pull request names it; other pages, and
+    /// what only looks like one, don't.
+    #[test]
+    fn a_pull_requests_own_page_names_it() {
+        let cases = [
+            ("https://github.com/o/rho/pull/12", Some("o/rho#12")),
+            ("HTTPS://GitHub.com/o/rho/pull/12", Some("o/rho#12")),
+            ("https://git.example/o/rho/pulls/3", Some("o/rho#3")),
+            (
+                "https://gitlab.com/a/b/c/-/merge_requests/7",
+                Some("a/b/c#7"),
+            ),
+            ("https://github.com/o/rho/pull/12/commits", None),
+            ("https://github.com/o/rho/pull/12/artifacts/1", None),
+            ("https://github.com/o/rho/issues/12", None),
+            ("https://github.com/o/rho/pull/0", None),
+            ("https://github.com/o/rho/pull/new", None),
+            ("https://github.com/x/o/rho/pull/12", None),
+            ("https://github.com/rho/pull/12", None),
+            ("https://github.com//rho/pull/12", None),
+            ("file:///o/rho/pull/12", None),
+        ];
+        for (page, id) in cases {
+            let found = id_at(page);
+            assert_eq!(found.map(|id| id.to_string()).as_deref(), id, "{page}");
         }
     }
 }

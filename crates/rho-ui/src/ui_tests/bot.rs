@@ -1895,3 +1895,24 @@ fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
         })
     });
 }
+
+/// A link in the private chat opens a PR that no session has, though the bot's
+/// folder is no repository, whose panel offers no pull requests. Once its
+/// tab closes, the panel is as it was, and nothing reads the PR again.
+#[test]
+fn a_link_in_the_private_chat_opens_a_pr_nobody_has() {
+    let (mut ui, _) = open_chat("bot-pr");
+    pr_tree::opens_unlinked(&mut ui);
+    ui.shot("panel");
+    ui.act(|window, cx| window.hover("panel-tab-pull-request", cx));
+    ui.click("close-panel-tab-pull-request");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "open-surface-files"));
+        assert!(!is_visible(window, "open-surface-pull-request"));
+    });
+    let read = ui.fake().pull_requests_read().len();
+    ui.cx.advance_clock(Duration::from_secs(90));
+    ui.settle();
+    assert_eq!(ui.fake().pull_requests_read().len(), read);
+}

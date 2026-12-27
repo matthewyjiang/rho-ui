@@ -56,16 +56,16 @@ pub const RHO_WITHOUT_WRITE: &str = "3.31.0";
 pub enum HostMethods {
     /// It names `host`, `host_fs`, `host_git`, `host_forge`, `host_shell`,
     /// `host_stream_queued_reads`, `host_shell_foreground`, `forges`,
-    /// `host_fs_write` and `forge_diff`, and serves those it has on the test's
-    /// files.
+    /// `host_fs_write`, `forge_diff` and `forge_show`, and serves those it has
+    /// on the test's files.
     #[default]
     Served,
     /// As rho 3.31, of version [`RHO_WITHOUT_WRITE`]: it names them all but
-    /// `host_fs_write` and `forge_diff`.
+    /// `host_fs_write`, `forge_diff` and `forge_show`.
     NoWrite,
     /// As rho 3.28, of version [`RHO_WITHOUT_FORGES`]: it names
-    /// none of `host_fs_write`, `forge_diff` and `forges`, and says of no pull request
-    /// what can be done to it. It still serves those calls, which rho-ui
+    /// none of `host_fs_write`, `forge_diff`, `forge_show` and `forges`, and
+    /// says of no pull request what can be done to it. It still serves those calls, which rho-ui
     /// doesn't make without the feature.
     NoForges,
     /// As rho main between its shell (rho#2301) and its queued reads
@@ -123,6 +123,7 @@ impl HostMethods {
         if self == Self::Served {
             features.insert(DaemonFeature::HostFsWrite);
             features.insert(DaemonFeature::ForgeDiff);
+            features.insert(DaemonFeature::ForgeShow);
         }
     }
 }

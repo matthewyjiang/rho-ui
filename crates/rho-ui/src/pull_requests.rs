@@ -1,7 +1,8 @@
 //! Pull requests: each session's, as its machine's rho daemon reads them
 //! through the forge that serves each one's host. rho-ui only asks: `list`
 //! for the sidebar's rows and the title bar, `show` for the PR on the Pull
-//! request surface, `link` and `unlink` for the user's links, `act` to
+//! request surface, or a read by its ID for one there that no session has
+//! ([`Which::Unlinked`]), `link` and `unlink` for the user's links, `act` to
 //! comment, merge, or mark ready or draft ([`PullRequests::act`]); and
 //! each change to a followed session's set arrives as an event
 //! ([`PullRequests::replaced`]).
@@ -22,7 +23,7 @@ use rho_ui_core::{
     set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
     ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestDetail,
     PullRequestError, PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary,
-    PullRequestTarget, SessionId, SessionPullRequestShowResponse, SessionPullRequests,
+    PullRequestTarget, SessionId, SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
@@ -82,6 +83,10 @@ const RESTS_AFTER: Duration = Duration::from_mins(7);
 /// that fails sets a trouble.
 const LOOKING_EVERY: Duration = Duration::from_secs(5);
 
+/// The hosts whose PRs open here before a machine lists its forges, as every
+/// rho serves them; the others wait for the list.
+const BUILT_IN: [&str; 2] = ["github.com", "gitlab.com"];
+
 /// What an answer says when `PullRequests` went away first.
 const GONE: &str = "Rho UI is closing.";
 
@@ -95,15 +100,17 @@ pub(crate) enum Which {
     /// The one of the branch that the repository at this folder, one of
     /// those the session's folder holds, has checked out.
     Repo(HostPath),
+    /// None of them: one a link led to, read for as long as it shows.
+    Unlinked(PullRequestId),
 }
 
 impl Which {
-    /// The branch of `set` whose lookup finds it; `None` for a link, or once
-    /// the session's folder no longer holds the repository.
+    /// The branch of `set` whose lookup finds it; `None` for one named by
+    /// itself, or once the session's folder no longer holds the repository.
     pub(crate) fn branch<'a>(&self, set: &'a SessionPullRequests) -> Option<&'a BranchPullRequest> {
         match self {
             Self::Branch => set.branch.as_ref(),
-            Self::Linked(_) => None,
+            Self::Linked(_) | Self::Unlinked(_) => None,
             Self::Repo(folder) => {
                 let repo = set.repos.iter().find(|repo| repo.folder == *folder)?;
                 Some(&repo.branch)
@@ -315,12 +322,14 @@ pub(crate) enum Selection {
     Linked(PullRequestId),
     /// On the branch of the repository at this folder.
     Repo(PullRequestId, HostPath),
+    /// Not the session's, with its page on the web.
+    Unlinked(PullRequestId, SharedString),
 }
 
 impl Selection {
     pub(crate) fn id(&self) -> &PullRequestId {
         match self {
-            Self::Branch(id) | Self::Linked(id) | Self::Repo(id, _) => id,
+            Self::Branch(id) | Self::Linked(id) | Self::Repo(id, _) | Self::Unlinked(id, _) => id,
         }
     }
 
@@ -333,6 +342,7 @@ impl Selection {
             Self::Branch(_) => Which::Branch,
             Self::Linked(id) => Which::Linked(id.clone()),
             Self::Repo(_, folder) => Which::Repo(folder.clone()),
+            Self::Unlinked(id, _) => Which::Unlinked(id.clone()),
         }
     }
 }
@@ -414,6 +424,34 @@ struct MachinePrs {
     changes: changes::Reads,
 }
 
+/// What a `show` asks the daemon for.
+enum Target {
+    /// A pull request of the session, whose set comes with it.
+    Its(PullRequestTarget),
+    /// One that isn't.
+    Unlinked(PullRequestId),
+}
+
+/// What a `show` answers: the session's set, if it is of the session's, and
+/// the detail, if the daemon has it.
+type ShowAnswer =
+    Result<(Option<SessionPullRequests>, Option<Box<PullRequestDetail>>), PullRequestError>;
+
+impl Target {
+    async fn ask(self, daemon: &Daemon, session: &SessionId, read: PullRequestRead) -> ShowAnswer {
+        match self {
+            Self::Its(target) => {
+                let shown = daemon.show_pull_request(session, target, read).await?;
+                Ok((Some(shown.pull_requests), shown.detail))
+            }
+            Self::Unlinked(id) => {
+                let detail = daemon.read_pull_request(id).await?;
+                Ok((None, Some(Box::new(detail))))
+            }
+        }
+    }
+}
+
 /// When a request went to a machine: on which of its connections, and
 /// after how many of that connection's events.
 #[derive(Clone, Copy)]
@@ -436,24 +474,29 @@ impl MachinePrs {
     /// What a `show` of `shown` names; none once its link is gone, or its
     /// folder from those the session's holds: the daemon would refuse it
     /// each time.
-    fn show_target(&self, shown: &Shown) -> Option<PullRequestTarget> {
-        // Not answered since it connected: the branch's show answers with
-        // the set, and the set shows the link or the repository
-        // ([`PullRequests::show_if_moved`]).
-        let Some(set) = self.sessions.get(&shown.session.id) else {
-            return Some(PullRequestTarget::Branch);
-        };
-        match &shown.which {
-            Which::Branch => Some(PullRequestTarget::Branch),
-            // Named by the link's own `url`, as `unlink` names it.
-            Which::Linked(id) => set.link(id).map(|link| PullRequestTarget::Linked {
-                pull_request: link.url.clone(),
-            }),
-            Which::Repo(folder) => {
-                let folder = folder.clone();
-                (shown.which.branch(set)).map(|_| PullRequestTarget::Repo { folder })
+    fn show_target(&self, shown: &Shown) -> Option<Target> {
+        let set = self.sessions.get(&shown.session.id);
+        Some(Target::Its(match (&shown.which, set) {
+            // Its machine may have come back with an older rho.
+            (Which::Unlinked(id), _) => {
+                let reads = self.daemon.info().reads_unlinked();
+                return reads.then(|| Target::Unlinked(id.clone()));
             }
-        }
+            // Not answered since it connected: the branch's show answers with
+            // the set, and the set shows the link or the repository
+            // ([`PullRequests::show_if_moved`]).
+            (Which::Branch, _) | (_, None) => PullRequestTarget::Branch,
+            // Named by the link's own `url`, as `unlink` names it.
+            (Which::Linked(id), Some(set)) => PullRequestTarget::Linked {
+                pull_request: set.link(id)?.url.clone(),
+            },
+            (Which::Repo(folder), Some(set)) => {
+                shown.which.branch(set)?;
+                PullRequestTarget::Repo {
+                    folder: folder.clone(),
+                }
+            }
+        }))
     }
 
     /// Whether `session`, which has done nothing since `idle`, needs no
@@ -822,6 +865,11 @@ impl PullRequests {
     /// [`LIST_EVERY`]: its machine is listed now. While the window is
     /// unfocused nothing is listed, and the next list waits for its period.
     pub(crate) fn followed(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
+        if self.reads_unlinked(&session.machine) {
+            // Which hosts' PRs a link in it may open here.
+            self.forges
+                .update(cx, |forges, cx| forges.ensure_listed(&session.machine, cx));
+        }
         if self.listed.contains(session) {
             self.list_now(&session.machine, cx);
         }
@@ -1008,25 +1056,65 @@ impl PullRequests {
         tree.pull_requests(|session| self.of(session))
     }
 
-    /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
-    /// Pull request surface, and any other in the browser, as one to its
-    /// changes where its machine can't read them.
-    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PrLink> {
+    /// The PR at `url`, if it is one of `tree`'s or the machine of its top
+    /// session can read it: a link to it opens in the Pull request surface,
+    /// and any other in the browser, as one to its changes where its machine
+    /// can't read them.
+    pub(crate) fn at_url(&self, tree: &PrTree, url: &str, cx: &App) -> Option<PrLink> {
         let (page, part) = PrPart::split(url);
         let at = |other: &str| web_link::same_page(other, page);
-        let pr = self.of_tree(tree).into_iter().find(|pr| {
+        let listed = self.of_tree(tree).into_iter().find(|pr| {
             pr.link.is_some_and(|link| at(&link.url))
                 || pr.summary.is_some_and(|summary| at(&summary.url))
-        })?;
-        self.panel_link(&tree.members[pr.owner].id, pr.id, part)
+        });
+        if let Some(pr) = listed {
+            return self.panel_link(&tree.members[pr.owner].id, pr.id, part);
+        }
+        self.unlisted(tree, &link::id_at(page)?, page, part, cx)
     }
 
     /// Rail cards identify the PR even when its address differs from the
     /// one the forge lists. The same parts can open here as for a web link.
-    pub(crate) fn at_card(&self, tree: &PrTree, id: &PullRequestId, url: &str) -> Option<PrLink> {
-        let owner = self.owner(tree, id)?;
-        let (_, part) = PrPart::split(url);
-        self.panel_link(owner, id, part)
+    pub(crate) fn at_card(
+        &self,
+        tree: &PrTree,
+        id: &PullRequestId,
+        url: &str,
+        cx: &App,
+    ) -> Option<PrLink> {
+        let (page, part) = PrPart::split(url);
+        match self.owner(tree, id) {
+            Some(owner) => self.panel_link(owner, id, part),
+            None => self.unlisted(tree, id, page, part, cx),
+        }
+    }
+
+    /// PR `id`, at `page` and none of `tree`'s, if the machine of its top
+    /// session can read it.
+    fn unlisted(
+        &self,
+        tree: &PrTree,
+        id: &PullRequestId,
+        page: &str,
+        part: Option<PrPart>,
+        cx: &App,
+    ) -> Option<PrLink> {
+        let top = &tree.members.first()?.id;
+        let is_served = BUILT_IN.contains(&id.host.as_str())
+            || self.forges.read(cx).serves(&top.machine, &id.host);
+        if !is_served || !self.reads_unlinked(&top.machine) {
+            return None;
+        }
+        Some(PrLink {
+            page: Some(page.to_owned().into()),
+            ..self.panel_link(top, id, part)?
+        })
+    }
+
+    /// Whether `machine`'s rho reads a PR that no session has.
+    fn reads_unlinked(&self, machine: &MachineId) -> bool {
+        let entry = self.machines.get(machine);
+        entry.is_some_and(|entry| entry.daemon.info().reads_unlinked())
     }
 
     fn panel_link(
@@ -1043,6 +1131,7 @@ impl PullRequests {
         Some(PrLink {
             id: id.clone(),
             part,
+            page: None,
         })
     }
 
@@ -1165,7 +1254,7 @@ impl PullRequests {
     pub(crate) fn picture_site(&self, shown: &Shown, cx: &App) -> Option<Site> {
         let host = match (self.summary(shown), &shown.which) {
             (Some(summary), _) => &summary.id.host,
-            (None, Which::Linked(id)) => &id.host,
+            (None, Which::Linked(id) | Which::Unlinked(id)) => &id.host,
             (None, Which::Branch | Which::Repo(_)) => return None,
         };
         let machine = &shown.session.machine;
@@ -1232,9 +1321,8 @@ impl PullRequests {
         };
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
         cx.spawn(async move |this, cx| {
-            let answer = daemon
-                .show_pull_request(&shown.session.id, target, PullRequestRead::Fresh)
-                .await;
+            let read = PullRequestRead::Fresh;
+            let answer = target.ask(&daemon, &shown.session.id, read).await;
             this.update(cx, |this, cx| {
                 this.showed(&shown, asked, answer, cx);
                 this.show_refused.get(&shown).cloned().map_or(Ok(()), Err)
@@ -1316,9 +1404,7 @@ impl PullRequests {
         self.show
             .start(shown.clone(), cx.background_executor().now());
         self.show.task = cx.spawn(async move |this, cx| {
-            let answer = daemon
-                .show_pull_request(&shown.session.id, target, read)
-                .await;
+            let answer = target.ask(&daemon, &shown.session.id, read).await;
             let _ = this.update(cx, |this, cx| {
                 let again = this.show.finish();
                 this.showed(&shown, asked, answer, cx);
@@ -1341,7 +1427,7 @@ impl PullRequests {
         &mut self,
         shown: &Shown,
         asked: Asked,
-        answer: Result<SessionPullRequestShowResponse, PullRequestError>,
+        answer: ShowAnswer,
         cx: &mut Context<'_, Self>,
     ) {
         let machine = &shown.session.machine;
@@ -1359,9 +1445,9 @@ impl PullRequests {
         let mut stored = false;
         let mut read = None;
         let refused = match entry.take(machine, answer) {
-            Ok(response) => {
-                stored = entry.answered(&shown.session.id, response.pull_requests, asked);
-                if let Some(detail) = response.detail {
+            Ok((set, detail)) => {
+                stored = set.is_some_and(|set| entry.answered(&shown.session.id, set, asked));
+                if let Some(detail) = detail {
                     let id = detail.summary.id.clone();
                     if entry.details.get(&id) != Some(&*detail) {
                         entry.details.insert(id.clone(), *detail);

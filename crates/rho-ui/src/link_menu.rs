@@ -1,7 +1,7 @@
 //! The right-click menu on a link in a session's messages and tool calls: a
-//! web page, a pull request the session or one under it has, or a file a path
-//! names. Its first item does what a click does, and says where to; the
-//! others open it elsewhere, or copy it.
+//! web page, a pull request its panel shows, or a file a path names. Its
+//! first item does what a click does, and says where to; the others open it
+//! elsewhere, or copy it.
 //!
 //! What a menu offers is [`entries`], from the link and what the session
 //! can do with it ([`Here`]); a click's own choice is [`left_click`]. A
@@ -39,7 +39,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuLink {
     /// A link in a message, of any scheme, and the pull request it is if
-    /// the session or one under it has it.
+    /// the session's panel shows it.
     Url {
         url: String,
         pull_request: Option<PrLink>,
@@ -164,7 +164,7 @@ pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
     "Show in folder"
 };
 
-/// A linked pull request opens in its panel. A remote session's `localhost`
+/// A pull request opens in its panel. A remote session's `localhost`
 /// opens in its Browser panel unless the agent drives it, and in a page
 /// nowhere else. Other web pages open in the system's browser, and other
 /// schemes open nothing.

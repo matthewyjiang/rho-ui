@@ -3664,7 +3664,7 @@ impl SessionView {
                     cx.emit(SessionEvent::GoToRow(key));
                     return;
                 }
-                let pr = self.linked_pull_request(url, cx);
+                let pr = self.pull_request_at(url, cx);
                 match link_menu::left_click(url, pr.as_ref(), self.link_here(cx)) {
                     Some(pick) => self.pick(pick, window, cx),
                     None => self
@@ -3689,7 +3689,7 @@ impl SessionView {
             } => {
                 let link = MenuLink::Url {
                     url: url.clone(),
-                    pull_request: self.linked_pull_request(url, cx),
+                    pull_request: self.pull_request_at(url, cx),
                 };
                 self.show_link_menu(&link, *at, window, cx);
             }
@@ -3740,10 +3740,10 @@ impl SessionView {
         Some((prs.read(cx), tree))
     }
 
-    /// The pull request at `url`, if the session or one under it has it.
-    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PrLink> {
+    /// The pull request at `url`, if the panel shows it.
+    fn pull_request_at(&self, url: &str, cx: &App) -> Option<PrLink> {
         let (prs, tree) = self.panel_pull_requests(cx)?;
-        prs.at_url(&tree, url)
+        prs.at_url(&tree, url, cx)
     }
 
     /// Shows `link`'s menu at `at`, the pointer.
@@ -4662,14 +4662,13 @@ impl SessionView {
 
     /// Opens what a card on the rail or a transcript step links: a session,
     /// a tab of the session's browser in the right panel, or a pull request
-    /// in the right panel while the session or one under it has it, else in
-    /// the system's browser, since the panel shows only theirs.
+    /// in the right panel if that shows it, else in the system's browser.
     pub(crate) fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
                 let Some(link) = self
                     .panel_pull_requests(cx)
-                    .and_then(|(prs, tree)| prs.at_card(&tree, &id, &url))
+                    .and_then(|(prs, tree)| prs.at_card(&tree, &id, &url, cx))
                 else {
                     crate::desktop::hand(crate::desktop::Handed::Page(url), cx);
                     return;

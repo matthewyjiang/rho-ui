@@ -338,12 +338,16 @@ fn point_at_reply_link(ui: &mut Harness) -> Point<Pixels> {
 /// Clicks a message's link to `path` on github.com; returns its address.
 pub(super) fn open_link(ui: &mut Harness, path: &str) -> String {
     let url = format!("https://github.com/{path}");
+    open_url(ui, &url);
+    url
+}
+
+fn open_url(ui: &mut Harness, url: &str) {
     let app = ui.app.clone();
     ui.act(|_, cx| {
         let view = app.read(cx).active_session().expect("a session's view");
-        view.update(cx, |view, cx| view.open_url(url.clone(), cx));
+        view.update(cx, |view, cx| view.open_url(url.to_owned(), cx));
     });
-    url
 }
 
 /// A link in a lead's reply to a worker's PR opens it in the lead's panel,
@@ -453,7 +457,8 @@ fn links_lead_to_parts(ui: &mut Harness) {
 
 /// Which PRs a link opens in the panel, and whose they show as there: any of
 /// the lead's tree, however deep, settled, without its folder or on another
-/// machine, under the session the list names. Any other goes to the browser.
+/// machine, under the session the list names. A page of one that the panel
+/// has no place for goes to the browser.
 #[test]
 fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
     use PullRequestRollup::Passing;
@@ -535,13 +540,101 @@ fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
     for (what, path) in [
         ("another page of a worker's", "widgets/pull/3/commits"),
         ("a line of its changes", "widgets/pull/3/files#diff-ab12R7"),
-        ("another repository's", "tools/pull/3"),
-        ("one nobody has", "widgets/pull/99"),
+        ("its artifacts", "widgets/pull/3/artifacts"),
     ] {
         let url = open_link(&mut ui, &format!("acme/{path}"));
         assert_eq!(ui.handed.take(), [Handed::Page(url)], "{what}");
     }
     assert_eq!(ui.session().id().as_str(), "lead");
+}
+
+/// Opens a comment on `acme/widgets#12`, which no session has: it shows in
+/// the panel, and the session on screen goes on without it.
+pub(super) fn opens_unlinked(ui: &mut Harness) {
+    let session = ui.session().id().clone();
+    let before = ui.fake().pull_requests(&session);
+    ui.fake().publish_pull_request(&serve_pictures());
+    open_link(ui, "acme/widgets/pull/12#c1");
+    ui.wait_for_panel();
+    ui.wait_until("the comment", |window, _, _| {
+        shows_pr(window, "Add widgets") && is_visible(window, "pull-request-post-c1")
+    });
+    assert_eq!(*ui.handed.borrow(), [], "not in the browser");
+    assert_eq!(ui.fake().pull_requests(&session), before);
+}
+
+/// A link opens a PR that no session has in the panel, which leaves it out
+/// of the session's list, until the session links it. One that can't be read
+/// says so and opens in the browser instead, as one on a host that no forge
+/// serves does at once.
+#[test]
+fn a_link_opens_a_pr_nobody_has() {
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    daemon.set_forges(vec![gh_forge("ghe.example", ForgeSource::Config)]);
+    let target = daemon.target();
+    let mut ui = Harness::open("pr-unlinked", target, Some(daemon), Projects::default());
+    ui.click("session-local-s1");
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+    opens_unlinked(&mut ui);
+    ui.shot("panel");
+    ui.click("pr-back");
+    ui.wait_until("the list without it", |window, _, _| {
+        is_visible(window, "pr-overview") && !is_visible(window, row(12))
+    });
+
+    let url = open_link(&mut ui, "acme/widgets/pull/99");
+    ui.wait_until("why it can't be read", |window, _, _| {
+        is_visible(window, "pull-request-trouble")
+    });
+    ui.shot("unread");
+    assert_eq!(*ui.handed.borrow(), []);
+    ui.click("pull-request-open-page");
+    assert_eq!(ui.handed.take(), [Handed::Page(url)]);
+
+    let elsewhere = "https://git.example/acme/widgets/pull/12";
+    open_url(&mut ui, elsewhere);
+    assert_eq!(ui.handed.take(), [Handed::Page(elsewhere.to_owned())]);
+    open_url(&mut ui, "https://ghe.example/acme/widgets/pull/7");
+    ui.wait_for_daemon("one on a listed host", |daemon| {
+        let read = daemon.pull_requests_read();
+        read.last().is_some_and(|id| id.host == "ghe.example")
+    });
+
+    // A card's link follows the same rule.
+    let (id, url) = (
+        PullRequestId::new("github.com", "acme", "widgets", 98),
+        "https://github.com/acme/widgets/pull/98".to_owned(),
+    );
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let view = app.read(cx).active_session().expect("a session's view");
+        let link = crate::rail::Link::PullRequest { id, url };
+        view.update(cx, |view, cx| view.open_link(link, cx));
+    });
+    ui.wait_for_daemon("the card's", |daemon| {
+        let read = daemon.pull_requests_read();
+        read.last().is_some_and(|id| id.number == 98)
+    });
+    assert_eq!(*ui.handed.borrow(), []);
+
+    open_link(&mut ui, "acme/widgets/pull/12");
+    ui.wait_until("it again", |window, _, _| shows_pr(window, "Add widgets"));
+    let session = ui.session().id().clone();
+    let theirs = link(
+        12,
+        "Add widgets",
+        PullRequestState::Open,
+        PullRequestRollup::Passing,
+    );
+    links(ui.fake(), session.as_str(), vec![theirs]);
+    ui.wait_until("it as the session's", |_, cx, app| {
+        let prs = app.pull_requests().read(cx);
+        prs.of(&SessionKey::local(session.as_str()))
+            .is_some_and(|set| !set.linked.is_empty())
+    });
+    ui.click("pr-back");
+    ui.wait_until("it in the list", |window, _, _| is_visible(window, row(12)));
 }
 
 /// A worker deleted while its PR is open, here or elsewhere, returns the

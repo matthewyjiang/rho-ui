@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use rho_protocol::{
     Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeDiff, ForgeDiffParams,
     ForgeFetchParams, ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse,
-    ForgePullRequestAction, ForgeService, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy,
-    GhState, GhStatus, HostPath, HostStreamWriter, LeftOutFile, LeftOutWhy, ListedForge,
-    PullRequestDetail, PullRequestId, RpcError,
+    ForgePullRequestAction, ForgeService, ForgeShowParams, ForgeSource, ForgeState,
+    ForgeStatusParams, GhFoundBy, GhState, GhStatus, HostPath, HostStreamWriter, LeftOutFile,
+    LeftOutWhy, ListedForge, PullRequestDetail, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -313,6 +313,18 @@ impl ForgeService for Fake {
             seen,
         });
         Ok(ForgeActResponse::default())
+    }
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the trait's method returns a future; a scripted answer has nothing to await"
+    )]
+    async fn show(
+        &self,
+        _: Caller,
+        params: ForgeShowParams,
+    ) -> Result<PullRequestDetail, RpcError> {
+        self.lock().read_pull_request(&params.pull_request)
     }
 
     async fn diff(&self, caller: Caller, params: ForgeDiffParams) -> Result<ForgeDiff, RpcError> {

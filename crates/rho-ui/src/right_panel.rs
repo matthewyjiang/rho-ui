@@ -1183,10 +1183,10 @@ impl RightPanel {
         Some(key)
     }
 
-    /// Shows PR `link` of the session on screen or one under it, as its
-    /// title bar or a link asks: its Pull request tab opens if it wasn't,
-    /// showing it. It picks it before it shows, so the daemon is asked for it
-    /// alone, not first for the PR the tab showed.
+    /// Shows PR `link` for the session on screen, as its title bar or a
+    /// link asks: its Pull request tab opens if it wasn't, showing it. It
+    /// picks it before it shows, so the daemon is asked for it alone, not
+    /// first for the PR the tab showed.
     pub(crate) fn show_pull_request(
         &mut self,
         link: &PrLink,
