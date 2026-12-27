@@ -584,12 +584,17 @@ impl Transcript {
                     .on_click(move |_, window, cx| act(Action::Card { entry: ix }, window, cx)),
             )
         });
-        let left_out = (*older_left_out && (open || opens == 0))
-            .then(|| ("left-out", "Older messages left out".to_owned()));
+        let left_out = (*older_left_out && (open || opens == 0)).then(|| {
+            over(
+                format!("{key}-left-out"),
+                "Older messages left out".to_owned(),
+                cx,
+            )
+        });
         let whose = is_task.then(|| {
             let approved = if *approved { ", approved by you" } else { "" };
             let said = format!("Asked for by {name} in #{channel}{approved}");
-            ("asked-for", said)
+            over(format!("{key}-asked-for"), said, cx)
         });
         let mut reactions = self.render_reaction(ix, entries, window, cx);
         let lines = (messages.iter().enumerate())
@@ -645,22 +650,10 @@ impl Transcript {
             })
             .collect::<Vec<_>>();
         v_flex()
-            .id(key.clone())
+            .id(key)
             .gap(space::GROUP)
             .children(toggle.map(aside))
-            .children(left_out.into_iter().chain(whose).map(|(id, said)| {
-                aside(
-                    div()
-                        .id(SharedString::from(format!("{key}-{id}")))
-                        .aria_label(said.clone())
-                        .test_support()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(said),
-                )
-            }))
+            .children(left_out.into_iter().chain(whose))
             .children(lines)
             .into_any_element()
     }
@@ -926,6 +919,21 @@ fn beside(sender: impl IntoElement) -> MessageAvatar {
 /// `body` under the boxes, clear of the column beside them.
 pub(super) fn aside(body: impl IntoElement) -> gpui_kit::Div {
     div().pl(bot_face::BESIDE + space::SIBLING).child(body)
+}
+
+/// A quiet line over messages from Discord, which says `said` of them.
+fn over(id: String, said: String, cx: &App) -> gpui_kit::Div {
+    aside(
+        div()
+            .id(SharedString::from(id))
+            .aria_label(said.clone())
+            .test_support()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(said),
+    )
 }
 
 /// A line of Rho's own words under the boxes.
