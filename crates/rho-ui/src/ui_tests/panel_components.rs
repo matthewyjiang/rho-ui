@@ -355,10 +355,12 @@ fn a_control_that_was_out_of_view_is_busy_still() {
         const press = (name) => {
             act(name);
             shown.set(false);
-            setTimeout(() => { shown.set(true); act(`${name} is back`); }, 100);
+            setTimeout(() => shown.set(true), 100);
+            setTimeout(() => act(\"back\"), 200);
             return new Promise(() => {});
         };
         export default () => <Panel>
+            <Button label=\"Free\" onPress={() => { act(\"free\"); }} />
             {shown() && <Button label=\"Alone\" onPress={() => press(\"alone\")} />}
             {shown() && <List items={[{ id: 1 }]} empty=\"None\">
                 {() => <Button label=\"Listed\" onPress={() => press(\"listed\")} />}
@@ -377,16 +379,23 @@ fn a_control_that_was_out_of_view_is_busy_still() {
             let at = ClickOptions::default().with_offset(gpui_kit::point(px(30.), px(down)));
             ui.act(|window, cx| window.click_with_options("panel-view", at, cx));
         };
-        let buttons = [("alone", 24.), ("listed", 64.)];
-        for (name, down) in buttons {
+        // Presses the button so far `down`, and waits for the act `said`.
+        let press = |ui: &mut Harness, down: f32, said: &str| {
+            let before = count(said);
+            click(ui, down);
+            let heard = |ui: &mut Harness| {
+                // The view's timers go by this clock.
+                ui.cx.advance_clock(Duration::from_millis(50));
+                ui.frame();
+                count(said) > before
+            };
+            ui.poll(WAIT, said, heard, Harness::labels_seen);
+        };
+        for (name, down) in [("alone", 64.), ("listed", 104.)] {
+            press(&mut ui, down, "back");
             click(&mut ui, down);
-            let back = format!("{name} is back");
-            ui.poll(WAIT, &back, |_| count(&back) == 1, Harness::labels_seen);
-            drawn(&mut ui);
-        }
-        for (name, down) in buttons {
-            click(&mut ui, down);
-            drawn(&mut ui);
+            // Heard after the one before it.
+            press(&mut ui, 24., "free");
             assert_eq!(count(name), 1, "{name} was sent again");
         }
     });
