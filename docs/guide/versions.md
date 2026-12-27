@@ -4,11 +4,10 @@ title: Rho versions
 
 Rho UI requires Rho 3+. [Update Rho](./update-rho).
 
-[Older versions (3.1–3.15)](./versions-older).
+[Older versions (3.1–3.16)](./versions-older).
 
 | Rho | New in Rho UI |
 | --- | --- |
-| 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
 | 3.18 | [Devin](./devin). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with them, vouched devices, and revoking or removing on all of them. Revoking [tokens](./machines#over-its-websocket-bridge) on removal. Devin's [platform](./devin), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it. |
@@ -27,8 +26,8 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). [Triggers](./triggers). Merging [multi-repository PRs](./pull-requests). PRs of [a folder's repositories](./pull-requests). [Multi-repository changes](./files-and-changes). [Sync settings](./sync-settings). Earlier turns' endings. |
 | 3.34 | [Automatic compaction](./settings#rho). [Suggested next message](./suggested-message). |
 | 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, with Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). Trigger [daily limits](./triggers). |
-| 3.36 | [Multiple bots](./sessions#private-bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). [Triggers](./triggers): one-time, agent, permissions. |
-| 3.37 | [Discord: web, shell, post approval and default mode](./settings#work-requests-in-discord). |
+| 3.36 | [Multiple bots](./bots). Discord channel avatars. [Work approval and leads](./settings#work-requests-in-discord). [Triggers](./triggers): one-time, agent, permissions. |
+| 3.37 | [Discord: web, shell, post approval and default mode](./settings#work-requests-in-discord). A bot looking things up in its whole [Rho chat](./bots) for a channel, command output and files included. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 

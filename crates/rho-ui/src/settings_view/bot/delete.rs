@@ -50,14 +50,14 @@ pub(super) fn ask(
             "Disconnect",
             "disconnect",
             on_discord.as_str(),
-            "The bot, its private chat and memory, sessions it started, and everything on Discord",
+            "The bot, its Rho chat and memory, sessions it started, and everything on Discord",
             BotPart::Discord,
         ),
         Part::Channel(id) => (
             "Remove",
             "remove",
             name,
-            "The bot's private chat and memory, sessions it started, and everything on Discord",
+            "The bot's Rho chat and memory, sessions it started, and everything on Discord",
             BotPart::Channel {
                 channel: id.clone(),
             },
@@ -142,8 +142,8 @@ fn deleted(part: &Part, removal: &BotRemoval) -> Vec<(Lucide, SharedString)> {
     let talks = removal.channel_conversations;
     let talks = (talks > 0).then(|| counted(talks, "channel conversation"));
     let chats = match (removal.chat, talks) {
-        (true, Some(talks)) => Some(format!("Its chat and {talks}")),
-        (true, None) => Some("Its chat".to_owned()),
+        (true, Some(talks)) => Some(format!("Its Rho chat and {talks}")),
+        (true, None) => Some("Its Rho chat".to_owned()),
         (false, talks) => talks,
     };
     let files = removal.file_count;

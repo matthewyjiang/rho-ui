@@ -281,7 +281,7 @@ fn deleting_a_bot_names_what_goes() {
         assert!(seen.contains(&format!("{line:?}")), "{line} in {seen}");
     };
     ask(&mut ui, "bot-menu", "Delete…");
-    says(&mut ui, "Its chat and 1 channel conversation");
+    says(&mut ui, "Its Rho chat and 1 channel conversation");
     says(&mut ui, files);
     ui.click("confirm-cancel");
     ui.settle();

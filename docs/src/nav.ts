@@ -79,6 +79,7 @@ export const sidebar = [
         { label: "A lead's projects", slug: 'guide/lead-projects' },
         { label: 'Workstreams', slug: 'guide/workstreams' },
       ]),
+      { label: 'Bots', slug: 'guide/bots' },
     ],
   },
   {

@@ -278,7 +278,7 @@ impl SidebarView {
             return (Some(named(icon, id, name.clone())), name);
         }
         if row.bot.is_some() {
-            return (None, "Private chat".into());
+            return (None, "Rho chat".into());
         }
         if row.in_channel {
             let id = format!("{}-bot-name", row.element_id);

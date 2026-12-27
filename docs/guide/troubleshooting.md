@@ -36,7 +36,7 @@ Rho skips them until you trust them. For hooks, turn on **Trust projects' hooks*
 
 ## Linking says to update Rho
 
-Both machines need a Rho that can link (see [Rho versions](./versions)). Update the machine the message names, from **Updates** or with `rho update` there. See [Updating Rho](./update-rho).
+Both machines need a Rho that can link (see [Older Rho versions](./versions-older)). Update the machine the message names, from **Updates** or with `rho update` there. See [Updating Rho](./update-rho).
 
 ## Linking says a machine can't listen
 
