@@ -24,6 +24,7 @@ mod children;
 mod ending;
 mod handoff;
 mod history;
+mod messages;
 mod output;
 mod switch;
 
@@ -71,6 +72,7 @@ pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use ending::{CutShort, Recovery};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
+pub use messages::{said_with, Said, Sent as SentMessage, Side};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 pub use switch::{HandoffAsk, ModelChange, Switch};
 
@@ -460,6 +462,8 @@ pub struct ToolCall {
     post: Option<Box<Post>>,
     /// The emoji a call of the bot's `react` names.
     reaction: Option<Box<str>>,
+    /// What a `sessions` call says to another session, boxed as the above.
+    sending: Option<Box<messages::Sending>>,
     /// When the daemon last sent of it.
     updated: Option<DateTime<Utc>>,
     /// The content as the daemon sent it, while some of it is deferred and
@@ -3248,6 +3252,7 @@ impl Session {
                     browser: None,
                     post: None,
                     reaction: None,
+                    sending: None,
                     unfetched: None,
                     updated: None,
                 })
@@ -3269,12 +3274,16 @@ impl Session {
             self.keep_unopened(&update, arrived);
         }
         let (at, tool) = self.tool_mut(update.id.as_str());
+        let was_step = tool.sent().is_none();
         tool.updated = tool.updated.max(arrived);
         if moved_to.is_some() {
             tool.moved_to = moved_to;
         }
         tool.read_browser_update(&update);
         tool.read_post(&update);
+        if let Some(input) = &update.raw_input {
+            tool.sending = messages::Sending::read(input).map(Box::new);
+        }
         if let Some(title) = update.title {
             tool.title = title;
         }
@@ -3360,6 +3369,10 @@ impl Session {
         };
         if let Some((link, label)) = linked {
             self.place_child(link, label);
+        }
+        // A step until the message went: it takes a row of another kind.
+        if was_step && matches!(&self.entries[at], Entry::Tool(tool) if tool.sent().is_some()) {
+            self.mark_removed(at);
         }
         at
     }

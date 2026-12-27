@@ -7,7 +7,7 @@
 use rho_protocol::{
     display::{ToolBody, ToolFact, ToolFamily, ToolHeader},
     methods::{SessionCall, SessionId, SessionRef},
-    ToolCallId, ToolContent, ToolKind, ToolStatus,
+    SessionEvent, ToolCallId, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
 };
 
 use super::{card, text, FakeSession};
@@ -180,13 +180,20 @@ impl FakeSession {
                 let named = SessionRef::new(SessionId::new(WORKER)).called(how);
                 content.push(ToolContent::Session(named));
             }
-            self.tool(
-                &ToolCallId::new(format!("{id}-{n}")),
-                (&format!("sessions({})", call.action), ToolKind::Other),
-                call.status,
-                content,
-                shown,
-            );
+            let to = if call.names_worker { WORKER } else { "s1" };
+            self.publish(SessionEvent::tool_call(ToolCallUpdate {
+                id: ToolCallId::new(format!("{id}-{n}")),
+                title: Some(format!("sessions({})", call.action)),
+                kind: Some(ToolKind::Other),
+                status: Some(call.status),
+                raw_input: Some(serde_json::json!({
+                    "action": call.action, "session": to, "prompt": "Go on.",
+                    "answers": {"Branch": ["main"]},
+                })),
+                content: Some(content),
+                locations: None,
+                display: Some(shown.into()),
+            }));
         }
     }
 }

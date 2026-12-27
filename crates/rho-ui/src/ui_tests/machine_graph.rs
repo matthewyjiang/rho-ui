@@ -182,6 +182,7 @@ fn few_machines_take_their_slots() {
         WIDE,
         StateDb::in_memory(),
     );
+    ui.use_docs_theme();
     ui.wait_until("the link", |window, _, _| {
         is_visible(window, chip("local", "mac"))
     });

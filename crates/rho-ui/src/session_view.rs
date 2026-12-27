@@ -60,6 +60,7 @@ mod history;
 mod hooks_notice;
 mod leaving;
 mod live;
+mod messages;
 mod needs_you;
 mod older;
 mod outputs;
@@ -624,6 +625,8 @@ pub(crate) struct SessionView {
     held_rows: Rc<RefCell<HeldRows>>,
     /// The find bar over the transcript, while open.
     find: Option<FindBar>,
+    /// What was said with another session, while that is open.
+    messages: Option<messages::Messages>,
     /// Where [`Self::find_at`] wants find's current match, until the
     /// transcript is built.
     pending_find: Option<PendingFind>,
@@ -795,6 +798,7 @@ impl SessionView {
             quote: QuoteOffer::None,
             held_rows: Rc::default(),
             find: None,
+            messages: None,
             pending_find: None,
             paging: older::Paging::default(),
             focus: ViewFocus::new(input, window, cx),
@@ -1811,7 +1815,9 @@ impl SessionView {
     /// ([`ViewFocus::for_message`]), or the view itself when there
     /// is no composer.
     pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
-        if self.has_composer() {
+        if let Some(messages) = &self.messages {
+            messages.focus.clone()
+        } else if self.has_composer() {
             self.focus.for_message(window, cx)
         } else {
             self.focus.quiet().clone()
@@ -2460,6 +2466,7 @@ impl SessionView {
             let cut = self.session.cut_short().filter(|_| failed);
             self.transcript.set_boxed(cut);
             self.transcript.sync(self.session.entries(), feed, cx);
+            self.sync_messages(cx);
             self.sync_older(cx);
             if replaced {
                 self.older_replayed(window, cx);
@@ -4393,7 +4400,8 @@ impl SessionView {
                             });
                         }
                     })
-                    .filter(|_| !self.is_crowded(window)),
+                    // A bot's is its own notes, not for who reads its chats.
+                    .filter(|_| self.bot_session().is_none() && !self.is_crowded(window)),
                 )
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
@@ -4663,8 +4671,8 @@ impl SessionView {
         };
         let open: rail::OpenHandler = {
             let view = view.clone();
-            Rc::new(move |link, _, cx| {
-                let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
+            Rc::new(move |link, window, cx| {
+                let _ = view.update(cx, |this, cx| this.open_link(link.clone(), window, cx));
             })
         };
         let copy_text: CopyText = {
@@ -4733,9 +4741,14 @@ impl SessionView {
     }
 
     /// Opens what a card on the rail or a transcript step links: a session,
-    /// a tab of the session's browser in the right panel, or a pull request
-    /// in the right panel if that shows it, else in the system's browser.
-    pub(crate) fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
+    /// what was said with one, a tab of the session's browser in the right
+    /// panel, or a pull request there if it shows it, else in the browser.
+    pub(crate) fn open_link(
+        &mut self,
+        link: rail::Link,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
                 let Some(link) = self
@@ -4747,6 +4760,7 @@ impl SessionView {
                 };
                 SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
+            rail::Link::Messages(other, at) => return self.open_messages(other, at, window, cx),
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
@@ -4975,6 +4989,7 @@ impl SessionView {
     /// Opens the find bar, or puts the keyboard back in it with its text
     /// selected.
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_messages(window, cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.prepare_find(drawn);
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
@@ -4992,6 +5007,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_messages(window, cx);
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
         bar.set_query(query, window, cx);
         if keys::raises_keyboard(window, cx) {
@@ -5159,9 +5175,20 @@ impl Render for SessionView {
                 let progress = self.find_progress(cx);
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
-            .child(self.render_transcript(window, cx))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_transcript(window, cx))
+                    .children(self.render_messages(cx)),
+            )
             .child(self.surfaces.watch_pointer())
-            .child(self.render_footer(window, cx))
+            // What was said with a session takes its room, unless a request
+            // waits there.
+            .when(self.messages.is_none() || self.card.is_some(), |this| {
+                this.child(self.render_footer(window, cx))
+            })
             .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();

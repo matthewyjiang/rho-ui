@@ -478,6 +478,12 @@ impl SessionId {
         &self.0
     }
 
+    /// The ID on its own machine: Rho's tools name a session on another one
+    /// `machine:id`.
+    pub fn bare(&self) -> &str {
+        self.0.rsplit_once(':').map_or(&*self.0, |(_, id)| id)
+    }
+
     fn to_wire(&self) -> rho_protocol::SessionId {
         rho_protocol::SessionId::new(&*self.0)
     }

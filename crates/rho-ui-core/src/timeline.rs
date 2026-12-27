@@ -26,11 +26,14 @@ pub enum Step<'a> {
 
 impl Entry {
     /// The entry as a work step, if it is one. A call that posts in a
-    /// bot's channel is none: what it says there shows by itself.
+    /// bot's channel is none, nor is one that said something to another
+    /// session: what they say shows by itself.
     pub fn as_step(&self) -> Option<Step<'_>> {
         match self {
             Entry::Thought(thought) => Some(Step::Thought(thought)),
-            Entry::Tool(tool) => tool.post().is_none().then_some(Step::Tool(tool)),
+            Entry::Tool(tool) => {
+                (tool.post().is_none() && tool.sent().is_none()).then_some(Step::Tool(tool))
+            }
             Entry::User(_)
             | Entry::Agent(_)
             | Entry::Notice(_)

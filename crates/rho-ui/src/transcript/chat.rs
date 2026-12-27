@@ -26,8 +26,8 @@ use gpui_kit::{
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Asked, BotFace, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, ToolCall,
-    ToolContent, ToolStatus,
+    Asked, BotFace, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, SentMessage,
+    ToolCall, ToolContent, ToolStatus,
 };
 
 use super::{
@@ -281,13 +281,15 @@ impl Transcript {
         (self.chat.as_ref()).is_some_and(|chat| chat.details == Details::Hidden)
     }
 
-    /// Whether `row` is there but doesn't show, as the details don't.
+    /// Whether `row` is there but doesn't show, as the details don't, nor a
+    /// message to another session that its turn's line has.
     pub(super) fn is_hidden(&self, row: usize, entries: &[Entry]) -> bool {
-        self.is_plain_chat()
-            && matches!(
-                self.chat_row(row, entries),
-                ChatRow::NotSent | ChatRow::Detail
-            )
+        self.is_in_line(row, entries)
+            || self.is_plain_chat()
+                && matches!(
+                    self.chat_row(row, entries),
+                    ChatRow::NotSent | ChatRow::Detail
+                )
     }
 
     /// Whether `row` stands under a chat's boxes ([`aside`]).
@@ -332,6 +334,8 @@ impl Transcript {
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
+            entry if self.messaged(entry).is_some() => ChatRow::Said,
+            Entry::Tool(tool) if tool.sent().is_some() => ChatRow::Said,
             Entry::Agent(_) => {
                 let turn = self.timeline.turn_of(row);
                 let ending = turn.and_then(|turn| self.ending(turn, entries));
@@ -439,8 +443,8 @@ impl Transcript {
         )
     }
 
-    /// What only a bot's session has at `place`, if it is that: messages from
-    /// Discord, and what the bot sent or didn't.
+    /// What was said beyond this session at `place`, if it is that: messages
+    /// from Discord, what a bot sent or didn't, and messages to other sessions.
     pub(super) fn render_said(
         &self,
         place: Place,
@@ -457,7 +461,13 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            Entry::Tool(tool) => Some(self.render_post(ix, tool, &handlers.copy_text, window, cx)),
+            entry if self.messaged(entry).is_some() => {
+                Some(self.render_messaged(row, ix, entries, &handlers.open, cx))
+            }
+            Entry::Tool(tool) => Some(match tool.sent() {
+                Some(SentMessage::Failed(to)) => self.render_undelivered(ix, tool, to, cx),
+                _ => self.render_post(ix, tool, &handlers.copy_text, window, cx),
+            }),
             Entry::Agent(message) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
                     self.render_unsent(ix, message.arrived(), &handlers.copy_text, window, cx)

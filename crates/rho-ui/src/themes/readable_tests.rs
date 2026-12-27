@@ -6,7 +6,7 @@ use gpui_kit::Hsla;
 
 use crate::right_panel::BrowserSurface;
 
-use super::{match_colors::contrast, MatchColors, Themes, DEFAULT_DARK, DEFAULT_LIGHT};
+use super::{match_colors::contrast, MatchColors, Themes, OWN};
 
 /// WCAG's least contrast for text of a normal size (success criterion 1.4.3).
 const READABLE: f32 = 4.5;
@@ -313,7 +313,7 @@ fn finds_current_match_stands_out() {
         theme.apply_config(&offered.config);
         let name = offered.name();
         let MatchColors { current, other } = MatchColors::of(&theme);
-        let own = [DEFAULT_LIGHT, DEFAULT_DARK].contains(&name.as_ref());
+        let own = OWN.contains(&name.as_ref());
         let apart = if own { 3. } else { FIND_APART };
         for (what, a, b, least) in [
             (

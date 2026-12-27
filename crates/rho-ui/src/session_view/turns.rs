@@ -136,6 +136,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_messages(window, cx);
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let turn = self
             .transcript

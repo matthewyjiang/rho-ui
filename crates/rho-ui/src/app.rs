@@ -4265,7 +4265,10 @@ impl RhoApp {
     fn focus_prompt(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let composer = match &self.pane {
             Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
-            Pane::Session(view) => view.read(cx).composer_focus_handle(cx),
+            Pane::Session(view) => view.update(cx, |view, cx| {
+                view.close_messages(window, cx);
+                view.composer_focus_handle(cx)
+            }),
             Pane::Empty => return,
         };
         if !window.has_active_dialog(cx) {

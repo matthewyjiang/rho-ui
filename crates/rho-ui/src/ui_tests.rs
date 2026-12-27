@@ -161,6 +161,7 @@ mod mcp_sign_in;
 mod menu_room;
 mod message_enter;
 mod message_times;
+mod messages;
 mod model_groups;
 mod model_prompts;
 mod models;
@@ -1427,6 +1428,17 @@ impl Harness {
             cx.write_to_clipboard(ClipboardItem { entries });
             window.press("secondary-v", cx);
         });
+    }
+
+    /// Shows rho Blue from here on, for a test whose shots the docs use
+    /// (`docs/shots.py`): it has the website's colors.
+    fn use_docs_theme(&mut self) {
+        self.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.dark_theme = crate::themes::RHO_BLUE.into();
+            settings.apply(cx);
+        });
+        self.frame();
     }
 
     /// Keep the same frame sequence with or without the review gallery.
@@ -7861,6 +7873,7 @@ fn click_pr_menu_item(ui: &mut Harness, label: &str) {
 #[test]
 fn the_pull_request_surface_shows_the_branchs_pr() {
     let (mut ui, key) = open_pr_surface("pull-request", None);
+    ui.use_docs_theme();
     // What [`FakeDaemon::open_pull_request`] opened.
     let id = PullRequestId::new("github.com", "acme", "widgets", 12);
     let set = ui.fake().pull_requests(&key.id);

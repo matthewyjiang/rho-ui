@@ -249,6 +249,12 @@ impl Session {
             let ix = shown[call];
             std::mem::swap(&mut self.entries[ix], &mut older.entries[at]);
             self.split.joined.push(ix);
+            // Its row stays the step's it was, under the reader.
+            if let Entry::Tool(tool) = &mut self.entries[ix] {
+                if let Some(sending) = &mut tool.sending {
+                    sending.is_step = true;
+                }
+            }
         }
         // The cards and surfaces the updates placed again are shown already.
         older.entries.truncate(paged);

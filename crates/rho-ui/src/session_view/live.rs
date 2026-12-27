@@ -17,7 +17,9 @@ use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
 use crate::transcript::Beside;
-use crate::{CycleStreaming, FindInTranscript, NextNeedsYou, NextTurn, PreviousTurn, StopTurn};
+use crate::{
+    CycleStreaming, FindInTranscript, GoBack, NextNeedsYou, NextTurn, PreviousTurn, StopTurn,
+};
 
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
@@ -37,11 +39,14 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                 );
             }),
         )
-        // Escape calls off a jump first, then closes the find bar, then leaves
-        // the card, then cancels an untouched edit or stops the turn.
+        // Escape closes what was said with another session first, then calls
+        // off a jump, then closes the find bar, then leaves the card, then
+        // cancels an untouched edit or stops the turn.
         .on_action(
             window.listener_for(session, |this, _: &StopTurn, window, cx| {
-                if this.transcript.call_off_jump() {
+                if this.close_messages(window, cx) {
+                    // Over all the others.
+                } else if this.transcript.call_off_jump() {
                     cx.notify();
                 } else if this.find.is_some() {
                     this.close_find(window, cx);
@@ -56,6 +61,13 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                         cx.propagate();
                     }
                     this.stop(window, cx);
+                }
+            }),
+        )
+        .on_action(
+            window.listener_for(session, |this, _: &GoBack, window, cx| {
+                if !this.close_messages(window, cx) {
+                    cx.propagate();
                 }
             }),
         )

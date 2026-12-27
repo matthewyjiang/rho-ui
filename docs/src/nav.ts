@@ -72,6 +72,7 @@ export const sidebar = [
       topic('Child sessions and subagents', 'guide/child-sessions', [
         { label: 'Subagents', slug: 'guide/subagents' },
         { label: 'Questions from child sessions', slug: 'guide/child-session-questions' },
+        { label: 'Messages between sessions', slug: 'guide/session-messages' },
         { label: 'Child session settings', slug: 'guide/child-session-settings' },
         { label: 'Families in the session list', slug: 'guide/session-families' },
       ]),
