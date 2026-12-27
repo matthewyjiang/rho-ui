@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, WeakEntity, Window,
+    StyleRefinement, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{said_with, Entry, NoticeTone, Said, SessionId};
 
@@ -30,7 +30,7 @@ use crate::{
     machines::SessionKey,
     session_list::Status,
     time,
-    transcript::messaged::{mark, Party, MARK},
+    transcript::messaged::{bare, mark, Party, MARK},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,69 +156,6 @@ impl SessionView {
 
     pub(super) fn render_messages(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let messages = self.messages.as_ref()?;
-        let links = self.transcript.links();
-        let party = self.other_party(&messages.other, cx);
-        let theme = cx.theme();
-        let (own, own_name) = self.own_mark(cx);
-        let key = {
-            let links = links.read(cx);
-            let id = messages.other.as_str();
-            let id = id.rsplit_once(':').map_or(id, |(_, id)| id);
-            links.session(id, cx).map_or_else(
-                || SessionKey::new(links.machine().clone(), id.into()),
-                |(_, row)| row.id.clone(),
-            )
-        };
-        let pill = h_flex()
-            .id("messages-between")
-            .test_support()
-            .aria_label(format!("{own_name} and {}", party.name))
-            .max_w_full()
-            .min_w_0()
-            .p(space::PART)
-            .pl(space::GROUP)
-            .gap(space::SIBLING)
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_md()
-            .text_sm()
-            .child(own)
-            .child(div().min_w_0().truncate().child(own_name))
-            .child(
-                Icon::new(Lucide::ArrowLeftRight)
-                    .xsmall()
-                    .flex_shrink_0()
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
-                Button::new("messages-open-session")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .accessibility_label("Open session")
-                    .tooltip("Open session")
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(space::SIBLING)
-                            .child(mark(
-                                "messages-other".to_owned(),
-                                &messages.other,
-                                MARK,
-                                links,
-                                cx,
-                            ))
-                            .child(div().min_w_0().truncate().child(party.name))
-                            .child(Icon::new(Lucide::ArrowUpRight).xsmall().flex_shrink_0()),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SessionEvent::GoToRow(key.clone()));
-                    })),
-            );
         let close = Button::new("messages-close")
             .outline()
             .rounded_full()
@@ -255,12 +192,76 @@ impl SessionView {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .bg(theme.background)
+                .bg(cx.theme().background)
                 .child(list)
-                .child(float().top(space::GROUP).child(pill))
+                .child(
+                    float()
+                        .top(space::GROUP)
+                        .child(self.render_between(&messages.other, cx)),
+                )
                 .child(float().bottom(space::GROUP).child(close))
                 .into_any_element(),
         )
+    }
+
+    /// Who speaks here: this session, and `other`, which it opens.
+    fn render_between(&self, other: &SessionId, cx: &Context<'_, Self>) -> impl IntoElement {
+        let links = self.transcript.links();
+        let party = self.other_party(other, cx);
+        let theme = cx.theme();
+        let (own, own_name) = self.own_mark(cx);
+        let key = {
+            let links = links.read(cx);
+            let id = bare(other);
+            links.session(id, cx).map_or_else(
+                || SessionKey::new(links.machine().clone(), id.into()),
+                |(_, row)| row.id.clone(),
+            )
+        };
+        h_flex()
+            .id("messages-between")
+            .test_support()
+            .aria_label(format!("{own_name} and {}", party.name))
+            .max_w_full()
+            .min_w_0()
+            .p(space::PART)
+            .pl(space::GROUP)
+            .gap(space::SIBLING)
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .text_sm()
+            .child(own)
+            .child(div().min_w_0().truncate().child(own_name))
+            .child(
+                Icon::new(Lucide::ArrowLeftRight)
+                    .xsmall()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                Button::new("messages-open-session")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .accessibility_label("Open session")
+                    .tooltip("Open session")
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap(space::SIBLING)
+                            .child(mark("messages-other".to_owned(), other, MARK, links, cx))
+                            .child(div().min_w_0().truncate().child(party.name))
+                            .child(Icon::new(Lucide::ArrowUpRight).xsmall().flex_shrink_0()),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SessionEvent::GoToRow(key.clone()));
+                    })),
+            )
     }
 
     fn other_party(&self, other: &SessionId, cx: &App) -> Party {
@@ -301,7 +302,7 @@ impl SessionView {
             .max_w(CONTENT_WIDTH)
             .mx_auto()
             // Clear of the names and the button that float over the list.
-            .when(ix == 0, |row| row.pt_16())
+            .when(ix == 0, Styled::pt_16)
             .pb_3();
         let muted = cx.theme().muted_foreground;
         let Some(part) = messages.parts.get(ix) else {

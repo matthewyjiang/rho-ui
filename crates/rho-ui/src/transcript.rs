@@ -1950,9 +1950,6 @@ impl Transcript {
                     wake_line(self.ix(*entry), wake.returned(), &titles, cx)
                 }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
-                Entry::Tool(tool) if tool.sent().is_some() => {
-                    self.render_messaged(row, *entry, tool, entries, &handlers.open, window, cx)
-                }
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())

@@ -24,9 +24,16 @@ fn at_each_size(ui: &mut Harness, step: &str) {
     }
 }
 
+/// Who sends the messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    Session,
+    Bot,
+}
+
 /// Has session `id` message one worker, hear back, then message three and
 /// fail to message one more, and shows it all.
-fn tour(ui: &mut Harness, id: &SessionId, bot: bool) {
+fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
     for (parent, (id, title), started) in [
         ("s1", SCROLL, Started::Working),
         ("s1", MENU, Started::Idle),
@@ -57,13 +64,13 @@ fn tour(ui: &mut Harness, id: &SessionId, bot: bool) {
         "It's fixed: 6 ms a frame instead of 41. Shall it open the pull request?",
         "All three are on it. The themes session didn't get my message.",
     ];
-    if bot {
+    if sender == Sender::Bot {
         first.push(post(said[0]));
         heard.push(post(said[1]));
         more.push(post(said[2]));
     }
     for (turn, said) in [first, heard, more].iter().zip(said) {
-        let reply = if bot { "" } else { said };
+        let reply = if sender == Sender::Bot { "" } else { said };
         ui.fake().deliver_messages(id, turn, reply);
         ui.settle();
     }
@@ -113,11 +120,11 @@ fn a_session_shows_what_it_said_to_others() {
     });
     ui.click("session-local-s1");
     ui.wait_for_session("its messages", |session| !session.is_replaying());
-    tour(&mut ui, &"s1".into(), false);
+    tour(&mut ui, &"s1".into(), Sender::Session);
 }
 
 #[test]
 fn a_bots_chat_shows_whom_it_messaged() {
     let (mut ui, id) = bot::open_chat("messages-bot");
-    tour(&mut ui, &id, true);
+    tour(&mut ui, &id, Sender::Bot);
 }

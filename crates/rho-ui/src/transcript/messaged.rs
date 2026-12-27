@@ -17,7 +17,7 @@ use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Entry, SentMessage, SessionId, ToolCall, ToolFact};
+use rho_ui_core::{Entry, SessionId, ToolCall, ToolFact};
 
 use super::Transcript;
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     menus::{fit_popover, scrolled},
     path_links::PathLinks,
     rail::{Link, OpenHandler},
-    session_list::Status,
+    session_list::{Row, Status},
 };
 
 /// How many sessions' marks the line shows.
@@ -57,14 +57,14 @@ impl Party {
         Self {
             name: row.map_or_else(otherwise, |row| row.display_title().into()),
             is_bot: row.is_some_and(|row| row.bot.is_some() || row.in_channel),
-            status: row.and_then(|row| row.status()),
+            status: row.and_then(Row::status),
         }
     }
 }
 
 /// The ID `session` has on its own machine: rho's tools name one on another
 /// `machine:id`.
-fn bare(session: &SessionId) -> &str {
+pub(crate) fn bare(session: &SessionId) -> &str {
     let id = session.as_str();
     id.rsplit_once(':').map_or(id, |(_, id)| id)
 }
@@ -95,19 +95,17 @@ impl Transcript {
             let Entry::Tool(tool) = entry else {
                 return None;
             };
-            let card = tool.card().filter(|_| entry.sent_to() == Some(session))?;
-            Some(card.header()[card.detail()?].to_owned())
+            entry.sent_to().filter(|to| *to == session)?;
+            named_by(tool)
         });
-        named.map_or_else(|| "Session".into(), SharedString::from)
+        named.unwrap_or_else(|| "Session".into())
     }
 
-    /// Entry `ix`, at `row`: the line of its turn's messages, or of the one
-    /// `tool` failed to send.
+    /// Entry `ix`, at `row`: the line of its turn's messages.
     pub(super) fn render_messaged(
         &self,
         row: usize,
         ix: usize,
-        tool: &ToolCall,
         entries: &[Entry],
         open: &OpenHandler,
         window: &Window,
@@ -117,18 +115,6 @@ impl Transcript {
         let party = |session: &SessionId| {
             Party::of(session, || Self::called(session, entries), &self.links, cx)
         };
-        if let Some(SentMessage::Failed(to)) = tool.sent() {
-            let named = || {
-                let card = tool.card()?;
-                Some(card.header()[card.detail()?].to_owned())
-            };
-            let named = || named().map_or_else(|| "a session".into(), SharedString::from);
-            let to = to.map_or_else(
-                || "a new session".into(),
-                |to| Party::of(to, named, &self.links, cx).name,
-            );
-            return failed(id, &to, tool, cx);
-        }
         let to = self.timeline.sent_to(row, entries);
         let bots = to.iter().filter(|to| party(to).is_bot).count();
         let whom: SharedString = match to.as_slice() {
@@ -152,7 +138,7 @@ impl Transcript {
                 leads.push(lead);
             }
         }
-        let line = Button::new(id.clone())
+        let button = Button::new(id.clone())
             .custom(design::quiet(cx))
             .small()
             .max_w_full()
@@ -166,10 +152,11 @@ impl Transcript {
                     .child(h_flex().flex_shrink_0().gap(space::PART).children(marks))
                     .child(div().min_w_0().truncate().child(whom)),
             );
-        let line = if let [one] = to.as_slice() {
+        let button = if let [one] = to.as_slice() {
             let link = Link::Messages((*one).clone(), ix);
             let open = Rc::clone(open);
-            line.on_click(move |_, window, cx| open(&link, window, cx))
+            button
+                .on_click(move |_, window, cx| open(&link, window, cx))
                 .into_any_element()
         } else {
             let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
@@ -177,7 +164,7 @@ impl Transcript {
             fit_popover(Popover::new(format!("{id}-list")), window)
                 .anchor(Anchor::BottomCenter)
                 .p_1()
-                .trigger(line)
+                .trigger(button)
                 .content(move |_, _, cx| {
                     let popover = cx.entity();
                     let rows = parties.iter().enumerate().map(|(n, (session, party))| {
@@ -199,9 +186,54 @@ impl Transcript {
         h_flex()
             .w_full()
             .justify_center()
-            .child(line)
+            .child(button)
             .into_any_element()
     }
+
+    /// Entry `ix`: the message to session `to`, or to a new one, that `tool`
+    /// failed to send, and why.
+    pub(super) fn render_undelivered(
+        &self,
+        ix: usize,
+        tool: &ToolCall,
+        to: Option<&SessionId>,
+        cx: &App,
+    ) -> AnyElement {
+        let named = || named_by(tool).unwrap_or_else(|| "a session".into());
+        let to = to.map_or_else(
+            || "a new session".into(),
+            |to| Party::of(to, named, &self.links, cx).name,
+        );
+        let why = tool.card().and_then(|card| {
+            card.facts().iter().find_map(|fact| match fact {
+                ToolFact::Error(why) => Some(why.as_str()),
+                _ => None,
+            })
+        });
+        let said = SharedString::from(match why {
+            Some(why) => format!("Couldn't message {to}: {why}"),
+            None => format!("Couldn't message {to}"),
+        });
+        h_flex()
+            .id(SharedString::from(format!("messaged-{}", self.ix(ix))))
+            .test_support()
+            .aria_label(said.clone())
+            .w_full()
+            .justify_center()
+            .py(space::PART)
+            .gap(space::SIBLING)
+            .text_xs()
+            .text_color(cx.theme().danger)
+            .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
+            .child(div().min_w_0().child(said))
+            .into_any_element()
+    }
+}
+
+/// What `tool`'s card calls the session it messaged.
+fn named_by(tool: &ToolCall) -> Option<SharedString> {
+    let card = tool.card()?;
+    Some(card.header()[card.detail()?].to_owned().into())
 }
 
 /// `party`'s row in the list, with what it is doing now.
@@ -232,30 +264,4 @@ fn recipient(
                 .child(party.name.clone()),
         )
         .children(status)
-}
-
-fn failed(id: SharedString, to: &str, tool: &ToolCall, cx: &App) -> AnyElement {
-    let why = tool.card().and_then(|card| {
-        card.facts().iter().find_map(|fact| match fact {
-            ToolFact::Error(why) => Some(why.as_str()),
-            _ => None,
-        })
-    });
-    let said = SharedString::from(match why {
-        Some(why) => format!("Couldn't message {to}: {why}"),
-        None => format!("Couldn't message {to}"),
-    });
-    h_flex()
-        .id(id)
-        .test_support()
-        .aria_label(said.clone())
-        .w_full()
-        .justify_center()
-        .py(space::PART)
-        .gap(space::SIBLING)
-        .text_xs()
-        .text_color(cx.theme().danger)
-        .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
-        .child(div().min_w_0().child(said))
-        .into_any_element()
 }

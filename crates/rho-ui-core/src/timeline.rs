@@ -75,7 +75,8 @@ pub struct Timeline {
     /// Entries already placed in a row.
     seen: usize,
     /// The entries placed in none, in order: results their children's
-    /// cards show, and messages the line of their turn's first one shows. Work before and after one is one row.
+    /// cards show, and messages the line of their turn's first one shows.
+    /// Work before and after one is one row.
     rowless: Vec<usize>,
 }
 
