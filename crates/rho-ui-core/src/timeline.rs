@@ -26,11 +26,14 @@ pub enum Step<'a> {
 
 impl Entry {
     /// The entry as a work step, if it is one. A call that posts in a
-    /// bot's channel is none: what it says there shows by itself.
+    /// bot's channel is none, nor is one that said something to another
+    /// session: what they say shows by itself.
     pub fn as_step(&self) -> Option<Step<'_>> {
         match self {
             Entry::Thought(thought) => Some(Step::Thought(thought)),
-            Entry::Tool(tool) => tool.post().is_none().then_some(Step::Tool(tool)),
+            Entry::Tool(tool) => {
+                (tool.post().is_none() && tool.sent().is_none()).then_some(Step::Tool(tool))
+            }
             Entry::User(_)
             | Entry::Agent(_)
             | Entry::Notice(_)
@@ -72,7 +75,7 @@ pub struct Timeline {
     /// Entries already placed in a row.
     seen: usize,
     /// The entries placed in none, in order: results their children's
-    /// cards show. Work before and after one is one row.
+    /// cards show, and messages the line of their turn's first one shows. Work before and after one is one row.
     rowless: Vec<usize>,
 }
 
@@ -93,7 +96,8 @@ impl Timeline {
         let before = self.rows.len();
         let mut grew = None;
         for (ix, entry) in entries.iter().enumerate().skip(self.seen) {
-            if matches!(entry, Entry::Notice(notice) if notice.is_absorbed()) {
+            let is_absorbed = matches!(entry, Entry::Notice(notice) if notice.is_absorbed());
+            if is_absorbed || (entry.sent_to().is_some() && self.has_line(entries)) {
                 self.rowless.push(ix);
                 continue;
             }
@@ -123,6 +127,31 @@ impl Timeline {
             grew,
             added: self.rows.len() - before,
         }
+    }
+
+    /// Whether the newest turn has the line of the messages it sent to other
+    /// sessions, which stands where the first went and takes the rest.
+    fn has_line(&self, entries: &[Entry]) -> bool {
+        let turn = self.turns.last().copied().unwrap_or_default();
+        self.rows[turn..]
+            .iter()
+            .any(|row| matches!(row, Row::Message(ix) if entries[*ix].sent_to().is_some()))
+    }
+
+    /// The sessions that the messages of the line at `row` went to, each once,
+    /// in the order they were first sent one.
+    pub fn sent_to<'a>(&self, row: usize, entries: &'a [Entry]) -> Vec<&'a SessionId> {
+        let run = match self.turn_of(row) {
+            Some(turn) => self.entries_of(turn..turn + 1),
+            None => 0..self.entries_of(0..0).start,
+        };
+        let mut to = Vec::new();
+        for session in entries[run].iter().filter_map(Entry::sent_to) {
+            if !to.contains(&session) {
+                to.push(session);
+            }
+        }
+        to
     }
 
     /// Forgets the rows of entries from `from` on, as when entries there

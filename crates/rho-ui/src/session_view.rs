@@ -60,6 +60,7 @@ mod history;
 mod hooks_notice;
 mod leaving;
 mod live;
+mod messages;
 mod needs_you;
 mod older;
 mod outputs;
@@ -616,6 +617,8 @@ pub(crate) struct SessionView {
     held_rows: Rc<RefCell<HeldRows>>,
     /// The find bar over the transcript, while open.
     find: Option<FindBar>,
+    /// What was said with another session, while that is open.
+    messages: Option<messages::Messages>,
     /// Where [`Self::find_at`] wants find's current match, until the
     /// transcript is built.
     pending_find: Option<PendingFind>,
@@ -786,6 +789,7 @@ impl SessionView {
             quote: QuoteOffer::None,
             held_rows: Rc::default(),
             find: None,
+            messages: None,
             pending_find: None,
             paging: older::Paging::default(),
             focus: ViewFocus::new(input, window, cx),
@@ -2451,6 +2455,7 @@ impl SessionView {
             let cut = self.session.cut_short().filter(|_| failed);
             self.transcript.set_boxed(cut);
             self.transcript.sync(self.session.entries(), feed, cx);
+            self.sync_messages(cx);
             self.sync_older(cx);
             if replaced {
                 self.older_replayed(window, cx);
@@ -4642,8 +4647,13 @@ impl SessionView {
         };
         let open: rail::OpenHandler = {
             let view = view.clone();
-            Rc::new(move |link, _, cx| {
-                let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
+            Rc::new(move |link, window, cx| {
+                let _ = view.update(cx, |this, cx| match link {
+                    rail::Link::Messages(other, at) => {
+                        this.open_messages(other.clone(), *at, window, cx);
+                    }
+                    link => this.open_link(link.clone(), cx),
+                });
             })
         };
         let copy_text: CopyText = {
@@ -4726,6 +4736,8 @@ impl SessionView {
                 };
                 SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
+            // Opened here, by the transcript's own handler.
+            rail::Link::Messages(..) => return,
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
@@ -5185,13 +5197,20 @@ impl Render for SessionView {
             .when(!self.is_side(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
-            .children(self.find.as_ref().map(|bar| {
-                let progress = self.find_progress(cx);
-                bar.render(self.transcript.found(), progress, window, cx)
-            }))
-            .child(self.render_transcript(window, cx))
-            .child(self.surfaces.watch_pointer())
-            .child(self.render_footer(window, cx))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.find.as_ref().map(|bar| {
+                        let progress = self.find_progress(cx);
+                        bar.render(self.transcript.found(), progress, window, cx)
+                    }))
+                    .child(self.render_transcript(window, cx))
+                    .child(self.surfaces.watch_pointer())
+                    .child(self.render_footer(window, cx))
+                    .children(self.render_messages(cx)),
+            )
             .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();

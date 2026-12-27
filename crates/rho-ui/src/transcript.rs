@@ -33,6 +33,7 @@ mod handoff;
 mod heights;
 mod ix;
 mod keys;
+pub(crate) mod messaged;
 pub(crate) mod moves;
 mod older;
 mod outputs;
@@ -1949,6 +1950,9 @@ impl Transcript {
                     wake_line(self.ix(*entry), wake.returned(), &titles, cx)
                 }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
+                Entry::Tool(tool) if tool.sent().is_some() => {
+                    self.render_messaged(row, *entry, tool, entries, &handlers.open, window, cx)
+                }
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())
@@ -2037,6 +2041,20 @@ impl Transcript {
             &self.listed,
             &self.providers,
             previews::previews(cx),
+        )
+    }
+
+    /// `text`, said between this session and another as entry `ix` has it.
+    pub(crate) fn said_text(&self, text: &Entity<TextViewState>, ix: usize, cx: &App) -> TextView {
+        let style = message_style(small_text(cx), cx);
+        message_text(
+            text,
+            style,
+            ix,
+            None,
+            &self.pictures,
+            &self.links,
+            &self.find,
         )
     }
 
