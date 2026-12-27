@@ -1,0 +1,323 @@
+//! What a custom panel's `rho-ui` draws, held against Kit's own controls: the
+//! same ones, in the same place, in a window beside it.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    input::{Input, InputState, Textarea, TextareaState},
+    select::{Select, SelectState},
+    switch::Switch,
+    tab::{Tab, TabBar},
+    v_flex, ActiveTheme as _, Disableable as _, IndexPath, Selectable as _,
+};
+use gpui_kit::{
+    div, AnyElement, AnyWindowHandle, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+};
+use serde_json::json;
+
+use super::{custom_panel::open, *};
+use crate::{
+    design::{Notice, Tone},
+    segmented,
+};
+
+/// A control of each kind, one under the other.
+const VIEW: &str = r#"
+import { Button, Checkbox, Field, Notice, Panel, Segmented, Select, Switch, Tabs } from "rho-ui";
+const no = () => {};
+export default () => (
+  <Panel>
+    <Tabs choices={["Builds", "Settings"]} value="Builds" onChange={no} />
+    <Button look="primary" label="Primary" onPress={no} />
+    <Button look="primary" label="Primary" disabled onPress={no} />
+    <Button icon="plus" label="Outline" onPress={no} />
+    <Button label="Outline" disabled onPress={no} />
+    <Button look="ghost" label="Ghost" onPress={no} />
+    <Button look="ghost" icon="ellipsis" name="More" onPress={no} />
+    <Button look="danger" icon="trash" label="Danger" onPress={no} />
+    <Checkbox label="Off" checked={false} onChange={no} />
+    <Checkbox label="On" checked onChange={no} />
+    <Switch label="Off" checked={false} onChange={no} />
+    <Switch label="On" checked onChange={no} />
+    <Segmented choices={["All", "Failed"]} value="All" onChange={no} />
+    <Field label="Name" value="nightly" onChange={no} />
+    <Field label="Empty" value="" placeholder="Anything" onChange={no} />
+    <Field label="Off" value="nightly" disabled onChange={no} />
+    <Field label="Notes" lines={3} value="One" onChange={no} />
+    <Select label="Branch" choices={["main", "next"]} value="main" onChange={no} />
+    <Notice tone="danger" onClose={no}>It failed.</Notice>
+  </Panel>
+);
+"#;
+
+/// The same from Kit.
+struct Twin {
+    name: Entity<InputState>,
+    empty: Entity<InputState>,
+    notes: Entity<TextareaState>,
+    branch: Entity<SelectState<Vec<SharedString>>>,
+}
+
+impl Twin {
+    fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let first = Some(IndexPath::default());
+        let branches = vec!["main".into(), "next".into()];
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).default_value("nightly")),
+            empty: cx.new(|cx| InputState::new(window, cx).placeholder("Anything")),
+            notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).default_value("One")),
+            branch: cx.new(|cx| SelectState::new(branches, first, window, cx)),
+        }
+    }
+
+    /// Each control by a name for the test's words, in the view's order.
+    fn controls(&self, window: &mut Window, cx: &mut App) -> Vec<(&'static str, AnyElement)> {
+        let items = ["All", "Failed"].map(|label| {
+            let pick = Some(|_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut App| {});
+            segmented::item(label, label, (label, "All"), pick, window, cx)
+        });
+        let field = |label: &'static str, control: AnyElement| {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(label))
+                .child(control)
+                .into_any_element()
+        };
+        let button = |id: &'static str| Button::new(id);
+        vec![
+            (
+                "primary button",
+                button("a").primary().label("Primary").into_any_element(),
+            ),
+            (
+                "disabled primary button",
+                button("b")
+                    .primary()
+                    .label("Primary")
+                    .disabled(true)
+                    .into_any_element(),
+            ),
+            (
+                "outline button",
+                button("c")
+                    .outline()
+                    .icon(Lucide::Plus)
+                    .label("Outline")
+                    .into_any_element(),
+            ),
+            (
+                "disabled outline button",
+                button("d")
+                    .outline()
+                    .label("Outline")
+                    .disabled(true)
+                    .into_any_element(),
+            ),
+            (
+                "ghost button",
+                button("e").ghost().label("Ghost").into_any_element(),
+            ),
+            (
+                "icon button",
+                button("f")
+                    .ghost()
+                    .icon(Lucide::Ellipsis)
+                    .into_any_element(),
+            ),
+            (
+                "danger button",
+                button("g")
+                    .danger()
+                    .icon(Lucide::Trash)
+                    .label("Danger")
+                    .into_any_element(),
+            ),
+            (
+                "checkbox",
+                Checkbox::new("h").label("Off").into_any_element(),
+            ),
+            (
+                "checked checkbox",
+                Checkbox::new("i")
+                    .label("On")
+                    .checked(true)
+                    .into_any_element(),
+            ),
+            ("switch", Switch::new("j").label("Off").into_any_element()),
+            (
+                "switch that is on",
+                Switch::new("k")
+                    .label("On")
+                    .checked(true)
+                    .into_any_element(),
+            ),
+            (
+                "segmented",
+                segmented::group("l", "State", items).into_any_element(),
+            ),
+            (
+                "field",
+                field("Name", Input::new(&self.name).into_any_element()),
+            ),
+            (
+                "empty field",
+                field("Empty", Input::new(&self.empty).into_any_element()),
+            ),
+            (
+                "disabled field",
+                field(
+                    "Off",
+                    Input::new(&self.name).disabled(true).into_any_element(),
+                ),
+            ),
+            (
+                "long field",
+                field("Notes", Textarea::new(&self.notes).into_any_element()),
+            ),
+            (
+                "select",
+                field("Branch", Select::new(&self.branch).into_any_element()),
+            ),
+            (
+                "notice",
+                Notice::new("m", Tone::Error, "It failed.")
+                    .close(Button::new("n"))
+                    .into_any_element(),
+            ),
+        ]
+    }
+}
+
+impl Render for Twin {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let tabs = TabBar::new("tabs").underline().selected_index(0);
+        let tabs = tabs.children(["Builds", "Settings"].map(|label| Tab::new().label(label)));
+        let controls = self.controls(window, cx);
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .child(div().px_3().pt_1().child(tabs))
+            .child(
+                v_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_start()
+                    .children(controls.into_iter().map(|(name, control)| {
+                        div().id(name).test_support().w_full().flex().child(control)
+                    })),
+            )
+    }
+}
+
+/// Kit's controls in a window as large as `room`.
+fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> AnyWindowHandle {
+    let opening = ui.cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: gpui_kit::Point::default(),
+                    size: room,
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Twin::new(window, cx)),
+        )
+    });
+    let opened = ui.cx.foreground_executor().block_test(opening);
+    opened.expect("open Kit's window").0
+}
+
+/// How much of a control may look other than Kit's: a share of its pixels,
+/// each off by more than [`OFF`] of 255 in a color.
+const SHARE: f64 = 0.02;
+const OFF: u8 = 24;
+
+/// Every component of a panel is drawn as Kit draws the control it is named
+/// for: as large, in the same place, with the same colors.
+#[test]
+fn a_panels_components_look_like_kits() {
+    let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
+    ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+    let panel = ui.act(|window, _| window.find("panel-view").bounds());
+    let twin = open_twin(&mut ui, panel.size);
+    for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.appearance = appearance;
+            settings.apply(cx);
+        });
+        // nsh draws the new theme once its thread has it.
+        ui.poll(
+            WAIT,
+            "a panel that looks like Kit's controls",
+            |ui| differences(ui, twin, panel, name).is_empty(),
+            |ui| differences(ui, twin, panel, name).join(", "),
+        );
+    }
+}
+
+/// The controls that look other than Kit's, and by how much.
+fn differences(
+    ui: &mut Harness,
+    twin: AnyWindowHandle,
+    panel: Bounds<Pixels>,
+    name: &str,
+) -> Vec<String> {
+    let ours = image::open(ui.save_shot(name))
+        .expect("the picture just saved")
+        .to_rgba8();
+    let kits = ui
+        .cx
+        .capture_screenshot(twin)
+        .expect("the window renders offscreen");
+    let _ = kits.save(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/ui-shots/panel-components-{name}-kit.png"
+    )));
+    let (scale, rows) = ui
+        .cx
+        .update_window(twin, |view, window, cx| {
+            let view = view.downcast::<Twin>().expect("Kit's window");
+            let names: Vec<&str> = view
+                .update(cx, |view, cx| view.controls(window, cx))
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let rows = names
+                .into_iter()
+                .map(|name| (name, window.find(name).bounds()));
+            (window.scale_factor(), rows.collect::<Vec<_>>())
+        })
+        .expect("Kit's window is open");
+    let device = |at: Pixels| (f32::from(at) * scale).round() as u32;
+    rows.into_iter()
+        .filter_map(|(name, at)| {
+            let (mut off, mut all) = (0_u32, 0_u32);
+            for y in device(at.top())..device(at.bottom()) {
+                for x in device(at.left())..device(at.right()) {
+                    let kit = kits.get_pixel(x, y).0;
+                    let our = ours
+                        .get_pixel(x + device(panel.left()), y + device(panel.top()))
+                        .0;
+                    all += 1;
+                    off += u32::from(
+                        kit.iter()
+                            .zip(our)
+                            .any(|(kit, our)| kit.abs_diff(our) > OFF),
+                    );
+                }
+            }
+            let share = f64::from(off) / f64::from(all);
+            (share > SHARE).then(|| format!("{name}: {:.1} % of its pixels", share * 100.))
+        })
+        .collect()
+}

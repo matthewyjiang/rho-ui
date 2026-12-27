@@ -1,10 +1,10 @@
 // What the user types and ticks.
 import { signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button as Base, Checkbox as BaseCheckbox, Input, Switch as BaseSwitch } from "nsh/base";
-import { self } from "./bars";
-import { RING } from "./button";
-import { Confirm } from "./dialog";
-import { Icon } from "./core";
+import { self } from "rho-ui/bars";
+import { RING } from "rho-ui/button";
+import { Confirm } from "rho-ui/dialog";
+import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
 type Props<F extends (props: never) => unknown> = Parameters<F>[0];

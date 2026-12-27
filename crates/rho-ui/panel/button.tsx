@@ -1,10 +1,10 @@
 // Rho UI's button, and the `Menu` that opens from one.
 import { computed, context, signal, Text, View, type JSX } from "nsh";
 import { Button as Base, Menu as BaseMenu, MenuItem as BaseItem, MenuSeparator, Tooltip } from "nsh/base";
-import { action, place, Where } from "./action";
-import { self } from "./bars";
-import { Icon } from "./core";
-import { Spinner } from "./spinner";
+import { action, place, Where } from "rho-ui/action";
+import { self } from "rho-ui/bars";
+import { Icon } from "rho-ui/core";
+import { Spinner } from "rho-ui/spinner";
 import type * as Panels from "rho-ui";
 
 type Props<F extends (props: never) => unknown> = Parameters<F>[0];

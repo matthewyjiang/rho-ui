@@ -1,5 +1,5 @@
 import { View } from "nsh";
-import { Icon } from "./core";
+import { Icon } from "rho-ui/core";
 
 /** Kit's spinner: a turn in 0.8 s. */
 export const Spinner = (props: { size?: 12 | 14 | 16; class?: string }) => (

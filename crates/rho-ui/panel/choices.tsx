@@ -1,10 +1,10 @@
 // One of several choices.
 import { Text, View, type JSX } from "nsh";
 import { Radio, RadioGroup, Select as BaseSelect, Tab, Tabs as BaseTabs } from "nsh/base";
-import { inBar, InLine, self } from "./bars";
-import { RING } from "./button";
-import { Labelled } from "./fields";
-import { Icon } from "./core";
+import { inBar, InLine, self } from "rho-ui/bars";
+import { RING } from "rho-ui/button";
+import { Labelled } from "rho-ui/fields";
+import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
 type Props = Parameters<typeof Panels.Select<string>>[0];

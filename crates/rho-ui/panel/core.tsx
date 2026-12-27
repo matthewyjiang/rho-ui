@@ -1,6 +1,6 @@
 // What every panel stands on: its data, the calls to its program, Rho UI's look,
 // and the first components. Rho UI's half is `src/right_panel/panel.rs`.
-import { batch, host, Image, List as Rows, mount, setTheme, signal, Text as Line, View, type JSX, type Signal } from "nsh";
+import { batch, computed as derived, host, Image, mount, setTheme, signal, View, type JSX, type Signal } from "nsh";
 
 // Rho UI
 
@@ -32,13 +32,26 @@ host.post("hello", null);
 
 const answer = signal<unknown>(undefined);
 
+/** What waits for the first data. */
+let waiting: (() => void)[] | null = [];
+
+/** A value made from others. One at the top of a view is made before there is data, so it is worked out once there is. */
+export function computed<T>(make: () => T): () => T {
+  if (!waiting) return derived(make);
+  let made: (() => T) | undefined;
+  waiting.push(() => { made = derived(make); });
+  return () => made!();
+}
+
 /** Draws `Body` once there is data for it. */
 export function start(Body: () => JSX.Element) {
-  let drawn = false;
   host.on("data", (value) => {
     answer.set(value);
-    if (!drawn) mount(() => <Body />);
-    drawn = true;
+    if (!waiting) return;
+    const ready = waiting;
+    waiting = null;
+    for (const make of ready) make();
+    mount(() => <Body />);
   });
 }
 
@@ -122,42 +135,3 @@ export const Icon = (props: { name: string; size?: 12 | 14 | 16; class?: string 
     )}
   </View>
 );
-
-// Components
-
-/** Holds the whole view. */
-export const Panel = (props: { children?: JSX.Element }) => (
-  <View class="flex-1 min-h-0 bg-background">{props.children}</View>
-);
-
-/** Text that can be selected. */
-export const Text = (props: { children?: JSX.Element; muted?: boolean; strong?: boolean }) => (
-  <Line class={`select-text text-sm leading-5 ${props.muted ? "text-muted-foreground" : "text-foreground"} ${props.strong ? "font-medium" : ""}`}>
-    {props.children}
-  </Line>
-);
-
-/** A list of any length, which keeps its place as its items change. */
-export function List<T>(props: {
-  items: readonly T[];
-  empty: string;
-  id?: (item: T) => string | number;
-  children: (item: () => T) => JSX.Element;
-}) {
-  const key = (item: T) => String(props.id ? props.id(item) : (item as { id: string | number }).id);
-  return (
-    <Rows
-      each={props.items}
-      keyExtractor={key}
-      estimatedItemSize={touch() ? 44 : 32}
-      class="flex-1 min-h-0"
-      empty={
-        <View class="flex-1 items-center justify-center p-6">
-          <Line class="text-sm text-center text-muted-foreground">{props.empty}</Line>
-        </View>
-      }
-    >
-      {(item) => props.children(item)}
-    </Rows>
-  );
-}

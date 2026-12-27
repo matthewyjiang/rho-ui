@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 import { Button as Base } from "nsh/base";
-import { Icon } from "./core";
+import { Icon } from "rho-ui/core";
 import type * as Panels from "rho-ui";
 
 const TONE = {

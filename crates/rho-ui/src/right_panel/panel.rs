@@ -525,6 +525,9 @@ fn look(window: &Window, cx: &App) -> Look {
         "primary": css(theme.button_primary), "primary-foreground": css(theme.button_primary_foreground),
         "primary-hover": css(theme.button_primary_hover), "primary-active": css(theme.button_primary_active),
         "primary-disabled": css(theme.button_primary.opacity(0.15)),
+        "danger": css(theme.button_danger), "danger-foreground": css(theme.button_danger_foreground),
+        "danger-hover": css(theme.button_danger_hover), "danger-active": css(theme.button_danger_active),
+        "danger-disabled": css(theme.button_danger.opacity(0.15)),
         "secondary": css(theme.secondary), "secondary-foreground": css(theme.secondary_foreground),
         "field": css(theme.input_background()),
         "outline-foreground": css(theme.button_foreground),
@@ -538,20 +541,34 @@ fn look(window: &Window, cx: &App) -> Look {
         "accent": css(theme.accent), "accent-foreground": css(theme.accent_foreground),
         "picked": css(theme.sidebar_accent), "picked-hover": css(theme.sidebar_accent.opacity(0.5)),
         "row-hover": css(theme.list_hover), "row-selected": css(theme.list_active),
-        "destructive": css(theme.danger), "success": css(theme.success), "warning": css(theme.warning),
+        "destructive": css(theme.danger), "success": css(theme.success), "info": css(theme.info),
         "border": css(theme.border), "input": css(theme.input),
         "ring": css(theme.ring), "focus": css(theme.ring.alpha(0.5)),
         "caret": css(theme.caret), "selection": css(theme.selection),
+        "overlay": css(theme.overlay),
+        "switch": css(theme.switch), "switch-thumb": css(theme.switch_thumb),
+        "check": css(theme.primary), "check-foreground": css(theme.primary_foreground),
+        "tab": css(theme.tab_foreground), "tab-active": css(theme.tab_active_foreground),
         "thumb": css(theme.scrollbar_thumb), "thumb-hover": css(theme.scrollbar_thumb_hover),
     });
     let radius = f32::from(theme.radius);
+    let touch = Room::of(window) == Room::Page;
     let event = json!({
-        "touch": Room::of(window) == Room::Page,
+        "touch": touch,
         "tokens": { "cssVars": {
             "theme": {
                 "radius": fixed(radius),
                 "radius-item": fixed((radius - 4.).max(0.)),
-                "finger": fixed(f32::from(FINGER)),
+                "radius-small": fixed(radius / 2.),
+                "radius-box": fixed(radius.min(4.)),
+                "radius-round": fixed(f32::from(theme.radius_full())),
+                "radius-lg": fixed(f32::from(theme.radius_lg)),
+                "finger": fixed(if touch { f32::from(FINGER) } else { 0. }),
+                // Kit's `input_px` and `input_py`.
+                "field-side": fixed(10.),
+                "field-top": fixed(8.),
+                // A phone's browser zooms in on a field with smaller text.
+                "field-text": if touch { fixed(16.) } else { "0.875rem".to_owned() },
                 "font-sans": format!("\"{}\"", theme.font_family),
             },
             "light": colors, "dark": colors,

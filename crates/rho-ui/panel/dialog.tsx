@@ -1,11 +1,11 @@
 // A question or a form over the panel, in the panel's own box.
 import { cleanup, context, Scroll, signal, Text, View } from "nsh";
 import { Dialog as Base } from "nsh/base";
-import { action, place, Trouble, Where } from "./action";
-import { Bars } from "./bars";
-import { Drawing } from "./button";
-import { Cross, Notice } from "./notice";
-import { shown } from "./words";
+import { action, place, Trouble, Where } from "rho-ui/action";
+import { Bars } from "rho-ui/bars";
+import { Drawing } from "rho-ui/button";
+import { Cross, Notice } from "rho-ui/notice";
+import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
 
 type Props = Parameters<typeof Panels.Dialog>[0];

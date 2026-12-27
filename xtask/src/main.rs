@@ -52,6 +52,9 @@ const USAGE: &str = "usage: cargo xtask TASK
   clippy-web    run clippy on the web build's code, as CI does
   check-test-timing
                 fail on test code that synchronizes on wall-clock time
+  check-panels  check the types and classes of a custom panel's components
+                (crates/rho-ui/panel) and that rho-ui.d.ts matches them, with
+                nsh's command, which runs on x86-64 Linux
   dev --rho CHECKOUT [-- ARGS]
                 run rho-ui with ARGS against the daemon and rho-protocol
                 of the rho checkout CHECKOUT, in a rho home of its own";
@@ -85,6 +88,11 @@ const NSH_SHA256: &str = "2b19a16605e40e69bbb4eefca49cfc5c994b964d06cdf77a8281fb
 /// that has of others.
 const NSH_FILES: [&str; 3] = ["./nsh.js", "./nsh.wasm", "./browser"];
 
+/// nsh's command, of the same version.
+const NSH_CLI: &str =
+    "https://github.com/longbridge/nsh/releases/download/v0.11.1/nsh-linux-x86_64.tar.gz";
+const NSH_CLI_SHA256: &str = "2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5";
+
 /// How the wasm is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Profile {
@@ -109,6 +117,7 @@ fn main() -> ExitCode {
         ["dist-web"] => dist_web(),
         ["clippy-web"] => clippy_web(),
         ["check-test-timing"] => test_timing::check(&root()),
+        ["check-panels"] => check_panels(),
         ["dev", "--rho", checkout] => dev(Path::new(checkout), &[]),
         ["dev", "--rho", checkout, "--", args @ ..] => dev(Path::new(checkout), args),
         _ => {
@@ -451,6 +460,31 @@ fn nsh(dir: &Path) -> Result<()> {
         root().join("crates/rho-ui/themes/gpui-kit/LICENSE-APACHE"),
         dir.join("LICENSE"),
     )?;
+    Ok(())
+}
+
+/// Has nsh check `crates/rho-ui/panel`, whose `check.ts` compares the source
+/// with `rho-ui.d.ts`. nsh only warns of a class it doesn't know, which draws
+/// nothing.
+fn check_panels() -> Result<()> {
+    let packed = root().join("target/nsh-cli.tar.gz");
+    fs::create_dir_all(root().join("target"))?;
+    pinned_file(&packed, NSH_CLI, NSH_CLI_SHA256)?;
+    run(Command::new("tar")
+        .arg("-xzf")
+        .arg(&packed)
+        .arg("-C")
+        .arg(root().join("target")))?;
+    let checked = Command::new(root().join("target/nsh/bin/nsh"))
+        .args(["check", "rho-ui.tsx"])
+        .current_dir(root().join("crates/rho-ui/panel"))
+        .output()
+        .context("couldn't run nsh")?;
+    let said = [checked.stdout, checked.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    eprint!("{said}");
+    ensure!(checked.status.success(), "nsh check: {}", checked.status);
+    ensure!(!said.contains("unknown class"), "a class above is unknown");
     Ok(())
 }
 

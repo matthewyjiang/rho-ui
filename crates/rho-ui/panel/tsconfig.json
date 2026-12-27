@@ -1,0 +1,14 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "include": ["*.ts", "*.tsx"],
+  "exclude": ["rho-ui.d.ts"],
+  "compilerOptions": {
+    "paths": {
+      "rho-ui": ["./rho-ui.d.ts"],
+      "rho-ui/*": ["./*.tsx"],
+      "nsh": ["./.nsh/types/nsh/index.d.ts"],
+      "nsh/*": ["./.nsh/types/nsh/*.d.ts"],
+      "*": ["./.nsh/types/*.d.ts"]
+    }
+  }
+}

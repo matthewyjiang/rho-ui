@@ -1,7 +1,7 @@
 /**
  * What a custom panel's `view.tsx` imports. It stands alone, so an editor needs
- * nothing else: Rho UI writes it beside the user's panels. `check.ts` holds it to
- * the components' source.
+ * nothing else: Rho UI writes it beside the user's panels. The components take
+ * their props from it, and `cargo xtask check-panels` compares the rest.
  */
 
 export namespace JSX {
@@ -12,6 +12,8 @@ export namespace JSX {
   interface IntrinsicElements {}
 }
 declare const element: unique symbol;
+// Only what says `export` is one.
+export {};
 
 // For `"jsx": "react-jsx"` in an editor. Rho UI compiles JSX its own way.
 export function jsx(type: unknown, props: unknown): JSX.Element;
@@ -124,7 +126,7 @@ export function MenuItem(props: {
   danger?: boolean;
   onPress: Press;
 }): JSX.Element;
-export function MenuLine(props: {}): JSX.Element;
+export function MenuLine(): JSX.Element;
 
 /** A question or a form over the panel. */
 export function Dialog(props: {

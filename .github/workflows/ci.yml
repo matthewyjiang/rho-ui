@@ -435,6 +435,9 @@ jobs:
       - name: Clippy for the browser
         if: runner.os == 'Linux'
         run: cargo xtask clippy-web
+      - name: Check a custom panel's components
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo xtask check-panels
       # Test code that waits on wall-clock time (sleeps, elapsed asserts,
       # sub-second deadlines) flakes under CI load; see xtask/src/test_timing/mod.rs.
       # It reads source only, and runs last, even after a failure, so a hit

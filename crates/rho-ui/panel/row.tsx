@@ -1,10 +1,10 @@
 // One line of a list, which may open.
 import { computed, Text, View } from "nsh";
-import { place, put, Where } from "./action";
-import { Bars, InLine } from "./bars";
-import { Menu, Small } from "./button";
-import { Icon } from "./core";
-import { shown } from "./words";
+import { place, put, Where } from "rho-ui/action";
+import { Bars, InLine } from "rho-ui/bars";
+import { Menu, Small } from "rho-ui/button";
+import { Icon } from "rho-ui/core";
+import { shown } from "rho-ui/words";
 import type * as Panels from "rho-ui";
 
 const TONE = { muted: "tint-muted-foreground", success: "tint-success", danger: "tint-destructive" };

@@ -1,11 +1,11 @@
 // The panel itself, with the bars around what scrolls, and its lists.
 import { List as Rows, Scroll, signal, Text as Line, View, type JSX } from "nsh";
 import { Scrollbar } from "nsh/base";
-import { place, Trouble, Where } from "./action";
-import { Bars, inBar, InLine, side } from "./bars";
-import { touch } from "./core";
-import { Notice } from "./notice";
-import { shown, WORDS } from "./words";
+import { place, Trouble, Where } from "rho-ui/action";
+import { Bars, inBar, InLine, side } from "rho-ui/bars";
+import { touch } from "rho-ui/core";
+import { Notice } from "rho-ui/notice";
+import { shown, WORDS } from "rho-ui/words";
 import type * as Panels from "rho-ui";
 import type { Children } from "rho-ui";
 

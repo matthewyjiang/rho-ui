@@ -7,10 +7,22 @@ use nsh_base::parts;
 use nsh_core::element::Registry;
 use rho_ui_core::panel::PanelCode;
 
-/// Rho UI's modules, by the name they are imported by.
+/// The module `rho-ui` and those it is made of, by the names they are
+/// imported by.
 const MODULES: &[(&str, &str)] = &[
     ("rho-ui", include_str!("../../panel/rho-ui.tsx")),
+    ("rho-ui/action", include_str!("../../panel/action.tsx")),
+    ("rho-ui/bars", include_str!("../../panel/bars.tsx")),
+    ("rho-ui/button", include_str!("../../panel/button.tsx")),
+    ("rho-ui/choices", include_str!("../../panel/choices.tsx")),
     ("rho-ui/core", include_str!("../../panel/core.tsx")),
+    ("rho-ui/dialog", include_str!("../../panel/dialog.tsx")),
+    ("rho-ui/fields", include_str!("../../panel/fields.tsx")),
+    ("rho-ui/notice", include_str!("../../panel/notice.tsx")),
+    ("rho-ui/panel", include_str!("../../panel/panel.tsx")),
+    ("rho-ui/row", include_str!("../../panel/row.tsx")),
+    ("rho-ui/spinner", include_str!("../../panel/spinner.tsx")),
+    ("rho-ui/words", include_str!("../../panel/words.tsx")),
 ];
 
 static RHO_UI: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
