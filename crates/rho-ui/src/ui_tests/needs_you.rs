@@ -404,8 +404,8 @@ fn the_next_question_survives_removals() {
 }
 
 /// A call that waits for an answer on its surface counts without a marked
-/// part, until it has the answer. The button's arrow stays as far from its
-/// end as from its top, also without words.
+/// part, until it has the answer. The button's arrow is as far from its end
+/// as from its top, and no nearer the end on a phone's taller button.
 #[test]
 fn a_call_that_waits_shows_the_button() {
     let mut ui = Harness::start("needs-you-call", Script::default());
