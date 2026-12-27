@@ -465,6 +465,7 @@ impl Path {
         let title_machine = title_machine.filter(|_| shown).map(|machine| {
             machine
                 .element("title-machine".into(), None, theme)
+                .font_normal()
                 .flex_shrink(GIVES_WAY_FIRST)
                 .overflow_hidden()
         });

@@ -395,9 +395,8 @@ fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
     }
     keep(&local, &["work"]);
     keep(&node0, &["work", "lead"]);
-    let state = StateDb::in_memory();
     let others = [("node0", Some(&node0))];
-    let mut ui = open_bots("bot-labels", &local, &others, state.clone());
+    let mut ui = open_bots("bot-labels", &local, &others, StateDb::in_memory());
     close_dialogs(&mut ui);
     let rows = [
         ("session-local-work-machine", Some("workstation")),
@@ -437,18 +436,18 @@ fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
     assert!(is_whole(&mut ui, "title-text"), "the bot's name");
     ui.toggle_pane("toggle-sidebar");
     shots(&mut ui, "sidebar-390");
-    drop(ui);
 
     let asleep = LinkState::Asleep {
         since: 1,
         reason: AwayReason::Sleep,
     };
-    let node0 = DaemonIdentity::new(node0.daemon_id(), "node0");
-    local.set_links(vec![(node0, asleep)]);
-    let mut ui = open_bots("bot-labels", &local, &[("node0", None)], state);
-    close_dialogs(&mut ui);
+    let identity = DaemonIdentity::new(node0.daemon_id(), "node0");
+    local.set_links(vec![(identity, asleep)]);
+    node0.stop();
+    ui.cx.advance_clock(crate::app::LINKS_POLL);
     ui.wait_until("the bot, its machine asleep", |window, _, _| {
         is_visible(window, "bot-node0-asleep")
     });
+    scale_window(&mut ui, 100, (1200., 800.));
     shots(&mut ui, "asleep");
 }
