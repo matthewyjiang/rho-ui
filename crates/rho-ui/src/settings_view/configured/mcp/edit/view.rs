@@ -229,7 +229,7 @@ impl Render for ServerForm {
                     .child(values),
             )
             .children(tested)
-            .children(self.saves.alert("mcp-refused"))
+            .children(self.saves.alert("mcp-refused", cx))
             .child(self.footer(cx))
     }
 }

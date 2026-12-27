@@ -15,7 +15,6 @@ pub(super) mod trust;
 use std::path::Path;
 
 use crate::settings_view::Section;
-use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -31,6 +30,7 @@ use rho_ui_core::{
 use super::{status_item, unlisted, Shown};
 use crate::{
     configured::{Answer, Configured, HookEntries},
+    design::Tone,
     settings_view::configured::form::alerted,
     settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
@@ -182,8 +182,8 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
     let path = tilde(&file.path, shown.home);
     let text = format!("Hooks in {path} on {} don't run.", shown.place());
-    Some(SettingItem::render(move |_, _, _| {
-        alerted("hooks-broken", AlertVariant::Warning, None, text.clone())
+    Some(SettingItem::render(move |_, _, cx| {
+        alerted("hooks-broken", Tone::Warning, None, text.clone(), cx)
     }))
 }
 

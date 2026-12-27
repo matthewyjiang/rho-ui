@@ -5,7 +5,6 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::AlertVariant,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, v_form, Field},
@@ -21,7 +20,7 @@ use gpui_kit::{
 use rho_ui_core::{forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer};
 
 use super::{ForgeForm, Row, LABEL_REMS};
-use crate::design::{problem_line, space};
+use crate::design::{problem_line, space, Tone};
 use crate::settings_view::configured::form::{alerted, lined, Lines};
 use crate::settings_view::{exit, settle};
 use crate::window_fit::Room;
@@ -331,8 +330,7 @@ impl Render for ForgeForm {
                 .child(fields().child(self.variables_field(&lines, cx)))
         });
         let warning = self.warning(&draft);
-        let warning =
-            warning.map(|text| alerted("forge-warning", AlertVariant::Warning, None, text));
+        let warning = warning.map(|text| alerted("forge-warning", Tone::Warning, None, text, cx));
         v_flex()
             .id("forge-form")
             .test_support()
@@ -340,7 +338,7 @@ impl Render for ForgeForm {
             .child(form)
             .children(variables)
             .children(warning)
-            .children(self.saves.alert("forge-refused"))
+            .children(self.saves.alert("forge-refused", cx))
             .child(self.footer(cx))
     }
 }

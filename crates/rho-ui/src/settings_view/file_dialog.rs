@@ -18,18 +18,16 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
-    h_flex,
     input::{InputEvent, InputState, TextareaState},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    v_flex, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window,
 };
 use rho_ui_core::{agent_settings::ConfigRevision, Became};
 
@@ -39,7 +37,7 @@ use super::{
     settle::{self, Reading, Saves, Settles, Trouble},
 };
 use crate::configured::{Configured, Unsaved};
-use crate::design::space;
+use crate::design::{notice, Tone};
 use crate::line_ends::LineEnds;
 use crate::typed::{textarea, waits_while, OnRestart, Waits};
 
@@ -560,12 +558,11 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     fn said(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let id = self.id("-said");
         let failed = |title, why: &SharedString| {
-            alerted(id.clone(), AlertVariant::Error, Some(title), why.clone()).into_any_element()
+            alerted(id.clone(), Tone::Error, Some(title), why.clone(), cx)
         };
         let base = match &self.file {
             Opened::Reading => {
-                let reading = alerted(id, AlertVariant::Info, None, "Reading…");
-                return Some(reading.into_any_element());
+                return Some(alerted(id, Tone::Info, None, "Reading…", cx));
             }
             Opened::Unread(why) => return Some(failed("Not read", why)),
             Opened::Read(_) if self.saves.is_busy() => return None,
@@ -574,14 +571,14 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         Some(match self.saves.trouble() {
             Some(Trouble::Refused(why)) => failed("Not saved", why),
             Some(Trouble::Keys(title, why)) => failed(title, why),
-            Some(Trouble::Unanswered(why)) => settle::unanswered(id, why.as_ref()),
+            Some(Trouble::Unanswered(why)) => settle::unanswered(id, why.as_ref(), cx),
             Some(Trouble::Conflict(Conflict::Changed)) => self.changed(cx),
             Some(Trouble::Conflict(Conflict::Gone)) => self.gone(cx),
             None => {
                 let another = self.another(base, cx)?;
                 let title = format!("Already saved as {}", another.saved);
                 let why = format!("Save adds {} beside it.", another.adds);
-                alerted(id, AlertVariant::Warning, Some(&title), why).into_any_element()
+                alerted(id, Tone::Warning, Some(&title), why, cx)
             }
         })
     }
@@ -618,46 +615,14 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             .on_click(cx.listener(|this, _, window, cx| this.overwrite(window, cx)))
     }
 
-    /// A box saying `text` with the ways out. Kit's Alert takes no buttons,
-    /// so this draws one as it looks.
+    /// That it wasn't saved, as `text` says, with the ways out.
     fn conflict(&self, text: &'static str, ways: Vec<Button>, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .id(self.id("-said"))
-            .test_support()
-            .aria_label(format!("Not saved: {text}"))
-            .w_full()
-            .items_start()
-            .gap(space::SIBLING)
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.danger.opacity(0.35))
-            .bg(theme.danger.opacity(0.08))
-            .text_sm()
-            .text_color(theme.danger)
-            .child(
-                div()
-                    .pt(space::PART)
-                    .child(Icon::new(IconName::CircleX).small()),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space::PART)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Not saved"))
-                    .child(text)
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .pt(space::PART)
-                            .gap(space::SIBLING)
-                            .children(ways),
-                    ),
-            )
-            .into_any_element()
+        let ways = ways
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect();
+        let title = Some("Not saved".into());
+        notice(self.id("-said"), Tone::Error, title, text, text, ways, cx).into_any_element()
     }
 }
 

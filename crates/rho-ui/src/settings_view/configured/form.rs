@@ -4,19 +4,11 @@
 //! all of Settings its alerts ([`alerted`]).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    alert::{Alert, AlertVariant},
-    form::Field,
-    Sizable as _,
-};
-use gpui_kit::{
-    div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-};
+use gpui_kit::component::form::Field;
+use gpui_kit::{AnyElement, App, IntoElement, SharedString, Window};
 
 use crate::confirm::{Confirmation, Stakes};
-use crate::design::problem_line;
+use crate::design::{notice, problem_line, Tone};
 
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
 /// which a field left empty says so too.
@@ -74,36 +66,17 @@ pub(in crate::settings_view) fn lined(
     })
 }
 
-/// A small alert of `variant` saying `text`, under `title` if it has one,
-/// in a box `id` that UI tests find, labelled as the alert reads: Kit's
-/// Alert doesn't register for tests.
+/// A notice of `tone` saying `text`, under `title` if it has one.
 pub(in crate::settings_view) fn alerted(
     id: impl Into<SharedString>,
-    variant: AlertVariant,
+    tone: Tone,
     title: Option<&str>,
     text: impl Into<SharedString>,
-) -> impl IntoElement {
+    cx: &App,
+) -> AnyElement {
     let (id, text) = (id.into(), text.into());
-    let alert_id = ElementId::from(SharedString::from(format!("{id}-alert")));
-    // Each of Kit's constructors gives its variant its icon; `new` gives
-    // every variant the Info one.
-    let alert = match variant {
-        AlertVariant::Info => Alert::info(alert_id, text.clone()),
-        AlertVariant::Success => Alert::success(alert_id, text.clone()),
-        AlertVariant::Warning => Alert::warning(alert_id, text.clone()),
-        AlertVariant::Error => Alert::error(alert_id, text.clone()),
-        AlertVariant::Default => Alert::new(alert_id, text.clone()),
-    };
-    let (alert, label) = match title {
-        Some(title) => (alert.title(title.to_owned()), format!("{title}: {text}")),
-        None => (alert, text.to_string()),
-    };
-    div()
-        .id(id)
-        .w_full()
-        .aria_label(label)
-        .child(alert.small())
-        .test_support()
+    let title = title.map(|title| SharedString::from(title.to_owned()));
+    notice(id, tone, title, &text, text.clone(), Vec::new(), cx).into_any_element()
 }
 
 /// Asks before removing `name`, saying what that does (`effect`); `remove`
