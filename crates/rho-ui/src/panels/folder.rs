@@ -2,8 +2,10 @@
 //! with a folder for each panel that holds its `panel.json` and `view.tsx`.
 
 use std::{
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use gpui_kit::App;
@@ -36,6 +38,36 @@ pub(super) fn reload(cx: &mut App) {
     }
 }
 
+/// The panels folder, and how programs run there.
+#[derive(Clone, Debug)]
+pub(crate) struct Here {
+    pub(crate) panels: PathBuf,
+    /// Where programs are found, if not on this process's PATH.
+    pub(crate) path: Option<String>,
+}
+
+impl Here {
+    /// `program`, to run in the background.
+    pub(super) fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = platform::background_command(program);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        command
+    }
+}
+
+/// The panel `name` in `panels`.
+///
+/// # Errors
+///
+/// Says that it isn't there, for people.
+pub(super) fn find(panels: &Path, name: &str) -> Result<PanelFolder, String> {
+    let listed = read(panels).unwrap_or_default();
+    let panel = listed.into_iter().find(|panel| panel.name == name);
+    panel.ok_or_else(|| "This panel is no longer there.".to_owned())
+}
+
 /// The panels in `folder`, by name. No folder is none.
 pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
     let entries = match std::fs::read_dir(folder) {
@@ -54,6 +86,7 @@ pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 config: config(&entry.path().join("panel.json")),
                 view_written: format!("{written:?}"),
+                origin: origin(&entry.path()),
             }
         })
         .filter(|panel| !panel.name.starts_with('.'))
@@ -62,8 +95,21 @@ pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
     Ok(panels)
 }
 
-/// The `panel.json` at `path`, or why it can't be used.
-fn config(path: &Path) -> Result<PanelConfig, String> {
+/// The URL `folder` is a clone of, if it is one, from git's own file: git
+/// itself would run for each panel at each look.
+fn origin(folder: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(folder.join(".git/config")).ok()?;
+    let (_, remote) = config.split_once("[remote \"origin\"]")?;
+    let lines = remote.lines().map(str::trim);
+    let mut lines = lines.take_while(|line| !line.starts_with('['));
+    let url = lines.find_map(|line| line.strip_prefix("url")?.trim_start().strip_prefix('='))?;
+    // git writes a backslash as two.
+    Some(url.trim().replace(r"\\", r"\"))
+}
+
+/// The `panel.json` at `path`, whose command is this system's, or why it
+/// can't be used.
+pub(super) fn config(path: &Path) -> Result<PanelConfig, String> {
     let text = std::fs::read(path).map_err(|why| format!("panel.json can't be read: {why}."))?;
     let unreadable = |why| format!("panel.json doesn't read: {why}.");
     let mut fields: Map<String, Value> = serde_json::from_slice(&text).map_err(unreadable)?;
@@ -80,7 +126,10 @@ fn config(path: &Path) -> Result<PanelConfig, String> {
             ));
         }
     }
-    let config = PanelConfig::deserialize(Value::Object(fields)).map_err(unreadable)?;
+    let mut config = PanelConfig::deserialize(Value::Object(fields)).map_err(unreadable)?;
+    if let Some(windows) = config.windows.take().filter(|_| cfg!(windows)) {
+        config.command = windows;
+    }
     if config.command.is_empty() {
         return Err("panel.json names no program in \"command\".".to_owned());
     }

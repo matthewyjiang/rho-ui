@@ -61,13 +61,17 @@ def open_view(page, machine, name):
 def scroll_to(page, id):
     """Turns the wheel to `id` where a small window's list has it out of view.
     A click still fails if that doesn't bring it into view."""
+    width, height = page.tab.viewport_size.values()
+
     def drawn():
         found = [e for e in page.seen()["elements"] if id in (e["path"][-1], e["label"])]
+        # The settings' list of pages draws only the rows near a short window.
+        if not found and height < 400 and page.find("sidebar-item"):
+            page.scroll((0, 0, width, height), down=height / 2)
         return sorted((e["box"][1], e["box"][0], e["visible"]) for e in found)
 
     found = page.wait_still(id, drawn)
     if not any(visible for _, _, visible in found):
-        width, height = page.tab.viewport_size.values()
         page.scroll((0, 0, width, height), down=found[0][0] - height / 2)
 
 

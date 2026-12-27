@@ -9027,6 +9027,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9061,6 +9062,7 @@ dependencies = [
  "russh",
  "rustls",
  "rustls-platform-verifier",
+ "schemars",
  "secret-service",
  "semver",
  "serde",

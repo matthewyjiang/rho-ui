@@ -106,10 +106,13 @@ fn add_panel(ui: &mut Harness, panels: &Path) {
         std::fs::copy(example.join(file), own.join(file)).expect("copy the example");
     }
     let folders = folder::read(panels).expect("the panels list");
-    let panels = panels.to_owned();
+    let here = folder::Here {
+        panels: panels.to_owned(),
+        path: None,
+    };
     ui.act(|_, cx| {
         cx.set_global(Host(Rc::new(move |name, call| {
-            program::run(panels.clone(), name, call).boxed_local()
+            program::run(here.clone(), name, call).boxed_local()
         })));
         Panels::take(folders, cx);
     });

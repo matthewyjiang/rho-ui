@@ -207,6 +207,8 @@ rho-ui-core = { path = ".", default-features = false, features = ["test-support"
 # A test CA, for TLS in front of the fake bridge, for `wss://`
 # (`tests/bridge.rs`): on ring, as above; `time` dates the certificates.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+# `panel.json`'s schema (`panel.rs`). Already in the lock.
+schemars = "1"
 smol = "2"
 tempfile = "3"
 time = "0.3"

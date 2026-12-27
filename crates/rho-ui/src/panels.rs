@@ -9,14 +9,20 @@ pub(crate) mod compile;
 pub(crate) mod folder;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod program;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod repo;
+#[cfg(not(target_family = "wasm"))]
+mod tree;
 
+#[cfg(not(target_family = "wasm"))]
+use std::{cell::RefCell, path::PathBuf};
 use std::{rc::Rc, time::Duration};
 
 use futures::{future::LocalBoxFuture, FutureExt as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 #[cfg(not(target_family = "wasm"))]
 use notify::RecursiveMode;
-use rho_ui_core::panel::{PanelCall, PanelCode, PanelFolder};
+use rho_ui_core::panel::{PanelCall, PanelChange, PanelCode, PanelFolder, PanelsChanged};
 use serde_json::Value;
 
 use crate::right_panel::Visibility;
@@ -57,6 +63,34 @@ impl Kept {
             (panel, name, value.to_string()),
         );
     }
+
+    fn forget(&self, panel: &str) {
+        self.0
+            .execute("DELETE FROM panels WHERE panel = ?", [panel]);
+    }
+}
+
+/// Changes the panels, here or on a page's server.
+struct Changer(Rc<dyn Fn(PanelChange) -> Changed>);
+
+type Changed = LocalBoxFuture<'static, Result<PanelsChanged, String>>;
+
+impl Global for Changer {}
+
+/// Where this machine's Rho has sessions find programs, once it said so: an
+/// app opened from the Finder has a short PATH of its own.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Default)]
+struct SessionPath(Rc<RefCell<Option<String>>>);
+
+#[cfg(not(target_family = "wasm"))]
+impl Global for SessionPath {}
+
+/// Has the panels' programs, and git, found on `path`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn set_path(path: Option<&str>, cx: &mut App) {
+    let known = cx.default_global::<SessionPath>();
+    *known.0.borrow_mut() = path.map(str::to_owned);
 }
 
 /// Follows this machine's panels.
@@ -69,16 +103,38 @@ pub(crate) fn start(cx: &mut App) {
         watch.detach();
     }
     folder::reload(cx);
+    keep_in(folder, cx);
+}
+
+/// Runs and changes the panels in `panels` on this machine.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn keep_in(panels: PathBuf, cx: &mut App) {
+    let path = cx.default_global::<SessionPath>().clone();
+    let here = move || folder::Here {
+        panels: panels.clone(),
+        path: path.0.borrow().clone(),
+    };
+    let runs_here = here.clone();
     let executor = cx.background_executor().clone();
+    let background = executor.clone();
     cx.set_global(Host(Rc::new(move |name, call| {
-        let run = program::run(folder.clone(), name, call);
+        let run = program::run(runs_here(), name, call);
         executor.spawn(run).boxed_local()
+    })));
+    cx.set_global(Changer(Rc::new(move |change| {
+        let done = repo::change(here(), change);
+        background.spawn(done).boxed_local()
     })));
 }
 
 /// Has `server` run the panels, which it lists ([`Panels::take`]).
 #[cfg(target_family = "wasm")]
 pub(crate) fn start(server: rho_ui_core::ServerTarget, cx: &mut App) {
+    let changes = server.clone();
+    cx.set_global(Changer(Rc::new(move |change| {
+        let server = changes.clone();
+        async move { server.change_panels(change).await }.boxed_local()
+    })));
     cx.set_global(Host(Rc::new(move |name, call| {
         let server = server.clone();
         async move { server.panel(name, call).await }.boxed_local()
@@ -115,6 +171,48 @@ impl Panels {
         if now != had {
             cx.set_global(Self(now));
         }
+    }
+
+    /// Makes `change`, and answers what there is to say of it, or why it
+    /// wasn't made, for people.
+    pub(crate) fn change(
+        change: PanelChange,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>, String>> {
+        let Some(Changer(make)) = cx.try_global() else {
+            return Task::ready(Err("Found no config folder (set HOME).".to_owned()));
+        };
+        let make = Rc::clone(make);
+        // Its program has the folder in use, which Windows then won't rename.
+        let removed = match &change {
+            PanelChange::Remove { name } => Self::all(cx)
+                .into_iter()
+                .find(|panel| panel.read(cx).name() == name),
+            PanelChange::Add { .. } | PanelChange::Update { .. } => None,
+        };
+        if let Some(panel) = &removed {
+            panel.update(cx, |panel, _| panel.follow = Task::ready(()));
+        }
+        let answer = make(change);
+        cx.spawn(async move |cx| {
+            let answer = answer.await;
+            cx.update(|cx| match answer {
+                Ok(left) => {
+                    Self::take(left.panels, cx);
+                    if let Some(panel) = removed {
+                        // Another of its name may mean something else by it.
+                        cx.global::<Kept>().forget(panel.read(cx).name());
+                    }
+                    Ok(left.said)
+                }
+                Err(why) => {
+                    if let Some(panel) = removed {
+                        panel.update(cx, Panel::follow_anew);
+                    }
+                    Err(why)
+                }
+            })
+        })
     }
 }
 
@@ -163,6 +261,16 @@ impl Panel {
     pub(crate) fn title(&self) -> SharedString {
         let title = self.folder.config.as_ref().map(|config| &config.title);
         title.unwrap_or(&self.folder.name).clone().into()
+    }
+
+    /// Why its `panel.json` can't be used, for people.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.folder.config.as_ref().err().map(String::as_str)
+    }
+
+    /// The URL of the git repository it is a clone of, if it is one.
+    pub(crate) fn origin(&self) -> Option<&str> {
+        self.folder.origin.as_deref()
     }
 
     pub(crate) fn icon(&self) -> Option<&str> {
@@ -278,6 +386,9 @@ impl Panel {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[path = "panels/repo_tests.rs"]
+pub(crate) mod repo_tests;
+#[cfg(test)]
 #[path = "panels/tests.rs"]
 mod tests;

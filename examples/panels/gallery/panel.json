@@ -1,6 +1,7 @@
 {
   "title": "Gallery",
   "command": ["python3", "gallery.py"],
+  "windows": ["py", "gallery.py"],
   "icon": "palette",
   "components": 1
 }

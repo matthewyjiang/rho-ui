@@ -1,24 +1,22 @@
 //! Runs a panel's program on this machine, for the app and for a page of
 //! `rho-ui serve`: one process for each call, with no shell.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    pin::pin,
-    time::Duration,
-};
+use std::{io, path::Path, pin::pin, process::Command, time::Duration};
 
 use async_io::Timer;
-use async_process::{Command, Stdio};
 use futures::{
     future::{select, try_join3, Either},
     AsyncRead, AsyncReadExt as _, AsyncWriteExt as _,
 };
-use rho_ui_core::{panel::PanelCall, platform};
+use rho_ui_core::panel::PanelCall;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{compile, folder};
+use super::{
+    compile,
+    folder::{self, Here},
+    tree::Tree,
+};
 
 /// The most bytes a program may print for one call.
 const MAX_ANSWER_BYTES: usize = 2 << 20;
@@ -28,18 +26,30 @@ const MAX_VIEW_BYTES: u64 = 1 << 20;
 /// there by then, but a process it left behind may hold the pipe open.
 const REST: Duration = Duration::from_secs(1);
 
-/// What the panel `name` in the folder `panels` answers to `call`, or why it
-/// doesn't, for people. Dropping the future ends its program.
-pub(crate) async fn run(panels: PathBuf, name: String, call: PanelCall) -> Result<Value, String> {
-    let listed = folder::read(&panels).unwrap_or_default();
-    let panel = listed.into_iter().find(|panel| panel.name == name);
-    let panel = panel.ok_or("This panel is no longer there.")?;
-    let at = panels.join(name);
+/// What the panel `name` answers to `call`, or why it doesn't, for people.
+/// Dropping the future ends its program.
+pub(crate) async fn run(here: Here, name: String, call: PanelCall) -> Result<Value, String> {
+    let panel = folder::find(&here.panels, &name)?;
+    let at = here.panels.join(name);
     if call == PanelCall::View {
         let code = compile::compile(&view(&at.join("view.tsx"))?)?;
         return serde_json::to_value(code).map_err(|why| why.to_string());
     }
-    answer(&at, &panel.config?.command, &call, call.deadline()).await
+    let command = command(&panel.config?.command, &at, &here);
+    answer(command, &call, call.deadline()).await
+}
+
+/// The program `words` of the panel in `at`, to run there.
+fn command(words: &[String], at: &Path, here: &Here) -> Command {
+    let (program, args) = words.split_first().expect("`folder` read it");
+    // `./tickets` is in `at`, and `python3` on the PATH.
+    let mut command = if Path::new(program).components().count() > 1 {
+        here.command(at.join(program))
+    } else {
+        here.command(program)
+    };
+    command.args(args).current_dir(at);
+    command
 }
 
 fn view(path: &Path) -> Result<String, String> {
@@ -59,23 +69,25 @@ struct Answer {
     error: Option<String>,
 }
 
-/// Runs `command` in the folder `at` for `call` until `deadline`, and reads
-/// its answer.
+/// Runs `command` for `call` until `deadline`, and reads its answer.
 pub(super) async fn answer(
-    at: &Path,
-    command: &[String],
+    mut command: Command,
     call: &PanelCall,
     deadline: Duration,
 ) -> Result<Value, String> {
-    let ended = match select(pin!(ended(at, command, call)), Timer::after(deadline)).await {
-        Either::Left((ended, _)) => ended,
-        Either::Right(_) => {
-            let secs = deadline.as_secs();
-            return Err(call.cut_short(&format!("The panel's program took longer than {secs} s.")));
-        }
+    let (verb, input) = match call {
+        PanelCall::View | PanelCall::Show => ("show", json!({})),
+        PanelCall::Read { name, args } => ("read", json!({ "name": name, "args": args })),
+        PanelCall::Act { name, args } => ("act", json!({ "name": name, "args": args })),
     };
-    let (code, stdout, stderr) =
-        ended.map_err(|why| format!("The panel's program can't run: {why}."))?;
+    command.arg(verb);
+    let ended = ended(command, input.to_string(), deadline)
+        .await
+        .map_err(|why| format!("The panel's program can't run: {why}."))?;
+    let Some((code, stdout, stderr)) = ended else {
+        let secs = deadline.as_secs();
+        return Err(call.cut_short(&format!("The panel's program took longer than {secs} s.")));
+    };
     if stdout.len().max(stderr.len()) > MAX_ANSWER_BYTES {
         return Err(call.cut_short("The panel's program printed more than 2 MiB."));
     }
@@ -100,40 +112,25 @@ pub(super) async fn answer(
     }
 }
 
-/// Runs `command` in `at` for `call` until it exits, and says its status, if
-/// it has one, with what it printed. Its process group ends if it prints too
-/// much or the future is dropped.
-async fn ended(
-    at: &Path,
-    command: &[String],
-    call: &PanelCall,
-) -> io::Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
-    let (verb, input) = match call {
-        PanelCall::View | PanelCall::Show => ("show", json!({})),
-        PanelCall::Read { name, args } => ("read", json!({ "name": name, "args": args })),
-        PanelCall::Act { name, args } => ("act", json!({ "name": name, "args": args })),
-    };
-    let input = input.to_string();
-    let [program, args @ ..] = command else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    // `./tickets` is in `at`, and `python3` on the PATH.
-    let mut command = if Path::new(program).components().count() > 1 {
-        platform::background_command(at.join(program))
-    } else {
-        platform::background_command(program)
-    };
-    command.args(args).arg(verb).current_dir(at);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    // `Command::from` forgets a stdin, stdout and stderr set before it.
-    let mut child = Command::from(command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut group = Group(Some(child.id()));
+/// A program's status, if it has one, with what it printed.
+type Ended = (Option<i32>, Vec<u8>, Vec<u8>);
+
+/// Runs `command`, which reads `input`, until it exits, or gives nothing
+/// after `limit`. What it started ends too if it prints too much, takes too
+/// long or the future is dropped.
+pub(super) async fn ended(
+    command: Command,
+    input: String,
+    limit: Duration,
+) -> io::Result<Option<Ended>> {
+    match select(pin!(exited(command, input)), Timer::after(limit)).await {
+        Either::Left((ended, _)) => ended.map(Some),
+        Either::Right(_) => Ok(None),
+    }
+}
+
+async fn exited(command: Command, input: String) -> io::Result<Ended> {
+    let (mut child, tree) = Tree::start(command)?;
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -151,13 +148,13 @@ async fn ended(
     let talk = try_join3(feed, read(stdout, &mut printed), read(stderr, &mut said));
     let code = match select(pin!(child.status()), pin!(talk)).await {
         Either::Left((status, talk)) => {
-            group.exited();
+            tree.leave();
             select(talk, Timer::after(REST)).await;
             status?.code()
         }
         Either::Right((Ok(_), exit)) => {
             let status = exit.await;
-            group.exited();
+            tree.leave();
             status?.code()
         }
         Either::Right((Err(TooMuch), _)) => None,
@@ -178,27 +175,6 @@ async fn read(from: impl AsyncRead + Unpin, into: &mut Vec<u8>) -> Result<(), To
     Ok(())
 }
 
-/// The group of the program with this ID, which ends once this is dropped,
-/// unless the program exited: its ID may be another's by then. Windows has
-/// none.
-struct Group(Option<u32>);
-
-impl Group {
-    fn exited(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(Ok(leader)) = self.0.map(libc::pid_t::try_from) {
-            // SAFETY: it takes no pointer. The group is the program's own.
-            unsafe { libc::killpg(leader, libc::SIGKILL) };
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
@@ -216,7 +192,11 @@ mod tests {
         let it = dir.path().join("it");
         std::fs::create_dir(&it).unwrap();
         std::fs::write(it.join("panel.json"), config.to_string()).unwrap();
-        let ask = |call| block_on(run(dir.path().to_owned(), "it".to_owned(), call));
+        let here = Here {
+            panels: dir.path().to_owned(),
+            path: None,
+        };
+        let ask = |call| block_on(run(here.clone(), "it".to_owned(), call));
 
         // Windows lost what one call in eight was asked, before the program's
         // input was closed.

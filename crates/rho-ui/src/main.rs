@@ -465,7 +465,9 @@ gpui_kit::assets::icon_assets!(
         Volume1,
         Volume2,
         VolumeX,
-        X
+        X,
+        // Settings > Panels.
+        PanelsTopLeft
     ]
 );
 

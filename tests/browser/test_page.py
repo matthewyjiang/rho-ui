@@ -9,6 +9,7 @@ import json
 import random
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -1130,6 +1131,32 @@ def test_a_guest_neither_starts_nor_finishes_a_sign_in(page, daemon, machine):
     back.get_by_role("button", name="Copy address").wait_for()
     assert not daemon.mcp_signed_in()
     assert connections == [], "a guest's page has no way to Rho"
+
+
+@on_a_phone
+def test_a_phone_adds_and_removes_a_panel(page, machine, tmp_path):
+    repository = tmp_path / "build"
+    repository.mkdir()
+    (repository / "panel.json").write_text(json.dumps({"title": "Build", "command": ["true"]}))
+    git = ["git", "-C", repository, "-c", "user.name=T", "-c", "user.email=t@t"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "panel"]):
+        subprocess.run([*git, *args], env=machine.env, check=True)
+    panel = machine.home / ".config/rho-ui/panels/build"
+    page.tap("toggle-sidebar")
+    page.tap("open-settings")
+    page.tap("Panels")
+    page.tap("panels-add")
+    page.tap("panel-url")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.insert(f"file://{repository}")
+    page.tap("panel-add-submit")
+    page.wait("the panel", lambda: page.find("Build: Loaded"))
+    assert panel.joinpath("panel.json").exists()
+    page.tap("panel-menu-build")
+    page.tap("Remove…")
+    page.tap("confirm-ok")
+    page.wait("it to go", lambda: not page.find("panel-build"))
+    assert not panel.exists()
 
 
 @on_a_phone

@@ -249,6 +249,7 @@ fn router(
     let scripts = updates.scripts.clone();
     let acts = updates.scripts.clone();
     let panels = shared.as_ref().ok().and_then(|shared| shared.panels());
+    let (own, adding) = (panels.clone(), updates.scripts.clone());
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
@@ -258,6 +259,10 @@ fn router(
         .route(
             wire::PANEL,
             get(async move |upgrade| panel::open(panels, upgrade, acts)),
+        )
+        .route(
+            wire::PANELS,
+            get(async move |upgrade| panel::change(own, upgrade, adding)),
         )
         .route(wire::SOCKET, get(socket::open))
         .route(

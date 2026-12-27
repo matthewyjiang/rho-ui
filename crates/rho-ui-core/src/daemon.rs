@@ -1741,6 +1741,12 @@ impl Daemon {
         self.shells.as_ref()
     }
 
+    /// The PATH its sessions find programs on.
+    pub fn session_path(&self) -> Option<&str> {
+        let mut variables = self.environment.iter();
+        variables.find_map(|(name, value)| (name == "PATH").then_some(value))
+    }
+
     /// Closes the ssh link or the WebSocket under this connection, as when a fresh one replaced it after it stalled
     /// ([`DaemonEvent::Stalled`]): requests still waiting on it fail as
     /// [`DaemonError::Closed`], and its events end. An ssh link's scripts
