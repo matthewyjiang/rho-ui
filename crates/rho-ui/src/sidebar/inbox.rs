@@ -1,6 +1,6 @@
 //! The active inbox. A row says only what the user may act on: where its
-//! session works, its state in a word or its age, a machine that isn't the
-//! usual one, and a pull request whose checks fail. Its card ([`super::card`])
+//! session works, its state in a word or its age, its machine with
+//! more than one set up, and a pull request whose checks fail. Its card ([`super::card`])
 //! says the rest. Shelf actions share the title line on hover.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -21,7 +21,6 @@ use super::{
 };
 use crate::bot_face::face;
 use crate::design::space;
-use crate::machines::MachineId;
 use crate::pr_mark::{dot, mark_label, state_icon};
 use crate::project_stack::{self, Naming, ProjectStack};
 use crate::pull_requests::Mark as PrMark;
@@ -141,9 +140,9 @@ impl SidebarView {
         }
     }
 
-    /// As [`Self::inbox_layout`], for a draft on `machine`.
-    pub(super) fn draft_layout(&self, machine: &MachineId, cx: &App) -> Lines {
-        if self.is_tight(cx) && self.named_tag(machine, cx).is_some() {
+    /// As [`Self::inbox_layout`], for a draft.
+    pub(super) fn draft_layout(&self, cx: &App) -> Lines {
+        if self.is_tight(cx) && self.machines.read(cx).several() {
             Lines::Detail
         } else {
             Lines::Compact
@@ -197,8 +196,11 @@ impl SidebarView {
         } else {
             (title_actions, end)
         };
+        let moon = self.bot_moon(row, cx);
+        let asleep = moon.is_some().then(|| "asleep".into());
         let title = rename.unwrap_or_else(|| {
             title_line(&row.element_id, row.title().into())
+                .children(moon)
                 .when_some(beside_title, |line, beside| {
                     line.child(div().flex_1()).child(beside)
                 })
@@ -212,7 +214,7 @@ impl SidebarView {
         let words = spoken([
             Some(row.title().into()),
             Some(place_words),
-            machine_words.map(|(_, words)| words),
+            machine_words.map(|(_, words)| words).or(asleep),
             state_words(self.list.headline(row), row, clock),
             pr.as_ref().map(|mark| mark_label(mark).into()),
             lead.map(|lead| format!("from {}", lead.display_title()).into()),

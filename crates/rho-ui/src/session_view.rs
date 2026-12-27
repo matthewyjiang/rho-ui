@@ -4793,12 +4793,13 @@ impl SessionView {
                 let named = |name: &Option<SharedString>| {
                     name.clone().unwrap_or_else(|| self.title().into())
                 };
-                match seat {
-                    Seat::Private => TitleBar::new(&[], named(name), machine),
+                let bar = match seat {
+                    Seat::Private => TitleBar::new(&[], named(name), None),
                     Seat::Channel { name: channel, .. } => {
-                        TitleBar::new(&[], named(channel), machine).bot(*face, name.clone())
+                        TitleBar::new(&[], named(channel), None).bot(*face, name.clone())
                     }
-                }
+                };
+                bar.on_machine(machine)
             }
             None => TitleBar::new(&self.projects(cx), self.title(), machine)
                 .holding(&self.held_repositories(cx)),

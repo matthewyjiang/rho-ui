@@ -107,6 +107,10 @@ const RUNTIME_MARK: Size = Size::Small;
 /// length: the badges stand for the names, whole in their card.
 const GIVES_WAY_HARDER: f32 = 4.;
 
+/// How much harder than a bot's name its machine gives way: so much that
+/// the name is cut only once the machine has no room left.
+const GIVES_WAY_FIRST: f32 = 1000.;
+
 /// Shows what a step links to.
 type Go = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -145,6 +149,8 @@ struct Path {
     /// shows.
     parents: Vec<(SharedString, Go)>,
     title: SharedString,
+    /// The machine named after the title ([`TitleBar::on_machine`]).
+    title_machine: Option<MachineTag>,
     /// What runs the session, after the title, when it isn't rho's own
     /// loop.
     runtime: Option<Runtime>,
@@ -183,6 +189,7 @@ impl TitleBar {
                 bot: None,
                 parents: Vec::new(),
                 title: title.into(),
+                title_machine: None,
                 runtime: None,
             },
             mark: None,
@@ -204,6 +211,13 @@ impl TitleBar {
     /// `name` where the title is another.
     pub(crate) fn bot(mut self, face: BotFace, name: Option<SharedString>) -> Self {
         self.path.bot = Some((face, name));
+        self
+    }
+
+    /// Names `machine` after the title, for a bot's session, which has
+    /// no projects whose card could.
+    pub(crate) fn on_machine(mut self, machine: Option<MachineTag>) -> Self {
+        self.path.title_machine = machine;
         self
     }
 
@@ -434,6 +448,7 @@ impl Path {
             bot,
             parents,
             title,
+            title_machine,
             runtime,
         } = self;
         let theme = cx.theme();
@@ -446,6 +461,13 @@ impl Path {
                 .on_icon_line(line)
                 .child("/")
         };
+        // Short of room, it gives way before the title does.
+        let title_machine = title_machine.filter(|_| shown).map(|machine| {
+            machine
+                .element("title-machine".into(), None, theme)
+                .flex_shrink(GIVES_WAY_FIRST)
+                .overflow_hidden()
+        });
         let parents = parents
             .into_iter()
             .enumerate()
@@ -514,6 +536,7 @@ impl Path {
                                 .min_w(keeps.title)
                                 .test_support(),
                         )
+                        .children(title_machine)
                         .children(logos::runtime_mark(
                             "title",
                             runtime,

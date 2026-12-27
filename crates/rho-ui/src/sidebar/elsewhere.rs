@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::{SidebarView, LEAD_ICON, MACHINE_LABEL_REMS};
 use crate::machine_icon::MachineIcon;
-use crate::machines::{icon_tag, KnownDaemons, MachineId, MachineTag, Machines, Presence};
+use crate::machines::{icon_tag, moon, KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::{Origin, Row};
 
 /// Whether machine `id` is there, as its mark says.
@@ -119,11 +119,10 @@ impl SidebarView {
         Some((tag.icon, tag.spoken()))
     }
 
-    /// A row's machine, where it names one: not the usual one
-    /// ([`crate::session_list::SessionList::is_usual`]). A session another
-    /// machine started also says how its own is away.
+    /// A row's machine, where it names one ([`Self::names_machine`]). A
+    /// session another machine started also says how its own is away.
     pub(super) fn row_machine(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        if self.list.is_usual(&row.id.machine) {
+        if !self.names_machine(row, cx) {
             return None;
         }
         let id = SharedString::from(format!("{}-machine", row.element_id));
@@ -144,28 +143,31 @@ impl SidebarView {
         )
     }
 
-    /// Whether `row` names its machine: [`Self::row_machine`].
+    /// Whether `row` names its machine: each does with more than one, but a
+    /// bot's, whose chat's title bar names it.
     pub(super) fn names_machine(&self, row: &Row, cx: &App) -> bool {
-        !self.list.is_usual(&row.id.machine) && self.machine_words(row, cx).is_some()
+        row.bot.is_none() && self.machine_words(row, cx).is_some()
     }
 
-    /// `machine`'s tag where a row names it: with more than one machine,
-    /// and not the usual one.
-    pub(super) fn named_tag(&self, machine: &MachineId, cx: &App) -> Option<MachineTag> {
-        if self.list.is_usual(machine) {
-            return None;
-        }
-        Self::tag_of(self.machines.read(cx), machine, cx)
+    /// The moon on a bot's row while its machine is asleep, which its row
+    /// doesn't name.
+    pub(super) fn bot_moon(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        row.bot?;
+        let tag = Self::tag_of(self.machines.read(cx), &row.id.machine, cx)?;
+        let moon = tag.asleep.then(|| moon(cx.theme()))?;
+        let id = SharedString::from(format!("{}-asleep", row.element_id));
+        let moon = div().id(id).test_support().flex_shrink_0().child(moon);
+        Some(moon.into_any_element())
     }
 
-    /// [`Self::named_tag`] as element `id`.
+    /// [`Self::tag_of`] `machine` as element `id`.
     pub(super) fn place_machine(
         &self,
         id: SharedString,
         machine: &MachineId,
         cx: &App,
     ) -> Option<AnyElement> {
-        let tag = self.named_tag(machine, cx)?;
+        let tag = Self::tag_of(self.machines.read(cx), machine, cx)?;
         let tag = tag.element(id, Some(rems(MACHINE_LABEL_REMS)), cx.theme());
         Some(tag.into_any_element())
     }
