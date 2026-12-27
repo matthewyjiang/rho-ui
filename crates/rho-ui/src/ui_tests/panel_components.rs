@@ -220,6 +220,8 @@ impl Render for Twin {
         let theme = cx.theme();
         v_flex()
             .size_full()
+            // As `panel-view`.
+            .pt_0p5()
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
