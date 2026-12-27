@@ -128,10 +128,11 @@ impl Transcript {
         let party = |session: &SessionId| {
             Party::of(session, || Self::called(session, entries), &self.links, cx)
         };
-        let turn = self.timeline.turn_of(row);
-        let turn = turn.map_or(0..entries.len(), |turn| {
-            self.timeline.entries_of(turn..turn + 1)
-        });
+        let turn = match self.timeline.turn_of(row) {
+            Some(turn) => self.timeline.entries_of(turn..turn + 1),
+            // Its prompt is in older history.
+            None => 0..self.timeline.entries_of(0..0).start,
+        };
         let mut named = BTreeSet::new();
         let to: Vec<&SessionId> = (entries[turn].iter())
             .filter_map(|entry| self.messaged(entry))

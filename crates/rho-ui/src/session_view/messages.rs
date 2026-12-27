@@ -56,7 +56,7 @@ impl Messages {
     fn sync(&mut self, entries: &[Entry], cx: &mut App) {
         let said = said_with(entries, &self.other);
         let kept = (self.parts.iter().zip(&said))
-            .take_while(|(part, said)| part.side == said.side && part.source == said.text)
+            .take_while(|(a, b)| (a.side, a.at, &*a.source) == (b.side, b.at, b.text))
             .count();
         self.parts.truncate(kept);
         for (part, said) in self.parts.iter_mut().zip(&said) {

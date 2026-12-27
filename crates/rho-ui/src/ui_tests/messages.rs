@@ -156,6 +156,11 @@ fn an_older_page_moves_the_line_to_its_turns_first_message() {
         ],
         "All three wait.",
     );
+    let later = [
+        Delivered::Prompt("And the themes."),
+        Delivered::Tell("prompt", ("w9", "Port the themes"), "Wait.", Ok(())),
+    ];
+    fake.deliver_messages(&"old".into(), &later, "They wait too.");
     fake.open_from("old", "t-turn-1-2");
     fake.hold(Answers::HistoryPages);
     let target = fake.target();
@@ -182,10 +187,12 @@ fn an_older_page_moves_the_line_to_its_turns_first_message() {
         });
         drawn
     };
-    assert_eq!(drawn(&mut ui), [true, false]);
+    assert_eq!(drawn(&mut ui), [true, false, true]);
+    let line = ui.entry_id("messaged", 0).to_string().leak();
+    ui.wait_for_label(line, "Messaged 2 sessions");
     ui.fake().release(Answers::HistoryPages);
     ui.wait_for_session("the whole history", |session| session.earlier().is_none());
-    assert_eq!(drawn(&mut ui), [true, false, false]);
+    assert_eq!(drawn(&mut ui), [true, false, false, true]);
     let last = ui.session().entries().len() - 1;
     let reply = ui.entry_id("reply", last);
     ui.act(|window, _| assert!(is_visible(window, reply)));
