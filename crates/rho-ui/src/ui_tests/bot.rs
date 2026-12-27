@@ -11,7 +11,7 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::{agents::open_the_subagent, handoff, history::tap, main_sessions::told, *};
+use super::{handoff, history::tap, main_sessions::told, *};
 use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
@@ -1777,7 +1777,12 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     ui.wait_for_session("its subagent running", |session| {
         session.state() == &RunState::Idle && !session.background().is_empty()
     });
-    open_the_subagent(&mut ui);
+    open_from_menu(&mut ui, "Background work · 1 running");
+    ui.settle();
+    ui.click("panel-background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1" && !session.is_replaying()
+    });
     start_outside(&mut ui, "a draft from its subagent");
 
     open_settings(&mut ui);
