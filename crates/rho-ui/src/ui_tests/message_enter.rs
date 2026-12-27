@@ -78,7 +78,11 @@ fn a_sent_message_rises_into_place() {
 /// The menu of a message just sent stays open as the message comes to rest.
 #[test]
 fn a_menu_outlasts_its_messages_entrance() {
-    let mut ui = Harness::start("message-enter-menu", Script::default());
+    let script = Script {
+        replay_turns: 8,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("message-enter-menu", script);
     ui.open_old_session();
     ui.send("stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
