@@ -545,27 +545,27 @@ fn only_a_lost_view_is_asked_for_again() {
     assert_eq!(made.asked(), [PanelCall::View]);
 }
 
-/// Has `view` be there but not be read until the answer is called.
+/// Has `file` be there but not be read until the answer is called.
 #[cfg(windows)]
-fn hold(view: PathBuf) -> impl FnOnce() {
+fn hold(file: PathBuf) -> impl FnOnce() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(view)
+        .open(file)
         .expect("nobody else has it");
     move || drop(held)
 }
 
 /// Here nobody can keep others from a file, but a folder can't be read as one.
 #[cfg(not(windows))]
-fn hold(view: PathBuf) -> impl FnOnce() {
-    let aside = view.with_extension("aside");
-    std::fs::rename(&view, &aside).expect("renamed");
-    std::fs::create_dir(&view).expect("a folder");
+fn hold(file: PathBuf) -> impl FnOnce() {
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside).expect("renamed");
+    std::fs::create_dir(&file).expect("a folder");
     move || {
-        std::fs::remove_dir(&view).expect("deleted");
-        std::fs::rename(aside, view).expect("renamed");
+        std::fs::remove_dir(&file).expect("deleted");
+        std::fs::rename(aside, file).expect("renamed");
     }
 }
 
@@ -595,6 +595,27 @@ fn a_view_that_is_held_is_read_once_it_is_let_go() {
     });
     let_go();
     wait("it is there", |panel| matches!(panel.view(), View::Code(_)));
+}
+
+/// So is a `panel.json`, whose panel is failed until then.
+#[test]
+fn a_config_that_is_held_is_read_once_it_is_let_go() {
+    let (dir, cx) = (tempfile::tempdir().unwrap(), TestAppContext::single());
+    let panels = dir.path().to_owned();
+    write_panel(&panels, "it", &["no-such-program"]);
+    let let_go = hold(panels.join("it/panel.json"));
+    cx.update(|cx| {
+        folder::show(&panels, cx);
+        super::look_again(panels, cx);
+    });
+    let failed = || {
+        cx.executor().advance_clock(POLL);
+        cx.run_until_parked();
+        cx.read(|cx| Panels::all(cx)[0].read(cx).problem().is_some())
+    };
+    assert!(failed());
+    let_go();
+    assert!(!failed());
 }
 
 /// The end of an act, also one that failed or that nobody waits for, ends the

@@ -59,7 +59,7 @@ fn view(ui: &mut Harness, step: &str) -> image::RgbaImage {
 }
 
 /// Waits until the view is drawn otherwise than `before`: what ran stays on
-/// screen until there is something new to draw.
+/// screen until there is data for an edit.
 fn changed(ui: &mut Harness, before: &image::RgbaImage) -> image::RgbaImage {
     let mut now = image::RgbaImage::default();
     ui.poll(
