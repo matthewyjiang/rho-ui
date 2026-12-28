@@ -5611,10 +5611,7 @@ impl Render for RhoApp {
             (sidebar.widths(cx), sidebar.openness())
         };
         let (open, rail) = match fits {
-            Room::Page => {
-                let open = window_fit::over_width(over::SIDEBAR_MOST, window);
-                (open, rems(0.))
-            }
+            Room::Page => (over::sidebar_width(window), rems(0.)),
             Room::Sides => (open, rail),
         };
         let shown = openness.sample(heading, (rail, open), window, cx);
