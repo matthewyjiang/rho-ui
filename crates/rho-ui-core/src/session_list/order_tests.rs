@@ -7,7 +7,7 @@ use std::{
 use super::super::tests::{ended, here, id, job, mark, named, rebuild, saved, shown};
 use super::{Elsewhere, Landing, Spot, Step};
 use crate::{
-    session_list::{Filter, SavedSession, SessionList},
+    session_list::{Filter, JobSession, SavedSession, SessionList},
     Bot, BotFace, BotId, JobActivity, Kind, MachineId, RowPlace, SessionKey, SessionMark,
     TurnInstant,
 };
@@ -33,6 +33,15 @@ fn key(text: &str) -> SessionKey {
     match text.strip_prefix("far-") {
         Some(id) => SessionKey::new(far(), id.into()),
         None => id(text),
+    }
+}
+
+/// The job of session `text`, at work for `ran` seconds, which has the title
+/// its row does.
+fn works(text: &str, ran: u64) -> JobSession {
+    JobSession {
+        title: Some(text.into()),
+        ..job(text, JobActivity::Working, Some(ran))
     }
 }
 
@@ -191,11 +200,8 @@ fn nothing_moves_under_a_lifted_row() {
     list.set_last_turns(&here(), ended(&["old"]));
     mark(&mut list, "d", SessionMark::Done { at: NOW });
     let clock = TurnInstant::now();
-    let asks = vec![
-        job("new", JobActivity::Working, Some(600)),
-        job("made", JobActivity::Working, Some(1)),
-    ];
-    list.set_jobs(&here(), asks, clock, NOW_ROW);
+    let jobs = vec![works("new", 600), works("made", 1)];
+    list.set_jobs(&here(), jobs, clock, NOW_ROW);
     rebuild(&mut list, NOW_ROW);
     assert_eq!(shown(&list), held);
 
@@ -204,7 +210,7 @@ fn nothing_moves_under_a_lifted_row() {
     let now = shown(&list);
     assert_eq!(now[..3], ["c", "far-a1", "far-b"]);
     assert!(!now.contains(&"d".to_owned()), "{now:?}");
-    assert!(now.contains(&"job made".to_owned()), "{now:?}");
+    assert!(now.contains(&"made".to_owned()), "{now:?}");
 
     // One deleted meanwhile is no longer lifted, nor does it move among
     // pinned rows that aren't there.
@@ -224,7 +230,7 @@ fn a_session_at_work_says_it_leaves_for_working() {
     let work = |elapsed| {
         let mut list = pinned_on_two_machines();
         let clock = TurnInstant::now();
-        let jobs = vec![job("c", JobActivity::Working, Some(elapsed))];
+        let jobs = vec![works("c", elapsed)];
         list.set_jobs(&here(), jobs, clock, NOW_ROW);
         rebuild(&mut list, NOW_ROW);
         assert!(list.lift(&key("c"), clock));
@@ -294,7 +300,7 @@ fn a_row_moves_only_in_its_own_section() {
     let gone = list.row(&key("gone")).expect("its row");
     assert!(!list.can_lift(gone), "settled");
 
-    let jobs = vec![job("unsaved", JobActivity::Working, Some(1))];
+    let jobs = vec![works("unsaved", 1)];
     list.set_jobs(&here(), jobs, TurnInstant::now(), NOW_ROW);
     rebuild(&mut list, NOW_ROW);
     assert!(!list.lift(&key("unsaved"), TurnInstant::now()), "unsaved");
