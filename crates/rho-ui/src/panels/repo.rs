@@ -100,9 +100,12 @@ static ADDING: Mutex<()> = Mutex::new(());
 pub(super) fn repository(url: &str) -> String {
     let at = url
         .strip_prefix("ssh://")
-        .and_then(|at| at.split('/').next());
+        .and_then(|at| at.split('/').next()?.rsplit('@').next());
     let port = at.and_then(|at| at.rsplit_once(':')).map(|(_, port)| port);
-    let port = port.filter(|port| *port != "22").unwrap_or_default();
+    // An IPv6 address has colons too.
+    let port = port
+        .filter(|port| *port != "22" && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or_default();
     match repo::web_url(url) {
         Some(page) => page
             .split_once("://")

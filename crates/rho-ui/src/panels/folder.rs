@@ -88,7 +88,7 @@ pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
             let written = std::fs::metadata(entry.path().join("view.tsx"))
-                .and_then(|file| Ok((file.modified()?, file.len())))
+                .and_then(|file| Ok((file.modified()?, file.len(), file.permissions())))
                 .ok();
             PanelFolder {
                 name: entry.file_name().to_string_lossy().into_owned(),

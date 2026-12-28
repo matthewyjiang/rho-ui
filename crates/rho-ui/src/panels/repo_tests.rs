@@ -378,6 +378,7 @@ fn one_repository_has_many_urls() {
         "git@github.com:me/build.git",
         "ssh://git@github.com/me/build",
         "ssh://git@github.com:22/me/build",
+        "ssh://git:word@github.com/me/build",
     ];
     for url in same {
         assert_eq!(repo::repository(url), repo::repository(same[0]), "{url}");
