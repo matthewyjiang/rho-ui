@@ -615,6 +615,7 @@ fn a_page_closes_an_answered_socket_without_a_reset() {
     for (path, text, asked) in [
         (wire::SCRIPT, false, "exit 0"),
         (wire::SSH, true, "null"),
+        (wire::SETUP, true, "null"),
         (wire::LINKED, true, pair),
         (wire::LINKED, true, r#"{"type":"open","id":"unlisted"}"#),
     ] {
