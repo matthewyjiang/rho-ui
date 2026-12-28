@@ -32,7 +32,7 @@ printf '{"data": {"free": "%s"}}\n' "$(df -h / | awk 'NR == 2 { print $4 }')"
 ## When a call ends
 
 - **The program exits.** What it started goes on, such as a service it keeps. Give that an output of its own, or the call takes a second longer.
-- **Its time is over, or it prints too much.** Rho UI ends the program with all it started, such as `ssh`.
+- **Its time is over, or it prints too much.** Rho UI ends the program and what it started, such as `ssh`.
 - **The panel is hidden.** A `show` ends the same way.
 - **The panel is closed.** So does a `read`. An `act` goes on until it is done or its time is over.
 - **The app quits.** The program finishes by itself.
