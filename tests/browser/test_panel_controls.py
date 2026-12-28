@@ -7,7 +7,7 @@ import shutil
 import pytest
 from playwright.sync_api import expect
 
-from page import LIMIT
+from page import LIMIT, middle
 from rho import ROOT
 from test_page import on_a_phone, open_session, open_session_on_a_phone
 from test_panels import Folder
@@ -315,6 +315,86 @@ def test_segments_show_all_their_words(page, machine):
     # nsh cuts a text that has no room, and ends it with "…".
     kinds = ("All", "Bugs", "Ideas", "Questions", "Waiting", "Closed")
     expect(panel.get_by_role("radio")).to_have_text([f"{kind} 334" for kind in kinds])
+
+
+WRITING = """
+import { Button, Field, List, Panel, Row, signal, Text } from "rho-ui";
+const code = signal("");
+const long = signal("one\\r\\n");
+export default () => (
+  <Panel>
+    <Field label="Code" value={code()} onChange={(typed) => code.set(typed.toUpperCase())} />
+    <List items={[{ id: 1 }, { id: 2 }]}>{(row) => <Row title={`Row ${row().id}`} end={<Button label="Start" onPress={() => {}} />} />}</List>
+    {Array.from({ length: 20 }, (_, line) => <Text>{`Line ${line}`}</Text>)}
+    <Field label="Long" lines={3} value={long()} onChange={long.set} />
+  </Panel>
+);
+"""
+
+
+def test_a_panels_field_takes_an_input_method(page, machine):
+    """One that rewrites what is typed keeps from it until the word is whole,
+    or each step of the word would be added to the last."""
+    Folder(machine, WRITING)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    code = page.tab.locator(".rho-panel").get_by_role("textbox", name="Code")
+    code.click()
+    page.tab.keyboard.type("ab ")
+    for word in ("n", "ni", "ni ha"):
+        page.browser_tab.send("Input.imeSetComposition", {"text": word, "selectionStart": len(word), "selectionEnd": len(word)})
+        expect(code).to_have_value(f"AB {word}")
+    page.browser_tab.send("Input.insertText", {"text": "你好"})
+    expect(code).to_have_value("AB 你好")
+
+
+def test_a_panels_long_field_copies_its_own_text(page, machine):
+    """Not what is selected in the conversation, which the same keys copy. Its
+    line breaks are plain ones, as in any field of a page."""
+    Folder(machine, WRITING)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    long = page.tab.locator(".rho-panel").get_by_role("textbox", name="Long")
+    expect(long).to_have_count(1)
+    page.tab.mouse.dblclick(*middle(page.says("Done.")))
+    page.press("Mod+c")
+    page.wait("the conversation's word", lambda: page.clipboard() == "Done")
+    long.click()
+    page.press("Mod+End")
+    page.tab.keyboard.type("my own")
+    page.press("Mod+a")
+    page.press("Mod+c")
+    page.wait("the field's text", lambda: page.clipboard() == "one\nmy own")
+
+
+@on_a_phone
+def test_a_panel_on_a_phone_has_room_for_a_finger_and_a_keyboard(page, machine):
+    """The buttons of neighbouring rows stand apart, and a field low in the
+    panel comes above the keyboard as that opens, before a letter is typed."""
+    Folder(machine, WRITING)
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-panel-rows")
+    buttons = page.tab.locator(".rho-panel").get_by_role("button", name="Start")
+    expect(buttons).to_have_count(2)
+    above, below = (button.bounding_box() for button in buttons.all())
+    assert above["height"] >= 44
+    assert below["y"] - above["y"] - above["height"] >= 4
+
+    keyboard = 300
+    top = page.tab.viewport_size["height"] - keyboard
+    long = page.tab.locator(".rho-panel").get_by_role("textbox", name="Long")
+    assert long.bounding_box()["y"] > top, "the keyboard wouldn't cover it"
+    long.tap()
+    page.cover(keyboard)
+
+    def is_above():
+        box = long.bounding_box()
+        return box["y"] + box["height"] <= top
+
+    page.wait("the field above the keyboard", is_above)
 
 
 @on_a_phone

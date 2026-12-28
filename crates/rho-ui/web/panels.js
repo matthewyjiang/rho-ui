@@ -107,6 +107,17 @@ function box() {
     if (focused?.contains(target)) return;
     if (!focused?.closest(".rho-panel :is(.nsh-field, [role=dialog], [role=alertdialog])")) focused?.blur();
   }, true);
+  // An on-screen keyboard makes the panel lower, over the field it came for.
+  let high = 0;
+  new ResizeObserver(([{ contentRect: { height } }]) => {
+    const lower = height < high;
+    high = height;
+    // Once nsh has laid out, which hears of it after this.
+    if (lower) requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (element.contains(focused)) focused.scrollIntoView({ block: "nearest" });
+    });
+  }).observe(element);
   return element;
 }
 
