@@ -369,7 +369,6 @@ impl SettingsView {
         let steps = Stepper::new("setup-steps")
             .small()
             .text_center(true)
-            .disabled(true)
             .selected_index(step)
             .items(["Connect", "Set up", "Done"].map(|title| StepperItem::new().child(title)));
         Some(
