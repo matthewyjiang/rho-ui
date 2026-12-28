@@ -1,6 +1,6 @@
-//! The terminal beyond its shell: its scrollback, its links, and what a
-//! dropped connection leaves. What the shell gets is in
-//! `the_terminal_surface_runs_a_shell`.
+//! The terminal beyond its shell: its scrollback, its links, what a
+//! dropped connection leaves, and the panel moving over it. What the shell
+//! gets is in `the_terminal_surface_runs_a_shell`.
 
 #![cfg(unix)]
 
@@ -317,15 +317,15 @@ fn a_dropped_link_keeps_the_terminals_last_screen() {
     ui.wait_for_line("what is typed next", "$ y");
 }
 
-/// A terminal that prints while the right panel shuts and opens used to
-/// panic in GPUI Fast ("invalid SlotMap key used"), which had freed the
-/// terminal's layout as the panel moved.
+/// A terminal that prints on every frame of the right panel's slide goes on
+/// working: GPUI Fast can panic if the panel's place in the element tree
+/// changes as it moves ([`crate::motion::column`]).
 #[test]
 fn a_terminal_prints_as_the_panel_shuts_and_opens() {
     let mut ui = Harness::with_terminal("terminal-panel-slides");
     let terminal = ui.terminal();
-    for _ in 0..2 {
-        ui.as_the_app_draws(|window, cx| window.press("secondary-alt-b", cx));
+    for open in [false, true] {
+        ui.press_in_terminal("secondary-alt-b");
         // The slide's 180 ms, and a few frames at rest.
         for _ in 0..16 {
             ui.cx.advance_clock(Duration::from_millis(16));
@@ -335,6 +335,9 @@ fn a_terminal_prints_as_the_panel_shuts_and_opens() {
             // As new output does.
             ui.as_the_app_draws(|_, cx| terminal.update(cx, |_, cx| cx.notify()));
         }
+        ui.wait_until("the panel, shut or open", |window, _, _| {
+            is_visible(window, "right-panel") == open
+        });
     }
     ui.click("terminal");
     ui.run_in_terminal("echo here");
