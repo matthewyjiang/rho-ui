@@ -10,6 +10,11 @@
 //! - `a ? b : c` as `<If when={!(a)} else={b}>{c}</If>`
 //!
 //! The parts stay in their order, and so on their lines.
+//!
+//! nsh makes the branch anew on purpose, for a fresh one per value, and keeps
+//! it so (<https://github.com/longbridge/nsh/issues/1906>). A panel asks its
+//! program again every few seconds, which would take what its user types, so
+//! here a branch stays, and `<Each>` with a key makes a fresh one.
 
 use std::{collections::HashSet, ops::Range};
 

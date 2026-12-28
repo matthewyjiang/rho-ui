@@ -20,8 +20,23 @@ export function jsx(type: unknown, props: unknown): JSX.Element;
 export const jsxs: typeof jsx;
 export function Fragment(props: { children?: Children }): JSX.Element;
 
-/** What stands between a component's tags. `{failed() && <Notice>…</Notice>}` draws nothing while false. */
+/**
+ * What stands between a component's tags. `{failed() && <Notice>…</Notice>}` draws nothing while
+ * false. While it is true the part stays, and its props follow. So `{picked() && <Edit
+ * item={picked()!} />}` goes on with what is typed when data comes in, but also when another item
+ * is picked. `Each` makes a new part for each item.
+ */
 export type Children = JSX.Element | string | number | boolean | null | undefined | readonly Children[];
+
+/** `{a() && <Part />}` as a tag, whose part also stays behind `||` or `??`, or in a function of your own. */
+export function If(props: { when: unknown; else?: Children; children?: Children }): JSX.Element;
+
+/**
+ * A part for each item, made anew when its `key` changes. For one that remembers its item, as a
+ * form does: `<Each of={picked() ? [picked()!] : []} key={(item) => item.id}>{(item) => <Edit
+ * item={item()} />}</Each>`. `List` is for the rows of a panel.
+ */
+export function Each<T>(props: { of: readonly T[]; key: (item: T) => string | number; children: (item: () => T) => JSX.Element }): JSX.Element;
 
 // Values
 

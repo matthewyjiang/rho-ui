@@ -20,6 +20,7 @@ const MODULES: &[(&str, &str)] = &[
     ("rho-ui/core", include_str!("../../panel/core.tsx")),
     ("rho-ui/dialog", include_str!("../../panel/dialog.tsx")),
     ("rho-ui/fields", include_str!("../../panel/fields.tsx")),
+    ("rho-ui/flow", include_str!("../../panel/flow.tsx")),
     ("rho-ui/notice", include_str!("../../panel/notice.tsx")),
     ("rho-ui/panel", include_str!("../../panel/panel.tsx")),
     ("rho-ui/row", include_str!("../../panel/row.tsx")),

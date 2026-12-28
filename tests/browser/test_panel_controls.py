@@ -207,6 +207,63 @@ def test_typing_goes_on_as_data_comes(page, machine):
     expect(note).to_have_value("one two three")
 
 
+PICKING = """
+import { Button, data, Each, Field, If, Panel, signal, Text } from "rho-ui";
+const answer = data();
+const id = signal(0);
+const saved = signal("nothing");
+const picked = () => answer().rows.find((row) => row.id === id());
+const Edit = (props) => {
+  const draft = signal(props.item.title);
+  return (
+    <>
+      <Field label="Title" value={draft()} onChange={draft.set} />
+      <Button label="Save" onPress={() => saved.set(`${props.item.id}: ${draft()}`)} />
+    </>
+  );
+};
+export default () => (
+  <Panel>
+    {picked() ? <Text>{`Picked ${picked().title}`}</Text> : null}
+    <If when={!picked() || id() > 5} else={<Text>Some</Text>}><Text>None</Text></If>
+    <Text>{`Saved ${saved()}`}</Text>
+    <Each of={picked() ? [picked()] : []} key={(item) => item.id}>{(item) => <Edit item={item()} />}</Each>
+    <Button label="Clear" onPress={() => id.set(9)} />
+    <Button label="Next" onPress={() => id.set((id() + 1) % 10)} />
+  </Panel>
+);
+"""
+
+
+def test_a_form_belongs_to_the_item_it_was_opened_for(page, machine):
+    """In an `Each`, typing goes on as data comes in, and another item gets a
+    form of its own, so that none is saved with another's words."""
+    folder = Folder(machine, PICKING)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    field = panel.get_by_role("textbox", name="Title")
+    expect(field).to_have_value("first")
+    field.click()
+    page.press("End")
+    page.tab.keyboard.type(" one")
+    folder.show("renamed", "second")
+    expect(panel.get_by_text("Picked renamed")).to_be_visible()
+    page.tab.keyboard.type(" more")
+    expect(field).to_have_value("first one more")
+    panel.get_by_role("button", name="Next").click()
+    expect(panel.get_by_text("Picked second")).to_be_visible()
+    expect(field).to_have_value("second")
+    panel.get_by_role("button", name="Save").click()
+    expect(panel.get_by_text("Saved 1: second")).to_be_visible()
+    panel.get_by_role("button", name="Clear").click()
+    expect(panel.get_by_text("None", exact=True)).to_be_visible()
+    expect(field).to_have_count(0)
+    panel.get_by_role("button", name="Next").click()
+    expect(field).to_have_value("renamed")
+
+
 def test_a_dialog_closes_after_its_own_action(page, machine):
     """Also when new data drew it anew meanwhile, but not one that was opened
     since the user closed it."""

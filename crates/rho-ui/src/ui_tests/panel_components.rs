@@ -494,6 +494,71 @@ fn what_stands_behind_a_condition_stays_while_it_holds() {
     });
 }
 
+/// A part behind a condition follows the value it is given, also while an action
+/// of its own still runs. One that remembers the value it was made with, as a
+/// form does, is made anew for another in an `Each`, but not as data comes in.
+#[test]
+fn a_part_follows_its_value_or_is_made_anew_for_it() {
+    let view = r#"import { act, computed, Each, If, Panel, signal, Text } from "rho-ui";
+        const picked = signal({ id: 1, name: "one" });
+        const seen = { ternary: [], and: [], each: [] };
+        const late = [];
+        const Reader = (props) => {
+            const name = computed(() => props.file.name);
+            setTimeout(() => {
+                late.push(props.file?.name ?? "gone");
+                if (late.length === 4) tell();
+            }, 350);
+            return <Text>{(seen[props.kind].push(name()), name())}</Text>;
+        };
+        const Edit = (props) => {
+            seen.each.push(props.item.name);
+            return <Text>{props.item.name}</Text>;
+        };
+        let forms = 0;
+        const Form = () => (forms++, <Text>Form</Text>);
+        const form = () => <If when={picked() || true}><Form /></If>;
+        export default () => <Panel>
+            {(start(), null)}
+            {picked() ? <Reader kind="ternary" file={picked()} /> : null}
+            {picked() && <Reader kind="and" file={picked()} />}
+            <Each of={picked() ? [picked()] : []} key={(item) => item.id}>{(item) => <Edit item={item()} />}</Each>
+            {form()}
+        </Panel>;
+        const steps = [
+            { id: 1, name: "one" }, { id: 2, name: "two" }, null, { id: 1, name: "one" },
+        ];
+        const start = () => steps.forEach((step, at) => setTimeout(() => picked.set(step), 100 * (at + 1)));
+        const tell = () => {
+            for (const kind of ["ternary", "and"]) seen[kind] = seen[kind].filter((name, at, all) => name !== all[at - 1]);
+            act("seen", { ...seen, late, forms });
+        };"#;
+    alone(|| {
+        let (mut ui, program) = open("panel-values", view, Ok(json!({})));
+        let seen = || {
+            program.asked.borrow().iter().find_map(|call| match call {
+                PanelCall::Act { name, args } if name == "seen" => Some(args.clone()),
+                _ => None,
+            })
+        };
+        let done = |ui: &mut Harness| {
+            ui.cx.advance_clock(Duration::from_millis(50));
+            ui.frame();
+            seen().is_some()
+        };
+        ui.poll(WAIT, "what was seen", done, Harness::labels_seen);
+        let names = json!(["one", "two", "one"]);
+        assert_eq!(
+            seen(),
+            Some(json!({
+                "ternary": names, "and": names, "each": names,
+                "late": ["gone", "gone", "one", "one"], "forms": 1,
+            }))
+        );
+        assert_eq!(ui.label("panel-failed"), None);
+    });
+}
+
 /// A view can ask whether a function or a prop of its own gave anything to
 /// draw.
 #[test]
