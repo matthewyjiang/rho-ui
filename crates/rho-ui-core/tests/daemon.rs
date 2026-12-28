@@ -25,9 +25,9 @@ use rho_ui_core::{
     OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId,
     PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
     RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
-    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    SessionHooksReport, SessionId, SessionListing, SessionMark, SessionSummary, StartedMode,
+    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
+    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -1018,6 +1018,12 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
     });
 }
 
+/// The ids of `listing`'s sessions, in its order.
+fn ids_of(listing: &SessionListing) -> Vec<String> {
+    let sessions = listing.sessions.iter();
+    sessions.map(|s| s.id().as_str().to_owned()).collect()
+}
+
 /// A session saved while the list's pages are read moves ahead of the
 /// cursor, onto the first page: the list still has it, and every session
 /// once, newest first.
@@ -1067,9 +1073,13 @@ fn list_follows_the_cursor_and_attach_replays_the_conversation() {
             .await
             .unwrap();
         until(&mut events, &mut new, |s| !s.inputs().is_empty()).await;
-        let sessions = daemon.list_sessions().await.unwrap().sessions;
-        let ids: Vec<_> = sessions.iter().map(|s| s.id().as_str()).collect();
-        assert_eq!(ids, ["new-1", "s1", "old"]);
+        let mut parts = Vec::new();
+        let listing = daemon.list_sessions_by_page(|part| parts.push(ids_of(part)));
+        let listing = listing.await.unwrap();
+        let all = ["new-1", "s1", "old"];
+        assert_eq!(parts, [&all[..2], &all[2..]], "each page alone");
+        assert_eq!(ids_of(&listing), all);
+        let sessions = listing.sessions;
 
         let mut old = Session::new(sessions[2].id().clone());
         old.attached(daemon.attach(old.id(), None).await.unwrap());

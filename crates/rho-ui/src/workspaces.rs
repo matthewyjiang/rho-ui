@@ -33,6 +33,7 @@ use crate::{
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Head, Repo},
+    sidebar::Extent,
 };
 
 /// How often branches are re-read. A branch switch shows within this long,
@@ -698,15 +699,20 @@ impl Workspaces {
     }
 
     /// Dates each of `machine`'s workspaces by its newest saved session,
-    /// given as `(workspace, updated)`, and notifies if that changed any.
+    /// given as `(workspace, updated)`, and notifies if that changed any. A
+    /// page only adds to what others said.
     /// Other machines' workspaces keep their dates.
     pub(crate) fn set_history(
         &mut self,
         machine: &MachineId,
+        extent: Extent,
         sessions: impl IntoIterator<Item = (usize, i64)>,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut newest = vec![0_i64; self.list.len()];
+        let mut newest: Vec<_> = match extent {
+            Extent::Whole => vec![0; self.list.len()],
+            Extent::Page => self.list.iter().map(|it| it.last_used).collect(),
+        };
         for (ix, updated) in sessions {
             newest[ix] = newest[ix].max(updated);
         }

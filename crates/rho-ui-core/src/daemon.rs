@@ -86,7 +86,7 @@ use crate::{
         Worktree,
     },
     surface::SurfaceAction,
-    RowPlace,
+    LastTurn, RowPlace,
 };
 
 mod agents;
@@ -780,6 +780,7 @@ pub struct SessionSummary {
     place: Option<RowPlace>,
     runtime: Option<Runtime>,
     bot_channel: Option<String>,
+    last_turn: LastTurn,
 }
 
 impl SessionSummary {
@@ -799,6 +800,7 @@ impl SessionSummary {
             place: None,
             runtime: None,
             bot_channel: None,
+            last_turn: LastTurn::default(),
         }
     }
 
@@ -813,6 +815,10 @@ impl SessionSummary {
             place: session.place,
             runtime: session.engine.and_then(Runtime::from_wire),
             bot_channel: session.bot_channel,
+            last_turn: LastTurn {
+                seen: session.seen,
+                ..LastTurn::default()
+            },
             ..Self::from_wire(session.summary)
         }
     }
@@ -837,6 +843,11 @@ impl SessionSummary {
     /// on one line.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// Its last turn, of which a list says only [`LastTurn::seen`].
+    pub fn last_turn(&self) -> LastTurn {
+        self.last_turn
     }
 
     /// When the session was last saved, in Unix seconds.
@@ -1785,19 +1796,19 @@ impl Daemon {
         self.list_sessions_by_page(|_| {}).await
     }
 
-    /// [`Self::list_sessions`], which hands `first` the first page as it
-    /// lands when more follow: a busy daemon takes seconds for those.
+    /// [`Self::list_sessions`], which, when it takes several pages, hands
+    /// `part` each as it lands: a busy daemon takes seconds for each.
     ///
     /// # Errors
     ///
-    /// As [`Self::list_sessions`], also once `first` had its page.
+    /// As [`Self::list_sessions`], also once `part` had some pages.
     pub async fn list_sessions_by_page(
         &self,
-        mut first: impl FnMut(&SessionListing),
+        mut part: impl FnMut(&SessionListing),
     ) -> Result<SessionListing, DaemonError> {
         if !self.plain_lists.load(Ordering::Relaxed) {
             let detailed = self
-                .list_pages::<methods::SessionListDetailed>(&mut first, |page| {
+                .list_pages::<methods::SessionListDetailed>(&mut part, |page| {
                     let sessions = page.sessions.into_iter();
                     let listing = SessionListing {
                         sessions: sessions.map(SessionSummary::from_detailed).collect(),
@@ -1815,7 +1826,7 @@ impl Daemon {
             }
         }
         let listing = self
-            .list_pages::<methods::SessionList>(&mut first, |page| {
+            .list_pages::<methods::SessionList>(&mut part, |page| {
                 let sessions = page.sessions.into_iter();
                 let listing = SessionListing {
                     sessions: sessions.map(SessionSummary::from_wire).collect(),
@@ -1833,10 +1844,10 @@ impl Daemon {
     /// newest first, each session once. A session saved while the pages are
     /// read moves ahead of the cursor, onto the first page, so no later page
     /// lists it: with more than one page, the first is read again, and its
-    /// rows win. `first` is given it before the others are asked for.
+    /// rows win. `part` is given each before the next is asked for.
     async fn list_pages<M>(
         &self,
-        first: &mut impl FnMut(&SessionListing),
+        part: &mut impl FnMut(&SessionListing),
         read: impl Fn(M::Result) -> (SessionListing, Option<String>),
     ) -> Result<SessionListing, ClientError>
     where
@@ -1850,15 +1861,15 @@ impl Daemon {
             };
             Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
         };
-        let (listing, mut next) = page(None, Some(SESSIONS_PAGE)).await?;
+        let (mut listing, mut next) = page(None, Some(SESSIONS_PAGE)).await?;
         if next.is_none() {
             return Ok(listing);
         }
-        first(&listing);
-        let mut sessions = listing.sessions;
+        part(&listing);
         while let Some(cursor) = next {
             let (more, after) = page(Some(cursor), Some(SESSIONS_PAGE)).await?;
-            sessions.extend(more.sessions);
+            part(&more);
+            listing.sessions.extend(more.sessions);
             next = after;
         }
         // Rho's own page size, 100, holds all that was saved meanwhile.
@@ -1867,7 +1878,7 @@ impl Daemon {
         let mut sessions: Vec<_> = first
             .sessions
             .into_iter()
-            .chain(sessions)
+            .chain(listing.sessions)
             .filter(|session| listed.insert(session.id.clone()))
             .collect();
         sessions.sort_by_key(|session| Reverse(session.updated_at));

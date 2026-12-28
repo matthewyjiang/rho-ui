@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
-    JobFeed, NewSessionMark,
+    DaemonId, DaemonIdentity, JobFeed, NewSessionMark,
 };
 
 use super::{
@@ -202,12 +202,12 @@ pub(super) fn let_a_page_go(ui: &mut Harness, daemon: &FakeDaemon) {
     });
 }
 
-/// The first page of a connection's first list shows while the rest is
-/// read, with a lead among the leads, and the session last on screen, which
-/// it lacks, still reopens with the whole list. A later read shows nothing
-/// before all of it is there.
+/// Each page of a connection's first list shows while the rest is read,
+/// with a lead among the leads, and the session last on screen, which the
+/// first lacks, still reopens with the whole list. A later read shows
+/// nothing before all of it is there.
 #[test]
-fn the_first_page_of_the_first_list_shows_before_the_rest() {
+fn each_page_of_the_first_list_shows_before_the_rest() {
     let (local, remote) = (restore::machine(), restore::machine());
     let state = restore::saved(&local, &remote);
     remote.save_session("plain", Path::new("/w/plain"), "Plain");
@@ -226,6 +226,10 @@ fn the_first_page_of_the_first_list_shows_before_the_rest() {
     ui.shot("first-page");
     assert!(shows(&mut ui, "session-box-plain"));
     assert!(!shows(&mut ui, "session-box-old"), "on the second page");
+    let_a_page_go(&mut ui, &remote);
+    ui.wait_until("the second page", |window, _, _| {
+        is_visible(window, "session-box-old") && is_visible(window, "session-box-lead")
+    });
     remote.release(Answers::SessionLists);
     ui.wait_for_session("the last session", |session| session.id().as_str() == "old");
     assert!(shows(&mut ui, "session-box-old"));
@@ -442,6 +446,55 @@ fn a_list_under_way_outlasts_a_change_made_here() {
     ui.fake().retitle("newest", "Listed after");
     ui.fake().release(Answers::SessionChanges);
     ui.wait_for_label("session-local-newest-title", "Listed after");
+    stands(&mut ui);
+}
+
+/// A lead whose turn ended unseen stands above newer ones as its page lands,
+/// so that it doesn't jump there once the jobs, which come later, say so too.
+/// It stays as the next page fails and the first is read again, and no page
+/// takes back what the first said of sessions started elsewhere.
+#[test]
+fn a_done_lead_is_in_its_place_before_the_jobs() {
+    let daemon = FakeDaemon::start(Script::default());
+    for id in ["old", "mid", "done", "new", "newer"] {
+        daemon.save_lead(id, Path::new("/w/lead"), id, &[]);
+        if id == "done" {
+            daemon.pose(id, Pose::Working);
+            daemon.finish(id);
+        }
+    }
+    keep(&daemon, &["old", "mid", "done", "new", "newer"]);
+    let far = DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID");
+    let far = DaemonIdentity::new(far, "far");
+    daemon.hear_of(&far, ("worker", "newer"), "Worker", 1, None);
+    daemon.page_sessions_by(2);
+    daemon.hold(Answers::JobLists);
+    daemon.hold(Answers::SessionLists);
+    let machines = Machines::default();
+    let mut ui = Harness::open_with("done-first", daemon.target(), None, machines);
+    ui.wait_until("the list asked for", |_, _, _| {
+        daemon.waiting(Answers::SessionLists) == 1
+    });
+    let stands = |ui: &mut Harness| {
+        assert!(is_above(ui, "session-local-done", "session-local-newer"));
+        let app = ui.app.clone();
+        let listed = ui.cx.update(|cx| app.read(cx).listed_sessions(cx));
+        assert!(listed.iter().any(|(id, _)| id.id.as_str() == "worker"));
+    };
+    let_a_page_go(&mut ui, &daemon);
+    daemon.fail_session_lists(1);
+    let_a_page_go(&mut ui, &daemon);
+    ui.wait_until("its page", |window, _, _| {
+        is_visible(window, "session-local-done")
+    });
+    stands(&mut ui);
+    ui.shot("before-the-jobs");
+
+    advance_until(&mut ui, JobFeed::POLL, "the first page asked again", |_| {
+        daemon.waiting(Answers::SessionLists) == 1
+    });
+    let_a_page_go(&mut ui, &daemon);
+    ui.settle();
     stands(&mut ui);
 }
 
