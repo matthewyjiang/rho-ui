@@ -72,9 +72,10 @@ rust-version = "1.100"
 # pinned sessions and bots.
 rho-protocol = "1.38.0"
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
-# (`gpui-pre`). Cargo.lock keeps the GPUI Fast that Kit was released with;
+# (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has
+# ours, and says why. Cargo.lock keeps the GPUI Fast that Kit was released with;
 # move both together, on purpose.
-gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "component", "gpui-fast", "syntect", "web-threads", "x11"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "component", "gpui-fast", "web-threads", "x11"] }
 
 # From BeautifulRust lints/lints.toml (https://github.com/morganlinton/BeautifulRust),
 # matching the rust-best-practices skill in .agents/skills. CI-strict form:

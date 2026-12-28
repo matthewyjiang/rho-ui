@@ -39,6 +39,7 @@ use super::group::{split, Group};
 use crate::{
     design::space,
     held_menu::{HeldMenu, HeldMenuExt as _},
+    highlight,
     live_diff::LiveDiff,
     right_panel::{
         follow::{follow, Followed},
@@ -145,7 +146,7 @@ impl ChangesView {
             menu: cx.new(|_| HeldMenu::default()),
             groups: Rc::default(),
             folded: HashSet::new(),
-            state: cx.new(|cx| DiffState::new([], cx)),
+            state: cx.new(|cx| highlight::diff([], cx)),
             top_header: TopHeader::default(),
             stale: false,
             at: None,
@@ -302,7 +303,7 @@ impl ChangesView {
         // On a file's header too, which goes with the old state.
         let focused = old.focus_handle(cx).contains_focused(window, cx);
         self.state = cx.new(|cx| {
-            let mut state = DiffState::new(files, cx);
+            let mut state = highlight::diff(files, cx);
             state.set_files_collapsed(folded, true, cx);
             state.set_selected_lines(selected, cx);
             match spot {
