@@ -2109,7 +2109,6 @@ fn a_prompt_cut_mid_send_is_resent_once() {
     });
 }
 
-/// `suspend_now` closes without waiting for a prompt's answer, as when
 /// Losing the answer after staging must not queue a second steer.
 #[test]
 fn a_steer_cut_mid_send_is_staged_once() {
@@ -2127,12 +2126,16 @@ fn a_steer_cut_mid_send_is_staged_once() {
         client
             .attach("devbox", TUI_SESSION)
             .await
-            .expect("old attaches");
-        replaced(&client, TUI_SESSION).await;
+            .expect("running session attaches");
+        let (_, timeline) = replaced(&client, TUI_SESSION).await;
+        let TurnState::Running { turn } = timeline.state else {
+            panic!("expected a running turn");
+        };
 
         machine.fake.hold(Answers::Steers);
         let sending = {
             let client = Arc::clone(&client);
+            let original = turn.key.clone();
             std::thread::spawn(move || {
                 block_on(client.steer(
                     "devbox",
@@ -2140,7 +2143,7 @@ fn a_steer_cut_mid_send_is_staged_once() {
                     "wait",
                     Vec::new(),
                     &PromptKey::new(),
-                    None,
+                    original,
                 ))
             })
         };
@@ -2170,9 +2173,32 @@ fn a_steer_cut_mid_send_is_staged_once() {
         sending.join().unwrap().expect("the resent steer answers");
         assert_eq!(machine.fake.steers(TUI_SESSION).len(), 2);
         assert_eq!(machine.fake.unread_steers(TUI_SESSION), 1);
+
+        // A different steer delayed before staging must not reach the next turn.
+        client
+            .stop("devbox", TUI_SESSION, Some(turn.clone()))
+            .await
+            .expect("stop");
+        client
+            .prompt("devbox", TUI_SESSION, "flaky", vec![], &PromptKey::new())
+            .await
+            .expect("start another turn");
+        let delayed = client
+            .steer(
+                "devbox",
+                TUI_SESSION,
+                "wait",
+                vec![],
+                &PromptKey::new(),
+                turn.key,
+            )
+            .await;
+        assert!(matches!(delayed, Err(ClientError::Busy { .. })));
+        assert_eq!(machine.fake.unread_steers(TUI_SESSION), 0);
     });
 }
 
+/// `suspend_now` closes without waiting for a prompt's answer, as when
 /// iOS ends the background time. The cut prompt goes again after resume.
 #[test]
 fn suspend_now_cuts_an_in_flight_prompt() {
