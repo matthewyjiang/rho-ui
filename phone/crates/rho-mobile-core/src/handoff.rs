@@ -299,24 +299,16 @@ mod tests {
     /// A logo the core names but the app doesn't bundle would draw as a gap.
     #[test]
     fn the_app_bundles_every_logo() {
-        let logos = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apple/Rho/Resources/Logos.xcassets/Logos");
+        let logos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/logos");
         for mark in marks![
             Anthropic Codex Gemini GithubCopilot Kimi Meta Minimax Mistral Moonshot Ollama OpenAi
             OpenCode OpenRouter Poolside Qwen TypeSafe Xai Claude Antigravity Devin Kiro
         ] {
             let name = mark.name();
-            let set = logos.join(format!("{name}.imageset"));
-            let contents =
-                std::fs::read_to_string(set.join("Contents.json")).unwrap_or_else(|error| {
-                    panic!("{name} has no image set, run scripts/build-logos.py: {error}")
-                });
-            let file = format!("{name}.svg");
             assert!(
-                contents.contains(&format!("\"{file}\"")),
-                "{name}: {contents}"
+                logos.join(format!("{name}.svg")).is_file(),
+                "missing {name}"
             );
-            assert!(set.join(&file).is_file(), "{name} has no {file}");
         }
     }
 

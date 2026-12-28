@@ -17,7 +17,7 @@ targets:
     sources:
       - Rho/main.c
       - Rho/PrivacyInfo.xcprivacy
-      - ../../apple/Rho/Resources/AppIcon.icon
+      - Rho/Resources/AppIcon.icon
       - path: ../target/nsh
         type: folder
         buildPhase: resources
@@ -68,15 +68,15 @@ targets:
     type: app-extension
     platform: iOS
     sources:
-      - ../../apple/RhoNotifications/NotificationService.swift
-      - ../../apple/RhoShared
+      - RhoNotifications/NotificationService.swift
+      - RhoShared
     settings:
       base:
         PRODUCT_NAME: RhoNotifications
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.matthewyjiang.rho.notifications
         APPLICATION_EXTENSION_API_ONLY: YES
-        INFOPLIST_FILE: ../../apple/RhoNotifications/Info.plist
+        INFOPLIST_FILE: RhoNotifications/Info.plist
     entitlements:
       path: RhoNotifications/RhoNotifications.entitlements
       properties:

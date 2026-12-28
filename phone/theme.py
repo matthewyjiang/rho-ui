@@ -1,6 +1,6 @@
 """Writes theme.json, NSH's theme, from rho-ui's own theme file, so both apps
-draw with the same colors: `python3 theme.py path/to/rho-ui.json`."""
-import json, sys
+draw with the same colors: `python3 theme.py`."""
+import json
 from pathlib import Path
 
 # NSH's token, and the rho-ui color it is. The last five are rho's own.
@@ -17,7 +17,9 @@ TOKENS = {
     "link": "link", "thought": "base.magenta", "added": "success.background",
     "removed": "danger.background", "chrome": "title_bar.background",
 }
-themes = {t["mode"]: t["colors"] for t in json.loads(Path(sys.argv[1]).read_text())["themes"]}
+source = Path(__file__).resolve().parents[1] / "crates/rho-ui/themes/rho-ui.json"
+themes = {t["mode"]: t["colors"] for t in json.loads(source.read_text())["themes"]
+          if t["name"] in ("rho Light", "rho Dark")}
 css = {mode: {name: themes[mode][key] for name, key in TOKENS.items()} for mode in ("light", "dark")}
 css["theme"] = {"radius": "6px"}
 Path(__file__).with_name("theme.json").write_text(json.dumps({"cssVars": css}, indent=2) + "\n")

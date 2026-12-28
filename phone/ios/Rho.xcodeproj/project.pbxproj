@@ -60,7 +60,7 @@
 				30D16759B4E5F48CC7618346 /* AppIcon.icon */,
 			);
 			name = Resources;
-			path = ../../apple/Rho/Resources;
+			path = Rho/Resources;
 			sourceTree = "<group>";
 		};
 		80CEE3220C258B584A4BF49F = {
@@ -81,7 +81,7 @@
 				B13E5BD133FB5AE210B6D4D4 /* NotificationService.swift */,
 			);
 			name = RhoNotifications;
-			path = ../../apple/RhoNotifications;
+			path = RhoNotifications;
 			sourceTree = "<group>";
 		};
 		A767D1FF1662A1D8A4EC2959 /* RhoShared */ = {
@@ -91,7 +91,7 @@
 				A323929EBFD4C44154C61B0F /* PushKeychain.swift */,
 			);
 			name = RhoShared;
-			path = ../../apple/RhoShared;
+			path = RhoShared;
 			sourceTree = "<group>";
 		};
 		E966C19E1C95ADBCDCAA1A69 /* Rho */ = {
@@ -297,7 +297,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RhoNotifications/RhoNotifications.entitlements;
-				INFOPLIST_FILE = ../../apple/RhoNotifications/Info.plist;
+				INFOPLIST_FILE = RhoNotifications/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -422,7 +422,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RhoNotifications/RhoNotifications.entitlements;
-				INFOPLIST_FILE = ../../apple/RhoNotifications/Info.plist;
+				INFOPLIST_FILE = RhoNotifications/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
