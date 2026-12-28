@@ -34,12 +34,14 @@ use oxc::{
 };
 
 /// `source`, a module of TSX, with its conditions kept. As it is if it
-/// doesn't parse, which nsh words for its author.
-pub(super) fn keep(source: &str) -> String {
+/// doesn't parse, which nsh words for its author. Fails, in words for them, on
+/// a part with React's `key`: nsh ignores it, and a form that its author thinks
+/// is made anew would save what was typed for one item to the next.
+pub(super) fn keep(source: &str) -> Result<String, String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
     if !parsed.diagnostics.is_empty() {
-        return source.to_owned();
+        return Ok(source.to_owned());
     }
     let mut names = Names::default();
     // A function may call one that is written below it.
@@ -51,9 +53,7 @@ pub(super) fn keep(source: &str) -> String {
         }
     }
     // Its tag `<If>` is its own.
-    if names.own.contains("If") {
-        return source.to_owned();
-    }
+    let own_if = names.own.contains("If");
     let mut conditions = Conditions {
         source,
         comments: parsed
@@ -64,8 +64,20 @@ pub(super) fn keep(source: &str) -> String {
             .collect(),
         names,
         edits: Vec::new(),
+        keyed: None,
     };
     conditions.visit_program(&parsed.program);
+    if let Some(at) = conditions.keyed {
+        let line = source[..at.start].lines().count();
+        return Err(format!(
+            "line {line}: `key` does nothing on `<{}>`. For a new part per item, put it in \
+             `<Each of={{…}} key={{…}}>`.",
+            &source[at]
+        ));
+    }
+    if own_if {
+        return Ok(source.to_owned());
+    }
     let mut edits = conditions.edits;
     edits.sort_by_key(|(at, _)| (at.start, at.end));
     let mut kept = String::with_capacity(source.len());
@@ -76,7 +88,7 @@ pub(super) fn keep(source: &str) -> String {
         done = at.end;
     }
     kept.push_str(&source[done..]);
-    kept
+    Ok(kept)
 }
 
 /// Hands `each` what the function `value` gives, if it is one.
@@ -243,6 +255,8 @@ struct Conditions<'s, 'a> {
     names: Names<'a>,
     /// What to write in place of what.
     edits: Vec<(Range<usize>, &'static str)>,
+    /// The first tag that has a `key` it can't use.
+    keyed: Option<Range<usize>>,
 }
 
 impl<'a> Conditions<'_, 'a> {
@@ -323,6 +337,11 @@ impl<'a> Visit<'a> for Conditions<'_, 'a> {
             let JSXAttributeName::Identifier(name) = &attribute.name else {
                 continue;
             };
+            let tag = range(it.opening_element.name.span());
+            let called = self.source[tag.clone()].rsplit('.').next();
+            if name.name == "key" && called != Some("Each") {
+                self.keyed.get_or_insert(tag);
+            }
             if own && self.names.tested.contains(name.name.as_str()) {
                 continue;
             }

@@ -22,9 +22,10 @@ export function Fragment(props: { children?: Children }): JSX.Element;
 
 /**
  * What stands between a component's tags. `{failed() && <Notice>…</Notice>}` draws nothing while
- * false. While it is true the part stays, and its props follow. So `{picked() && <Edit
- * item={picked()!} />}` goes on with what is typed when data comes in, but also when another item
- * is picked. `Each` makes a new part for each item.
+ * false. While it is true the part stays, and its props follow, so a field keeps what is typed when
+ * data comes in. But in `{picked() && <Edit item={picked()!} />}` it stays for the next item too: a
+ * form that took its text from the first would save it to the second. `Each` makes a new part for
+ * each item. A `key` on the part itself is an error.
  */
 export type Children = JSX.Element | string | number | boolean | null | undefined | readonly Children[];
 
