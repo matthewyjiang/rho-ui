@@ -153,13 +153,12 @@ impl SidebarView {
         }
     }
 
-    /// Scrolls `row` into view.
-    pub(super) fn reveal(&self, row: &RowId) {
+    /// Scrolls `row` into view, and returns which item it is, if listed.
+    pub(super) fn reveal(&self, row: &RowId) -> Option<usize> {
         let mut items = self.list.items().iter();
-        let ix = items.position(|&item| self.row_id(item).as_ref() == Some(row));
-        if let Some(ix) = ix {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
+        let ix = items.position(|&item| self.row_id(item).as_ref() == Some(row))?;
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        Some(ix)
     }
 
     /// Does what `key`, pressed in the search or the list, asks.
