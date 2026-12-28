@@ -11,6 +11,7 @@ on:
   push:
     branches: [main]
     paths-ignore: # As ci.yml's.
+      - "phone/**"
       - "docs/**"
       - "README.md"
       - "AGENTS.md"

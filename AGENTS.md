@@ -26,6 +26,10 @@ For UI work in `crates/rho-ui`, follow GPUI Kit's own guides: https://gpui-kit.c
 
 Use GPUI Kit's components (`gpui_kit::component`, `gpui_kit::base`); don't build an element Kit already has. `gpui_kit` also re-exports raw GPUI: use that only for layout, or with a comment saying Kit lacks the element.
 
+## Phone
+
+Load `nsh` and `nsh-design-guides` only for work in `phone/`, the Rust app on Native Shell. It has its own Cargo workspace and lints. GPUI Kit, the browser and `web_gaps.rs`, `views.json`, desktop UI tests and the SQLite rules don't apply there. Before handing back, run the [phone checks](phone/README.md#checks-on-linux) from `phone/` and inspect the pictures. Never ship `test-support`.
+
 ## Rules
 
 - `rho-ui-core` has no GUI code. It talks to the rho daemon through `rho-protocol`, and draws the `ui` tool's surfaces with `rho-a2ui`, rho's A2UI core; it uses nothing else of rho's: never depend on `rho-sdk`. Its one Tokio runtime is for the daemon socket and the ssh connection that carries a remote one only, because `rho-protocol`'s client and russh need it. Keep everything else off it: the public API is plain futures that the UI awaits on GPUI's executors.

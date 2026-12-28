@@ -17,6 +17,12 @@ Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rh
 
 [docs/architecture.md](docs/architecture.md) explains the crates and how the app talks to Rho's daemon. [docs/testing.md](docs/testing.md) explains the tests.
 
+## Phone
+
+For changes only in `phone/`, run the [phone checks](phone/README.md#checks-on-linux) there instead of the root commands. Check the NSH pictures in `phone/shots/`. The GPUI Kit guides, browser and `web_gaps.rs`, `views.json`, desktop UI tests and SQLite rules don't apply to this app.
+
+When changing a shared crate's version or dependencies, run `cargo fetch --manifest-path phone/Cargo.toml` from the root and commit any changes to `phone/Cargo.lock` too.
+
 ## Pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for the PR title and commits: `type(scope): description`, on one line with no body. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Description is imperative and lowercase, with no trailing period.

@@ -1,0 +1,151 @@
+name: Phone
+on:
+  pull_request:
+    paths: &phone
+      - phone/**
+      - .github/workflows/phone.yml
+  push:
+    branches: [main]
+    paths: *phone
+
+permissions:
+  contents: read
+concurrency:
+  group: phone-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: phone
+
+# Leave GitHub's cache space to desktop CI.
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &rust
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+          working_directory: phone
+          cache: false
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p rho-mobile-core --all-targets -- -D warnings
+      - run: cargo test --locked -p rho-mobile-core
+        if: ${{ !cancelled() }}
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *rust
+      - name: Install NSH 0.11.1
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/longbridge/nsh/releases/download/v0.11.1
+          curl -fsSL --retry 3 -O "$base/nsh-linux-x86_64.tar.gz"
+          echo '2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5  nsh-linux-x86_64.tar.gz' | sha256sum -c
+          tar xzf nsh-linux-x86_64.tar.gz
+          if [[ '${{ matrix.target }}' == android ]]; then
+            curl -fsSL --retry 3 -O "$base/nsh-android.tar.gz"
+            echo '551749d79b656a8e786e6e30d475a055b6c01798676589b17dfd4e08494f8f89  nsh-android.tar.gz' | sha256sum -c
+            tar xzf nsh-android.tar.gz
+          fi
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+      - name: Install GTK for NSH's host build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev xvfb
+      - if: matrix.target == 'linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: ${{ !cancelled() && matrix.target == 'linux' }}
+        run: |
+          cargo test --locked --no-run
+          phone="$RUNNER_TEMP/private/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000000/tmp/.tmpXXXXXX"
+          mkdir -p "$phone"
+          TMPDIR="$phone" RHO_PHONE_CONTAINER=1 cargo test --locked
+      - if: ${{ !cancelled() && matrix.target == 'linux' }}
+        run: |
+          mkdir -p shots
+          xvfb-run -a nsh test --target linux --headless
+      - name: Install NDK and package for device and emulator
+        if: matrix.target == 'android'
+        run: |
+          ndk=29.0.14206865
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
+          nsh package --target android --abi arm64-v8a,x86_64 --out dist
+          unzip -Z1 dist/*.apk | grep '^lib/'
+      - name: Open home and pairing on the x86_64 emulator
+        if: matrix.target == 'android'
+        timeout-minutes: 15
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager emulator "$image" > /dev/null
+          echo no | avdmanager create avd -n phone -k "$image" --device pixel_6
+          emulator -list-avds | grep -Fx phone
+          emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu software -no-metrics &
+          trap 'adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          until [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do sleep 1; done
+          adb shell wm dismiss-keyguard
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb install dist/*.apk
+          id=$(jq -r .id nsh.json)
+          python3 - "$id" <<'PY'
+          import re, subprocess, sys, xml.etree.ElementTree as ET
+
+          def shell(*args):
+              return subprocess.check_output(["adb", "shell", *map(str, args)], text=True)
+
+          def find(label):
+              for _ in range(10):
+                  shell("uiautomator", "dump", "/sdcard/window.xml")
+                  xml = shell("cat", "/sdcard/window.xml")
+                  for node in ET.fromstring(xml).iter("node"):
+                      if any(label in node.get(key, "") for key in ("text", "content-desc", "resource-id")):
+                          return node
+              raise AssertionError(f"Missing {label}")
+
+          def tap(label):
+              left, top, right, bottom = map(int, re.findall(r"\d+", find(label).get("bounds")))
+              shell("input", "tap", (left + right) // 2, (top + bottom) // 2)
+
+          package = sys.argv[1]
+
+          def home(mode, scale):
+              shell("cmd", "uimode", "night", mode)
+              shell("settings", "put", "system", "font_scale", scale)
+              shell("am", "start", "-S", "-W", "-n", f"{package}/com.longbridge.nsh.AppActivity")
+              find("Pair a machine")
+
+          home("no", 1)
+          tap("Pair a machine")
+          find("Back")
+          tap("Back")
+          find("Pair a machine")
+          home("yes", 1)
+          home("no", 1.5)
+          PY
+          adb shell pidof "$id" || { adb logcat -d -b crash; exit 1; }

@@ -11,3 +11,28 @@ mise exec -- nsh test --target linux --headless  # empty state pictures in shots
 ```
 
 Only tests use the core's `test-support` feature.
+
+## Checks on Linux
+
+Use `mise install` here (not at the repository root). Install `libgtk-4-dev` and `xvfb` on Ubuntu. In a shell with the tools from `mise.toml`:
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+mkdir -p shots
+xvfb-run -a nsh test --target linux --headless
+```
+
+`python3 theme.py` refreshes the colors from Rho UI's light and dark themes. The Android package and emulator run in [Phone CI](../.github/workflows/phone.yml).
+
+## Link for iPhone on Linux
+
+Use Rust's `aarch64-apple-ios` target, Swift 6.4.0 in mise and a Darwin Swift SDK with iPhoneOS 27.0 and `ld64.lld` at `~/.swiftpm/swift-sdks/darwin.artifactbundle` (see the paths in `ios/build.py`). From this directory:
+
+```sh
+python3 ios/build.py
+file "${CARGO_TARGET_DIR:-target}/aarch64-apple-ios/release/rho"
+```
+
+This checks and builds the Rust library, copies the NSH resources and links `Rho/main.c` to the library. It doesn't build the Swift notification extension or run the app. `ios/project.yml` is the XcodeGen spec for `ios/Rho.xcodeproj`.

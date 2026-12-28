@@ -1,10 +1,12 @@
 name: docs
 
-# Builds the docs site on every PR, and publishes it to GitHub Pages from main.
+# Builds the docs site except for phone-only changes, and publishes from main.
 on:
   push:
     branches: [main]
+    paths-ignore: ["phone/**"]
   pull_request:
+    paths-ignore: ["phone/**"]
   workflow_dispatch:
 
 permissions:
