@@ -114,6 +114,7 @@ fn streaming_boundaries() {
         |window, _, _| is_visible(window, format!("reply-{last}")),
     );
     ui.fake().stream(&SessionId::from("new-1"), Tool);
+    ui.open_working();
     ui.click("session-local-new-1");
     shown(&mut ui, 2, "Running tests now");
     assert!(ui.session().state().is_busy());

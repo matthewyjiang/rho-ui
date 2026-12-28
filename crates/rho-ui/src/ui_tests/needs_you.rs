@@ -168,6 +168,7 @@ fn the_button_shows_while_what_waits_is_out_of_view() {
     wheel(&mut ui, -900.);
     assert!(!is_seen(&mut ui, BUTTON), "it is answered");
     ui.open_old_session();
+    ui.open_working();
     ui.click("session-local-new-1");
     ui.wait_for_session("the board again", |session| {
         session.id().as_str() == SESSION && !session.is_replaying()
