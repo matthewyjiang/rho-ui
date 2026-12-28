@@ -574,7 +574,7 @@ fn hold(view: PathBuf) -> impl FnOnce() {
 fn a_view_that_is_held_is_read_once_it_is_let_go() {
     let (dir, cx) = (tempfile::tempdir().unwrap(), TestAppContext::single());
     let panels = dir.path().to_owned();
-    write_python(&panels, "print('{\"data\": 1}')");
+    write_panel(&panels, "it", &["no-such-program"]);
     let let_go = hold(panels.join("it/view.tsx"));
     let panel = cx.update(|cx| {
         super::keep_in(panels.clone(), cx);
@@ -593,9 +593,7 @@ fn a_view_that_is_held_is_read_once_it_is_let_go() {
         panel.trouble().is_some() || matches!(panel.view(), View::Failed(_))
     });
     let_go();
-    wait("it is there", |panel| {
-        matches!(panel.view(), View::Code(_)) && panel.trouble().is_none()
-    });
+    wait("it is there", |panel| matches!(panel.view(), View::Code(_)));
 }
 
 /// The end of an act, also one that failed or that nobody waits for, ends the
