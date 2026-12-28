@@ -31,10 +31,17 @@ pub struct PanelConfig {
     /// there is room.
     #[serde(rename = "showInOpenedSession", default = "yes")]
     pub show_in_opened_session: bool,
+    /// The version of Rho UI's components it is made for, now 1.
+    #[serde(default = "first")]
+    pub components: u64,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn first() -> u64 {
+    1
 }
 
 /// A panel's folder, as read.
@@ -207,15 +214,10 @@ mod tests {
         let icons: Vec<_> = icons.split('"').skip(1).step_by(2).collect();
         made["properties"]["icon"]["type"] = json!("string");
         made["properties"]["icon"]["enum"] = json!(icons);
-        // Read before the rest, so the type lacks them.
+        // Taken out before the rest is read, so the type lacks it.
         made["properties"]["$schema"] = json!({
             "description": "Where this schema is, for editors.",
             "type": "string",
-        });
-        made["properties"]["components"] = json!({
-            "description": "The version of Rho UI's components it is made for, now 1.",
-            "type": "integer",
-            "minimum": 0,
         });
         let file =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/public/schemas/panel.json");

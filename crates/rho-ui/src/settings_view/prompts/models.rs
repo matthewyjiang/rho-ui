@@ -118,7 +118,7 @@ impl Rows<'_> {
         )
         .keyword("Per-model prompt")
         // What a broken file does ends its line, so a cut would hide it.
-        .wrap_last_warning()
+        .wrap_warnings()
         .item()
     }
 }

@@ -287,7 +287,7 @@ impl Rows<'_> {
             lines,
             move |options, window, cx| controls.render(options, window, cx),
         )
-        .wrap_last_warning();
+        .wrap_warnings();
         let row = match &skill.path {
             Some(path) => row.keyword(path.display().to_string()),
             None => row,

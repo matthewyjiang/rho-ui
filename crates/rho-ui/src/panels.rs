@@ -17,7 +17,7 @@ pub(crate) mod repo;
 mod tree;
 
 #[cfg(not(target_family = "wasm"))]
-use std::{cell::RefCell, path::PathBuf};
+use std::{cell::RefCell, path::PathBuf, time::SystemTime};
 use std::{rc::Rc, time::Duration};
 
 use futures::{
@@ -111,6 +111,10 @@ pub(crate) fn start(cx: &mut App) {
         watch.detach();
     }
     folder::reload(cx);
+    let panels = folder.clone();
+    cx.background_executor()
+        .spawn(async move { repo::clear_unfinished(&panels, SystemTime::now()) })
+        .detach();
     keep_in(folder, cx);
 }
 

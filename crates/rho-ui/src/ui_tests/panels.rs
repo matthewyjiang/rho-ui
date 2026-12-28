@@ -84,6 +84,31 @@ fn a_panel_is_added_updated_and_removed() {
     assert_eq!(kept.of("other"), serde_json::json!({ "filter": "open" }));
 }
 
+/// With two clones, one button updates both.
+#[test]
+fn every_clone_updates_at_once() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let mut ui = open("panels-update-all", &rig);
+    for (rig, row) in [(&rig, "panel-build"), (&other, "panel-build-2")] {
+        ui.act(|window, _| assert!(!is_visible(window, "panels-update-all")));
+        add(&mut ui, &rig.url());
+        ui.wait_for_label(row, "Build: Loaded");
+        ui.cx.advance_clock(Duration::from_secs(1));
+    }
+    rig.commit("new", "1");
+    other.commit("new", "1");
+    shoot(&mut ui, "both");
+    ui.click("panels-update-all");
+    let panels = &rig.here.panels;
+    ui.wait_until("both updated", |window, _, _| {
+        ["build", "build-2"]
+            .iter()
+            .all(|name| panels.join(name).join("new").exists())
+            && window.find("panels-update-all").disabled() != Some(true)
+    });
+    shoot(&mut ui, "updated");
+}
+
 /// A panel that went elsewhere while the user was asked leaves its failure to
 /// a notification, not to the next panel of its name.
 #[test]

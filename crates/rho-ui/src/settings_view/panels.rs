@@ -2,7 +2,7 @@
 //! machine or, in a page, on its server's. Each says whether it loads and,
 //! when it doesn't, why; and where it came from. Its menu updates one that
 //! is a clone of a git repository, or removes it once the user confirms.
-//! Add… clones one ([`add`]).
+//! Update all does so for each clone, and Add… clones one ([`add`]).
 
 mod add;
 
@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::space,
+    design::{space, TOOL},
     failure,
     machines::{place, MachineId},
     menus::DropdownMenu as _,
@@ -89,6 +89,15 @@ impl SettingsView {
         let on = place(&machine, &self.machine_list.read(cx).label(&machine));
         let panels = Panels::all(cx);
         let view = cx.entity().downgrade();
+        let clones: Vec<_> = panels
+            .iter()
+            .map(|panel| panel.read(cx))
+            .filter(|panel| panel.origin().is_some())
+            .map(|panel| panel.name().to_owned())
+            .collect();
+        let busy = clones
+            .iter()
+            .any(|name| matches!(self.panels.changes.get(name), Some(Change::Busy(_))));
         let mut rows: Vec<_> = panels
             .iter()
             .map(|panel| {
@@ -102,11 +111,32 @@ impl SettingsView {
         }
         let page = Destination::new("Panels", Lucide::PanelsTopLeft);
         page.group(Section::new().items(rows)).action(
-            &["Add a panel", "custom panels", "github", "git", "install"],
+            &[
+                "Add a panel",
+                "Update all panels",
+                "custom panels",
+                "github",
+                "git",
+                "install",
+            ],
             move |window, cx| {
+                let update_all = (clones.len() > 1).then(|| {
+                    let (clones, view) = (clones.clone(), view.clone());
+                    Button::new("panels-update-all")
+                        .outline()
+                        .with_size(TOOL)
+                        .label("Update all")
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            for name in &clones {
+                                update(&view, name, cx);
+                            }
+                        })
+                });
                 let on = on.clone();
-                add_button("panels-add", "Add…", window, cx)
-                    .on_click(move |_, window, cx| add::open(&on, window, cx))
+                let add = add_button("panels-add", "Add…", window, cx)
+                    .on_click(move |_, window, cx| add::open(&on, window, cx));
+                h_flex().gap(space::SIBLING).children(update_all).child(add)
             },
         )
     }
@@ -186,7 +216,7 @@ fn row(
         note.into_iter().chain([source]),
         controls,
     )
-    .wrap_last_warning()
+    .wrap_warnings()
     .keyword(folder)
     .item()
 }
@@ -244,8 +274,7 @@ fn controls(
                 let menu = if clone {
                     let (name, view) = (name.clone(), view.clone());
                     menu.item(PopupMenuItem::new("Update").on_click(move |_, _, cx| {
-                        let change = PanelChange::Update { name: name.clone() };
-                        send(&view, &name, change, ("Updating…", "Update failed"), cx);
+                        update(&view, &name, cx);
                     }))
                 } else {
                     menu
@@ -280,6 +309,14 @@ fn controls(
             .child(status)
             .child(menu)
     }
+}
+
+/// Updates the panel `name`, which is a clone.
+fn update(view: &WeakEntity<SettingsView>, name: &str, cx: &mut App) {
+    let change = PanelChange::Update {
+        name: name.to_owned(),
+    };
+    send(view, name, change, ("Updating…", "Update failed"), cx);
 }
 
 fn send(

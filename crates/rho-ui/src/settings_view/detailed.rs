@@ -40,7 +40,7 @@ pub(super) struct DetailedRow {
     id: SharedString,
     title: SharedString,
     warnings: Vec<SharedString>,
-    wraps_last_warning: bool,
+    wraps_warnings: bool,
     lines: Vec<SharedString>,
     controls: Controls,
     facts: Option<Facts>,
@@ -75,7 +75,7 @@ impl DetailedRow {
             id: id.into(),
             title: title.into(),
             warnings: split(warnings),
-            wraps_last_warning: false,
+            wraps_warnings: false,
             lines: split(lines),
             controls: Rc::new(move |options, window, cx| {
                 controls(options, window, cx).into_any_element()
@@ -91,10 +91,10 @@ impl DetailedRow {
         self
     }
 
-    /// Wraps the last warning instead of cutting it, and shows it however
-    /// many come before it, for one that must be read whole.
-    pub(super) fn wrap_last_warning(mut self) -> Self {
-        self.wraps_last_warning = true;
+    /// Wraps the warnings instead of cutting them, for ones that must be read
+    /// whole, and shows the last however many come before it.
+    pub(super) fn wrap_warnings(mut self) -> Self {
+        self.wraps_warnings = true;
         self
     }
 
@@ -113,7 +113,7 @@ impl DetailedRow {
     /// The lines the row shows, by their place in [`Self::all`].
     fn shown(&self) -> impl Iterator<Item = (usize, &SharedString)> {
         let last = self.warnings.len().saturating_sub(1);
-        let crowded = self.wraps_last_warning && last >= WARNINGS;
+        let crowded = self.wraps_warnings && last >= WARNINGS;
         let room = self.warnings.len().clamp(1, WARNINGS);
         self.all().enumerate().filter(move |(ix, _)| {
             if crowded {
@@ -142,10 +142,11 @@ impl DetailedRow {
     ) -> AnyElement {
         let lines = v_flex()
             .w_full()
+            .when(self.wraps_warnings, |lines| lines.gap(space::PART))
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .children(self.shown().enumerate().map(|(place, (ix, line))| {
-                let wraps = self.wraps_last_warning && ix + 1 == self.warnings.len();
+                let wraps = self.wraps_warnings && ix < self.warnings.len();
                 div()
                     .id(SharedString::from(format!("{}-shown-{place}", self.id)))
                     .test_support()

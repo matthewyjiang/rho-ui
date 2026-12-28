@@ -12,7 +12,7 @@ A panel's program runs as you and can do what you can. Read it before you add it
 
 Each panel's menu has **Remove…**, and **Update** if it came from a repository:
 
-- **Update** gets the repository's newest version. If a file you changed is in the way, it changes nothing and says which.
+- **Update** gets the repository's newest version. If a file you changed is in the way, it changes nothing and says which. With two or more such panels, **Update all** at the top of the page does it for each.
 - **Remove…** deletes the folder, with what the program keeps in it.
 
 A private repository needs a key or a sign-in that `git` already has.

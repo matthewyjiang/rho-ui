@@ -6,13 +6,13 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::Command,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{
     channel::oneshot,
     executor::block_on,
-    future::{join, select, Either},
+    future::{select, Either},
     FutureExt as _,
 };
 use rho_ui_core::{
@@ -111,11 +111,11 @@ impl Rig {
 #[test]
 fn a_repository_is_added_once_and_removed_whole() {
     let rig = Rig::new();
-    let add = || {
-        let url = rig.url();
-        repo::change(rig.here.clone(), PanelChange::Add { url })
-    };
-    let (first, second) = block_on(join(add(), add()));
+    let (first, second) = std::thread::scope(|threads| {
+        let first = threads.spawn(|| rig.add(rig.url()));
+        let second = rig.add(rig.url());
+        (first.join().unwrap(), second)
+    });
     assert!(first.is_ok() != second.is_ok(), "both at once");
     let added = first.or(second).unwrap().panels;
     assert_eq!(added[0].origin, Some(rig.url()));
@@ -153,6 +153,21 @@ fn a_repository_is_added_once_and_removed_whole() {
         let name = name.to_owned();
         assert!(rig.change(PanelChange::Remove { name }).is_err());
     }
+}
+
+/// Quitting while a repository is cloned leaves its folder, which a later start
+/// deletes, but not one that another Rho UI may be cloning to.
+#[test]
+fn a_clone_cut_short_is_cleared_once_git_must_have_ended() {
+    let rig = Rig::new();
+    rig.add(rig.url()).unwrap();
+    std::fs::create_dir_all(rig.here.panels.join(".adding-1/.git")).unwrap();
+    let now = SystemTime::now();
+    repo::clear_unfinished(&rig.here.panels, now);
+    assert_eq!(rig.left(), [".adding-1", "build"]);
+    let later = now + PanelChange::DEADLINE + WAIT;
+    repo::clear_unfinished(&rig.here.panels, later);
+    assert_eq!(rig.left(), ["build"]);
 }
 
 /// An update takes what is new and leaves what was changed here. Where the

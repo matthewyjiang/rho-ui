@@ -44,7 +44,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use axum::{
@@ -250,6 +250,11 @@ fn router(
     let acts = updates.scripts.clone();
     let panels = shared.as_ref().ok().and_then(|shared| shared.panels());
     let (own, adding) = (panels.clone(), updates.scripts.clone());
+    if let Some(panels) = panels.clone() {
+        tokio::task::spawn_blocking(move || {
+            crate::panels::repo::clear_unfinished(&panels, SystemTime::now());
+        });
+    }
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
