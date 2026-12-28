@@ -68,6 +68,15 @@ export function act<T = unknown>(name: string, args?: unknown): Promise<T>;
 export function read<T = unknown>(name: string, args?: unknown): Promise<T>;
 /** Opens an `https:`, `http:` or `mailto:` address in the user's browser. Any other is an `Error`. */
 export function openLink(url: string): void;
+/**
+ * Opens a session in Rho UI: the one with this ID on `machine`, one of the user's by the
+ * name Rho UI shows for it, or without one on the computer that runs the panel's program. It works only in
+ * a {@link Press}, until what that returns settles, so also after an awaited `act`. At any
+ * other time it only shows an error. Rho UI says so if the session or machine isn't there.
+ * The panel shows beside that session too where there is room, unless `panel.json` has
+ * `"showInOpenedSession": false`.
+ */
+export function openSession(id: string, machine?: string): void;
 /** Puts text on the user's clipboard. */
 export function copy(text: string): Promise<void>;
 
@@ -98,7 +107,7 @@ export function Toolbar(props: {
 /** A line at the bottom. */
 export function Footer(props: { children?: Children }): JSX.Element;
 /** What something means. Each has its color in the user's theme. */
-export type Tone = "muted" | "success" | "warning" | "danger";
+export type Tone = "muted" | "info" | "success" | "warning" | "danger";
 
 /** Text that can be selected. */
 export function Text(props: { children?: Children; tone?: Tone; strong?: boolean }): JSX.Element;
@@ -124,7 +133,9 @@ export function Row(props: {
   icon?: Icon;
   /** The icon's color. */
   tone?: Tone;
-  /** More about it, after the title. */
+  /** What the icon and its color say, in a word: "Failed". Pointing at the icon shows it, and screen readers say it. */
+  state?: string;
+  /** More about it, after the title, or below it where there is no room. */
   detail?: string;
   /** A few words at the end, such as a time. */
   note?: string;
@@ -134,13 +145,17 @@ export function Row(props: {
   menu?: Children;
   /** What it opens to when pressed. Leave it out for a line that doesn't open. */
   children?: Children;
+  /** Whether it is open, where the view decides that, with `onOpen`. Without it the row does. */
+  open?: boolean;
+  /** It was pressed to open or to shut. */
+  onOpen?: (open: boolean) => void;
 }): JSX.Element;
 
 /** What the user should know. A failed action shows one by itself. */
 export function Notice(props: {
   children?: Children;
   /** `info` unless given. */
-  tone?: "info" | Exclude<Tone, "muted">;
+  tone?: Exclude<Tone, "muted">;
   /** Gives it a cross. */
   onClose?: () => void;
 }): JSX.Element;
@@ -188,6 +203,14 @@ export function Field(props: {
   placeholder?: string;
   /** How many lines it shows, for longer text. */
   lines?: number;
+  /**
+   * What Enter does unless the field is empty; in a field of several lines, Shift+Enter
+   * starts a line. There the setting "Send with" counts too: with Ctrl+Enter, Enter starts a
+   * line, and a phone needs a button to send. While it is busy the text can't be changed. A button that does the
+   * same is an action of its own, which this doesn't make busy. Without it, Enter starts
+   * a line, or in a field of one line confirms the dialog around it.
+   */
+  onSubmit?: Press;
   /** What is wrong with the value. */
   error?: string;
   disabled?: boolean;

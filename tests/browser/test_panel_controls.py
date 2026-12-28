@@ -1,6 +1,7 @@
 """The controls of a custom panel, most of it in the example that uses each of
 them (`examples/panels/gallery`) with its own program."""
 
+import json
 import re
 import shutil
 
@@ -10,7 +11,7 @@ from playwright.sync_api import expect
 from page import LIMIT, middle
 from rho import ROOT
 from test_page import on_a_phone, open_session, open_session_on_a_phone
-from test_panels import Folder
+from test_panels import Folder, kept
 
 expect.set_options(timeout=LIMIT * 1000)
 
@@ -482,6 +483,27 @@ def test_a_panel_on_a_phone_has_room_for_a_finger_and_a_keyboard(page, machine):
     page.wait("the field above the keyboard", is_above)
 
 
+def test_a_view_keeps_which_row_is_open(page, machine):
+    """The example has it in a `saved` value, so a reload finds it open."""
+    install(machine)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-gallery")
+    panel = page.tab.locator(".rho-panel")
+    row = panel.get_by_role("button", name=re.compile("Update the icons, Passed"))
+    row.click()
+    expect(row).to_have_attribute("aria-expanded", "true")
+    note = panel.get_by_role("textbox", name="Note")
+    note.fill("Ask first")
+    page.press("Enter")
+    expect(row).to_contain_text("Ask first")
+    page.wait("the server to keep it", lambda: '2' in kept(machine))
+    page.reload()
+    page.click("open-panel-gallery")
+    expect(row).to_have_attribute("aria-expanded", "true")
+    expect(note).to_have_value("Ask first")
+
+
 @on_a_phone
 def test_a_panels_dialog_stays_above_a_phones_keyboard(page, machine):
     """With the keyboard up, all of a dialog is in what is left of the panel,
@@ -513,3 +535,97 @@ def test_a_panels_dialog_stays_above_a_phones_keyboard(page, machine):
     page.wait("room for the keyboard", lambda: panel.bounding_box()["height"] < whole)
     for part in (dialog.get_by_role("textbox"), dialog.get_by_role("button", name="Add")):
         page.wait("the dialog above the keyboard", lambda part=part: inside(part))
+
+
+@on_a_phone
+def test_a_rows_detail_is_below_its_title_where_there_is_no_room(page, machine):
+    install(machine)
+    page.tab.set_viewport_size({"width": 320, "height": 568})
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-panel-gallery")
+    panel = page.tab.locator(".rho-panel")
+    row = panel.get_by_role("button", name=re.compile("Fix the login page")).bounding_box()
+    title = panel.get_by_text("Fix the login page", exact=True).bounding_box()
+    detail = panel.get_by_text("#4", exact=True).bounding_box()
+    assert detail["y"] >= title["y"] + title["height"] - 1
+    assert detail["y"] + detail["height"] <= row["y"] + row["height"], "it is cut off"
+
+
+SESSIONS = """
+import { Button, Field, Menu, MenuItem, openSession, Panel, signal } from "rho-ui";
+const note = signal("");
+export default () => (
+  <Panel>
+    <Button label="Now" onPress={() => openSession("tally")} />
+    <Button label="Late" onPress={() => openSession("late")} />
+    <Field label="Note" value={note()} onChange={note.set} onSubmit={() => openSession("late")} />
+    <Menu label="Menu"><MenuItem label="Late too" onPress={() => openSession("late")} /></Menu>
+  </Panel>
+);
+"""
+
+
+@on_a_phone
+def test_a_press_brings_the_session_into_view(page, machine):
+    """The panel covers it until then."""
+    Folder(machine, SESSIONS)
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    assert page.find("right-panel")
+    panel.get_by_role("button", name="Now").tap()
+    page.wait("the panel to go", lambda: not page.find("right-panel"))
+
+
+def test_a_double_click_opens_a_session_still_to_come(page, machine, daemon):
+    """A press gives up what waits to open, but not the second of the same. A
+    menu is gone by then, so that one asks for nothing."""
+    Folder(machine, SESSIONS)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    daemon.save_session("late")
+    panel = page.tab.locator(".rho-panel")
+    panel.get_by_role("button", name="Menu").click()
+    panel.get_by_role("menuitem", name="Late too").dblclick()
+    daemon.list_sessions()
+    page.wait("the session", lambda: page.tab.evaluate("location.href").count("late"))
+
+
+def test_a_session_that_opens_late_takes_no_typing(page, machine, daemon):
+    """The panel is no part of the canvas, whose presses and keys Rho UI hears
+    itself. It comes along to that session, with what was typed, unless its
+    `panel.json` says no."""
+    config = Folder(machine, SESSIONS).at / "panel.json"
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    note = panel.get_by_role("textbox", name="Note")
+    daemon.save_session("late")
+    panel.get_by_role("button", name="Late").click()
+    note.click()
+    page.tab.keyboard.type("Not ")
+    daemon.list_sessions()
+    page.wait("the session in the list", lambda: page.find("session-local-late"))
+    page.tab.keyboard.type("yet")
+    expect(note).to_have_value("Not yet")
+    assert page.find("panel-view"), "the session on screen has the panel's tab"
+    kept = json.loads(config.read_text())
+    config.write_text(json.dumps(kept | {"title": "Stays", "showInOpenedSession": False}))
+    page.wait("the edit", lambda: page.find("Stays"))
+    panel.get_by_role("button", name="Late").click()
+    page.wait("the session alone", lambda: not page.find("panel-view"))
+    page.click("session-local-tally")
+    config.write_text(json.dumps(kept))
+    page.wait("the edit", lambda: page.find("Rows"))
+    note.click()
+    page.press("Enter")
+    page.wait("the session", lambda: page.tab.evaluate("location.href").count("late"))
+    page.wait("the panel beside it", lambda: page.find("panel-view"))
+    page.wait("the keyboard to leave the panel", lambda: page.tab.evaluate("document.activeElement.matches('body > textarea')"))
+    page.tab.keyboard.type("Hello")
+    page.wait("the message", lambda: page.value("composer") == "Hello")
+    expect(note).to_have_value("Not yet")

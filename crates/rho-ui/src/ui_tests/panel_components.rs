@@ -583,6 +583,82 @@ fn a_view_can_draw_something_else_for_nothing() {
     });
 }
 
+/// The key that sends in a panel's field does so once, however often it is
+/// pressed, and Shift+Enter starts a line, or Enter where another key sends.
+#[test]
+fn enter_in_a_field_sends_once() {
+    let view = "import { act, Button, Field, Panel, signal } from \"rho-ui\";
+        const text = signal(\"\");
+        const send = () => { act(\"send\", text()); return new Promise(() => {}); };
+        export default () => <Panel>
+            <Button label=\"Free\" onPress={() => { act(\"free\"); }} />
+            <Field label=\"Reply\" lines={3} value={text()}
+                onChange={(typed) => { text.set(typed); act(\"typed\", typed); }} onSubmit={send} />
+        </Panel>;";
+    alone(|| {
+        let (mut ui, program) = open("panel-enter", view, Ok(json!({})));
+        ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+        drawn(&mut ui);
+        let asked = |name: &str| {
+            let calls = program.asked.borrow();
+            let named = calls.iter().filter_map(|call| match call {
+                PanelCall::Act { name: act, args } if act == name => Some(args.clone()),
+                _ => None,
+            });
+            named.collect::<Vec<_>>()
+        };
+        let until = |ui: &mut Harness, what: &str, ready: &dyn Fn() -> bool| {
+            ui.poll(
+                WAIT,
+                what,
+                |ui| {
+                    ui.frame();
+                    ready()
+                },
+                Harness::labels_seen,
+            );
+        };
+        ui.act(|window, cx| {
+            let field = ClickOptions::default().with_offset(gpui_kit::point(px(60.), px(100.)));
+            window.click_with_options("panel-view", field, cx);
+        });
+        drawn(&mut ui);
+        // Nothing to send yet.
+        ui.act(|window, cx| window.press("enter", cx));
+        let types = |ui: &mut Harness, keys: &[(&str, &str)]| {
+            for (key, typed) in keys {
+                ui.act(|window, cx| window.press(key, cx));
+                until(ui, key, &|| asked("typed").last() == Some(&json!(typed)));
+            }
+        };
+        types(
+            &mut ui,
+            &[("a", "a"), ("shift-enter", "a\n"), ("b", "a\nb")],
+        );
+        // A phone's keyboard has no Shift+Enter: there, as in Rho UI's own
+        // message box, a line takes this setting.
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.send_key = SendKey::ModEnter;
+            settings.apply(cx);
+        });
+        drawn(&mut ui);
+        types(&mut ui, &[("enter", "a\nb\n"), ("c", "a\nb\nc")]);
+        ui.act(|window, cx| window.press("secondary-enter", cx));
+        until(&mut ui, "the text to be sent", &|| {
+            !asked("send").is_empty()
+        });
+        ui.act(|window, cx| {
+            window.press("secondary-enter", cx);
+            let free = ClickOptions::default().with_offset(gpui_kit::point(px(30.), px(24.)));
+            window.click_with_options("panel-view", free, cx);
+        });
+        // Heard after the Enter before it.
+        until(&mut ui, "the press", &|| !asked("free").is_empty());
+        assert_eq!(asked("send"), [json!("a\nb\nc")]);
+    });
+}
+
 /// The color in `window`'s bottom right corner, which the panel fills.
 fn corner(ui: &mut Harness, window: AnyWindowHandle) -> [u8; 4] {
     let shown = ui

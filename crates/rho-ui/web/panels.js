@@ -34,6 +34,7 @@ document.addEventListener("pointermove", (event) => {
 // canvas's hidden textarea. After a press on text, or once the panel with the
 // keyboard is gone, the page's body has it.
 const EDITING = /^([acvxyz]|Arrow.*|Backspace|Delete|Home|End)$/i;
+const MODIFIER = /^(Alt|AltGraph|Control|Meta|Shift)$/;
 document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || EDITING.test(event.key)) return;
   if (event.target !== document.body && ![...open].some(({ element }) => element.contains(event.target))) return;
@@ -118,6 +119,8 @@ function box() {
       if (element.contains(focused)) focused.scrollIntoView({ block: "nearest" });
     });
   }).observe(element);
+  // Before a control hears it, which may ask Rho UI for something.
+  element.addEventListener("keydown", (event) => element.used(event), true);
   return element;
 }
 
@@ -125,8 +128,9 @@ class Panel {
   /**
    * `ask(name, json, resolve, reject)` answers the code's `host.call`s and
    * `say(why, ended)` hears an error, which may be the end of the code. Tab
-   * out of the panel calls `leave(back)`, `pressed(x, y)` says where on the
-   * canvas a press in it would have been, and `taken()` says that a press or
+   * out of the panel calls `leave(back)`, `pressed(x, y, again)` says where on
+   * the canvas a press in it would have been, and whether it is the second of a
+   * double click, and `taken()` says that a press or
    * a script gave the keyboard to something in it.
    */
   constructor(ask, say, leave, taken, pressed) {
@@ -149,10 +153,17 @@ class Panel {
     this.element.prepend(this.ends[0]);
     this.element.append(this.ends[1]);
     this.element.onfocusin = ({ target }) => { if (!this.ends.includes(target)) taken(); };
-    this.element.onpointerdown = ({ clientX, clientY }) => {
-      pressed(clientX, clientY - canvasTop());
+    let last = { x: 0, y: 0, at: -Infinity };
+    this.element.onpointerdown = ({ clientX: x, clientY: y, timeStamp: at, pointerType }) => {
+      const near = pointerType === "touch" ? 24 : 5;
+      pressed(x, y - canvasTop(), at - last.at < 500 && Math.hypot(x - last.x, y - last.y) < near);
+      last = { x, y, at };
       // A menu that this closed gave the keyboard back to what had it.
       taken();
+    };
+    // The canvas hears no key. One held down belongs to the first.
+    this.element.used = ({ key, repeat }) => {
+      if (!repeat && !MODIFIER.test(key)) ask("used", "null", () => {}, () => {});
     };
     this.leave = leave;
     open.add(this);

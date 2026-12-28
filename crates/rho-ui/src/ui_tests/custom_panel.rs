@@ -53,13 +53,14 @@ impl Program {
 }
 
 /// The panel's folder, as last written at `written`.
-fn folder(written: &str) -> PanelFolder {
+pub(super) fn folder(written: &str) -> PanelFolder {
     PanelFolder {
         name: "tickets".to_owned(),
         config: Ok(PanelConfig {
             title: "Tickets".to_owned(),
             command: vec!["true".to_owned()],
             icon: Some("inbox".to_owned()),
+            show_in_opened_session: true,
         }),
         view_written: written.to_owned(),
     }
@@ -80,10 +81,16 @@ pub(super) fn open(
     };
     let mut ui = Harness::start(name, script);
     ui.open_old_session();
-    let program = Program::install(view, shows, &mut ui);
+    let program = show(&mut ui, view, shows);
+    (ui, program)
+}
+
+/// Puts that panel on screen in `ui`, beside the session that is open.
+pub(super) fn show(ui: &mut Harness, view: &str, shows: Result<Value, String>) -> Program {
+    let program = Program::install(view, shows, ui);
     ui.toggle_panel_key();
     ui.click("open-panel-tickets");
-    (ui, program)
+    program
 }
 
 /// Runs `test` in a process of its own, as nextest does each: nsh draws for

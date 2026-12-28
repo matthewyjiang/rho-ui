@@ -38,6 +38,8 @@ use crate::{
     design::{space, Notice, Tone, FINGER, TOOL},
     desktop::{hand, Handed},
     panels::{Kept, Panel, Panels, View},
+    settings::{SendKey, Settings},
+    sidebar::{SidebarEvent, SidebarView},
     window_fit::Room,
 };
 
@@ -57,7 +59,9 @@ enum Heard {
 
 /// The names of a [`Call`].
 #[cfg(not(target_family = "wasm"))]
-const CALLS: &[&str] = &["act", "read", "save", "icon", "open", "copy", "failed"];
+const CALLS: &[&str] = &[
+    "act", "read", "save", "icon", "open", "copy", "session", "failed",
+];
 
 /// A `host.call` of the code's, or a `host.post`.
 #[derive(Deserialize)]
@@ -75,8 +79,13 @@ enum Call {
     Open(String),
     /// Puts text on the clipboard.
     Copy(String),
+    /// Opens a session, of the machine Rho UI calls that or of its own.
+    Session { id: String, machine: Option<String> },
     /// Says an error that nobody caught.
     Failed(String),
+    /// The user presses or types something in it. Only a page says so: in the
+    /// desktop app the window hears it.
+    Used,
 }
 
 impl Heard {
@@ -112,6 +121,8 @@ struct Hearing {
 /// A panel's surface, one for all the sessions that have its tab open.
 pub(super) struct PanelSurface {
     panel: Entity<Panel>,
+    /// What it opens sessions with.
+    sidebar: Entity<SidebarView>,
     /// What runs the code, and what hears it. Made with the first code there
     /// is, and kept.
     script: Option<(Script, Hearing)>,
@@ -131,6 +142,7 @@ pub(super) struct PanelSurface {
 impl PanelSurface {
     pub(super) fn new(
         panel: Entity<Panel>,
+        sidebar: Entity<SidebarView>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -145,6 +157,7 @@ impl PanelSurface {
         cx.on_release(Self::stop).detach();
         let mut this = Self {
             panel,
+            sidebar,
             script: None,
             code: None,
             look: None,
@@ -270,6 +283,24 @@ impl PanelSurface {
             Call::Icon(name) => drawing(&name, cx).map(Value::String),
             Call::Open(url) => {
                 hand(Handed::Page(url), cx);
+                Ok(Value::Null)
+            }
+            Call::Session { id, machine } => {
+                let session = id.as_str().into();
+                let of = self.panel.read(cx);
+                let panel = of.goes_along().then(|| of.name().to_owned());
+                (self.sidebar).update(cx, |_, cx| {
+                    cx.emit(SidebarEvent::OpenNamed {
+                        session,
+                        machine,
+                        panel,
+                    });
+                });
+                Ok(Value::Null)
+            }
+            Call::Used => {
+                self.sidebar
+                    .update(cx, |_, cx| cx.emit(SidebarEvent::PanelUsed));
                 Ok(Value::Null)
             }
             Call::Copy(text) => {
@@ -418,8 +449,10 @@ impl RightPanel {
                     }
                     _ => None,
                 });
-                let view = running
-                    .unwrap_or_else(|| cx.new(|cx| PanelSurface::new(panel.clone(), window, cx)));
+                let view = running.unwrap_or_else(|| {
+                    let sidebar = this.sidebar.clone();
+                    cx.new(|cx| PanelSurface::new(panel.clone(), sidebar, window, cx))
+                });
                 let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
                 let set = this.set_mut()?;
                 let key = set.next_key(Surface::Custom);
@@ -584,6 +617,7 @@ fn look(window: &Window, cx: &App) -> Look {
     let touch = Room::of(window) == Room::Page;
     let event = json!({
         "touch": touch,
+        "enterSends": cx.global::<Settings>().send_key == SendKey::Enter,
         "tokens": { "cssVars": {
             "theme": {
                 "radius": fixed(radius),

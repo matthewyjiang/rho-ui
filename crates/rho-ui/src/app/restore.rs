@@ -6,14 +6,17 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{AnyWindowHandle, App, Context, InteractiveElement, Window};
+use gpui_kit::{
+    canvas, AnyWindowHandle, App, Context, DispatchPhase, InteractiveElement, KeyDownEvent,
+    MouseDownEvent, ParentElement, Styled as _, Window,
+};
 use rho_ui_core::{DaemonId, SessionListing};
 use serde::{Deserialize, Serialize};
 
 use super::{
     MachineId, MachineStatus, Pane, RhoApp, SessionId, SessionKey, SessionLink, SessionsRead,
 };
-use crate::{failure, machines::KnownDaemons, store::Key};
+use crate::{failure, machines::KnownDaemons, store::Key, window_fit::Room};
 
 const NOT_OPENED: &str = "Couldn't open the session";
 
@@ -34,6 +37,11 @@ pub(super) struct Pending {
     key: SessionKey,
     from: Source,
     cwd: Option<PathBuf>,
+    /// Whether a press or a key drops it, so that it takes neither the page
+    /// nor the keyboard from someone who went on meanwhile.
+    yields: bool,
+    /// The custom panel that asked for it and is to show there too.
+    panel: Option<String>,
 }
 
 enum Source {
@@ -79,6 +87,8 @@ impl Pending {
             key,
             from: Source::LastRun(saved.daemon, epoch),
             cwd: saved.cwd,
+            yields: true,
+            panel: None,
         })
     }
 }
@@ -114,8 +124,7 @@ impl RhoApp {
     ) {
         if let Some(link) = link {
             let id = Self::linked_session(&link, cx);
-            let row = self.sidebar.read(cx).row(&id);
-            let listed = row.is_some_and(|row| row.listed() && !row.only_heard());
+            let listed = self.lists(&id, cx);
             let status = self.machines.read(cx).status(&id.machine).cloned();
             match status {
                 Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) if !listed => {
@@ -125,6 +134,8 @@ impl RhoApp {
                         key: id,
                         from: Source::Link(link),
                         cwd: None,
+                        yields: false,
+                        panel: None,
                     });
                     self.refresh_sessions(&machine, cx);
                     return;
@@ -140,6 +151,84 @@ impl RhoApp {
             }
         }
         self.put_address_back(cx);
+    }
+
+    /// Whether the sidebar lists session `id` as its machine does.
+    fn lists(&self, id: &SessionKey, cx: &App) -> bool {
+        let row = self.sidebar.read(cx).row(id);
+        row.is_some_and(|row| row.listed() && !row.only_heard())
+    }
+
+    /// Opens `session` of the machine Rho UI calls `machine`, or of this one,
+    /// as [`Self::open_link`] does. It waits for a list only from a machine
+    /// that is connected, and only until the user does something else.
+    pub(super) fn open_named(
+        &mut self,
+        session: &SessionId,
+        machine: Option<&str>,
+        panel: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = if let Some(name) = machine {
+            let machines = self.machines.read(cx).iter();
+            let called = machines.filter(|it| it.label == name);
+            let called: Vec<_> = called.map(|it| it.id.clone()).collect();
+            let [id] = called.as_slice() else {
+                let why = if called.is_empty() {
+                    format!("“{name}” isn't one of your machines in Rho UI.")
+                } else {
+                    format!("More than one of your machines is called “{name}”.")
+                };
+                failure::tell(NOT_OPENED, why, window, cx);
+                return;
+            };
+            id.clone()
+        } else {
+            MachineId::local()
+        };
+        let ready = matches!(
+            self.machines.read(cx).status(&id),
+            Some(MachineStatus::Ready { .. })
+        );
+        let key = SessionKey::new(id.clone(), session.clone());
+        if !ready && !self.lists(&key, cx) {
+            self.not_connected(&id, NOT_OPENED, window, cx);
+            return;
+        }
+        let link = SessionLink {
+            session: session.clone(),
+            machine: (!id.is_local()).then(|| id.to_string()),
+        };
+        self.open_link(Some(link), window, cx);
+        let waits = self.restore.as_mut();
+        if let Some(waits) = waits.filter(|it| it.is_link() && it.key == key) {
+            waits.yields = true;
+            waits.panel = panel;
+            cx.notify();
+        } else {
+            Self::bring_panel(key, panel, window, cx);
+        }
+    }
+
+    /// Shows the custom `panel` beside session `key` once that is on screen,
+    /// where there is room for both.
+    fn bring_panel(
+        key: SessionKey,
+        panel: Option<String>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(panel) = panel.filter(|_| Room::of(window) == Room::Sides) else {
+            return;
+        };
+        // After the sidebar's event, which opens it.
+        cx.defer_in(window, move |this, window, cx| {
+            if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == key) {
+                this.panel
+                    .update(cx, |tabs, cx| tabs.pick_panel(&panel, window, cx));
+            }
+        });
     }
 
     /// Opens the session a link waits for if the first `page` of `machine`'s
@@ -270,17 +359,49 @@ impl RhoApp {
         }
     }
 
-    pub(super) fn cancel_restore_on_input<E: InteractiveElement>(
+    pub(super) fn cancel_restore_on_input<E: InteractiveElement + ParentElement>(
         &self,
         root: E,
         cx: &Context<'_, Self>,
     ) -> E {
-        // One asked for gives way only to another.
-        if self.restore.as_ref().is_none_or(Pending::is_link) {
+        let Some(waits) = self.restore.as_ref().filter(|it| it.yields) else {
             return root;
-        }
-        root.capture_any_mouse_down(cx.listener(|this, _, _, _| this.restore = None))
-            .capture_key_down(cx.listener(|this, _, _, _| this.restore = None))
+        };
+        // A second click, or a key held down, belongs to the first, which may
+        // have asked for it.
+        let pressed = cx.listener(|this, press: &MouseDownEvent, _, _| {
+            if press.click_count < 2 {
+                this.drop_restore();
+            }
+        });
+        let root = if waits.is_link() {
+            // The root hears no press on what lies over it, such as a phone's
+            // right panel or a custom panel's view, which may have asked.
+            let hook = canvas(
+                |_, _, _| (),
+                |_, (), window, _| {
+                    window.on_mouse_event(move |press, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            pressed(press, window, cx);
+                        }
+                    });
+                },
+            );
+            root.child(hook.absolute().size_0())
+        } else {
+            root.capture_any_mouse_down(pressed)
+        };
+        root.capture_key_down(cx.listener(|this, key: &KeyDownEvent, _, _| {
+            if !key.is_held {
+                this.drop_restore();
+            }
+        }))
+    }
+
+    /// The user goes on: what waits to open no longer does, but for what a
+    /// page's address asks for.
+    pub(super) fn drop_restore(&mut self) {
+        self.restore.take_if(|it| it.yields);
     }
 
     pub(super) fn remember_session(&self, cx: &App) {
@@ -432,6 +553,8 @@ impl RhoApp {
                 key,
                 from: Source::LastRun(identity.id.clone(), attempt.epoch),
                 cwd: None,
+                yields: true,
+                panel: None,
             });
         }
         self.refresh_sessions(&machine, cx);
@@ -448,6 +571,7 @@ impl RhoApp {
             if Self::linked_session(link, cx) == pending.key {
                 self.go_to_session(Some(&pending.key), window, cx);
                 self.put_address_back(cx);
+                Self::bring_panel(pending.key, pending.panel, window, cx);
             } else {
                 self.open_link(Some(link.clone()), window, cx);
             }

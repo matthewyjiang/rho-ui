@@ -68,7 +68,7 @@ pub(super) struct Script {
     _say: Closure<dyn Fn(String, bool)>,
     _leave: Closure<dyn Fn(bool)>,
     _taken: Closure<dyn Fn()>,
-    _pressed: Closure<dyn Fn(f32, f32)>,
+    _pressed: Closure<dyn Fn(f32, f32, bool)>,
 }
 
 impl Drop for Script {
@@ -132,13 +132,13 @@ impl Script {
                 });
             }
         });
-        let pressed = Closure::<dyn Fn(f32, f32)>::new({
+        let pressed = Closure::<dyn Fn(f32, f32, bool)>::new({
             let (focus, shown, app) = (focus.clone(), window.window_handle(), cx.to_async());
             let has = Rc::clone(&has);
-            move |x, y| {
+            move |x, y, again| {
                 let _ = app.clone().update_window(shown, |_, window, cx| {
                     has.set(!focus.is_focused(window));
-                    press(at(x, y), window, cx);
+                    press(at(x, y), if again { 2 } else { 1 }, window, cx);
                 });
             }
         });
@@ -205,15 +205,15 @@ impl Script {
 }
 
 /// Has GPUI hear of a press on a panel's element, which closes a menu.
-fn press(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+fn press(position: Point<Pixels>, click_count: usize, window: &mut Window, cx: &mut App) {
     let down = MouseDownEvent {
         position,
-        click_count: 1,
+        click_count,
         ..MouseDownEvent::default()
     };
     let up = MouseUpEvent {
         position,
-        click_count: 1,
+        click_count,
         ..MouseUpEvent::default()
     };
     window.dispatch_event(PlatformInput::MouseDown(down), cx);
