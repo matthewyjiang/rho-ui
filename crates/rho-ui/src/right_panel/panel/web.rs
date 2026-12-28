@@ -12,8 +12,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     canvas, deferred, div, point, AnyElement, App, AppContext as _, Bounds, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point,
-    Styled as _, Subscription, Window,
+    HitboxBehavior, InteractiveElement as _, IntoElement as _, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, PlatformInput, Point, Styled as _, Subscription, Window,
 };
 use js_sys::{Array, Function, Object, Reflect};
 use rho_ui_core::panel::PanelCode;
@@ -68,6 +68,7 @@ pub(super) struct Script {
     _say: Closure<dyn Fn(String, bool)>,
     _leave: Closure<dyn Fn(bool)>,
     _taken: Closure<dyn Fn()>,
+    _pressed: Closure<dyn Fn(f32, f32)>,
 }
 
 impl Drop for Script {
@@ -131,7 +132,23 @@ impl Script {
                 });
             }
         });
-        let args = [ask.as_ref(), say.as_ref(), leave.as_ref(), taken.as_ref()];
+        let pressed = Closure::<dyn Fn(f32, f32)>::new({
+            let (focus, shown, app) = (focus.clone(), window.window_handle(), cx.to_async());
+            let has = Rc::clone(&has);
+            move |x, y| {
+                let _ = app.clone().update_window(shown, |_, window, cx| {
+                    has.set(!focus.is_focused(window));
+                    press(at(x, y), window, cx);
+                });
+            }
+        });
+        let args = [
+            ask.as_ref(),
+            say.as_ref(),
+            leave.as_ref(),
+            taken.as_ref(),
+            pressed.as_ref(),
+        ];
         let page = PANEL
             .with(|panel| Reflect::construct(panel, &args.into_iter().collect()))
             .expect("Rho UI's own code runs");
@@ -152,6 +169,7 @@ impl Script {
             _say: say,
             _leave: leave,
             _taken: taken,
+            _pressed: pressed,
         }
     }
 
@@ -181,6 +199,22 @@ impl Script {
             .child(place(&self.page))
             .into_any_element()
     }
+}
+
+/// Has GPUI hear of a press on a panel's element, which closes a menu.
+fn press(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let down = MouseDownEvent {
+        position,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }
 
 /// Has GPUI hear the keyboard again, through its hidden field.

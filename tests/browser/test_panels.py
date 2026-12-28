@@ -114,7 +114,9 @@ def test_a_menu_and_a_dialog_lie_over_the_panel(page, machine):
     spot = int((left + right) / 2 - panel[0]), int(bottom + 2 - panel[1])
     lit, shaded = alone.getpixel(spot), page.picture("panel-view").getpixel(spot)
     assert sum(shaded) < sum(lit), "the menu's shadow falls on the panel"
-    page.press("Escape")
+    # A press on the panel closes it, as one on the canvas does.
+    page.tab.mouse.click((left + right) / 2, bottom + 100)
+    page.tab.mouse.move(0, 0)
     page.wait("the panel to be whole", lambda: page.picture("panel-view").tobytes() == alone.tobytes())
 
     page.click("composer")

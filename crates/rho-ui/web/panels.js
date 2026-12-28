@@ -65,6 +65,8 @@ const quiet = (engine) => {
   if (engine.ran) engine.player.then((player) => player.stop()).catch(() => {});
 };
 
+const canvasTop = () => document.querySelector("body > canvas")?.getBoundingClientRect().top ?? 0;
+
 // Which way Tab goes, for a panel that it reaches.
 let back = false;
 document.addEventListener("keydown", (event) => { if (event.key === "Tab") back = event.shiftKey; }, true);
@@ -98,10 +100,11 @@ class Panel {
   /**
    * `ask(name, json, resolve, reject)` answers the code's `host.call`s and
    * `say(why, ended)` hears an error, which may be the end of the code. Tab
-   * out of the panel calls `leave(back)`, and `taken()` says that a press or
+   * out of the panel calls `leave(back)`, `pressed(x, y)` says where on the
+   * canvas a press in it would have been, and `taken()` says that a press or
    * a script gave the keyboard to something in it.
    */
-  constructor(ask, say, leave, taken) {
+  constructor(ask, say, leave, taken, pressed) {
     this.say = say;
     const kept = idle.pop();
     this.element = kept?.element ?? Object.assign(document.createElement("div"), { className: "rho-panel" });
@@ -122,8 +125,10 @@ class Panel {
     this.element.append(this.ends[1]);
     this.element.onfocusin = ({ target }) => { if (!this.ends.includes(target)) taken(); };
     // nsh's controls don't take the focus from the canvas's textarea.
-    this.element.onpointerdown = () => {
+    this.element.onpointerdown = ({ clientX, clientY }) => {
       if (!this.element.contains(document.activeElement)) document.activeElement?.blur();
+      pressed(clientX, clientY - canvasTop());
+      // A menu that this closed gave the keyboard back to what had it.
       taken();
     };
     this.leave = leave;
@@ -214,7 +219,7 @@ class Panel {
   place(...placed) {
     this.placed = placed;
     const [[x, y, w, h], [sx, sy, sw, sh], holes, radius, dim] = placed;
-    const top = document.querySelector("body > canvas")?.getBoundingClientRect().top ?? 0;
+    const top = canvasTop();
     this.left = x;
     this.dim = dim;
     this.pass();
