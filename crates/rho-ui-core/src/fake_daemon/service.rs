@@ -132,6 +132,66 @@ pub(super) struct Fake {
 }
 
 impl Fake {
+    fn stage_steer(&self, query: SessionSteerQuery) -> Result<SessionSteerResponse, RpcError> {
+        let mut state = self.lock();
+        if state.uploads.is_none() && query.idempotency_key.is_some() {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "unexpected steer key",
+            ));
+        }
+        state.steers.record(&query);
+        state.require(&query.params.session, SessionCapability::Steer)?;
+        if let Some(key) = &query.idempotency_key {
+            if let Some(id) = state.session(&query.params.session)?.staged.get(key) {
+                return Ok(SessionSteerResponse { id: id.clone() });
+            }
+        }
+        if let Some(expected) = &query.expected_turn {
+            let active = state.session(&query.params.session)?.turn.as_ref();
+            if active.is_none_or(|turn| &turn.id != expected) {
+                return Err(not_steerable());
+            }
+        }
+        let id = state.steers.name(&query)?;
+        let content = steers::user_content(&query);
+        let params = query.params;
+        let date = state.next_date();
+        let session = state.session(&params.session)?;
+        session.allow_prompt(&content)?;
+        let Some(turn) = session.turn.as_mut().filter(|turn| turn.input.is_none()) else {
+            return Err(not_steerable());
+        };
+        if let Some(key) = query.idempotency_key {
+            session.staged.insert(key, id.clone());
+        }
+        if params.text == "wait" || params.text.starts_with("Wait ") {
+            turn.queued.push(id.clone());
+            return Ok(SessionSteerResponse { id });
+        }
+        if params.text == "taken" {
+            turn.queued.push(id.clone());
+            turn.delivered.push(id.clone());
+            session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
+            return Ok(SessionSteerResponse { id });
+        }
+        session.publish(SessionEvent::UserMessage {
+            message: MessageId::new(format!("u-{id}")),
+            content,
+            steer: Some(id.clone()),
+        });
+        // The steer is saved with the session, as a prompt is.
+        session.updated_at = date;
+        if params.text == "keep going" {
+            return Ok(SessionSteerResponse { id });
+        }
+        if let Some((start, _)) = starts_process(&params.text) {
+            start(session, format!("p-{id}"));
+        }
+        session.answer(&format!("m-{id}"), &format!("steered: {}", params.text));
+        Ok(SessionSteerResponse { id })
+    }
+
     /// Shows a turn of `session` as running until [`Answers::PromptStarts`]
     /// is released, if it is held.
     async fn start_slowly(&self, session: &SessionId) -> Result<(), RpcError> {
@@ -1746,57 +1806,10 @@ impl Service for Fake {
         &self,
         query: SessionSteerQuery,
     ) -> Result<SessionSteerResponse, RpcError> {
-        let mut state = self.lock();
-        state.steers.record(&query);
-        state.require(&query.params.session, SessionCapability::Steer)?;
-        if let Some(key) = &query.idempotency_key {
-            if let Some(id) = state.session(&query.params.session)?.staged.get(key) {
-                return Ok(SessionSteerResponse { id: id.clone() });
-            }
-        }
-        if let Some(expected) = &query.expected_turn {
-            let active = state.session(&query.params.session)?.turn.as_ref();
-            if active.is_none_or(|turn| &turn.id != expected) {
-                return Err(not_steerable());
-            }
-        }
-        let id = state.steers.name(&query)?;
-        let content = steers::user_content(&query);
-        let params = query.params;
-        let date = state.next_date();
-        let session = state.session(&params.session)?;
-        session.allow_prompt(&content)?;
-        let Some(turn) = session.turn.as_mut().filter(|turn| turn.input.is_none()) else {
-            return Err(not_steerable());
-        };
-        if let Some(key) = query.idempotency_key {
-            session.staged.insert(key, id.clone());
-        }
-        if params.text == "wait" || params.text.starts_with("Wait ") {
-            turn.queued.push(id.clone());
-            return Ok(SessionSteerResponse { id });
-        }
-        if params.text == "taken" {
-            turn.queued.push(id.clone());
-            turn.delivered.push(id.clone());
-            session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
-            return Ok(SessionSteerResponse { id });
-        }
-        session.publish(SessionEvent::UserMessage {
-            message: MessageId::new(format!("u-{id}")),
-            content,
-            steer: Some(id.clone()),
-        });
-        // The steer is saved with the session, as a prompt is.
-        session.updated_at = date;
-        if params.text == "keep going" {
-            return Ok(SessionSteerResponse { id });
-        }
-        if let Some((start, _)) = starts_process(&params.text) {
-            start(session, format!("p-{id}"));
-        }
-        session.answer(&format!("m-{id}"), &format!("steered: {}", params.text));
-        Ok(SessionSteerResponse { id })
+        let answer = self.stage_steer(query)?;
+        let wait = self.lock().answer_holds.of(Answers::Steers).arrive();
+        hold::released(wait).await?;
+        Ok(answer)
     }
 
     async fn unsteer_session(

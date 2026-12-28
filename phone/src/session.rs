@@ -1,9 +1,18 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
     Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging, PromptKey,
-    SessionTimeline, SessionWriter, TimelinePage, TurnState,
+    RunningTurn, SessionTimeline, SessionWriter, TimelinePage, TurnState,
 };
 use std::sync::Arc;
+
+type Submission = (String, PromptKey, Option<RunningTurn>);
+
+fn submission(text: &str, turn: Option<RunningTurn>, retry: Option<Submission>) -> Submission {
+    // A prompt and a steer with the same key are unrelated to Rho.
+    retry
+        .filter(|(last, ..)| last == text)
+        .unwrap_or_else(|| (text.to_owned(), PromptKey::new(), turn))
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Open {
@@ -23,7 +32,7 @@ pub struct Open {
     pub details: Signal<bool>,
     client: Signal<Arc<Client>>,
     target: Signal<(String, String)>,
-    retry: Signal<Option<(String, PromptKey)>>,
+    retry: Signal<Option<Submission>>,
 }
 
 impl Open {
@@ -156,23 +165,29 @@ impl Open {
         let client = self.client.get();
         let text = self.draft.get();
         let stop = text.trim().is_empty();
-        let retry = self.retry.get().filter(|(last, _)| last == &text);
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
             TurnState::Running { turn } | TurnState::NeedsYou { turn } => Some(turn.clone()),
             _ => None,
         });
-        let steer = retry.is_none() && turn.is_some();
         self.busy.set(true);
         self.error.set(String::new());
         spawn(async move {
             let result = if stop {
                 client.stop(&m, &id, turn).await
-            } else if steer {
-                client.steer(&m, &id, &text, vec![]).await
             } else {
-                let (_, key) = retry.unwrap_or_else(|| (text.clone(), PromptKey::new()));
-                self.retry.set(Some((text.clone(), key.clone())));
-                client.prompt(&m, &id, &text, vec![], &key).await
+                let send = submission(&text, turn, self.retry.get());
+                self.retry.set(Some(send.clone()));
+                let (_, key, steer) = send;
+                if let Some(turn) = steer {
+                    let result = client.steer(&m, &id, &text, vec![], &key, turn.key).await;
+                    if matches!(result, Err(ClientError::Busy { .. })) {
+                        // No turn took it. Leave the draft for a fresh send.
+                        self.retry.set(None);
+                    }
+                    result
+                } else {
+                    client.prompt(&m, &id, &text, vec![], &key).await
+                }
             };
             self.busy.set(false);
             match result {
@@ -283,6 +298,21 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
+
+    #[test]
+    fn retry_after_the_turn_ends_is_still_the_same_steer() {
+        let turn = RunningTurn {
+            key: None,
+            index: None,
+            since: std::time::UNIX_EPOCH,
+            delay: None,
+        };
+        let first = submission("wait", Some(turn), None);
+        assert_eq!(submission("wait", None, Some(first.clone())), first);
+        let (_, key, turn) = submission("new message", None, Some(first.clone()));
+        assert_ne!(key, first.1);
+        assert!(turn.is_none());
+    }
 
     #[component]
     fn ReusedRequest() -> impl IntoElement {

@@ -88,6 +88,16 @@ impl FakeDaemon {
         self.service.lock().steers.no_queue = true;
     }
 
+    /// How many steers the running turn has yet to read.
+    pub fn unread_steers(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .and_then(|s| s.turn.as_ref())
+            .map_or(0, |turn| turn.queued.len())
+    }
+
     /// Has the model of session `id` read `text`, its first unread steer.
     ///
     /// # Panics
