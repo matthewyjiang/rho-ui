@@ -61,7 +61,7 @@ pub(super) fn tally(
 /// What a row says of the sessions under its own, in the sidebar and in an
 /// Agents tab.
 pub(crate) struct Under {
-    /// All of it: "5 agents · 1 needs you · 2 working".
+    /// All of it: "5 agents · 1 needs you · 2 in progress".
     pub(crate) label: SharedString,
     pub(crate) icon: Lucide,
     pub(crate) color: Hsla,
@@ -71,49 +71,32 @@ pub(crate) struct Under {
 }
 
 impl Under {
-    /// What the sidebar says of `counts` beside `own`, the session's own
-    /// status, if any of it presses.
-    pub(crate) fn of(counts: Counts, own: Option<Status>, theme: &Theme) -> Option<Self> {
-        let parts = [
-            (counts.failed, Status::Failed, "failed"),
-            (counts.done, Status::Done, "done"),
-            (counts.working, Status::Working(None), "working"),
-        ];
-        Self::pressing(counts, &parts, own, theme)
-    }
-
-    /// What a row in an Agents tab says of `counts` beside `own`: not that
-    /// some are Done, or first that some failed, as their starter reads that.
+    /// What is said of `counts` beside `own`, the session's own status, if
+    /// any of it presses: not that some are Done, or first that some failed,
+    /// as their starter reads that.
     pub(crate) fn in_agents(counts: Counts, own: Option<Status>, theme: &Theme) -> Option<Self> {
         let parts = [
-            (counts.in_progress, Status::Working(None), "in progress"),
-            (counts.failed, Status::Failed, "failed"),
+            (
+                counts.waiting,
+                Status::NeedsYou(None),
+                "needs you",
+                "need you",
+            ),
+            (
+                counts.in_progress,
+                Status::Working(None),
+                "in progress",
+                "in progress",
+            ),
+            (counts.failed, Status::Failed, "failed", "failed"),
         ];
-        Self::pressing(counts, &parts, own, theme)
-    }
-
-    /// `counts`' sessions that need the user, then `rest`, each shown as a
-    /// status with a word: the first of any presses most.
-    fn pressing(
-        counts: Counts,
-        rest: &[(usize, Status, &str)],
-        own: Option<Status>,
-        theme: &Theme,
-    ) -> Option<Self> {
-        let needs_you = Status::NeedsYou(None);
-        let mut parts = vec![(counts.waiting, needs_you, "needs you", "need you")];
-        parts.extend(
-            rest.iter()
-                .map(|&(n, status, word)| (n, status, word, word)),
-        );
         let &(count, status, one, many) = parts.iter().find(|&&(count, ..)| count > 0)?;
         let (icon, color) = status_icon(status, theme);
         let word = if count == 1 { one } else { many };
-        let parts = parts.into_iter().map(|(count, status, one, many)| {
+        let parts = parts.map(|(count, status, one, many)| {
             let (_, color) = status_icon(status, theme);
             (count, color, one, many)
         });
-        let parts = Vec::from_iter(parts);
         let (label, _) = tally_words(counts.agents, &parts);
         Some(Self {
             label: label.into(),

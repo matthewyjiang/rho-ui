@@ -147,7 +147,6 @@ mod page_button;
 mod press;
 #[cfg(test)]
 pub(crate) use children::Under;
-#[cfg(test)]
 pub(crate) use lead_card::says_shown;
 pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
@@ -2191,7 +2190,7 @@ impl SidebarView {
         let says = match (&wakes, &ran) {
             (Some(wakes), _) => Some(format!("wakes in {wakes}").into()),
             (None, Some(ran)) => Some(format!("Working {ran}").into()),
-            (None, None) => inbox::state_words(self.list.headline(row), row, clock),
+            (None, None) => self.state_words(row, clock, cx),
         };
         let words = inbox::spoken([
             Some(row.title().into()),
@@ -3306,7 +3305,8 @@ fn title_line(element_id: &str, title: SharedString) -> gpui_kit::Div {
 /// and its word, as its card says it.
 pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
     let id = SharedString::from(format!("{id}-status"));
-    says_mark(status, status.word().into(), theme)
+    let (icon, color) = status_icon(status, theme);
+    says_mark(Some(icon), color, status.word().into())
         .id(id)
         .test_support()
         .aria_label(status.word())
@@ -3314,16 +3314,15 @@ pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement
         .into_any_element()
 }
 
-/// `words` with `status`'s icon and in its color. The icons are static, as an
+/// `words` in `color` after `icon`. A status's icons are static, as an
 /// animated one would redraw the whole sidebar every frame: Working gets a
 /// symmetric dashed circle, not a spinner frozen mid-turn.
-fn says_mark(status: Status, words: SharedString, theme: &Theme) -> gpui_kit::Div {
-    let (icon, color) = status_icon(status, theme);
+fn says_mark(icon: Option<Lucide>, color: Hsla, words: SharedString) -> gpui_kit::Div {
     h_flex()
         .flex_shrink_0()
         .gap_1()
         .text_color(color)
-        .child(Icon::new(icon).xsmall())
+        .children(icon.map(|icon| Icon::new(icon).xsmall()))
         .child(words)
 }
 

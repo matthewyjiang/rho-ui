@@ -24,7 +24,6 @@ fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Ag
         id: SessionKey::local(id),
         title: id.into(),
         status,
-        watching: status == Some(Status::Watching),
         rollup: Rollup {
             progress: None,
             state: None,
@@ -38,6 +37,8 @@ fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Ag
             id: PullRequestId::new("github.com", "owner", "repo", 1),
             state,
         }),
+        marked_done: false,
+        open_under: false,
     }
 }
 
@@ -92,11 +93,11 @@ fn agents_fall_in_parts_by_what_they_need() {
             assert_eq!(stage, InProgress, "{status:?}, {pr:?}");
         }
     }
-    let unread = Agent {
-        watching: true,
-        ..started("s10", Some(Status::Done), merged)
+    let marked = Agent {
+        marked_done: true,
+        ..started("s11", None, open)
     };
-    assert_eq!(unread.stage(), InProgress, "Done, and watching another PR");
+    assert_eq!(marked.stage(), Finished, "marked Done, its PR open");
 }
 
 /// What a session does for its row to say `status`: its activity, whether

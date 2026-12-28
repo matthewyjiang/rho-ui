@@ -333,7 +333,12 @@ impl SidebarView {
             0 => word.to_owned(),
             updated => format!("{word} {}", time::ago(clock.now - updated)),
         };
-        match row.status() {
+        let status = if row.is_started() {
+            row.status_for_starter()
+        } else {
+            row.status()
+        };
+        match status {
             Some(status) => {
                 let (icon, color) = status_icon(status, theme);
                 let word = status.word();
@@ -389,7 +394,7 @@ impl SidebarView {
         }
         let Some(ix) = self.list.lead_ix(&row.id) else {
             let under = (self.list.agent_counts(&row.id))
-                .and_then(|counts| Under::of(counts, row.status(), theme));
+                .and_then(|counts| Under::in_agents(counts, row.status(), theme));
             if let Some(under) = under {
                 card.fact(under.icon, under.color, under.label);
             }

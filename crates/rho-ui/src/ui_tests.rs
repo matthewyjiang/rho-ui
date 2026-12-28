@@ -3189,7 +3189,7 @@ fn a_starters_activity_opens_its_agents() {
     ui.wait_for_label("session-local-s1-status", "Working");
     let card = session_card::facts(&mut ui, "session-local-s1");
     assert!(
-        card.contains(&"4 agents · 1 working".to_owned()),
+        card.contains(&"4 agents · 1 in progress".to_owned()),
         "{card:?}"
     );
     ui.act(|window, cx| window.right_click("session-local-s1", cx));

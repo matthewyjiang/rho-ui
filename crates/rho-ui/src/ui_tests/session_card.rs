@@ -202,7 +202,7 @@ fn every_state_is_on_its_row_or_in_its_card() {
         (
             "starter",
             "With agents, atlas, Working",
-            &["Active 2 hours ago", "1 agent · 1 working", "atlas"],
+            &["Active 2 hours ago", "1 agent · 1 in progress", "atlas"],
         ),
         (
             "mcp",

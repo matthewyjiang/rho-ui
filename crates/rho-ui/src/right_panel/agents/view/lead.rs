@@ -1,5 +1,5 @@
-//! A lead's controls and its stage lanes. A worker's own state decides
-//! where it belongs, never the rollup of its whole workstream.
+//! A lead's controls and its stage lanes. A session's own state decides
+//! where it belongs, but it isn't finished before all under it is.
 
 use gpui_kit::component::{
     button::ButtonVariants as _,

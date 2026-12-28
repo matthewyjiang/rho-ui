@@ -26,6 +26,8 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::SharedString;
 use rho_ui_core::{Child, PullRequestId, PullRequestState, Runtime};
 
@@ -45,7 +47,7 @@ enum Stage {
     NeedsYou,
     InProgress,
     /// A subagent's run is over, or a session does nothing more and its PR
-    /// merged or closed, or it is at rest with none.
+    /// merged or closed, or it is at rest with none; and so has all under it.
     Finished,
 }
 
@@ -105,16 +107,18 @@ impl From<Stage> for Part {
 struct Agent {
     id: SessionKey,
     title: SharedString,
-    /// What its row in the sidebar says it does.
+    /// What it does, as its starter has it: never Done.
     status: Option<Status>,
-    /// Whether it watches a PR, which its status leaves out while Done.
-    watching: bool,
     /// What its row says: `status`, but for Done, and its PR.
     rollup: Rollup,
     child: Child,
     runtime: Option<Runtime>,
     /// A subagent's PR is its parent's, so a subagent has none.
     pr: Option<AgentPr>,
+    /// Whether it is marked Done, which finishes it whatever its PR says.
+    marked_done: bool,
+    /// Whether something under it isn't finished ([`OpenWork`]).
+    open_under: bool,
 }
 
 /// A started session's pull request, and its state.
@@ -127,7 +131,7 @@ struct AgentPr {
 impl Agent {
     /// `row`'s agent, if `row`, one of `list`'s, is a child, with its PR
     /// from `prs`.
-    fn of(list: &SessionList, row: &Row, prs: &PullRequests) -> Option<Self> {
+    fn of(list: &SessionList, row: &Row, prs: &PullRequests, open: &OpenWork) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
         let own = !child.is_delegated();
         let pr = prs.mark(&row.id).filter(|_| own).map(|mark| AgentPr {
@@ -137,40 +141,84 @@ impl Agent {
         Some(Self {
             id: row.id.clone(),
             title: row.display_title().into(),
-            status: row.status(),
-            watching: row.watching,
+            status: row.status_for_starter(),
             rollup: list.session_rollup(row, sidebar::pr_state(prs, &row.id).filter(|_| own)),
             child,
             runtime: row.runtime,
             pr,
+            marked_done: row.finished(),
+            open_under: open.is_under(&row.id),
         })
     }
 
-    /// Whether it needs the user is as the sidebar says, and one that
-    /// works, waits, watches, asks or is queued is in progress, whatever its
-    /// PR says. The PR decides only for one that does nothing more by
-    /// itself: it is finished unless the PR is still open, or its last turn
-    /// failed with none merged or closed, as its work isn't done.
+    /// Its own stage, but in progress while something under it isn't
+    /// finished.
     fn stage(&self) -> Stage {
-        let pr_ended = self.pr.as_ref().map(|pr| ended(pr.state));
-        match self.status {
-            Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
-            Some(Status::Ended(_)) => Stage::Finished,
-            // Done for the user to read, and its PR goes on.
-            Some(Status::Done) if self.watching => Stage::InProgress,
-            Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
-            Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
-            Some(
-                Status::Working(_)
-                | Status::Asking
-                | Status::Background
-                | Status::Watching
-                | Status::Queued(_)
-                | Status::Failed
-                | Status::Done,
-            )
-            | None => Stage::InProgress,
+        let pr = self.pr.as_ref().map(|pr| pr.state);
+        let own = if self.marked_done {
+            Stage::Finished
+        } else {
+            own_stage(self.status, pr)
+        };
+        match own {
+            Stage::Finished if self.open_under => Stage::InProgress,
+            own => own,
         }
+    }
+}
+
+/// Which sessions have work under them, however deep, that isn't finished:
+/// the tab folds none of them away, and its board has them in progress.
+#[derive(Debug, Default)]
+struct OpenWork(HashSet<SessionKey>);
+
+impl OpenWork {
+    fn of(list: &SessionList, prs: &PullRequests) -> Self {
+        let rows: HashMap<_, _> = list.rows().map(|row| (&row.id, row)).collect();
+        let mut above = HashSet::new();
+        for row in list.rows().filter(|row| row.folds_under().is_some()) {
+            let pr = prs.mark(&row.id).filter(|_| !row.is_delegated());
+            let pr = pr.map(|mark| mark.pr.state);
+            if row.finished() || own_stage(row.status_for_starter(), pr) == Stage::Finished {
+                continue;
+            }
+            let mut next = row.folds_under();
+            // Those above one that has some already do too.
+            while let Some(id) = next.filter(|id| above.insert((*id).clone())) {
+                next = rows.get(id).and_then(|row| row.folds_under());
+            }
+        }
+        Self(above)
+    }
+
+    fn is_under(&self, id: &SessionKey) -> bool {
+        self.0.contains(id)
+    }
+}
+
+/// What a session's `status` and its `pr` come to, by itself. Whether it
+/// needs the user is as the sidebar says, and one that works, waits,
+/// watches, asks or is queued is in progress, whatever its PR says. The PR
+/// decides only for one that does nothing more by itself: it is finished
+/// unless the PR is still open, or its last turn failed with none merged or
+/// closed, as its work isn't done.
+fn own_stage(status: Option<Status>, pr: Option<PullRequestState>) -> Stage {
+    let pr_ended = pr.map(ended);
+    match status {
+        Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
+        Some(Status::Ended(_)) => Stage::Finished,
+        Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
+        Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
+        Some(
+            Status::Working(_)
+            | Status::Asking
+            | Status::Background
+            | Status::Watching
+            | Status::Queued(_)
+            | Status::Failed
+            | Status::Done,
+        )
+        | None => Stage::InProgress,
     }
 }
 

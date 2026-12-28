@@ -16,14 +16,14 @@ use gpui_kit::{
 };
 
 use super::{
-    bot_mark, keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
-    GUTTER_REMS, LINE_REMS, TITLE_REMS,
+    bot_mark, children::Under, keys::RowId, pr_state, rail, says_mark, says_shown, status_icon,
+    surface, title_line, Clock, SidebarEvent, SidebarView, GUTTER_REMS, LINE_REMS, TITLE_REMS,
 };
 use crate::design::space;
 use crate::pr_mark::{dot, mark_label, state_icon};
 use crate::project_stack::{self, Naming, ProjectStack};
 use crate::pull_requests::Mark as PrMark;
-use crate::session_list::{contains_ignore_case, Check, Headline, Row};
+use crate::session_list::{contains_ignore_case, Check, Headline, Row, Status};
 use crate::time;
 use crate::workspaces::Workspace;
 use rho_ui_core::Kind;
@@ -224,7 +224,7 @@ impl SidebarView {
         let machine_words = machine.as_ref().and_then(|_| self.machine_words(row, cx));
         let pr = self.failing_pr(row, cx);
         let lead = self.list.lead_left_out(&row.id);
-        let [says, does] = self.row_says(row, clock);
+        let [says, does] = self.row_says(row, clock, cx);
         let words = spoken([
             Some(row.title().into()),
             Some(place_words),
@@ -281,9 +281,9 @@ impl SidebarView {
     }
 
     /// What `row` says of its state, and for a bot's what it does.
-    fn row_says(&self, row: &Row, clock: Clock) -> [Option<SharedString>; 2] {
+    fn row_says(&self, row: &Row, clock: Clock, cx: &App) -> [Option<SharedString>; 2] {
         if row.bot.is_none() {
-            return [state_words(self.list.headline(row), row, clock), None];
+            return [self.state_words(row, clock, cx), None];
         }
         let does = self.list.bot_does(row).word();
         [
@@ -329,8 +329,16 @@ impl SidebarView {
     /// anything: its mascot shows what it does.
     pub(super) fn state_mark(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
+        let id = SharedString::from(format!("{}-status", row.element_id));
+        if let Some((words, icon, color)) = self.says_for_starter(row, cx) {
+            return says_mark(icon, color, words.clone())
+                .id(id)
+                .test_support()
+                .aria_label(words)
+                .into_any_element();
+        }
         let headline = self.list.headline(row);
-        let [words, _] = self.row_says(row, clock);
+        let [words, _] = self.row_says(row, clock, cx);
         let (Some(status), Some(words)) = (headline.status(), &words) else {
             return div()
                 .flex_shrink_0()
@@ -338,11 +346,11 @@ impl SidebarView {
                 .children(words)
                 .into_any_element();
         };
-        let id = SharedString::from(format!("{}-status", row.element_id));
         let mark = if row.bot.is_some() {
             div().size_2().rounded_full().bg(theme.blue)
         } else {
-            says_mark(status, words.clone(), theme)
+            let (icon, color) = status_icon(status, theme);
+            says_mark(Some(icon), color, words.clone())
         };
         if !matches!(headline, Headline::Asks(_)) {
             return mark
@@ -374,11 +382,48 @@ impl SidebarView {
             }))
             .into_any_element()
     }
+
+    /// [`Self::state_mark`] of `row` in words; `None` for a row at rest whose
+    /// last activity isn't known.
+    pub(super) fn state_words(&self, row: &Row, clock: Clock, cx: &App) -> Option<SharedString> {
+        match self.says_for_starter(row, cx) {
+            Some((words, ..)) => Some(words),
+            None => headline_words(self.list.headline(row), row, clock),
+        }
+    }
+
+    /// What `row` says where it would say Done but the session that started it
+    /// reads its result: what it says in that session's Agents tab, with its
+    /// icon, if any, and color.
+    fn says_for_starter(
+        &self,
+        row: &Row,
+        cx: &App,
+    ) -> Option<(SharedString, Option<Lucide>, Hsla)> {
+        if !row.is_started() || self.list.headline(row) != Headline::Is(Status::Done) {
+            return None;
+        }
+        let theme = cx.theme();
+        let pr = pr_state(self.prs.read(cx), &row.id);
+        let rollup = self.list.session_rollup(row, pr);
+        let under = (rollup.under).and_then(|counts| Under::in_agents(counts, None, theme));
+        let (word, icon, color) = match (under, rollup.says) {
+            (Some(under), _) => (under.words, Some(under.icon), under.color),
+            (None, Some(says)) => {
+                let (word, icon, color) = says_shown(says, theme);
+                (Some(word), icon, color)
+            }
+            // Its pull request isn't read yet: the number alone.
+            (None, None) => (None, None, theme.muted_foreground),
+        };
+        let number = (rollup.progress).map(|progress| SharedString::from(progress.label()));
+        let words = Vec::from_iter(number.into_iter().chain(word)).join(" · ");
+        Some((words.into(), icon, color))
+    }
 }
 
-/// [`SidebarView::state_mark`] of `row` in words; `None` for a row at rest
-/// whose last activity isn't known.
-pub(super) fn state_words(headline: Headline, row: &Row, clock: Clock) -> Option<SharedString> {
+/// `headline`, `row`'s, in words, or its age.
+fn headline_words(headline: Headline, row: &Row, clock: Clock) -> Option<SharedString> {
     match headline.word() {
         Some(word) => Some(word.into()),
         None => (row.updated > 0).then(|| time::relative_age(clock.now - row.updated).into()),
