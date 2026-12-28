@@ -50,6 +50,12 @@ const PATIENCE_MOST: Duration = CONNECT_TIMEOUT;
 /// against the link for the rest of the day.
 const REMEMBERED: f32 = 0.98;
 
+/// How long a page goes without an ask at most, however busy its connection:
+/// a proxy may end a WebSocket that carries no message for a while, nginx after
+/// a minute unless told, pings or not, and that end counts as the link's
+/// ([`start`]).
+const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
+
 /// A page's asks and the server's answers to them, as the looks between
 /// found them.
 ///
@@ -64,6 +70,9 @@ struct Listening {
     waiting: u32,
     /// The looks since the last ask.
     since_ask: Duration,
+    /// When the last ask went, on the clock of `heard`: a hidden page looks
+    /// too seldom to count this in looks.
+    asked: Duration,
     /// The looks since the last word, while an ask waited.
     silence: Duration,
     /// The longest silence that a word ended, less what is forgotten of it
@@ -97,15 +106,17 @@ impl Listening {
             self.silence += LOOK_EVERY;
         }
         self.since_ask += LOOK_EVERY;
+        let now = Duration::from_millis(heard) + quiet;
         // The first goes however busy the connection is, to learn how long
         // this server takes; not at once, as a proxy may close on it.
         let due = if self.waiting > 0 || self.longest.is_none() {
             self.since_ask >= PROBE_AFTER
         } else {
-            quiet >= PROBE_AFTER
+            quiet >= PROBE_AFTER || now.abs_diff(self.asked) >= ASK_AT_LEAST_EVERY
         };
         if due {
             self.waiting += 1;
+            self.asked = now;
             self.since_ask = Duration::ZERO;
         }
         due
@@ -195,33 +206,51 @@ mod tests {
         u64::try_from(time.as_millis() / LOOK_EVERY.as_millis()).expect("a test's few minutes")
     }
 
-    /// The looks at which a page finds its server stalled, over `watched`,
-    /// each only where it wasn't at the look before. The server answers an
-    /// ask made at a look `delay` of it later, or never, and in order.
-    fn stalls(watched: Duration, delay: impl Fn(Duration) -> Option<Duration>) -> Vec<Duration> {
+    /// The looks at which a page asks its server, and those at which it finds
+    /// it stalled, over `watched`, each only where it wasn't at the look
+    /// before. The daemon says something before the looks that `says` names.
+    /// The server answers an ask made at a look `delay` of it later, or
+    /// never, and in order.
+    fn watch(
+        watched: Duration,
+        says: impl Fn(Duration) -> bool,
+        delay: impl Fn(Duration) -> Option<Duration>,
+    ) -> (Vec<Duration>, Vec<Duration>) {
         let mut listening = Listening::default();
         let mut answers: VecDeque<u64> = VecDeque::new();
-        let (mut heard, mut lost, mut stalls) = (0, false, Vec::new());
+        let millis = |at: Duration| u64::try_from(at.as_millis()).expect("a few minutes");
+        let (mut heard, mut lost) = (Duration::ZERO, false);
+        let (mut asks, mut stalls) = (Vec::new(), Vec::new());
         for look in 1..=looks(watched) {
+            let now = LOOK_EVERY * u32::try_from(look).expect("a few minutes");
             while answers.front().is_some_and(|&at| at <= look) {
                 answers.pop_front();
-                heard = look;
-                listening.answered(heard);
+                heard = now;
+                listening.answered(millis(heard));
             }
-            let ago = |look: u64| LOOK_EVERY * u32::try_from(look).expect("a few minutes");
-            if listening.look(heard, ago(look - heard)) {
-                if let Some(delay) = delay(ago(look)) {
+            if says(now) {
+                heard = now;
+            }
+            if listening.look(millis(heard), now.saturating_sub(heard)) {
+                asks.push(now);
+                if let Some(delay) = delay(now) {
                     let before = answers.back().copied().unwrap_or_default();
                     answers.push_back(before.max(look + looks(delay).max(1)));
                 }
             }
             let stalled = listening.is_stalled();
             if stalled && !lost {
-                stalls.push(ago(look));
+                stalls.push(now);
             }
             lost = stalled;
         }
-        stalls
+        (asks, stalls)
+    }
+
+    /// When a page finds its server stalled, as [`watch`] says, while the
+    /// daemon says nothing.
+    fn stalls(watched: Duration, delay: impl Fn(Duration) -> Option<Duration>) -> Vec<Duration> {
+        watch(watched, |_| false, delay).1
     }
 
     const WATCHED: Duration = Duration::from_secs(300);
@@ -231,12 +260,20 @@ mod tests {
     }
 
     /// A server that answers every ask is never lost, however late it
-    /// answers, up to the longest a connection to it may take to open.
+    /// answers, up to the longest a connection to it may take to open, and
+    /// however much the daemon says meanwhile.
     #[test]
     fn a_slow_server_that_answers_isnt_stalled() {
-        for delay in [0, 2, 4, 6, 10, 14] {
-            let found = stalls(WATCHED, |_| Some(secs(delay)));
-            assert!(found.is_empty(), "it answers after {delay} s: {found:?}");
+        // Idle, busy, and each in turn.
+        for busy in [0, 97, 64] {
+            for delay in [0, 2, 4, 6, 10, 14] {
+                let says = |at: Duration| at.as_secs() % 97 < busy;
+                let (_, found) = watch(secs(75 * 60), says, |_| Some(secs(delay)));
+                assert!(
+                    found.is_empty(),
+                    "busy for {busy} s of 97, it answers after {delay} s: {found:?}"
+                );
+            }
         }
     }
 
@@ -256,21 +293,50 @@ mod tests {
         assert!(found.len() <= 1, "held up every 12 s: {found:?}");
     }
 
-    /// A connection asks once even while the daemon keeps it busy, or one
-    /// that went dark in its first turn would take the longest to find out.
+    /// A connection asks even while the daemon keeps it busy: soon, or one
+    /// that went dark in its first turn would take the longest to find out,
+    /// and then often enough that no proxy ends a WebSocket that is silent.
     /// It doesn't ask as it opens: behind a proxy that closes on the answer,
     /// no session would have the time to load.
     #[test]
-    fn a_busy_connection_asks_once_and_not_at_once() {
-        let mut listening = Listening::default();
-        let mut asks = Vec::new();
-        for look in 1..=looks(secs(20)) {
-            if listening.look(look, Duration::ZERO) {
-                asks.push(look);
-                listening.answered(look);
-            }
+    fn a_busy_connection_asks_now_and_then_and_not_at_once() {
+        let (asks, _) = watch(WATCHED, |_| true, |_| Some(Duration::ZERO));
+        let every_30_s: Vec<_> = (2..300).step_by(30).map(secs).collect();
+        assert_eq!(asks, every_30_s);
+
+        // A hidden page may look but once a minute.
+        let mut hidden = Listening {
+            longest: Some(Duration::ZERO),
+            ..Listening::default()
+        };
+        for minute in 1..=5 {
+            let now = minute * 60_000;
+            assert!(hidden.look(now, Duration::ZERO), "after {minute} minutes");
+            hidden.answered(now);
         }
-        assert_eq!(asks, [looks(PROBE_AFTER)]);
+    }
+
+    /// What the daemon says shows that the link works, however late the
+    /// answer to an ask among it, or if none comes. Once the link goes dark,
+    /// it is found out as soon as if it had been quiet.
+    #[test]
+    fn a_busy_connection_stalls_only_once_it_goes_dark() {
+        for delay in [Some(secs(4)), Some(secs(14)), None] {
+            // Quick until its first answer is in, so its patience is least.
+            let turns = |at| if at < secs(10) { Some(secs(0)) } else { delay };
+            // With pauses just too short to ask for.
+            let says = |at: Duration| at.as_millis().is_multiple_of(2_000);
+            let (asks, found) = watch(WATCHED, says, turns);
+            assert!(asks.len() > 1, "{asks:?}");
+            assert!(found.is_empty(), "it answers after {delay:?}: {found:?}");
+        }
+        // Dark while no ask waits, and just after one went.
+        for dark in [secs(120), secs(122)] {
+            let answers = |at| (at < dark).then_some(Duration::ZERO);
+            let (_, found) = watch(WATCHED, |at| at < dark, answers);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0] <= dark + secs(5), "dark at {dark:?}: {found:?}");
+        }
     }
 
     /// A link that goes dark is found out in 5 s where the server answered
