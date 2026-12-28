@@ -257,9 +257,10 @@ pub(crate) enum Anchor {
 /// `open` wide against the column's `anchor` edge and clipped by it, so its
 /// content doesn't reflow as it moves; shut, it is laid out `rest` wide.
 /// While it moves, the column draws the pane's border, in `edge`, on its
-/// other side, where the pane's own is clipped away. Its view is cached at
-/// rest, from the frame it comes to rest, when it reads
-/// [`Openness::shown`].
+/// other side, where the pane's own is clipped away. Its view, which reads
+/// [`Openness::shown`], is cached the same way moving and at rest: a change
+/// of its place in the element tree as its clip changes can panic GPUI Fast
+/// ("invalid `SlotMap` key used").
 pub(crate) fn column(
     pane: AnyView,
     (rest, open): (Rems, Rems),
@@ -268,11 +269,7 @@ pub(crate) fn column(
     edge: Hsla,
 ) -> Div {
     let laid_out = if shown.is_drawn() { open } else { rest };
-    let pane = if shown.is_moving() {
-        div().w(laid_out).h_full().child(pane).into_any_element()
-    } else {
-        (pane.cached(StyleRefinement::default().w(laid_out).h_full())).into_any_element()
-    };
+    let pane = pane.cached(StyleRefinement::default().w(laid_out).h_full());
     let line = div().absolute().inset_0().border_color(edge);
     div()
         .relative()

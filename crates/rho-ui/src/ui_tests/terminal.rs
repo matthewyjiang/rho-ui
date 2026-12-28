@@ -1,6 +1,6 @@
-//! The terminal beyond its shell: its scrollback, its links, and what a
-//! dropped connection leaves. What the shell gets is in
-//! `the_terminal_surface_runs_a_shell`.
+//! The terminal beyond its shell: its scrollback, its links, what a
+//! dropped connection leaves, and the panel moving over it. What the shell
+//! gets is in `the_terminal_surface_runs_a_shell`.
 
 #![cfg(unix)]
 
@@ -33,6 +33,15 @@ impl Harness {
         self.wait_for_terminal(line, |lines| {
             lines.windows(2).any(|pair| pair == [line, "$"])
         });
+    }
+
+    /// Runs `act`, then draws only what it changed, as the app does.
+    /// [`Self::act`] has the whole window drawn anew.
+    fn as_the_app_draws(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| act(window, cx))
+            .expect("window is open");
+        self.cx.run_until_parked();
     }
 
     fn press_in_terminal(&mut self, key: &str) {
@@ -306,4 +315,31 @@ fn a_dropped_link_keeps_the_terminals_last_screen() {
         window.press("y", cx);
     });
     ui.wait_for_line("what is typed next", "$ y");
+}
+
+/// A terminal that prints on every frame of the right panel's slide goes on
+/// working: GPUI Fast can panic if the panel's place in the element tree
+/// changes as it moves ([`crate::motion::column`]).
+#[test]
+fn a_terminal_prints_as_the_panel_shuts_and_opens() {
+    let mut ui = Harness::with_terminal("terminal-panel-slides");
+    let terminal = ui.terminal();
+    for open in [false, true] {
+        ui.press_in_terminal("secondary-alt-b");
+        // The slide's 180 ms, and a few frames at rest.
+        for _ in 0..16 {
+            ui.cx.advance_clock(Duration::from_millis(16));
+            ui.as_the_app_draws(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+            // As new output does.
+            ui.as_the_app_draws(|_, cx| terminal.update(cx, |_, cx| cx.notify()));
+        }
+        ui.wait_until("the panel, shut or open", |window, _, _| {
+            is_visible(window, "right-panel") == open
+        });
+    }
+    ui.click("terminal");
+    ui.run_in_terminal("echo here");
+    ui.wait_for_line("the shell's answer", "here");
 }
