@@ -2257,6 +2257,21 @@ impl Session {
                 .any(|work| work.status() == BackgroundStatus::Running)
     }
 
+    /// Background work that ended with nothing under way to give the agent
+    /// its result: the session settled without it, as with the end of a
+    /// server it doesn't wait on. None from a daemon that doesn't say whether
+    /// a session settled, and none of a kind this client doesn't know.
+    pub fn unheard_background(&self) -> impl Iterator<Item = &BackgroundWork> {
+        let work: &[_] = if self.activity.is_settled() {
+            &self.background
+        } else {
+            &[]
+        };
+        work.iter().filter(|work| {
+            work.status() != BackgroundStatus::Running && work.kind() != BackgroundKind::Other
+        })
+    }
+
     /// Background work that ended, with how it ended, in the order it
     /// ended. It starts with what the daemon kept of the session's ended
     /// work when the session attached, from a daemon that keeps it, then

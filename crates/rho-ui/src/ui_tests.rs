@@ -255,6 +255,7 @@ mod transcript_keys;
 mod triggers;
 mod turn_endings;
 mod turn_rail;
+mod unnoticed;
 mod unread;
 mod unsent;
 mod unsent_input;

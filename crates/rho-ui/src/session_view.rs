@@ -68,6 +68,7 @@ mod paging;
 mod queue;
 mod quote;
 mod recovery;
+mod unnoticed;
 mod unread;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use hooks_notice::ClosedHooksNotices;
@@ -581,6 +582,8 @@ pub(crate) struct SessionView {
     stopped: Option<TurnId>,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
+    /// Failed work whose notice the user closed.
+    noticed: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
     /// job list last said; see [`Self::set_runs`].
     runs: Vec<Run>,
@@ -781,6 +784,7 @@ impl SessionView {
             followed: TurnState::Idle,
             stopped: None,
             stopping: Vec::new(),
+            noticed: Vec::new(),
             runs: Vec::new(),
             processes,
             held_since: None,
@@ -4349,7 +4353,8 @@ impl SessionView {
                 space::SIBLING
             })
             .children(self.render_link(cx))
-            .children(self.render_failure(cx));
+            .children(self.render_failure(cx))
+            .children(self.render_unnoticed(cx));
         let wrap = |content: gpui_kit::Div| {
             v_flex()
                 .min_h_0()
@@ -5254,7 +5259,7 @@ fn runs_as(agent: Option<&str>, model: Option<SharedString>) -> SharedString {
 /// so the header matches the title rho lists for an untitled session.
 const PROMPT_TITLE_CHARS: usize = 80;
 
-/// The first prompt's text on one line, cut to [`PROMPT_TITLE_CHARS`]. It
+/// The first prompt's text as [`one_line`]. It
 /// runs on every daemon event, so it reads only as far into the prompt as
 /// the title needs: one character more tells whether to cut.
 fn first_prompt(session: &Session) -> Option<String> {
@@ -5270,15 +5275,17 @@ fn first_prompt(session: &Session) -> Option<String> {
         | Entry::Child(_)
         | Entry::Wake(_) => None,
     })?;
+    Some(one_line(text)).filter(|line| !line.is_empty())
+}
+
+/// `text` on one line, cut to [`PROMPT_TITLE_CHARS`].
+fn one_line(text: &str) -> String {
     let mut line: String = text
         .split_whitespace()
         .enumerate()
         .flat_map(|(n, word)| (n > 0).then_some(' ').into_iter().chain(word.chars()))
         .take(PROMPT_TITLE_CHARS + 1)
         .collect();
-    if line.is_empty() {
-        return None;
-    }
     if line.chars().count() > PROMPT_TITLE_CHARS {
         let end = line
             .char_indices()
@@ -5287,7 +5294,7 @@ fn first_prompt(session: &Session) -> Option<String> {
         line.truncate(end);
         line.push('…');
     }
-    Some(line)
+    line
 }
 
 #[cfg(test)]

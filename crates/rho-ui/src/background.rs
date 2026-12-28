@@ -85,6 +85,23 @@ pub(crate) enum Opens {
     Output(String),
 }
 
+impl Opens {
+    /// What the row of `work` opens, a process's its output where `output`
+    /// says it can.
+    pub(crate) fn of(work: &BackgroundWork, output: OpensOutput) -> Option<Self> {
+        match (work.session(), work.id().key()) {
+            (Some(session), _) => Some(Self::Session {
+                session,
+                title: work.title().to_owned().into(),
+            }),
+            (None, Some((BackgroundKind::Process, id))) if output == OpensOutput::Yes => {
+                Some(Self::Output(id.to_owned()))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Opens what a row opens.
 pub(crate) type OpenHandler = Rc<dyn Fn(&Opens, &mut Window, &mut App)>;
 
@@ -113,16 +130,7 @@ impl Row {
         let Listed { work, run, process } = listed;
         let (run, process) = (run.as_ref(), process.as_ref());
         let title: SharedString = work.title().to_owned().into();
-        let opens = match (work.session(), work.id().key()) {
-            (Some(session), _) => Some(Opens::Session {
-                session,
-                title: title.clone(),
-            }),
-            (None, Some((BackgroundKind::Process, id))) if output == OpensOutput::Yes => {
-                Some(Opens::Output(id.to_owned()))
-            }
-            _ => None,
-        };
+        let opens = Opens::of(work, output);
         let status = status_label(work, process, stop);
         let status = match process.and_then(timing) {
             Some(timing) => format!("{status} · {timing}"),
@@ -813,6 +821,9 @@ fn status_label(work: &BackgroundWork, process: Option<&SessionProcess>, stop: S
         (BackgroundStatus::Completed | BackgroundStatus::Failed, Some(code)) => {
             format!("Exited {code}")
         }
+        (BackgroundStatus::Completed, None) if work.kind() == BackgroundKind::Process => {
+            "Exited".to_owned()
+        }
         (BackgroundStatus::Completed, None) => "Done".to_owned(),
         (BackgroundStatus::Failed, None) => "Failed".to_owned(),
         (BackgroundStatus::Cancelled, _) => "Stopped".to_owned(),
@@ -864,11 +875,14 @@ fn error(status: &RunStatus) -> Option<SharedString> {
     }
 }
 
-/// Whether the work ended badly: it failed, or its process exited nonzero.
-fn failed(work: &BackgroundWork) -> bool {
+/// Whether the work ended badly: it failed, or its process exited nonzero, or
+/// without a code, as one a signal ended does.
+pub(crate) fn failed(work: &BackgroundWork) -> bool {
     match work.status() {
         BackgroundStatus::Failed => true,
-        BackgroundStatus::Completed => work.exit_code().is_some_and(|code| code != 0),
+        BackgroundStatus::Completed => {
+            work.kind() == BackgroundKind::Process && work.exit_code() != Some(0)
+        }
         BackgroundStatus::Running | BackgroundStatus::Cancelled | BackgroundStatus::Ended => false,
     }
 }
