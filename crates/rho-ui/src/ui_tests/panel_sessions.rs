@@ -1,5 +1,6 @@
 //! `openSession` of a custom panel's `rho-ui`.
 
+use rho_ui_core::fake_daemon::BotMethods;
 use serde_json::json;
 
 use super::{
@@ -95,6 +96,7 @@ fn the_panel_comes_along_to_the_session_it_opens() {
         export default () => <Panel>
             <Button label=\"Open\" onPress={() => openSession(\"s1\")} />
             <Button label=\"Gone\" onPress={() => openSession(\"gone\")} />
+            <Button label=\"Bot\" onPress={() => openSession(\"chat\")} />
         </Panel>;";
     let tabs = |ui: &mut Harness, session: &str, tabs: &[Surface], in_front: bool| {
         opens(ui, &SessionKey::local(session));
@@ -108,9 +110,12 @@ fn the_panel_comes_along_to_the_session_it_opens() {
     alone(|| {
         let daemon = FakeDaemon::start(Script {
             replay_turns: 4,
+            bot: BotMethods::Served,
             ..Script::default()
         });
         keep(&daemon, &["s1", "old"]);
+        daemon.edit_bot(|bot| *bot = Some(bot::bot_in_rho()));
+        daemon.set_bot_chat("chat");
         let target = daemon.target();
         let mut ui = Harness::open(
             "panel-goes-along",
@@ -144,6 +149,16 @@ fn the_panel_comes_along_to_the_session_it_opens() {
             is_visible(window, "notice-words")
         });
         tabs(&mut ui, "s1", &[Surface::Files, Surface::Custom], true);
+
+        // No list has it, so the bot is asked for it first.
+        let chat = Path::new("/home/me/.rho/bot");
+        ui.fake().save_session("chat", chat, "Hi");
+        ui.fake().take_folder("chat");
+        ui.fake().hold(Answers::BotCalls);
+        press(&mut ui, 2);
+        ui.wait_for_daemon("the ask", |fake| fake.waiting(Answers::BotCalls) == 1);
+        ui.fake().release(Answers::BotCalls);
+        tabs(&mut ui, "chat", &[Surface::Custom], true);
     });
 }
 

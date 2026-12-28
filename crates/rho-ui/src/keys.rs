@@ -2,8 +2,10 @@
 //! on, which for the web build is the browser's, and in a page only what
 //! the browser leaves it.
 
+use std::time::Duration;
+
 use gpui_kit::{
-    component::{input::Paste, notification::Notification},
+    component::{input::Paste, notification::Notification, tooltip::TooltipDefaults},
     App, FocusHandle, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
     Window,
 };
@@ -82,6 +84,18 @@ pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
 /// is on its screen.
 pub(crate) fn by_touch(cx: &App) -> bool {
     in_page(cx) && by_finger()
+}
+
+/// Kit's tooltips wait for a pointer to rest, which a finger never does: GPUI
+/// has the pointer stay where the last tap was, and what a new layout puts
+/// there would show its own. Kit turns them off only in a phone's own app.
+/// Asked once, as the page starts, and so for a mouse on a tablet too.
+pub(crate) fn no_tooltips_by_touch(cx: &mut App) {
+    if by_touch(cx) {
+        // Never, though a browser's timer takes no more than 24 days.
+        let day = Duration::from_hours(24);
+        TooltipDefaults::new().with_show_delay(day).install(cx);
+    }
 }
 
 /// Whether the device is mostly used with fingers, as a laptop with a touch

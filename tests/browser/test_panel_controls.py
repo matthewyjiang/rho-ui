@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sqlite3
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -651,7 +652,15 @@ def test_a_double_click_opens_a_session_still_to_come(page, machine, daemon):
     daemon.save_session("late")
     panel = page.tab.locator(".rho-panel")
     panel.get_by_role("button", name="Menu").click()
-    panel.get_by_role("menuitem", name="Late too").dblclick()
+    item = page.wait_still("the menu", panel.get_by_role("menuitem", name="Late too").bounding_box)
+    at = {"x": item["x"] + 9, "y": item["y"] + 9, "button": "left"}
+    began = time.time()
+    for n, late in enumerate((0, 0.2)):
+        for kind in ("mousePressed", "mouseReleased"):
+            page.browser_tab.send("Input.dispatchMouseEvent", at | {
+                "type": kind, "clickCount": n + 1, "timestamp": began + late,
+            })
+        page.frame()  # From here on, what the first asked for waits.
     daemon.list_sessions()
     page.wait("the session", lambda: page.tab.evaluate("location.href").count("late"))
 

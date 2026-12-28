@@ -10,6 +10,7 @@ import random
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -630,6 +631,29 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
     assert not page.keyboard_is_up()
     page.tap("input-state")  # The composer's text: its middle has buttons.
     page.wait("the keyboard", page.keyboard_is_up)
+
+
+@on_a_phone
+def test_a_tap_leaves_no_tooltip_behind(page):
+    """Once a steer is sent, the model's button is where Send was. This narrow,
+    its name is cut short, which its tooltip says in full."""
+    page.resize(320, 700)
+    open_session_on_a_phone(page)
+    for prompt in ("sleep", "more"):
+        left, top, *_ = page.find("composer")["box"]
+        page.tab.touchscreen.tap(left + 60, top + 20)
+        page.wait("the keyboard", page.keyboard_is_up)
+        page.tab.keyboard.type(prompt)
+        page.wait("the text", lambda: page.value("composer") == prompt)
+        send = middle(page.find("composer-send")["box"])
+        page.tap("composer-send")
+        page.wait("it to go", lambda: not page.find("composer-send"))
+    left, under, right, _ = page.find("config-panel")["box"]
+    assert left < send[0] < right
+    above = {"x": left, "y": top, "width": right - left, "height": under - top}
+    before = page.tab.screenshot(clip=above)
+    time.sleep(1)  # Twice what a tooltip waits.
+    assert page.tab.screenshot(clip=above) == before
 
 
 @on_a_phone

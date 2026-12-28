@@ -653,6 +653,13 @@ impl OpenSession {
     }
 }
 
+/// A bot's session that is still to open.
+struct OpeningBot {
+    _task: Task<()>,
+    /// The custom panel that asked for it, to come along.
+    panel: Option<String>,
+}
+
 pub(crate) struct RhoApp {
     launch: LaunchConfig,
     /// What only this rho-ui takes up again: the messages not sent, and
@@ -686,7 +693,7 @@ pub(crate) struct RhoApp {
     bots: Entity<Bots>,
     /// Asks a daemon for the last bot session clicked, to open it, unless
     /// the user opens something else first.
-    opening_bot: Option<Task<()>>,
+    opening_bot: Option<OpeningBot>,
     /// The MCP servers and hooks each connected machine's rho
     /// configures, for Settings.
     configured: Entity<Configured>,
@@ -4418,7 +4425,7 @@ impl RhoApp {
         });
         let machine = machine.clone();
         let key = key.clone();
-        self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let opened = match &channel {
                 Some((id, folder)) => {
                     (daemon.open_bot_channel(id).await).map(|session| (session, folder.clone()))
@@ -4442,15 +4449,24 @@ impl RhoApp {
                         });
                     }
                     let id = SessionKey::new(machine, id);
+                    let panel = this.opening_bot.take().and_then(|opening| opening.panel);
                     this.open_session(id.clone(), folder, None, Kind::Session, window, cx);
                     // A connection lost since leaves another on screen.
                     if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == id) {
                         then(this, &id, window, cx);
+                        // Which may have shown a subagent of it.
+                        if let Pane::Session(view) = &this.pane {
+                            Self::bring_panel(view.read(cx).key(), panel, window, cx);
+                        }
                     }
                 }
                 Err(error) => failure::tell(failed, error.to_string(), window, cx),
             });
-        }));
+        });
+        self.opening_bot = Some(OpeningBot {
+            _task: task,
+            panel: None,
+        });
     }
 
     /// Opens the saved session `view` shows again, after it failed to open.

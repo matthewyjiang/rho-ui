@@ -200,6 +200,8 @@ impl RhoApp {
             session: session.clone(),
             machine: (!id.is_local()).then(|| id.to_string()),
         };
+        // What still opens after this is what this asked for.
+        self.opening_bot = None;
         self.open_link(Some(link), window, cx);
         let waits = self.restore.as_mut();
         if let Some(waits) = waits.filter(|it| it.is_link() && it.key == key) {
@@ -212,8 +214,8 @@ impl RhoApp {
     }
 
     /// Shows the custom `panel` beside session `key` once that is on screen,
-    /// where there is room for both.
-    fn bring_panel(
+    /// which a bot's is only later, where there is room for both.
+    pub(super) fn bring_panel(
         key: SessionKey,
         panel: Option<String>,
         window: &Window,
@@ -227,6 +229,8 @@ impl RhoApp {
             if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == key) {
                 this.panel
                     .update(cx, |tabs, cx| tabs.pick_panel(&panel, window, cx));
+            } else if let Some(opening) = &mut this.opening_bot {
+                opening.panel = Some(panel);
             }
         });
     }

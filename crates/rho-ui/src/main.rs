@@ -805,6 +805,7 @@ fn open_app(
 /// things between runs in `db`.
 fn init(cx: &mut App, db: &StateDb) {
     gpui_kit::init(cx);
+    keys::no_tooltips_by_touch(cx);
     web_keys::init(cx);
     rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
