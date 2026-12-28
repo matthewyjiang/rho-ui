@@ -138,8 +138,7 @@
       // A finger or pen that lifts still points at what it tapped, but the browser
       // says that it left, as a mouse does that leaves the page. GPUI Fast would
       // take that tap's hover away, and stop a flick's scroll at once. A touch
-      // the browser cancels does leave, and so does a pen that hovered on. Delete
-      // this once `gpui-fast-web`'s `events.rs` tells these apart.
+      // the browser cancels does leave, and so does a pen that hovered on.
       let lifted;
       for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, ({ pointerId, pointerType }) => {
         lifted = type === "pointerup" && pointerType !== "mouse" ? pointerId : undefined;
