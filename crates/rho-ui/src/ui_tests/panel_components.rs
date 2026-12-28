@@ -295,8 +295,9 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
 /// of its pixels. All that are right have none; a checkbox without its round
 /// corners has 3 %.
 const SHARE: f64 = 0.02;
-/// How much further down the last control may stand, in device pixels.
-const LOWER: u32 = 8;
+/// How much further down the last control may stand, in device pixels: up to
+/// one for each line of text above it.
+const LOWER: u32 = 10;
 /// How far a color may be off, of 255. Fills are the same to 1.
 const OFF: u8 = 8;
 

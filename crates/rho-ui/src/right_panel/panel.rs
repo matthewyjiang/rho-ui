@@ -17,7 +17,7 @@ use futures::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, scroll::ScrollableElement as _, spinner::Spinner, v_flex, ActiveTheme as _,
-    Colorize as _, Icon, Sizable as _,
+    Colorize as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Hsla,
@@ -549,10 +549,45 @@ fn look(window: &Window, cx: &App) -> Look {
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let scale = f32::from(window.rem_size()) / 16.;
-    let clear = theme.transparent;
     let fixed = |pixels: f32| format!("{}px", pixels / scale);
+    let colors = colors(theme);
+    let radius = f32::from(theme.radius);
+    let touch = Room::of(window) == Room::Page;
+    let event = json!({
+        "touch": touch,
+        "enterSends": cx.global::<Settings>().send_key == SendKey::Enter,
+        "tokens": { "cssVars": {
+            "theme": {
+                "radius": fixed(radius),
+                "radius-item": fixed((radius - 4.).max(0.)),
+                "radius-small": fixed(radius / 2.),
+                "radius-box": fixed(radius.min(4.)),
+                "radius-round": fixed(f32::from(theme.radius_full())),
+                "radius-lg": fixed(f32::from(theme.radius_lg)),
+                "finger": fixed(if touch { f32::from(FINGER) } else { 0. }),
+                // Kit's `input_px` and `input_py`.
+                "field-side": fixed(10.),
+                "field-top": fixed(8.),
+                // A phone's browser zooms in on a field with smaller text.
+                "field-text": if touch { fixed(16.) } else { "0.875rem".to_owned() },
+                "font-sans": format!("\"{}\"", theme.font_family),
+            },
+            "light": colors, "dark": colors,
+        } },
+    });
+    Look {
+        dark,
+        scale,
+        font: theme.font_family.clone(),
+        theme: event,
+    }
+}
+
+/// The colors of [`look`].
+fn colors(theme: &Theme) -> serde_json::Map<String, Value> {
+    let clear = theme.transparent;
     // As Kit's ghost button is.
-    let hovered = if dark {
+    let hovered = if theme.mode.is_dark() {
         theme.accent.opacity(0.5)
     } else {
         theme.accent
@@ -560,7 +595,7 @@ fn look(window: &Window, cx: &App) -> Look {
     // On a disabled control's fill, which would show through one less opaque
     // (gpui-component 1.2.0 `styled.rs`, `disabled_on_fill`).
     let faded = |color: Hsla| theme.background.alpha(1.).blend(color.opacity(0.5));
-    let colors: serde_json::Map<String, Value> = [
+    [
         ("background", theme.background),
         ("foreground", theme.foreground),
         ("popover", theme.popover),
@@ -612,6 +647,7 @@ fn look(window: &Window, cx: &App) -> Look {
         ("overlay", theme.overlay),
         ("switch", theme.switch),
         ("switch-thumb", theme.switch_thumb),
+        ("switch-disabled-thumb", faded(theme.switch_thumb)),
         ("check", theme.primary),
         ("check-foreground", theme.primary_foreground),
         ("check-disabled-foreground", faded(theme.primary_foreground)),
@@ -622,35 +658,5 @@ fn look(window: &Window, cx: &App) -> Look {
     ]
     .into_iter()
     .map(|(name, color)| (name.to_owned(), css(color).into()))
-    .collect();
-    let radius = f32::from(theme.radius);
-    let touch = Room::of(window) == Room::Page;
-    let event = json!({
-        "touch": touch,
-        "enterSends": cx.global::<Settings>().send_key == SendKey::Enter,
-        "tokens": { "cssVars": {
-            "theme": {
-                "radius": fixed(radius),
-                "radius-item": fixed((radius - 4.).max(0.)),
-                "radius-small": fixed(radius / 2.),
-                "radius-box": fixed(radius.min(4.)),
-                "radius-round": fixed(f32::from(theme.radius_full())),
-                "radius-lg": fixed(f32::from(theme.radius_lg)),
-                "finger": fixed(if touch { f32::from(FINGER) } else { 0. }),
-                // Kit's `input_px` and `input_py`.
-                "field-side": fixed(10.),
-                "field-top": fixed(8.),
-                // A phone's browser zooms in on a field with smaller text.
-                "field-text": if touch { fixed(16.) } else { "0.875rem".to_owned() },
-                "font-sans": format!("\"{}\"", theme.font_family),
-            },
-            "light": colors, "dark": colors,
-        } },
-    });
-    Look {
-        dark,
-        scale,
-        font: theme.font_family.clone(),
-        theme: event,
-    }
+    .collect()
 }

@@ -70,6 +70,7 @@
         "overlay": "#888888",
         "switch": "#888888",
         "switch-thumb": "#888888",
+        "switch-disabled-thumb": "#888888",
         "check": "#888888",
         "check-foreground": "#888888",
         "check-disabled-foreground": "#888888",
