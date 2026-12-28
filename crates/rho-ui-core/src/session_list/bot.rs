@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Parent, Row, SessionList, Source};
+use super::{Activity, Ended, Parent, Row, SessionList, Source, Status};
 use crate::{Bot, BotId, Child, MachineId, SessionKey};
 
 /// The id of the row of a bot whose private chat was never opened. No
@@ -36,6 +36,31 @@ pub struct BotSeat {
     /// Absent for a private chat.
     pub channel: Option<String>,
 }
+
+/// What a bot does, as its row's mascot shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotDoes {
+    /// Nothing.
+    Rests,
+    /// A turn of its own or in a channel runs, or waits for a slot.
+    Works,
+    /// It writes its person a reply. Only an open chat knows.
+    Types,
+}
+
+impl BotDoes {
+    /// How a screen reader says it.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Rests => None,
+            Self::Works => Some("Working"),
+            Self::Types => Some("Typing"),
+        }
+    }
+}
+
+/// How a bot's row and notifications say [`Status::Done`]: a message waits.
+pub const UNREAD: &str = "Unread";
 
 impl Row {
     /// Whether it is of a session: not of a bot's private chat before it was
@@ -63,6 +88,34 @@ impl Row {
 }
 
 impl SessionList {
+    /// What bot `row` does, itself or in a channel.
+    pub fn bot_does(&self, row: &Row) -> BotDoes {
+        let types = |open: &super::Open| open.live.id == row.id && open.live.typing;
+        match row.activity {
+            Activity::Working(_) if self.live.iter().any(types) => BotDoes::Types,
+            Activity::Working(_) | Activity::Queued(_) => BotDoes::Works,
+            _ => match self.agent_counts(&row.id) {
+                Some(channels) if channels.working > 0 => BotDoes::Works,
+                _ => BotDoes::Rests,
+            },
+        }
+    }
+
+    /// Why bot `row` has a dot, in words: it needs the person, or its turn
+    /// failed or left a message they haven't seen.
+    pub fn bot_calls(&self, row: &Row) -> Option<Arc<str>> {
+        let headline = self.headline(row);
+        match (headline.status(), row.ended) {
+            (Some(Status::NeedsYou(_) | Status::CantRestore | Status::Failed), _) => {
+                headline.word()
+            }
+            // Whatever it does since, such as wait on background work.
+            (_, Ended::Failed { unseen: true }) => Some(Status::Failed.word()),
+            (_, Ended::Done) => Some(UNREAD.into()),
+            _ => None,
+        }
+    }
+
     /// Replace one machine's roster. Rebuild the list if it changed.
     pub fn set_bots(&mut self, machine: &MachineId, roster: BTreeMap<Option<BotId>, Bot>) -> bool {
         if roster.is_empty() {
@@ -193,7 +246,7 @@ mod tests {
     use super::super::tests::{ended, here, id, job, live, rebuild, saved, shown};
     use super::*;
     use crate::{
-        session_list::{Activity, Busy, Ended, Filter, Headline, Shelf},
+        session_list::{Busy, Filter, Headline, Shelf},
         JobActivity, Place, SessionMark, TurnInstant,
     };
 
@@ -319,6 +372,48 @@ mod tests {
             list.set_jobs(&here(), vec![waits], TurnInstant::now(), 40);
             rebuild(&mut list, 40);
             assert_eq!(list.busy().waiting, 1, "{asks}");
+        }
+    }
+
+    /// Its row shows what it does beside why it calls: a message waits as it
+    /// works in one channel, and it asks in another.
+    #[test]
+    fn a_bot_works_in_a_channel_whatever_it_calls_for() {
+        let mut list = list(Some("chat"));
+        let bots = vec![saved("chat", None, 20), saved("agents", None, 20)];
+        list.set_saved(&here(), bots);
+        list.set_last_turns(&here(), ended(&["chat"]));
+        for (jobs, calls, does) in [
+            (vec![], Some(UNREAD), BotDoes::Rests),
+            (
+                vec![job("agents", JobActivity::Working, None)],
+                Some(UNREAD),
+                BotDoes::Works,
+            ),
+            (
+                vec![job("chat", JobActivity::Background, None)],
+                Some(UNREAD),
+                BotDoes::Rests,
+            ),
+            (
+                vec![job("agents", JobActivity::Waiting, None)],
+                Some("1 needs you"),
+                BotDoes::Rests,
+            ),
+            (
+                vec![
+                    job("agents", JobActivity::Waiting, None),
+                    job("chat", JobActivity::Working, None),
+                ],
+                Some("1 needs you"),
+                BotDoes::Works,
+            ),
+        ] {
+            list.set_jobs(&here(), jobs, TurnInstant::now(), 40);
+            rebuild(&mut list, 40);
+            let row = list.row(&id("chat")).expect("its row");
+            let shows = (list.bot_calls(row), list.bot_does(row));
+            assert_eq!((shows.0.as_deref(), shows.1), (calls, does));
         }
     }
 

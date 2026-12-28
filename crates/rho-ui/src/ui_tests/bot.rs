@@ -1380,6 +1380,7 @@ fn bot_activity() {
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Pending, None));
     ui.wait_for_label("live-line", "Typing");
+    ui.wait_for_label("bot-local", "helper, Rho chat, Typing");
     ui.shot("typing");
     reconnect_chat(&mut ui, &id);
     ui.settle();
@@ -1475,9 +1476,9 @@ fn a_turns_end_in_the_private_chat_is_told_but_not_counted() {
     let id = id.as_str();
     ui.blur();
     ui.fake().pose(id, Pose::Working);
-    ui.wait_for_label("bot-local-status", "Working");
+    ui.wait_for_label("bot-local", "helper, Rho chat, Working");
     ui.fake().finish(id);
-    ui.wait_for_label("bot-local-status", "Done");
+    ui.wait_for_label("bot-local-status", "Unread");
     let ended = ("helper".to_owned(), "bot-local".to_owned());
     assert_eq!(told(&mut ui), (0, vec![ended.clone()]));
     ui.fake().pose(id, Pose::Question("Which one?"));

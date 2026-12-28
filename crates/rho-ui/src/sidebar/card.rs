@@ -17,7 +17,10 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled as _,
 };
-use rho_ui_core::{InputRequest, Runtime, TurnInstant};
+use rho_ui_core::{
+    session_list::{BotDoes, Ended, UNREAD},
+    InputRequest, Runtime, TurnInstant,
+};
 
 use super::{
     badge,
@@ -334,7 +337,9 @@ impl SidebarView {
             Some(status) => {
                 let (icon, color) = status_icon(status, theme);
                 let word = status.word();
+                let types = row.bot.is_some() && self.list.bot_does(row) == BotDoes::Types;
                 let text = match status {
+                    Status::Working(_) if types => "Typing".to_owned(),
                     Status::Working(since) | Status::NeedsYou(since) => ran(&word, since),
                     Status::Background => "Waiting on background work".to_owned(),
                     Status::Watching => "Watching a pull request".to_owned(),
@@ -342,6 +347,7 @@ impl SidebarView {
                         Some(starter) => format!("Asks {starter}"),
                         None => "Asks the session that started it".to_owned(),
                     },
+                    Status::Done if row.bot.is_some() => ago(UNREAD),
                     Status::Done | Status::Failed => ago(&word),
                     Status::CantRestore => {
                         "Can't restore: its runtime lost the conversation".to_owned()
@@ -351,6 +357,10 @@ impl SidebarView {
                 card.fact(icon, color, text);
             }
             None => card.fact(Lucide::Clock, theme.muted_foreground, ago("Active")),
+        }
+        // Its row's dot says so whatever it does.
+        if row.bot.is_some() && row.ended == Ended::Done && row.status() != Some(Status::Done) {
+            card.fact(Lucide::CircleCheck, theme.blue, UNREAD);
         }
         if let Some(wakes) = clock.wakes(row) {
             card.fact(Lucide::AlarmClock, theme.blue, format!("Wakes in {wakes}"));

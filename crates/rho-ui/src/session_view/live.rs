@@ -136,7 +136,7 @@ impl SessionView {
             Activity::Working(_) | Activity::Queued(_) => Some(match self.bot_session() {
                 Some(bot) => Now::Bot(BotActivity {
                     face: bot.face,
-                    typing: self.transcript.typing(entries),
+                    typing: self.is_typing(),
                 }),
                 None => self.session.delay().map_or_else(
                     || Now::Working(Doing::of(self.transcript.running(entries))),
@@ -156,6 +156,12 @@ impl SessionView {
             scrolled_up: !covered && self.transcript.scroller().read(cx).is_scrolled_up(),
             foot: self.transcript.foot(),
         }
+    }
+
+    /// Whether it is a bot's that writes its person a reply.
+    pub(crate) fn is_typing(&self) -> bool {
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        self.bot_session().is_some() && self.transcript.typing(entries)
     }
 
     pub(crate) fn jump_to_latest(&mut self, cx: &mut Context<'_, Self>) {
