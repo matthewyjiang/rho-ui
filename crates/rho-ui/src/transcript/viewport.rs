@@ -205,9 +205,15 @@ impl Transcript {
             .nth(anchor.occurrence)?;
         let row = self.timeline.row_of(entry)?;
         let items = self.items.borrow().of(row..row + 1);
-        let last = items.end.checked_sub(1)?;
+        // A row left out now has none: what follows it stands there.
+        if items.is_empty() {
+            return Some(ListOffset {
+                item_ix: items.start,
+                offset_in_item: Pixels::ZERO,
+            });
+        }
         Some(ListOffset {
-            item_ix: (items.start + anchor.part).min(last),
+            item_ix: (items.start + anchor.part).min(items.end - 1),
             offset_in_item: anchor.offset,
         })
     }

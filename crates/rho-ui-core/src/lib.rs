@@ -380,7 +380,7 @@ pub use runtime::{
 };
 pub use server::{LinkedError, LinkedTarget, ServerLink, ServerTarget};
 pub use session::{
-    said_with, Asked, Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction,
+    said_about, said_with, Asked, Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction,
     ContextSize, Continuity, Cursor, CutShort, Deferred, Delay, Earlier, Entry, FetchedOutput,
     Handoff, HandoffAsk, HandoffMove, HandoffSide, HandoffState, HistoryPage, Message, ModelChange,
     Notice, NoticeTone, Origin, OutputKind, OutputRef, PendingSteer, PermissionModeChange,

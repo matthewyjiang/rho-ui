@@ -263,9 +263,9 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
     ui.act(|window, _| {
         assert!(has_tab(window, "Conversation") && !has_tab(window, "Pull request changes"));
     });
-    // A rail card knows the PR by id, but its files still need the browser.
+    // Some news knows the PR by id, but its files still need the browser.
     let url = "https://github.com/acme/widgets/pull/12/files".to_owned();
-    let link = crate::rail::Link::PullRequest {
+    let link = crate::link::Link::PullRequest {
         id: id(),
         url: url.clone(),
     };

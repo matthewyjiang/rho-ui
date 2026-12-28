@@ -39,7 +39,6 @@ use web_time::Instant;
 
 use super::{chat, Ix, Transcript};
 use crate::{
-    rail::{self, Card},
     themes::MatchColors,
     work::{self, Disclosure},
 };
@@ -48,20 +47,19 @@ use crate::{
 /// draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum CardPart {
-    /// What it is about, as its chip names it ([`rail::Line::chip`]).
+    /// Who it is from, or whom it @s.
     Chip,
-    /// What happened, in words ([`rail::Line::text`]).
+    /// What it says.
     Text,
 }
 
 /// Where in an entry a match lies, in the order the transcript draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Field {
-    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words;
-    /// or message `n` from Discord, its writer or its text.
+    /// Name `n` in the lines of what the session was told, or message `n`
+    /// from Discord, its writer or its text.
     Card(usize, CardPart),
-    /// Part `n` of the entry's Markdown: a reply's part, a prompt's text,
-    /// or a notice's detail. Its ranges index the text Kit renders.
+    /// Part `n` of the entry's Markdown: a reply's part, or a prompt's text. Its ranges index the text Kit renders.
     Part(usize),
     /// A tool call's line.
     Line,
@@ -341,6 +339,11 @@ impl Find {
         *slot = step.and_then(work::rendered_body).map(shown::shown_text);
     }
 
+    /// Whether it looks for nothing.
+    pub(super) fn is_idle(&self) -> bool {
+        self.matcher.is_none()
+    }
+
     /// Forgets every match, to search with `matcher`, or for nothing.
     fn reset(&mut self, matcher: Option<Matcher>) {
         self.matcher = matcher;
@@ -496,6 +499,15 @@ impl Marks {
     /// Whether no match is here.
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+
+    /// `text` in a button, with the matches marked: it can be selected only
+    /// while it has one, as a drag is the button's.
+    pub(crate) fn label(self, text: SharedString, cx: &App) -> AnyElement {
+        if self.ranges.is_empty() {
+            return text.into_any_element();
+        }
+        self.text(text, cx)
     }
 
     /// `text`, with the matches marked.
@@ -825,13 +837,8 @@ impl Transcript {
         let mut found = |field, text: &str| {
             hits.extend(matcher.find(text).map(|range| Hit { field, range }));
         };
-        if let Some(railed) = self.railed(shown) {
-            for (n, line) in Card::of(self.ix(entry), &railed).lines.iter().enumerate() {
-                if let Some(chip) = line.chip() {
-                    found(Field::Card(n, CardPart::Chip), &chip);
-                }
-                found(Field::Card(n, CardPart::Text), &line.text);
-            }
+        for (field, name) in row.map_or_else(Vec::new, |row| self.told_names(row, entries, cx)) {
+            found(field, &name);
         }
         if let Some(ended) = chat::work_ended(shown) {
             found(Field::Card(0, CardPart::Text), ended);
@@ -846,7 +853,7 @@ impl Transcript {
                 found(Field::Card(n, CardPart::Text), &message.text);
             }
         }
-        if let Some(post) = chat::post(shown) {
+        if let Some(post) = chat::post(shown).filter(|_| chat::posted_to(shown).is_none()) {
             found(Field::Card(0, CardPart::Chip), &self.mentions(post));
         }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
@@ -996,23 +1003,6 @@ impl Transcript {
                 if field.in_details() {
                     open(self.details.get_mut(at.entry));
                     self.open_views(at.entry, entries, cx);
-                }
-            }
-            // A card: its body opens for a match there, and its run unfolds
-            // if it folds the card away.
-            Some(Row::Message(_)) if self.card_at(row, entries).is_some() => {
-                if matches!(field, Field::Part(_)) {
-                    open(self.details.get_mut(at.entry));
-                }
-                let placed = self.placed(row, entries);
-                let shown = matches!(
-                    placed.places.get(row - placed.start),
-                    Some(rail::Place::Card(_))
-                );
-                let run = self.run_of(row, entries);
-                let first = self.card_at(run.start, entries).map(|(first, _)| first);
-                if !shown && first.is_some_and(|first| self.unfold_run(first)) {
-                    opened = opened.start.min(run.start)..opened.end.max(run.end);
                 }
             }
             // A handoff: its summary opens for a match there.

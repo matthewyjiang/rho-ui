@@ -38,9 +38,9 @@ use crate::design::space;
 use crate::{
     attachments::Preview,
     lightbox,
+    link::{self, OpenHandler},
     live_diff::LiveDiff,
     path_links::{self, PathLinks},
-    rail::{self, OpenHandler},
     session_list::Status,
     sidebar,
     transcript::{
@@ -1139,7 +1139,7 @@ fn session_label(
         return None;
     }
     let name = &label[range.clone()];
-    let (open, target) = (Rc::clone(state.open), rail::Link::Session(session.clone()));
+    let (open, target) = (Rc::clone(state.open), link::Link::Session(session.clone()));
     let link = div()
         .id("session-link")
         .test_support()
@@ -1204,7 +1204,7 @@ fn show_button(step: Step<'_>, state: StepState<'_>) -> Option<AnyElement> {
     };
     let tab = tool.browser_step()?.tab()?.to_owned();
     let listed = state.browsing.tabs.as_ref()?.contains(&tab);
-    let (open, target) = (Rc::clone(state.open), rail::Link::BrowserTab(tab));
+    let (open, target) = (Rc::clone(state.open), link::Link::BrowserTab(tab));
     Some(
         Button::new("browser-show")
             .ghost()

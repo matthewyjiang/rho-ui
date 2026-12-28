@@ -1,5 +1,5 @@
 //! The lead of a Markdown text as plain text, for a line that stands in
-//! for it at a glance: a child's card, or a message's row on the rail.
+//! for it at a glance: a child's card, or a message in the transcript.
 
 use gpui_kit::SharedString;
 use markdown::mdast::Node;

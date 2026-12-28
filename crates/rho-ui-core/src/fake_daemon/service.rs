@@ -2974,6 +2974,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
         waiting: None,
         live: is_followed(session).then(|| JobLive {
+            activity: None,
             title: session.title.clone(),
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),

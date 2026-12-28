@@ -1,8 +1,7 @@
 //! What a message offers to move the session's conversation along its
 //! tree, as the tree's [`Marks`] say it can: the menu of a message the
 //! person wrote has Edit, and Rewind, if its turn took a workspace
-//! checkpoint ([`MenuMoves`]); the card of one they didn't write has Rewind
-//! alone, as a button; under a message is the switcher, when its prompt has
+//! checkpoint ([`MenuMoves`]); under it is the switcher, when its prompt has
 //! other versions; the menu of the last reply of a turn the conversation
 //! went on past has Continue from this reply. The transcript draws them; the
 //! session view reads the tree and carries out the [`Move`] a click asks for.
@@ -203,25 +202,6 @@ impl MenuMoves {
         });
         menu.item(why.accessibility_label(said).disabled(true))
     }
-}
-
-/// Rewind, for user message `ix`, one the person didn't write, which
-/// offers no Edit: when its turn took a workspace checkpoint, and no turn
-/// runs. Its row shows it once it is reached for.
-pub(super) fn rewind(ix: Ix, offer: &Offer<'_>) -> Option<AnyElement> {
-    (offer.moves != Moves::Waiting && offer.marks.rewinds)
-        .then(|| rewind_button(ix, offer).into_any_element())
-}
-
-/// The Rewind button of user message `ix`.
-fn rewind_button(ix: Ix, offer: &Offer<'_>) -> Button {
-    offer.button(
-        "rewind",
-        ix,
-        Lucide::Undo2,
-        "Rewind files and conversation to before this message",
-        MoveKind::Rewind,
-    )
 }
 
 /// The switcher under user message `ix`, version `at` of `of`: "‹ 2 / 3 ›",

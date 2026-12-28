@@ -38,7 +38,6 @@ use crate::{
     menus::DropdownMenu as _,
     projects::Projects,
     pull_requests,
-    rail::short_id,
     repo::folder_name,
     sidebar::SidebarView,
     triggers::{ask_to_delete, last_ran, next_runs, when, Ask, Listing, Standing, Triggers},
@@ -431,4 +430,10 @@ impl Row {
                 )
             })
     }
+}
+
+/// The first eight characters of a session's id, which tell sessions
+/// apart as Rho's own lists do.
+fn short_id(id: &str) -> &str {
+    id.char_indices().nth(8).map_or(id, |(end, _)| &id[..end])
 }

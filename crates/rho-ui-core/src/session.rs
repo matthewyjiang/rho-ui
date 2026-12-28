@@ -72,7 +72,7 @@ pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use ending::{CutShort, Recovery};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
-pub use messages::{said_with, Said, Sent as SentMessage, Side};
+pub use messages::{said_about, said_with, Said, Sent as SentMessage, Side};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 pub use switch::{HandoffAsk, ModelChange, Switch};
 
@@ -620,6 +620,19 @@ impl ToolCall {
     /// in another channel; `None` for any other call.
     pub fn post(&self) -> Option<&Post> {
         self.post.as_deref()
+    }
+
+    /// Where Discord has what it posted in another channel, which is what
+    /// the call then says.
+    pub fn post_url(&self) -> Option<&str> {
+        self.post.as_ref()?.destination.as_ref()?;
+        self.content.iter().find_map(|content| match content {
+            ToolContent::Text(url) => Some(url.trim()).filter(|url| {
+                url.starts_with("https://discord.com/channels/")
+                    && !url.contains(char::is_whitespace)
+            }),
+            _ => None,
+        })
     }
 
     /// When the daemon last sent of it.

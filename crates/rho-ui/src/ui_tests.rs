@@ -96,7 +96,6 @@ mod bridge;
 mod bridge_keys;
 mod browser;
 mod browser_notifications;
-mod cards;
 mod claude_children;
 mod claude_leads;
 mod clicked_line;
@@ -176,7 +175,6 @@ mod no_cap;
 mod older;
 mod onboarding;
 mod open_scroll;
-mod origins;
 mod outputs;
 #[cfg(unix)]
 mod page_linked;
@@ -250,6 +248,7 @@ mod tab_row;
 mod terminal;
 mod themes;
 mod title_bar;
+mod told;
 mod tool_steps;
 mod touch_sizes;
 mod transcript_keys;
@@ -2309,7 +2308,7 @@ fn an_expired_question_leaves_what_the_agent_continued_with() {
         .iter()
         .position(|entry| matches!(entry, Entry::Notice(_)))
         .expect("the conversation notes the answer it went on with");
-    let note: &'static str = Box::leak(format!("card-{noted}-line-0").into_boxed_str());
+    let note: &'static str = Box::leak(format!("told-{noted}").into_boxed_str());
     ui.wait_until("the note in view, and the card gone", |window, _, _| {
         is_visible(window, note) && !is_visible(window, "input-timeout")
     });
@@ -4284,7 +4283,7 @@ fn a_result_after_the_reply_ends_the_turn_it_joined() {
     ui.shot("split");
 }
 
-/// Each turn rho began itself, as a lead's are, opens with its wake and
+/// Each turn rho began itself, as a lead's are, opens with its news and
 /// folds only its own working, so every reply shows: live, and once the
 /// conversation replays after a daemon restart, which marks no turn starts.
 #[test]
@@ -4353,10 +4352,10 @@ fn every_wake_turn_keeps_its_reply_after_a_replay() {
         ui.act(|window, _| {
             shows_turn(window, ("worked-1", "step-5", "reply-6"));
             shows_turn(window, ("worked-2", "step-9", "reply-10"));
-            for wake in ["wake-4", "wake-8"] {
+            for news in ["news-3", "news-7"] {
                 assert!(
-                    window.try_find(wake).is_none(),
-                    "{when}: the card above {wake} says why rho went on, so it draws no row"
+                    is_visible(window, news),
+                    "{when}: {news} says why Rho went on"
                 );
             }
         });
@@ -4384,14 +4383,12 @@ fn replies(session: &Session) -> usize {
         .count()
 }
 
-/// A wake with no card right above it keeps its line, so its turn doesn't
-/// start unexplained: live, rho compacts a full context before it delivers
-/// the result's card, so the wake opens above the compaction. A plain
-/// notice right above it sits on the rail as a card does, but says nothing
-/// of why rho went on, so the wake keeps its line under it too.
+/// Rho compacts a full context before it delivers the result's card, so that
+/// comes under the compaction, and still says why Rho went on: it stays as
+/// the turn's work folds.
 #[test]
-fn a_wake_with_no_card_above_keeps_its_line() {
-    let mut ui = Harness::start("bare-wake", Script::default());
+fn news_after_a_compaction_says_why_rho_went_on() {
+    let mut ui = Harness::start("news-compacted", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -4405,51 +4402,20 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     ui.fake().deliver_after_compacting(&id, "Result in.");
     ui.wait_for_session("the daemon's reply", |session| idle_after(session, 2));
     let session = ui.session();
-    let wake = session
-        .entries()
-        .iter()
-        .position(|entry| matches!(entry, Entry::Wake(_)))
-        .expect("the daemon's turn opens with a wake");
+    let news = session.entries().iter();
+    let news = news
+        .clone()
+        .position(|entry| matches!(entry, Entry::Notice(_)));
+    let news = news.expect("the result's card");
     assert!(
-        matches!(session.entries()[wake - 1], Entry::Agent(_))
-            && matches!(session.entries()[wake + 1], Entry::Compaction(_))
-            && matches!(session.entries()[wake + 2], Entry::Notice(_)),
-        "the compaction comes between the wake and its card: {:?}",
+        matches!(session.entries()[news - 1], Entry::Compaction(_)),
+        "the compaction comes before the card: {:?}",
         session.entries()
     );
-    let wake = SharedString::from(format!("wake-{wake}"));
-    ui.wait_until("the wake's line", |window, _, _| {
-        is_visible(window, wake.clone())
-    });
-    // Past the folds' springs.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.frame();
+    ui.settle();
+    let news = format!("news-{news}");
+    ui.act(|window, _| assert!(is_visible(window, SharedString::from(news))));
     ui.shot("line");
-
-    ui.fake().notice(&id, "Switched to the fallback model.");
-    ui.wait_for_session("the notice", |session| {
-        matches!(session.entries().last(), Some(Entry::Notice(_)))
-    });
-    ui.fake().deliver_after_compacting(&id, "Result in again.");
-    ui.wait_for_session("the second daemon reply", |session| idle_after(session, 3));
-    let session = ui.session();
-    let wake = session
-        .entries()
-        .iter()
-        .rposition(|entry| matches!(entry, Entry::Wake(_)))
-        .expect("the second daemon turn opens with a wake");
-    assert!(
-        matches!(&session.entries()[wake - 1], Entry::Notice(notice) if !notice.is_card()),
-        "the plain notice sits right above the wake: {:?}",
-        session.entries()
-    );
-    let wake = SharedString::from(format!("wake-{wake}"));
-    ui.wait_until("the wake's line under the notice", |window, _, _| {
-        is_visible(window, wake.clone())
-    });
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.frame();
-    ui.shot("notice");
 }
 
 /// What a tool call printed, and its line, can be selected and copied, and
@@ -7109,17 +7075,13 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
         "the daemon's turn shows in the transcript: {:?}",
         session.entries()
     );
-    let wake = session
+    let news = session
         .entries()
         .iter()
-        .position(|entry| matches!(entry, Entry::Wake(_)))
-        .expect("the daemon's turn opens with a wake");
-    let wake = SharedString::from(format!("wake-{wake}"));
+        .position(|entry| matches!(entry, Entry::Notice(_)));
+    let news = SharedString::from(format!("news-{}", news.expect("the stop's card")));
     ui.act(|window, _| {
-        assert!(
-            window.try_find(wake).is_none(),
-            "the stop's card says why rho went on, so the wake draws no row"
-        );
+        assert!(is_visible(window, news), "it says why Rho went on");
     });
     ui.shot("stopped");
 

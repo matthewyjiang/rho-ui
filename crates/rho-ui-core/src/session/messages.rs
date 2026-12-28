@@ -174,11 +174,15 @@ pub fn said_with<'a>(entries: &'a [Entry], other: &SessionId) -> Vec<Said<'a>> {
                 (message.arrived(), Side::Ours, message.text())
             }
             Entry::Notice(notice) => {
-                match notice.subject()? {
-                    NotificationSubject::Session { id } if is_other(&id.clone().into()) => {}
-                    _ => return None,
+                let is_about = |subject: &NotificationSubject| {
+                    matches!(subject,
+                    NotificationSubject::Session { id } if is_other(&id.clone().into()))
+                };
+                let mut items = (notice.items().iter()).filter(|item| is_about(&item.subject));
+                let own = items.clone().any(|item| speaks(item.outcome));
+                if items.next().is_none() && !notice.subject().is_some_and(is_about) {
+                    return None;
                 }
-                let own = notice.items().iter().any(|item| speaks(item.outcome));
                 let (side, text) = match notice.description() {
                     Some(text) if own => (Side::Theirs, text),
                     text => (Side::Rho, text.unwrap_or_else(|| notice.title())),
@@ -195,6 +199,71 @@ pub fn said_with<'a>(entries: &'a [Entry], other: &SessionId) -> Vec<Said<'a>> {
         })
     };
     entries.iter().enumerate().filter_map(said).collect()
+}
+
+/// What came of what entry `at` tells of, a card or a message no session it
+/// can name wrote, oldest first: each time Rho told of it, and what this
+/// session last wrote in the turn that read it.
+pub fn said_about(entries: &[Entry], at: usize) -> Vec<Said<'_>> {
+    let subject = |entry: &Entry| match entry {
+        Entry::Notice(notice) => notice.items().first().map(|item| item.subject.clone()),
+        _ => None,
+    };
+    let about = entries.get(at).and_then(subject);
+    let mut said = BTreeMap::new();
+    for (ix, entry) in entries.iter().enumerate() {
+        if ix != at && (about.is_none() || subject(entry) != about) {
+            continue;
+        }
+        let (at, text) = match entry {
+            Entry::Notice(notice) => (
+                notice.arrived(),
+                notice.description().unwrap_or_else(|| notice.title()),
+            ),
+            Entry::User(message) => (message.arrived(), message.text()),
+            _ => continue,
+        };
+        let theirs = Said {
+            entry: ix,
+            at,
+            side: Side::Theirs,
+            text,
+        };
+        said.insert(ix, theirs);
+        // The turn it began, or came in.
+        let before = |entry: &Entry| {
+            matches!(
+                entry,
+                Entry::Notice(_) | Entry::Compaction(_) | Entry::Handoff(_)
+            )
+        };
+        let mut read = ix + 1;
+        read += entries[read..]
+            .iter()
+            .take_while(|entry| before(entry))
+            .count();
+        if entries.get(read).is_some_and(Entry::opens_turn) {
+            read += 1;
+        } else {
+            read = ix + 1;
+        }
+        let turn = entries[read..].iter().enumerate();
+        let turn = turn.take_while(|(_, entry)| !entry.opens_turn());
+        let answer = turn.filter_map(|(n, entry)| match entry {
+            Entry::Agent(message) if !message.text().trim().is_empty() => Some((read + n, message)),
+            _ => None,
+        });
+        if let Some((entry, message)) = answer.last() {
+            let ours = Said {
+                entry,
+                at: message.arrived(),
+                side: Side::Ours,
+                text: message.text(),
+            };
+            said.insert(entry, ours);
+        }
+    }
+    said.into_values().collect()
 }
 
 /// The answers, by index, of the turns that hold an entry of `asks`: rho
