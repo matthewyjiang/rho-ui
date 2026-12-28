@@ -107,10 +107,10 @@ const RUNTIME_MARK: Size = Size::Small;
 /// length: the badges stand for the names, whole in their card.
 const GIVES_WAY_HARDER: f32 = 4.;
 
-/// How much harder than a bot's name its machine gives way: so much that
-/// the name's share of a shortfall rounds to nothing in an `f32`, as a name
-/// a fraction of a pixel short already ends in an ellipsis.
-const GIVES_WAY_FIRST: f32 = 1e9;
+/// How much harder what gives way first does, as a bot's machine before its
+/// name: so much that the other's share of a shortfall rounds to nothing in an
+/// `f32`, as a name a fraction of a pixel short already ends in an ellipsis.
+pub(crate) const GIVES_WAY_FIRST: f32 = 1e9;
 
 /// Shows what a step links to.
 type Go = Rc<dyn Fn(&mut Window, &mut App)>;

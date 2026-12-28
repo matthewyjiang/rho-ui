@@ -391,8 +391,6 @@ pub(crate) struct BackgroundList {
     /// The list's element ID, and the start of its rows'.
     ids: &'static str,
     nest: Nest,
-    /// Whether it is one row high, and scrolls to the others.
-    is_low: bool,
 }
 
 impl BackgroundList {
@@ -420,7 +418,6 @@ impl BackgroundList {
             on_open,
             ids: "background",
             nest: Nest::None,
-            is_low: false,
         })
     }
 
@@ -437,13 +434,6 @@ impl BackgroundList {
     /// `stopping` holds the work the user asked to stop.
     pub(crate) fn stoppable(mut self, stopping: &[BackgroundId], on_stop: StopHandler) -> Self {
         self.stop = Some((stopping.to_vec(), on_stop));
-        self
-    }
-
-    /// Keeps to one row's height, for what needs the rest, and scrolls to the
-    /// others, counted beside it.
-    pub(crate) fn one_row(mut self) -> Self {
-        self.is_low = true;
         self
     }
 }
@@ -483,35 +473,12 @@ impl RenderOnce for BackgroundList {
                 cx,
             ));
         }
-        let list = v_flex()
+        v_flex()
             .id(ids)
             .test_support()
             .w_full()
             .gap_1()
-            .children(rows);
-        let more = (self.put_off.len() + self.running.len()).saturating_sub(1);
-        if !self.is_low || more == 0 {
-            return list.into_any_element();
-        }
-        h_flex()
-            .flex_shrink_0()
-            .child(
-                list.flex_1()
-                    .min_w_0()
-                    .h(rems(ROW_REMS))
-                    .overflow_y_scroll(),
-            )
-            .child(
-                div()
-                    .id("background-more")
-                    .test_support()
-                    .aria_label(format!("{more} more"))
-                    .pr_4()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("+{more}")),
-            )
-            .into_any_element()
+            .children(rows)
     }
 }
 

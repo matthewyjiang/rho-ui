@@ -3,11 +3,12 @@
 
 use gpui_kit::{point, InputEvent as _, Point, ScrollDelta, ScrollEvent};
 
-use rho_ui_core::fake_daemon::{FakeControl, Pose};
+use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, FakeControl, Pose};
 
 use super::{
     composer_footer::{footer_fits, full_footer},
     history::{tap, tap_at},
+    runtimes::draft_on_claude,
     *,
 };
 use crate::{design::FINGER, keys::AsPage, window_fit::on_phone::OnPhone};
@@ -244,13 +245,11 @@ fn running_work_leaves_a_request_its_room() {
     assert_command_shows(&mut ui);
 
     // Each Stop is reached, and one scrolled away takes no tap.
-    let first = ui.bounds_of("background-stop-0");
-    scroll_at(&mut ui, "background", px(-1000.));
+    scroll_at(&mut ui, "beside-message", px(-1000.));
     ui.shot("second-row");
-    assert_eq!(ui.bounds_of("background-stop-1"), first, "in its place");
-    ui.act(|window, _| assert!(!is_visible(window, "background-stop-0")));
+    assert_in_area(&mut ui, "background-stop-1");
     tap(&mut ui, &"background-stop-0".into());
-    scroll_at(&mut ui, "background", px(1000.));
+    scroll_at(&mut ui, "beside-message", px(1000.));
     ui.settle();
     assert_eq!(running(&mut ui), 2, "a Stop out of sight stops");
     tap(&mut ui, &"background-stop-0".into());
@@ -266,8 +265,150 @@ fn running_work_leaves_a_request_its_room() {
     });
 }
 
-/// An open plan would take all of a request's middle on a phone's side: the
-/// command it asks to run shows instead, and the plan again on a taller page.
+/// Much running work gives way before the message leaves a page: its rows
+/// scroll, and the conversation stays where it is. Where all fits, all shows.
+#[test]
+fn much_running_work_gives_way_to_the_message() {
+    const ROWS: usize = 12;
+    let mut ui = start("phone-much-work");
+    let _phone = OnPhone::new();
+    run_in_background(&mut ui, 0..ROWS);
+    ui.type_in("one line\ntwo lines\nthree lines");
+    ui.settle();
+    let all = ui.bounds_of("background").size.height;
+    let last = ui.bounds_of("background-stop-11");
+    // The last two are taller than any page above a keyboard.
+    for size in [
+        STRIP,
+        (320., 228.),
+        (750., 320.),
+        TYPING,
+        (375., 553.),
+        (720., 480.),
+    ] {
+        scale_window(&mut ui, 100, size);
+        let conversation = conversation_at(&mut ui);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "background-0"]);
+        assert_eq!(shaded_edges(&mut ui), (false, true), "at {size:?}");
+        scroll_at(&mut ui, "beside-message", px(-1000.));
+        ui.shot(&format!("{}x{}-end", size.0, size.1));
+        assert_eq!(conversation_at(&mut ui), conversation, "at {size:?}");
+        assert_in_area(&mut ui, "background-stop-11");
+        scroll_at(&mut ui, "beside-message", px(1000.));
+    }
+    scale_window(&mut ui, 100, PAGE);
+    assert_eq!(ui.bounds_of("background").size.height, all);
+    assert_eq!(ui.bounds_of("background-stop-11"), last);
+}
+
+/// Starts background work until `rows` of it run.
+fn run_in_background(ui: &mut Harness, rows: std::ops::Range<usize>) {
+    for ix in rows {
+        ui.send("background");
+        ui.wait_for_session("the work", |session| {
+            session.state() == &RunState::Idle && session.background().len() == ix + 1
+        });
+    }
+}
+
+/// An edge of the running work and the plan is shaded while more is beyond it,
+/// even where the edge lies between two rows, and no other is.
+#[test]
+fn an_edge_with_more_beyond_it_is_shaded() {
+    let mut ui = start("phone-more-beyond");
+    let _phone = OnPhone::new();
+    let assert_shaded = |ui: &mut Harness, size: (f32, f32)| {
+        scale_window(ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_eq!(shaded_edges(ui), (false, true), "at {size:?}");
+        scroll_at(ui, "beside-message", px(-1000.));
+        ui.shot(&format!("{}x{}-end", size.0, size.1));
+        assert_eq!(shaded_edges(ui), (true, false), "at the end, {size:?}");
+        scroll_at(ui, "beside-message", px(1000.));
+        scale_window(ui, 100, PAGE);
+        assert_eq!(shaded_edges(ui), (false, false), "all shows");
+    };
+    run_in_background(&mut ui, 0..5);
+    assert_shaded(&mut ui, (375., 290.));
+    run_in_background(&mut ui, 5..9);
+    ui.send("flaky");
+    ui.wait_until("the plan", |window, _, _| is_visible(window, "plan"));
+    assert_shaded(&mut ui, STRIP);
+}
+
+/// Whether the top and the bottom edge of the running work and the plan are
+/// shaded, seen in the padding before the rows.
+fn shaded_edges(ui: &mut Harness) -> (bool, bool) {
+    let area = ui.bounds_of("beside-message");
+    let [left, top, bottom] = [area.left(), area.top(), area.bottom()].map(f64::from);
+    let mut is_shaded = |rows| !ui.drawn_rows(1., left + 4.0..left + 8., rows).is_empty();
+    (is_shaded(top..top + 2.), is_shaded(bottom - 2.0..bottom))
+}
+
+/// A conversation that can't go on says so, with its way out, on the lowest
+/// page and under running work.
+#[test]
+fn start_fresh_shows_on_a_low_page() {
+    let mut ui = Harness::start("phone-low-lost", Script::default());
+    draft_on_claude(&mut ui, "default");
+    run_in_background(&mut ui, 0..3);
+    ui.send(LOST_PROMPT);
+    ui.wait_until("the notice", |window, _, _| {
+        is_visible(window, "not-restored")
+    });
+    let _phone = OnPhone::new();
+    for size in [STRIP, (375., 290.)] {
+        scale_window(&mut ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["not-restored", "start-fresh"]);
+    }
+}
+
+/// `id` is whole in the area between a request and the message.
+#[track_caller]
+fn assert_in_area(ui: &mut Harness, id: &'static str) {
+    let (area, it) = (ui.bounds_of("beside-message"), ui.bounds_of(id));
+    assert!(
+        it.top() >= area.top() && it.bottom() <= area.bottom() + px(1.),
+        "{id} at {it:?} is cut by {area:?}"
+    );
+}
+
+/// Where the conversation is scrolled to.
+fn conversation_at(ui: &mut Harness) -> (usize, f32) {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).scroll_top(cx)
+    })
+}
+
+/// An open plan gives way to the message too, down to its heading.
+#[test]
+fn an_open_plan_gives_way_to_the_message() {
+    let mut ui = start("phone-plan-gives-way");
+    let _phone = OnPhone::new();
+    ui.send("flaky");
+    ui.wait_until("the plan", |window, _, _| is_visible(window, "plan"));
+    ui.click("plan-toggle");
+    ui.type_in("half a message");
+    ui.settle();
+    let all = ui.bounds_of("plan").size.height;
+    for size in [STRIP, (320., 228.)] {
+        scale_window(&mut ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "plan-toggle"]);
+    }
+    scroll_at(&mut ui, "beside-message", px(-1000.));
+    ui.shot("end");
+    assert_in_area(&mut ui, "plan-2");
+    scale_window(&mut ui, 100, PAGE);
+    assert_eq!(ui.bounds_of("plan").size.height, all);
+}
+
+/// An open plan would take all of a request's middle on a phone's side: it
+/// gives way to the command to approve, and has its room on a taller page.
 #[test]
 fn a_plan_gives_way_to_a_request() {
     let mut ui = start("phone-low-plan");
