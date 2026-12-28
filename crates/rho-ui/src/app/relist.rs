@@ -1,9 +1,9 @@
 //! Reading the saved sessions again while nothing here asks for it. A
-//! daemon says what another client renamed, pinned or settled only to those
-//! that follow the session, so a list left alone goes stale: it is read
-//! again when the window comes to the front, and now and then while it can
-//! be seen ([`relist_after`]). What a daemon does say of its list as a whole
-//! has it read soon ([`RhoApp::sessions_changed`]).
+//! daemon says that another client renamed, marked or deleted a session, and
+//! the list is read again soon ([`RhoApp::sessions_changed`]). One before rho
+//! 3.38 says so only to those that follow the session, so a list left alone
+//! goes stale: it is read again too when the window comes to the front, and
+//! now and then while it can be seen ([`relist_after`]).
 
 use std::{collections::HashSet, time::Duration};
 
@@ -159,6 +159,12 @@ impl RhoApp {
         self.connections.iter().any(|connection| {
             connection.sessions_read != SessionsRead::Idle || connection.jobs.is_none()
         })
+    }
+
+    /// Whether the first listing of some machine's jobs is in, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn jobs_heard(&self) -> bool {
+        (self.connections.iter()).any(|connection| connection.jobs.is_some())
     }
 
     /// Whether a daemon's word that its sessions changed waits for a read,

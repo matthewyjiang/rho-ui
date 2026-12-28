@@ -11,13 +11,13 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started},
-    DaemonId, DaemonIdentity, JobFeed, NewSessionMark,
+    fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started, StreamPart},
+    DaemonId, DaemonIdentity, JobFeed, NewSessionMark, PromptedBy, SessionId,
 };
 
 use super::{
-    advance_until, bounds, click_label, is_visible, keep, label_of, link_menu, menu_labels,
-    page_update, restore, says, Harness, Machines,
+    advance_until, bounds, click_label, delete_elsewhere, is_visible, keep, label_of, link_menu,
+    menu_labels, page_update, restore, says, Harness, Machines,
 };
 use crate::{
     app::{RELIST, REREAD},
@@ -1066,4 +1066,91 @@ fn a_rows_menu_closes_as_its_session_leaves() {
         window.input(" on", cx);
     });
     assert_eq!(ui.composer_text(), "typed on");
+}
+
+/// What another client changes while a connection's first list is read shows
+/// right after that list, which may have been long under way. That takes one
+/// more read: a change during it has the daemon rest first, as any later one.
+#[test]
+fn a_change_made_during_the_first_list_shows_right_after_it() {
+    let daemon = FakeDaemon::start(Script::default());
+    for id in ["renamed", "deleted"] {
+        daemon.save_session(id, Path::new("/w/plain"), id);
+    }
+    keep(&daemon, &["renamed", "deleted"]);
+    daemon.hold(Answers::SessionLists);
+    let mut ui = Harness::open_with(
+        "changed-during-first",
+        daemon.target(),
+        Some(daemon),
+        Machines::default(),
+    );
+    ui.wait_for_daemon("the first list asked for", |fake| {
+        fake.waiting(Answers::SessionLists) == 1
+    });
+    ui.wait_until("the jobs followed", |_, _, app| app.jobs_heard());
+    ui.fake().retitle("renamed", "Renamed elsewhere");
+    delete_elsewhere(&mut ui, "deleted");
+    say_sessions_changed(&mut ui);
+    ui.fake().release(Answers::SessionLists);
+    ui.fake().hold(Answers::SessionLists);
+    // The clock stands still, so no rest ends.
+    ui.wait_for_daemon("the list asked for again", |fake| {
+        fake.detailed_lists() == 2
+    });
+    say_sessions_changed(&mut ui);
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_until("both changes", |window, _, app| {
+        label_of(window, "session-local-renamed-title").as_deref() == Some("Renamed elsewhere")
+            && !is_visible(window, "session-local-deleted")
+            && !app.reads_sessions()
+    });
+    assert_eq!(ui.fake().detailed_lists(), 2, "the next one rests first");
+}
+
+/// A window in the background whose jobs come before its list tells nothing
+/// of the leads that finished before it connected, though their sessions
+/// still work and only the list has them say Done. It tells of each that
+/// asks, fails or finishes from then on, before the list and after.
+#[test]
+fn only_what_ended_before_the_first_jobs_does_not_notify() {
+    let daemon = FakeDaemon::start(Script::default());
+    for lead in ["before", "asks", "failed", "done", "later"] {
+        daemon.save_lead(lead, Path::new("/w/plain"), lead, &[]);
+        daemon.set_prompted_by(lead, PromptedBy::Person);
+        daemon.pose(lead, Pose::Working);
+        daemon.start_session(lead, &format!("{lead}-worker"), "At work", Started::Working);
+    }
+    daemon.finish("before");
+    daemon.hold(Answers::SessionLists);
+    let mut ui = Harness::open_with(
+        "ended-before",
+        daemon.target(),
+        Some(daemon),
+        Machines::default(),
+    );
+    ui.blur();
+    ui.wait_until("the jobs followed", |_, _, app| app.jobs_heard());
+    ui.fake().pose("asks", Pose::Question("Ship it?"));
+    ui.fake()
+        .stream(&SessionId::from("failed"), StreamPart::Failed);
+    ui.fake().finish("done");
+    let ended = |ui: &mut Harness, id: &str| {
+        let key = SessionKey::local(id);
+        ui.wait_until("its end", |_, cx, app| !app.listed_busy(&key, cx));
+    };
+    ended(&mut ui, "failed");
+    ended(&mut ui, "done");
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_until("the list", |window, _, app| {
+        says(window, "session-local-before", "Done") && !app.reads_sessions()
+    });
+    ui.fake().finish("later");
+    ended(&mut ui, "later");
+    advance_until(&mut ui, JobFeed::POLL, "a notification", |ui| {
+        !ui.notifications.borrow().is_empty()
+    });
+    let posted = ui.notifications.borrow();
+    let told: Vec<_> = posted.iter().map(|told| told.body.as_ref()).collect();
+    assert_eq!(told, ["asks, failed, done, later"]);
 }
