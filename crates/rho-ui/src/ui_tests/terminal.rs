@@ -35,6 +35,15 @@ impl Harness {
         });
     }
 
+    /// Runs `act`, then draws only what it changed, as the app does.
+    /// [`Self::act`] has the whole window drawn anew.
+    fn as_the_app_draws(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| act(window, cx))
+            .expect("window is open");
+        self.cx.run_until_parked();
+    }
+
     fn press_in_terminal(&mut self, key: &str) {
         self.act(|window, cx| window.press(key, cx));
     }
@@ -306,4 +315,28 @@ fn a_dropped_link_keeps_the_terminals_last_screen() {
         window.press("y", cx);
     });
     ui.wait_for_line("what is typed next", "$ y");
+}
+
+/// A terminal that prints while the right panel shuts and opens used to
+/// panic in GPUI Fast ("invalid SlotMap key used"), which had freed the
+/// terminal's layout as the panel moved.
+#[test]
+fn a_terminal_prints_as_the_panel_shuts_and_opens() {
+    let mut ui = Harness::with_terminal("terminal-panel-slides");
+    let terminal = ui.terminal();
+    for _ in 0..2 {
+        ui.as_the_app_draws(|window, cx| window.press("secondary-alt-b", cx));
+        // The slide's 180 ms, and a few frames at rest.
+        for _ in 0..16 {
+            ui.cx.advance_clock(Duration::from_millis(16));
+            ui.as_the_app_draws(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+            // As new output does.
+            ui.as_the_app_draws(|_, cx| terminal.update(cx, |_, cx| cx.notify()));
+        }
+    }
+    ui.click("terminal");
+    ui.run_in_terminal("echo here");
+    ui.wait_for_line("the shell's answer", "here");
 }
