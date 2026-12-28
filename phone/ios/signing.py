@@ -45,12 +45,6 @@ def mode(env):
         return 'skip'
     ref = env['GITHUB_REF']
     enabled = env.get('ENABLED') == 'true'
-    if env['GITHUB_EVENT_NAME'] == 'push':
-        if not enabled or not re.fullmatch(r'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+', ref):
-            return 'skip'
-        run('release commit is not on main', 'git', 'merge-base', '--is-ancestor', env['GITHUB_SHA'],
-            'refs/remotes/origin/main')
-        return 'upload'
     if env['GITHUB_EVENT_NAME'] != 'workflow_dispatch':
         return 'skip'
     require(ref == 'refs/heads/main' and env.get('GITHUB_REF_PROTECTED') == 'true',

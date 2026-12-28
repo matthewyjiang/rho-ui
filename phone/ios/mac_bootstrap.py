@@ -1,8 +1,10 @@
-"""Reuse the Mac's rho-mobile identity and Apple's existing profiles. No Xcode or Apple writes."""
+"""Reuse the Mac's rho-mobile identity and Apple's existing profiles. Ask before provisioning with Xcode."""
 
 import base64
 import datetime
+import fcntl
 import getpass
+import hashlib
 import http.client
 import json
 import os
@@ -20,7 +22,8 @@ import warnings
 from pathlib import Path
 from urllib.parse import urlencode
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+IOS = Path(__file__).resolve().parent
+sys.path.insert(0, str(IOS))
 import signing
 from signing import Failure, require
 
@@ -29,29 +32,41 @@ REPO = OWNER + '/rho-ui'
 ENVIRONMENT = 'ios-signing'
 APP = signing.TARGETS['Rho']
 NSE = signing.TARGETS['RhoNotifications']
-SECRETS = ('IOS_ASC_KEY_P8', 'IOS_ASC_KEY_ID', 'IOS_ASC_ISSUER_ID', 'IOS_DEVELOPMENT_TEAM',
-           'IOS_DEVELOPMENT_P12_BASE64', 'IOS_DEVELOPMENT_P12_PASSWORD',
-           'IOS_APP_PROFILE_BASE64', 'IOS_NSE_PROFILE_BASE64')
+SECRETS = {
+    'IOS_ASC_KEY_P8': 'App Store Connect team private key',
+    'IOS_ASC_KEY_ID': 'its key ID',
+    'IOS_ASC_ISSUER_ID': 'its issuer ID',
+    'IOS_DEVELOPMENT_TEAM': 'Apple team ID',
+    'IOS_DEVELOPMENT_P12_BASE64': 'encrypted development key and certificate',
+    'IOS_DEVELOPMENT_P12_PASSWORD': 'password for that package',
+    'IOS_APP_PROFILE_BASE64': 'app development profile',
+    'IOS_NSE_PROFILE_BASE64': 'notification extension development profile',
+}
 API = 'api.appstoreconnect.apple.com'
 OPENSSL = '/usr/bin/openssl'
 SECURITY = '/usr/bin/security'
-
+XCODEBUILD = '/usr/bin/xcodebuild'
+CODESIGN = '/usr/bin/codesign'
 
 MIN_VALIDITY = datetime.timedelta(days=30)
 KEYCHAIN_ITEM = ('-a', 'rho-mobile', '-s', APP + '.signing-setup')
 
 
-def child_env():
+def child_env(home=None):
+    """Only what the tools need: no GH_DEBUG, tokens, proxies or OpenSSL overrides."""
     kept = ('HOME', 'USER', 'LOGNAME', 'TMPDIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME', 'DEVELOPER_DIR')
     env = {name: os.environ[name] for name in kept if name in os.environ}
     env.update(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C', GH_HOST='github.com',
                GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
+    if home:
+        # Xcode leaves lock files in TMPDIR, so that goes with the throwaway home too.
+        env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home))
     return env
 
 
-def attempt(*args, data=b'', fds=()):
+def attempt(*args, data=b'', home=None, fds=()):
     return subprocess.run([str(arg) for arg in args], input=data, capture_output=True, cwd='/',
-                          env=child_env(), pass_fds=fds)
+                          env=child_env(home), pass_fds=fds)
 
 
 def tool(reason, *args, **options):
@@ -179,6 +194,8 @@ def existing_profiles(apple, team, team_id):
     for row in sorted(rows, key=lambda row: row['attributes']['expirationDate'], reverse=True):
         content = base64.b64decode(row['attributes']['profileContent'])
         decoded = plistlib.loads(tool('Cannot read a profile.', SECURITY, 'cms', '-D', data=content))
+        if not decoded.get('Name', '').startswith('iOS Team Provisioning Profile:'):
+            continue
         for target, bundle in signing.TARGETS.items():
             if decoded['Entitlements'].get('application-identifier') != f'{team_id}.{bundle}' or target in profiles:
                 continue
@@ -187,7 +204,7 @@ def existing_profiles(apple, team, team_id):
             except Failure:
                 continue
             profiles[target] = content
-    require(len(profiles) == len(signing.TARGETS), 'No matching active development profile for both bundles.')
+    require(len(profiles) == len(signing.TARGETS), 'Apple did not return both managed profiles. Try Xcode below.')
     return profiles
 
 
@@ -203,6 +220,156 @@ def check_profile(target, team_id, decoded, certificate, phones):
     require(certificate in decoded['DeveloperCertificates'], f'{target}: the profile lacks this certificate.')
     require(phones & set(decoded.get('ProvisionedDevices', [])), f'{target}: the profile lacks a registered iPhone.')
     require(re.fullmatch('[0-9a-fA-F-]+', decoded['UUID']), f'{target}: invalid profile identifier.')
+
+
+def stub_project(root):
+    objects = {
+        'P': {'isa': 'PBXProject', 'buildConfigurationList': 'PL', 'compatibilityVersion': 'Xcode 14.0',
+              'mainGroup': 'G', 'targets': ['T'], 'projectDirPath': '', 'projectRoot': ''},
+        'G': {'isa': 'PBXGroup', 'children': ['F', 'A'], 'sourceTree': '<group>'},
+        'F': {'isa': 'PBXFileReference', 'lastKnownFileType': 'sourcecode.c.c', 'path': 'main.c',
+              'sourceTree': '<group>'},
+        'A': {'isa': 'PBXFileReference', 'explicitFileType': 'wrapper.application', 'path': 'Stub.app',
+              'sourceTree': 'BUILT_PRODUCTS_DIR'},
+        'B': {'isa': 'PBXBuildFile', 'fileRef': 'F'},
+        'S': {'isa': 'PBXSourcesBuildPhase', 'buildActionMask': '2147483647', 'files': ['B'],
+              'runOnlyForDeploymentPostprocessing': '0'},
+        'T': {'isa': 'PBXNativeTarget', 'name': 'Stub', 'productName': 'Stub', 'productReference': 'A',
+              'productType': 'com.apple.product-type.application', 'buildConfigurationList': 'TL',
+              'buildPhases': ['S'], 'buildRules': [], 'dependencies': []},
+        'PL': {'isa': 'XCConfigurationList', 'buildConfigurations': ['PC'], 'defaultConfigurationName': 'Release'},
+        'TL': {'isa': 'XCConfigurationList', 'buildConfigurations': ['TC'], 'defaultConfigurationName': 'Release'},
+        'PC': {'isa': 'XCBuildConfiguration', 'name': 'Release', 'buildSettings': {}},
+        'TC': {'isa': 'XCBuildConfiguration', 'name': 'Release', 'buildSettings': {
+            'SDKROOT': 'iphoneos', 'IPHONEOS_DEPLOYMENT_TARGET': '26.0', 'PRODUCT_NAME': 'Stub',
+            'INFOPLIST_FILE': 'Info.plist', 'TARGETED_DEVICE_FAMILY': '1', 'CODE_SIGN_STYLE': 'Automatic',
+            'CODE_SIGN_IDENTITY': 'Apple Development'}},
+    }
+    numbers = {name: f'{index:024X}' for index, name in enumerate(objects, 1)}
+
+    def link(value):
+        if isinstance(value, dict):
+            return {key: link(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [link(item) for item in value]
+        return numbers.get(value, value)
+
+    project = root / 'Stub.xcodeproj'
+    project.mkdir(parents=True)
+    (project / 'project.pbxproj').write_bytes(plistlib.dumps({
+        'archiveVersion': '1', 'classes': {}, 'objectVersion': '56', 'rootObject': numbers['P'],
+        'objects': {numbers[name]: link(value) for name, value in objects.items()}}))
+    (root / 'main.c').write_text('int main(void) { return 0; }\n')
+    (root / 'Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleExecutable': '$(EXECUTABLE_NAME)',
+        'CFBundleName': 'Stub', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
+        'CFBundleShortVersionString': '1.0', 'RhoKeychainAccessGroup': f'$(DEVELOPMENT_TEAM).{APP}.shared'}))
+    return project
+
+
+def build(project, output, home, *settings):
+    return attempt(XCODEBUILD, 'build', '-project', project, '-target', 'Stub', '-configuration', 'Release',
+                   '-sdk', 'iphoneos', '-jobs', '1', f'SYMROOT={output}', f'OBJROOT={output}/obj', *settings, home=home)
+
+
+def signed_build(project, output, home, target, team_id, *options):
+    """Signs a stub with the app's own entitlements and the settings signing.py archives with."""
+    return build(project, output, home, f'DEVELOPMENT_TEAM={team_id}', 'APS_ENVIRONMENT=development',
+                 f'PRODUCT_BUNDLE_IDENTIFIER={signing.TARGETS[target]}',
+                 f'CODE_SIGN_ENTITLEMENTS={IOS}/{target}/{target}.entitlements', *options)
+
+
+def check_xcode(work):
+    version = attempt(XCODEBUILD, '-version')
+    major = re.match(rb'Xcode (\d+)', version.stdout)
+    require(version.returncode == 0 and major and int(major[1]) >= 26,
+            'Xcode 26 or later is required. Open it once, then run: sudo xcode-select -s /Applications/Xcode.app')
+    home = work / 'unsigned-home'
+    home.mkdir()
+    result = build(stub_project(work / 'stub'), work / 'unsigned', home, 'CODE_SIGNING_ALLOWED=NO')
+    require(result.returncode == 0, 'Xcode cannot build for iPhone. Open Xcode, accept its license and install '
+                                    'the iOS platform in Settings > Components, then rerun.')
+
+
+def signing_home(home, p12, p12_password, fingerprint, intermediates):
+    """A home whose only keychain holds only this identity. Also proves macOS can import the P12."""
+    (home / 'Library/Preferences').mkdir(parents=True)
+    (home / 'Library/Keychains').mkdir()
+    keychain = home / 'signing.keychain-db'
+    source = home / 'identity.p12'
+    source.write_bytes(p12)
+    password = secrets.token_hex(32)
+    commands = [f'create-keychain -p {password} "{keychain}"', f'list-keychains -d user -s "{keychain}"',
+                f'unlock-keychain -p {password} "{keychain}"', f'set-keychain-settings "{keychain}"',
+                f'import "{source}" -k "{keychain}" -P {p12_password} -T {CODESIGN}',
+                f'set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {password} "{keychain}"']
+    for number, certificate in enumerate(intermediates):
+        path = home / f'intermediate-{number}.pem'
+        path.write_bytes(certificate)
+        commands.append(f'import "{path}" -k "{keychain}"')
+    attempt(SECURITY, '-i', data='\n'.join(commands).encode() + b'\n', home=home)
+    source.unlink()
+    # The commands' effect is what matters: exactly this identity, trusted.
+    found = tool('Cannot check the signing identity.', SECURITY, 'find-identity', '-v', '-p', 'codesigning', home=home)
+    names = re.findall(rb'\d+\) ([\dA-F]{40}) "([^"]*)"', found)
+    require(len(names) == 1 and names[0][0].decode() == fingerprint and names[0][1].startswith(b'Apple Development:'),
+            'macOS does not trust the new certificate. Install the current Worldwide Developer Relations '
+            'intermediate from apple.com/certificateauthority, then rerun.')
+    return home
+
+
+def prove_offline(project, home, work, team_id, profiles, decoded):
+    """Signs both bundles the way the release workflow does: automatic, with no provisioning updates."""
+    folder = home / 'Library/Developer/Xcode/UserData/Provisioning Profiles'
+    folder.mkdir(parents=True)
+    for target, content in profiles.items():
+        (folder / (decoded[target]['UUID'] + '.mobileprovision')).write_bytes(content)
+    for target in signing.TARGETS:
+        output = work / ('offline-' + target)
+        result = signed_build(project, output, home, target, team_id)
+        require(result.returncode == 0, f'{target}: Xcode did not accept the profile offline. The release workflow '
+                                        'would fail the same way.')
+        app = output / 'Release-iphoneos/Stub.app'
+        tool(f'{target}: invalid signature.', CODESIGN, '--verify', '--strict', app)
+        signed = plistlib.loads(tool(f'{target}: unreadable signature.', CODESIGN, '-d', '--entitlements', '-',
+                                     '--xml', app))
+        require((app / 'embedded.mobileprovision').read_bytes() == profiles[target],
+                f'{target}: Xcode chose another profile.')
+        signing.validate_claims(target, team_id, plistlib.loads((app / 'Info.plist').read_bytes()), signed,
+                                decoded[target], development=True)
+
+
+def xcode_profiles(apple, team, team_id, work, p12, p12_password):
+    print('Xcode will build two tiny apps. It can create or renew managed profiles at Apple.\n'
+          'After an interruption, check the developer portal for unexpected certificates before repeating.\n'
+          'The key path, Key ID, Issuer ID and team ID will be visible to other processes, not the key or password.')
+    require(input('Type XCODE to allow provisioning: ') == 'XCODE', 'Stopped before starting Xcode.')
+    check_xcode(work)
+    project = work / "stub/Stub.xcodeproj"
+    certificate = team.certificate
+    # The throwaway homes cannot see intermediates in the login keychain.
+    found = attempt(SECURITY, 'find-certificate', '-a', '-p', '-c',
+                    'Apple Worldwide Developer Relations Certification Authority').stdout
+    intermediates = set(re.findall(b'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----\n', found, re.S))
+    fingerprint = hashlib.sha1(certificate).hexdigest().upper()
+    homes = [signing_home(work / name, p12, p12_password, fingerprint, intermediates) for name in ('online', 'offline')]
+
+    profiles = {}
+    decoded = {}
+    for target in signing.TARGETS:
+        output = work / ('managed-' + target)
+        result = signed_build(project, output, homes[0], target, team_id, '-allowProvisioningUpdates',
+                              '-authenticationKeyPath', apple.path, '-authenticationKeyID', apple.key_id,
+                              '-authenticationKeyIssuerID', apple.issuer)
+        require(set(development_certificates(apple)) <= set(team.certificates),
+                'A new certificate appeared. Stop and check the developer portal.')
+        require(result.returncode == 0, f'{target}: Xcode could not provision. Check the team key and Xcode setup.')
+        content = (output / 'Release-iphoneos/Stub.app/embedded.mobileprovision').read_bytes()
+        profiles[target] = content
+        decoded[target] = plistlib.loads(tool('Cannot read a profile.', SECURITY, 'cms', '-D', data=content))
+        check_profile(target, team_id, decoded[target], certificate, team.phones)
+    prove_offline(project, homes[1], work, team_id, profiles, decoded)
+    return profiles
 
 
 class GitHub:
@@ -232,14 +399,9 @@ class GitHub:
         config = self.get(environment)
         require(config['deployment_branch_policy'] == {'protected_branches': False, 'custom_branch_policies': True},
                 'Select deployment branches and tags for ios-signing.')
-        reviewers = [entry['reviewer'].get('login') for rule in config['protection_rules']
-                     if rule['type'] == 'required_reviewers' and not rule.get('prevent_self_review')
-                     for entry in rule['reviewers']]
-        require(reviewers == [OWNER], 'Require the owner alone as reviewer and allow self-review.')
         rules = self.get(f'{environment}/deployment-branch-policies')
-        allowed = {(rule['name'], rule['type']) for rule in rules['branch_policies']}
-        require(rules['total_count'] == 2 and allowed == {('main', 'branch'), ('v*', 'tag')},
-                'Allow only branch main and tags v*.')
+        allowed = [(rule['name'], rule['type']) for rule in rules['branch_policies']]
+        require(rules['total_count'] == 1 and allowed == [('main', 'branch')], 'Allow only branch main.')
         variables = (self.names(f'{repo}/actions/variables', 'variables')
                      | self.names(f'{environment}/variables', 'variables'))
         require('IOS_SIGNING_ENABLED' not in variables, 'Signing is enabled. Setup runs only while it is off.')
@@ -287,8 +449,17 @@ def setup(work):
     p12 = tool('Cannot package the identity.', OPENSSL, 'pkcs12', '-export', '-inkey', key, '-in',
                work / 'certificate.pem', '-passin', 'stdin', '-passout', 'stdin',
                data=password + b'\n' + p12_password.encode() + b'\n')
-    profiles = existing_profiles(apple, team, team_id)
-    print('Confirm administrator bypass is disabled in ios-signing before continuing.')
+    profiles = None
+    if '--xcode' not in sys.argv:
+        try:
+            profiles = existing_profiles(apple, team, team_id)
+        except Failure as reason:
+            print(reason)
+    if not profiles:
+        profiles = xcode_profiles(apple, team, team_id, work, p12, p12_password)
+    print(f'Will replace all eight secrets in {REPO}, environment {ENVIRONMENT}:')
+    for name, meaning in SECRETS.items():
+        print(f'  {name}: {meaning}')
     require(input(f'Replace all eight signing secrets in {REPO} / {ENVIRONMENT}? Type STORE: ') == 'STORE',
             'Cancelled before writing secrets.')
     github.check()
@@ -310,8 +481,12 @@ def main():
         require(sys.platform == 'darwin' and os.getuid() != 0, 'Run this on the Mac, without sudo.')
         require(sys.flags.isolated and sys.stdin.isatty() and sys.stdout.isatty(),
                 'Run the documented command in a Terminal window.')
-        with tempfile.TemporaryDirectory() as work:
-            setup(Path(work).resolve())
+        require(sys.argv[1:] in ([], ['--xcode']), 'Expected no arguments or --xcode.')
+        with tempfile.TemporaryDirectory(prefix='rho-setup-') as work:
+            lock = Path.home() / 'Library/Application Support/rho-mobile-signing/lock'
+            with lock.open('a') as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                setup(Path(work).resolve())
     except Failure as reason:
         sys.exit(f'\nStopped: {reason}')
     except (KeyboardInterrupt, EOFError):

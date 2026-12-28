@@ -13,15 +13,11 @@ from signing import Failure, cleanup, distribute, mode, validate_claims, validat
 class Gate(unittest.TestCase):
     manual = dict(GITHUB_REPOSITORY='matthewyjiang/rho-ui', GITHUB_REF='refs/heads/main',
                   GITHUB_REF_PROTECTED='true', GITHUB_EVENT_NAME='workflow_dispatch', ENABLED='true', UPLOAD='false')
-    tag = dict(manual, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/tags/v1.2.3', GITHUB_SHA='HEAD')
 
     def test_no_environment(self):
         for event in ('push', 'pull_request', 'pull_request_target', 'workflow_run'):
             self.assertEqual(mode(dict(self.manual, GITHUB_EVENT_NAME=event)), 'skip')
-        for env in (self.manual, self.tag):
-            self.assertEqual(mode(dict(env, GITHUB_REPOSITORY='fork/rho-ui')), 'skip')
-        for change in [dict(ENABLED=''), dict(ENABLED='false'), dict(GITHUB_REF='refs/tags/v1.2.3-test.1')]:
-            self.assertEqual(mode(dict(self.tag, **change)), 'skip')
+        self.assertEqual(mode(dict(self.manual, GITHUB_REPOSITORY='fork/rho-ui')), 'skip')
 
     def test_manual(self):
         self.assertEqual(mode(self.manual), 'export')
@@ -30,13 +26,6 @@ class Gate(unittest.TestCase):
                        dict(GITHUB_REF='refs/heads/other'), dict(UPLOAD=''), dict(ENABLED='')]:
             with self.subTest(change=change), self.assertRaises(Failure):
                 mode(dict(self.manual, **change))
-
-    def test_release(self):
-        with patch('signing.run') as git:
-            self.assertEqual(mode(self.tag), 'upload')
-            git.side_effect = Failure('not on main')
-            with self.assertRaises(Failure):
-                mode(self.tag)
 
 
 class Distribution(unittest.TestCase):
