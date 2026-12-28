@@ -366,7 +366,7 @@ fn a_prompted_subagent_nests_and_can_still_be_answered() {
     ui.fake().return_folder(PARENT);
     // A new session has the app read the list again.
     ui.fake().start_session("s1", "next", "Next", Started::Idle);
-    ui.wait_until("the parent's row", |window, _, _| is_visible(window, TOP));
+    next_list_shows(&mut ui, TOP);
     ui.click(TOP);
     ui.wait_for_session("the parent", |session| *session.id() == parent);
     open_from_card(&mut ui);

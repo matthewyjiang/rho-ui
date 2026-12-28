@@ -1301,11 +1301,14 @@ fn the_session_list_names_the_session_that_started_each() {
         );
         assert_eq!(sessions[0].agent(), Some("default"));
 
-        // The job list names it too, for a session that saved nothing yet.
+        // The job list names it too, for a session that saved nothing yet,
+        // and has the starter at rest.
         let jobs = daemon.jobs().await.unwrap().active;
-        let [job] = jobs.as_slice() else {
-            panic!("one job runs: {jobs:?}")
+        let [starter, job] = jobs.as_slice() else {
+            panic!("one job runs, under another: {jobs:?}")
         };
+        assert_eq!(starter.session().as_str(), "s1");
+        assert_eq!(starter.activity(), JobActivity::Resting);
         assert_eq!(job.session().as_str(), "w2");
         assert_eq!(job.parent().map(SessionId::as_str), Some("s1"));
     });

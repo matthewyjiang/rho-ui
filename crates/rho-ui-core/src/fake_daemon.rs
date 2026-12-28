@@ -1730,6 +1730,29 @@ impl FakeDaemon {
         self.save_as(id, cwd, title, Vec::new(), |_| {});
     }
 
+    /// [`Self::save_session`], with its folder taken ([`Self::take_folder`])
+    /// and a turn under way: no list has it, and no client hears of it at rest
+    /// first.
+    pub fn save_unlisted_at_work(&self, id: &str, cwd: &Path, title: &str) {
+        self.take_folder(id);
+        self.save_at_work(id, cwd, title, None);
+    }
+
+    /// [`Self::save_session`], as a fork of session `of` with a turn under
+    /// way: no list ever has it, and a client can open it.
+    pub fn save_fork_at_work(&self, id: &str, of: &str, cwd: &Path, title: &str) {
+        self.save_at_work(id, cwd, title, Some(of));
+    }
+
+    fn save_at_work(&self, id: &str, cwd: &Path, title: &str, fork_of: Option<&str>) {
+        let turn = self.service.lock().next_turn();
+        self.save_as(id, cwd, title, Vec::new(), |session| {
+            session.fork_of = fork_of.map(str::to_owned);
+            session.turn = Some(turn);
+            session.state(JobState::Running);
+        });
+    }
+
     /// [`Self::save_session`], its message with a picture.
     fn save_session_with_picture(&self, id: &str, cwd: &Path, title: &str) {
         let picture = ContentBlock::Image {

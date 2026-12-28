@@ -23,6 +23,7 @@ use crate::{
     child::{Child, Listed},
     daemon::SessionId,
     input::InputRequest,
+    leads::Kind,
     runtime::Runtime,
 };
 
@@ -200,6 +201,9 @@ pub enum JobActivity {
     Queued(Option<QueuePlace>),
     /// A subagent's run is over, as the job list still shows it.
     Ended(RunEnd),
+    /// Nothing of it runs, but a session it started works, itself or through
+    /// others: a lead between turns. Only for a job that names its agent.
+    Resting,
 }
 
 /// Where a queued job waits: its place in line in a concurrency budget.
@@ -261,6 +265,7 @@ pub struct Job {
     parent: Option<SessionId>,
     parent_address: Option<SessionAddress>,
     started_by_machine: Option<MachineStarter>,
+    kind: Option<Kind>,
     runtime: Option<Runtime>,
     updated: i64,
     waits_since: Option<i64>,
@@ -319,6 +324,12 @@ impl Job {
         self.started_by_machine.as_ref()
     }
 
+    /// The kind of the session, by the agent the daemon says it runs as (rho
+    /// 3.34). `None` for a subagent, which is no lead whatever agent it runs.
+    pub fn kind(&self) -> Option<Kind> {
+        self.kind
+    }
+
     /// What runs its turns, when the daemon says (rho 3.10).
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
@@ -356,6 +367,7 @@ impl Job {
             && self.parent == other.parent
             && self.parent_address == other.parent_address
             && self.started_by_machine == other.started_by_machine
+            && self.kind == other.kind
             && self.runtime == other.runtime
             && self.updated == other.updated
             && self.waits_since == other.waits_since
@@ -384,6 +396,14 @@ impl Job {
             )
             .collect();
         let by_id: HashMap<&JobId, &JobSummary> = jobs.iter().map(|job| (&job.id, job)).collect();
+        let mut above = HashSet::new();
+        for job in jobs {
+            let works = job.state.in_progress() || started.contains(&job.id);
+            let mut next = job.parent.as_ref().filter(|_| works);
+            while let Some(id) = next.filter(|id| above.insert(*id)) {
+                next = by_id.get(id).and_then(|job| job.parent.as_ref());
+            }
+        }
         let telling = telling_jobs(jobs);
         jobs.iter()
             .filter(|job| {
@@ -393,17 +413,19 @@ impl Job {
                         || !Listed::is_subagents(job) && !Listed::is_subagent_at_work(told)
                 })
             })
-            .filter_map(|job| Self::from_wire(job, &started, &by_id, children))
+            .filter_map(|job| Self::from_wire(job, &started, &above, &by_id, children))
             .collect()
     }
 
     /// The job as the sidebar needs it, or `None` for one that is neither
-    /// a session with work under way nor a subagent. `started` holds the
-    /// jobs whose background work runs; `children` also records sessions
-    /// at rest, which may no longer appear in the saved list.
+    /// a session with work under way or above one, nor a subagent. `started`
+    /// holds the jobs whose background work runs, `above` those up the
+    /// parents of a job at work; `children` also records sessions at rest,
+    /// which may no longer appear in the saved list.
     fn from_wire(
         job: &JobSummary,
         started: &HashSet<&JobId>,
+        above: &HashSet<&JobId>,
         by_id: &HashMap<&JobId, &JobSummary>,
         children: &mut HashMap<SessionId, Child>,
     ) -> Option<Self> {
@@ -433,6 +455,9 @@ impl Job {
             JobState::Running => JobActivity::Working,
             JobState::Queued => JobActivity::Queued(job.queue.map(QueuePlace::from_wire)),
             _ if started.contains(&job.id) => JobActivity::Background,
+            _ if above.contains(&job.id) && job.agent.is_some() && !delegated => {
+                JobActivity::Resting
+            }
             // A subagent's session its user moved back, not a run in line.
             JobState::Idle if job.kind == JobKind::Session => return None,
             _ if delegated => match RunStatus::of(job) {
@@ -469,6 +494,7 @@ impl Job {
             parent,
             parent_address: job.parent_address.clone(),
             started_by_machine: job.started_by_machine.clone(),
+            kind: job.agent.as_deref().filter(|_| !delegated).map(Kind::of),
             runtime: job
                 .child
                 .as_ref()
@@ -698,11 +724,12 @@ impl RunStatus {
     }
 }
 
-/// `job`'s title: its live one while it runs, else its child's task,
-/// which rho keeps once the child ends, as its live state is not.
+/// `job`'s title: its live one while it runs, else its child's task or its
+/// own, which rho keeps once it ends, as its live state is not.
 fn title_of(job: &JobSummary) -> Option<String> {
     let live = job.live.as_ref().and_then(|live| live.title.clone());
     live.or_else(|| job.child.as_ref()?.title.clone())
+        .or_else(|| job.title.clone())
 }
 
 #[cfg(test)]
@@ -1193,6 +1220,59 @@ mod tests {
             ]
         );
         assert_eq!(runs.of(&SessionId::from("s-a")), Vec::<Run>::new());
+    }
+
+    /// Sessions at rest above one at work are listed, however far up, so that
+    /// a worker has its lead. One whose job names no agent, as an older
+    /// rho's, is left to the saved list, and so are those above no work.
+    #[test]
+    fn sessions_at_rest_above_work_are_listed_by_their_agent() {
+        let cases = [
+            ("running", Some("lead"), vec!["s-lead", "s-mid", "s-low"]),
+            ("running", None, vec!["s-low"]),
+            ("completed", Some("lead"), vec![]),
+        ];
+        for (state, agent, listed) in cases {
+            let named = |id, state, parent, agent: Option<&str>| {
+                let mut job = summary(id, "session", state, parent, &json!(null));
+                job.agent = agent.map(str::to_owned);
+                job.title = Some(id.to_owned());
+                job
+            };
+            let jobs = vec![
+                named("lead", "completed", None, agent),
+                named("mid", "completed", Some("lead"), agent),
+                named("low", state, Some("mid"), None),
+            ];
+            let active = Jobs::from_list(jobs, &[]).active;
+            let case = format!("{state} under {agent:?}");
+            let sessions = active.iter().map(|job| job.session().as_str());
+            assert_eq!(Vec::from_iter(sessions), listed, "{case}");
+            for job in active.iter().take(listed.len().saturating_sub(1)) {
+                assert_eq!(job.activity(), JobActivity::Resting, "{case}");
+                assert!(job.title().is_some(), "{case}");
+            }
+        }
+    }
+
+    /// A subagent is no lead, whatever agent it runs, and a rho before 3.34
+    /// doesn't say.
+    #[test]
+    fn a_session_job_tells_its_kind_by_its_agent() {
+        let kind = |role: &str, agent: Option<&str>| {
+            let parent = summary("p", "session", "completed", None, &json!(null));
+            let mut job = summary("j", "session", "running", Some("p"), &live(5, &json!([])));
+            job.child = serde_json::from_value(json!({ "role": role })).expect("a valid child");
+            job.agent = agent.map(str::to_owned);
+            let jobs = Jobs::from_list(vec![parent, job], &[]);
+            let mut active = jobs.active.iter();
+            let job = active.find(|job| job.session().as_str() == "s-j");
+            job.expect("it works").kind()
+        };
+        assert_eq!(kind("started", Some("lead")), Some(Kind::Lead));
+        assert_eq!(kind("started", Some("default")), Some(Kind::Session));
+        assert_eq!(kind("started", None), None);
+        assert_eq!(kind("delegated", Some("lead")), None);
     }
 
     /// The daemon reports a running turn's elapsed time anew at each

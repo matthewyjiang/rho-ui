@@ -27,6 +27,11 @@ impl Seen {
         })
     }
 
+    /// Whether the daemon spoke of session `id` the last time it was asked.
+    pub(super) fn knows(&self, id: &SessionKey) -> bool {
+        self.daemon.contains_key(id)
+    }
+
     /// Session `id`'s last turn, as its daemon last said.
     pub(super) fn last_turn(&self, id: &SessionKey) -> LastTurn {
         self.daemon.get(id).copied().unwrap_or_default()

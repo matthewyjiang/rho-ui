@@ -151,9 +151,7 @@ fn a_lead_starts_on_the_claude_code_model_picked() {
     ui.act(|window, cx| window.right_click(row.clone(), cx));
     click_menu_item(&mut ui, "Open Agents");
     ui.wait_for_panel();
-    ui.wait_until("its tree", |window, _, _| {
-        is_visible(window, "agents-item-local-orch")
-    });
+    next_list_shows(&mut ui, "agents-item-local-orch");
     shots(&mut ui, "tree");
 
     ui.click("config-panel");

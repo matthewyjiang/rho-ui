@@ -3120,7 +3120,11 @@ impl SessionView {
                 let listed = jobs.is_ok_and(|jobs| {
                     jobs.active
                         .iter()
-                        .any(|job| job.session() == id && job.activity() != JobActivity::Background)
+                        .filter(|job| job.session() == id)
+                        .any(|job| {
+                            let at_rest = [JobActivity::Background, JobActivity::Resting];
+                            !at_rest.contains(&job.activity())
+                        })
                 });
                 // The turn's events may have come in meanwhile.
                 if listed || this.session.has_turn_since(sent.after.as_ref()) {

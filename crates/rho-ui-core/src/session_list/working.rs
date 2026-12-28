@@ -117,8 +117,9 @@ impl SessionList {
             // at work is no longer.
             let shelved =
                 row.shelf != Shelf::Active && !(gone && was.is_some_and(|was| was.working));
-            // One its daemon has yet to list has no date to sort by.
-            if shelved || !row.saved {
+            // No list will ever date a subagent, which stays out of Working
+            // while its parent isn't there.
+            if shelved || !row.saved && row.is_delegated() {
                 continue;
             }
             let runs =
@@ -234,6 +235,27 @@ mod tests {
         assert_eq!(shown(&list), ["a", "b", "c"]);
         works(&mut list, "b", 1);
         assert_eq!(shown(&list), ["a", "b", "c"], "a new turn");
+    }
+
+    /// Its job alone tells of a session its daemon has yet to list, and the
+    /// list that lands moves nothing.
+    #[test]
+    fn a_session_no_list_has_yet_goes_in_by_its_job() {
+        let mut list = list();
+        let jobs = [("old", 60), ("new", 1)];
+        let jobs = jobs.map(|(name, ran)| JobSession {
+            updated: 40,
+            ..job(name, JobActivity::Working, Some(ran))
+        });
+        list.set_jobs(&here(), jobs.into(), TurnInstant::now(), 40);
+        rebuild(&mut list, 40);
+        assert_eq!(shown(&list).join(" "), "job new a b c ~ [Working 1]");
+
+        let rows = [("a", 30), ("b", 20), ("new", 15), ("c", 10), ("old", 5)];
+        let rows = rows.map(|(name, updated)| saved(name, Some(name), updated));
+        list.set_saved(&here(), rows.into());
+        rebuild(&mut list, 40);
+        assert_eq!(shown(&list).join(" "), "new a b c ~ [Working 1]");
     }
 
     /// A turn's work changes its session's date, by which it would rise.

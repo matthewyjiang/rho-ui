@@ -208,6 +208,8 @@ pub struct JobSession {
     /// The linked machine that started it for an outside agent there, as
     /// the daemon's jobs say; `parent` and `parent_address` are then `None`.
     pub started_by: Option<MachineStarter>,
+    /// Its kind, as its job says ([`crate::Job::kind`]).
+    pub kind: Option<Kind>,
     /// What runs its turns, from a daemon that says (rho 3.10).
     pub runtime: Option<Runtime>,
     /// When its state last changed, in Unix seconds, which dates a row the
@@ -304,6 +306,8 @@ struct JobClock {
     parent_address: Option<SessionAddress>,
     started_by: Option<MachineStarter>,
     runtime: Option<Runtime>,
+    title: Option<Arc<str>>,
+    kind: Option<Kind>,
     asks: Vec<InputRequest>,
 }
 
@@ -318,6 +322,20 @@ pub struct PutOff {
 }
 
 impl JobClock {
+    fn of(job: &JobSession, activity: Activity) -> Self {
+        Self {
+            activity,
+            waits_since: job.waits_since,
+            parent: job.parent.clone(),
+            parent_address: job.parent_address.clone(),
+            started_by: job.started_by.clone(),
+            runtime: job.runtime,
+            title: job.title.clone(),
+            kind: job.kind,
+            asks: job.asks.clone(),
+        }
+    }
+
     /// Whether a turn of the session runs, waits or is in line, so rho has
     /// it open. Background work may be another session's that it started.
     fn is_under_way(&self) -> bool {
@@ -485,6 +503,7 @@ impl Row {
             workspace: job.workspace,
             updated: job.updated,
             parent,
+            kind: job.kind.unwrap_or(Kind::Session),
             runtime: job.runtime,
             ..Self::bare(job.id.clone(), format!("session-{}", job.id).into())
         }
@@ -534,6 +553,13 @@ impl Row {
     /// date stands, or the row would drop until the next list.
     fn turn_ended(&mut self, now: i64) {
         self.updated = self.updated.max(now);
+    }
+
+    /// Whether a saved list may have it: never a subagent's, nor a bot's in
+    /// a channel, nor one whose own machine isn't connected.
+    fn is_listable(&self, children: &HashMap<SessionKey, Child>) -> bool {
+        let delegated = children.get(&self.id).is_some_and(Child::is_delegated);
+        !delegated && !self.in_channel && self.bot.is_none() && !self.only_heard()
     }
 
     /// The name of the outside agent's MCP server token, for the row of a
@@ -898,6 +924,9 @@ pub struct SessionList {
     bot_channels: HashMap<SessionKey, String>,
     /// Which sessions are Done, and which failed.
     seen: Seen,
+    /// The sessions no list had as their turns ended: the next may have been
+    /// asked for before they were saved.
+    just_ended: HashSet<SessionKey>,
     /// What the list shows, filtered by the search.
     items: Vec<Item>,
     /// Matching session rows in each [`Part`].
@@ -1020,15 +1049,17 @@ impl SessionList {
     /// Replaces the saved sessions of `machine`, whose daemon listed
     /// `saved`. Unsaved sessions the daemon now lists become saved rows;
     /// live titles and activity carry over. One it doesn't list that is
-    /// neither open nor running goes, Done or not: the app asks for the
-    /// list once a turn ends, so one still missing is a session the daemon
-    /// never lists, as a fork. A list already being read as the turn ended
-    /// may land first, without the session: the next one brings it back.
+    /// neither open nor running goes, Done or not, as one the daemon never
+    /// lists, such as a fork. Not at the first list after its turn ended,
+    /// which may have been asked for before.
     pub fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
+        let just_ended = &mut self.just_ended;
         self.rows.retain(|row| {
-            row.id.machine != *machine || !row.saved && (is_open(&row.id) || has_job(&row.id))
+            row.id.machine != *machine
+                || !row.saved
+                    && (just_ended.remove(&row.id) || is_open(&row.id) || has_job(&row.id))
         });
         self.add_saved(saved);
         self.listed.insert(machine.clone(), Listed::Whole);
@@ -1091,18 +1122,19 @@ impl SessionList {
         (self.rows.iter()).any(|row| row.saved && row.id.machine == *machine)
     }
 
-    /// Whether `machine`'s jobs have a session at work that its saved list
-    /// lacks. That list never has a subagent's, whatever runs in it, nor the
-    /// session a channel of a bot has.
-    pub fn lacks_job(&self, machine: &MachineId) -> bool {
-        self.rows.iter().any(|row| {
-            row.id.machine == *machine
-                && !row.saved
-                && !row.is_delegated()
-                && !self.runs_own_turn(&row.id)
-                && !row.in_channel
-                && self.jobs.contains_key(&row.id)
-        })
+    /// The sessions `machine`'s saved list lacks that are at work, or were:
+    /// the next list has each, or its row goes. A fork, which no list ever
+    /// has, is among them while it works or waits.
+    pub fn missing(&self, machine: &MachineId) -> HashSet<SessionKey> {
+        (self.rows.iter())
+            .filter(|row| {
+                row.id.machine == *machine
+                    && !row.saved
+                    && row.is_listable(&self.children)
+                    && (self.jobs.contains_key(&row.id) || !self.is_live(&row.id))
+            })
+            .map(|row| row.id.clone())
+            .collect()
     }
 
     /// Whether session `id` is a subagent's with a turn of its own under
@@ -1113,8 +1145,9 @@ impl SessionList {
 
     /// Has `saved`, a list its daemon may have made before the user renamed
     /// or marked the sessions in `changed` and deleted those in `deleted`,
-    /// say of the first what their own rows do, and nothing of the others.
-    /// One in `changed` may have no row of its own by now, as once its turn
+    /// say of the first what their own rows do, and nothing of the second.
+    /// The jobs name the others: a list being read as one was named lacks
+    /// its name. One in `changed` may have no row of its own by now, as once its turn
     /// ended before any list had it.
     pub fn keep_changed(
         &self,
@@ -1124,8 +1157,12 @@ impl SessionList {
     ) {
         saved.retain(|session| !deleted.contains(&session.id));
         for session in saved {
-            let own = changed.contains(&session.id).then_some(&session.id);
-            if let Some(ix) = own.and_then(|id| self.own_row(id)) {
+            if !changed.contains(&session.id) {
+                let job = self.jobs.get(&session.id);
+                session.title = job
+                    .and_then(|job| job.title.clone())
+                    .or(session.title.take());
+            } else if let Some(ix) = self.own_row(&session.id) {
                 session.title.clone_from(&self.rows[ix].title);
                 session.mark = self.rows[ix].mark;
             }
@@ -1247,10 +1284,11 @@ impl SessionList {
     }
 
     /// Whether session `id` is a lead: as its open view says, else as its
-    /// job does, else `listed`.
+    /// job does, else `listed`: a list may land long after it was read.
     fn kind(&self, id: &SessionKey, listed: Kind) -> Kind {
         let live = self.live.iter().find(|open| open.live.id == *id);
         live.and_then(|open| open.live.kind)
+            .or_else(|| self.jobs.get(id)?.kind)
             .or_else(|| self.children.get(id)?.kind())
             .unwrap_or(listed)
     }
@@ -1307,6 +1345,14 @@ impl SessionList {
         self.seen.set(machine, turns)
     }
 
+    /// Whether `turns`, before [`Self::set_last_turns`] takes them, name a
+    /// session begun on `machine` since the last ones, which no list has. It
+    /// may be at rest already, so that no job at work tells of it.
+    pub fn begins(&self, machine: &MachineId, turns: &HashMap<SessionKey, LastTurn>) -> bool {
+        self.heard.contains(machine)
+            && (turns.keys()).any(|id| !self.seen.knows(id) && self.own_row(id).is_none())
+    }
+
     /// Notes the sessions that answer in a Discord channel as a machine's
     /// bot, each with the channel's id. The list needs a rebuild after it.
     pub fn note_bot_channels(&mut self, channels: impl IntoIterator<Item = (SessionKey, String)>) {
@@ -1325,16 +1371,20 @@ impl SessionList {
     /// the daemon's next list. A job that goes on keeps the moment its
     /// activity began, so its clock doesn't jump between listings; work the
     /// first listing since the machine connected finds under way has one
-    /// only if the daemon says.
+    /// only if the daemon says. Returns the sessions whose turn ended that a
+    /// saved list may have and none has yet.
     pub fn set_jobs(
         &mut self,
         machine: &MachineId,
         jobs: Vec<JobSession>,
         now: TurnInstant,
         now_unix: i64,
-    ) {
+    ) -> Vec<SessionKey> {
+        let mut ended = Vec::new();
         let heard = !self.heard.insert(machine.clone());
         self.lost.remove(machine);
+        let (resting, jobs): (Vec<_>, Vec<_>) =
+            (jobs.into_iter()).partition(|job| job.activity == JobActivity::Resting);
         let before: HashMap<_, _> = self
             .jobs
             .extract_if(|id, _| id.machine == *machine)
@@ -1376,41 +1426,18 @@ impl SessionList {
                 (JobActivity::Background, _) => Activity::Background,
                 (JobActivity::Queued(place), _) => Activity::Queued(place),
                 (JobActivity::Ended(end), _) => Activity::Ended(end),
+                (JobActivity::Resting, _) => Activity::Idle,
             }
         };
-        self.jobs.extend(jobs.iter().map(|job| {
-            let clock = JobClock {
-                activity: began(job),
-                waits_since: job.waits_since,
-                parent: job.parent.clone(),
-                parent_address: job.parent_address.clone(),
-                started_by: job.started_by.clone(),
-                runtime: job.runtime,
-                asks: job.asks.clone(),
-            };
-            (job.id.clone(), clock)
-        }));
+        let clocks = (jobs.iter()).map(|job| (job.id.clone(), JobClock::of(job, began(job))));
+        self.jobs.extend(clocks);
         // Someone opened it, here or elsewhere: once its turn is over, it
         // needs nobody.
         let jobs_now = &self.jobs;
         self.put_off.retain(|id, _| {
             id.machine != *machine || !jobs_now.get(id).is_some_and(JobClock::is_under_way)
         });
-        let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        for job in jobs {
-            // Looked up each time: a row inserted below moves the rest.
-            if let Some(ix) = self.own_row(&job.id) {
-                // Only its job titles a session the saved list lacks and no
-                // view here follows, as a subagent's: once it names one.
-                let row = &mut self.rows[ix];
-                if !row.saved && job.title.is_some() && !is_open(&row.id) {
-                    row.title = job.title;
-                }
-                continue;
-            }
-            let parent = self.parent(&job.id, None, None, None);
-            self.rows.insert(0, Row::of_job(job, parent));
-        }
+        self.show_jobs(jobs, &before);
         for ix in 0..self.rows.len() {
             let row = &self.rows[ix];
             let job = self.jobs.get(&row.id);
@@ -1424,30 +1451,64 @@ impl SessionList {
                     child: self.children.get(&row.id).unwrap_or(&parent.child).clone(),
                 }),
             };
-            let runtime = job.and_then(|job| job.runtime);
             let asks = job.map_or_default(|job| job.asks.clone());
-            let started_by = job.and_then(|job| job.started_by.clone());
             let kind = self.kind(&row.id, row.kind);
             let row = &mut self.rows[ix];
             row.kind = kind;
             row.asks = asks;
             row.parent = parent;
-            row.runtime = row.runtime.or(runtime);
-            row.started_by = row.started_by.take().or(started_by);
+            row.runtime = row.runtime.or_else(|| job?.runtime);
+            row.started_by = (row.started_by.take()).or_else(|| job?.started_by.clone());
             let activity = self.activity(&self.rows[ix].id);
             if !self.rows[ix].activity.is_idle() && activity.is_idle() {
                 self.rows[ix].turn_ended(now_unix);
+                let row = &self.rows[ix];
+                if !row.saved
+                    && row.is_listable(&self.children)
+                    && self.just_ended.insert(row.id.clone())
+                {
+                    ended.push(row.id.clone());
+                }
             }
             self.rows[ix].activity = activity;
         }
-        // A row whose turn just ended stays, Done, though the daemon's list
-        // may not have it yet: one is asked for when the jobs change, or
-        // once the list being read then has landed, and says it Done.
+        // A row whose turn just ended stays, though the daemon's list may not
+        // have it yet: another is asked for while it lacks one.
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         self.rows.retain(|row| {
-            row.saved || is_open(&row.id) || has_job(&row.id) || self.seen.is_done(&row.id)
+            row.saved
+                || is_open(&row.id)
+                || has_job(&row.id)
+                || self.seen.is_done(&row.id)
+                || row.is_listable(&self.children)
         });
+        // The list says whether one at rest still exists.
+        if self.listed.get(machine) != Some(&Listed::Whole) {
+            self.show_jobs(resting, &before);
+        }
+        ended
+    }
+
+    /// Adds a row for each of `jobs` that has none, and has the jobs say what
+    /// they can of the others, given what they said `before`.
+    fn show_jobs(&mut self, jobs: Vec<JobSession>, before: &HashMap<SessionKey, JobClock>) {
+        for job in jobs {
+            // Looked up each time: a row inserted below moves the rest.
+            if let Some(ix) = self.own_row(&job.id) {
+                // Only a new title: until the daemon has a rename made here,
+                // each listing still says the old one.
+                let was = before.get(&job.id).and_then(|was| was.title.as_ref());
+                if job.title.is_some() && job.title.as_ref() != was && !self.is_live(&job.id) {
+                    self.rows[ix].title = job.title;
+                }
+                continue;
+            }
+            // Its own starter, as `Self::jobs` lacks one at rest.
+            let address = job.parent_address.as_ref();
+            let parent = self.parent(&job.id, job.parent.clone(), address, None);
+            self.rows.insert(0, Row::of_job(job, parent));
+        }
     }
 
     /// `machine` connects anew: what the new connection's first listing
@@ -1476,8 +1537,10 @@ impl SessionList {
 
     /// Forgets what an open session's view said about it, once the app
     /// stops following the session: its row shows what the daemon's jobs
-    /// say again, until the view follows it again and catches up.
-    pub fn forget_live(&mut self, id: &SessionKey) {
+    /// say again, until the view follows it again and catches up. Returns
+    /// whether its turn ended, as only the view may have seen, and a saved
+    /// list may have it and none has yet, as [`Self::set_jobs`] does.
+    pub fn forget_live(&mut self, id: &SessionKey) -> bool {
         self.opened_again(id);
         let settled = self
             .live
@@ -1486,12 +1549,18 @@ impl SessionList {
         self.live.retain(|open| open.live.id != *id);
         // The view saw the session settle, perhaps after the last listing
         // of the jobs, which may still have it working: the next one says.
+        let mut ended = false;
         if settled {
             self.jobs.remove(id);
+            let row = self.own_row(id).map(|ix| &self.rows[ix]);
+            if row.is_some_and(|row| !row.saved && row.is_listable(&self.children)) {
+                ended = self.just_ended.insert(id.clone());
+            }
         }
         if let Some(ix) = self.rows.iter().position(|row| row.id == *id) {
             self.rows[ix].activity = self.activity(id);
         }
+        ended
     }
 
     /// Session `id` is put off no more, so the row that said so doesn't.
@@ -1830,9 +1899,9 @@ impl SessionList {
     /// with the families they head: sessions only their jobs named, not
     /// open here nor heard of from another machine, started by a session
     /// no row holds, before their machine's first saved list landed. The
-    /// jobs name a session's starter but say nothing of a starter at rest,
-    /// such as a lead between turns: only the list has it, and a busy
-    /// daemon's list comes late. Shown, a lead's worker would stand on its
+    /// jobs of a rho before 3.34 name a session's starter but not what one
+    /// at rest runs as, such as a lead between turns: only the list has it,
+    /// and a busy daemon's list comes late. Shown, a lead's worker would stand on its
     /// own among the plain sessions until the lead's row came. A family
     /// that asks something of the user never waits: the title counts it,
     /// so it needs a row.
@@ -2607,6 +2676,7 @@ mod tests {
             parent: None,
             parent_address: None,
             started_by: None,
+            kind: None,
             runtime: None,
             updated: 0,
             asks: Vec::new(),
@@ -2647,7 +2717,7 @@ mod tests {
         let now = TurnInstant::now();
         let waits = JobSession {
             parent: Some(id("later")),
-            ..job("waits", JobActivity::Working, None)
+            ..job("waits", JobActivity::Working, Some(0))
         };
         let done = job("done", JobActivity::Working, None);
         let mut list = SessionList::default();
@@ -2657,9 +2727,132 @@ mod tests {
         list.add_saved(vec![saved("a", Some("a"), 9)]);
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["a", "job done"]);
-        list.set_saved(&here(), vec![saved("a", Some("a"), 9)]);
+        for _ in 0..2 {
+            list.set_saved(&here(), vec![saved("a", Some("a"), 9)]);
+        }
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["a", "job waits"]);
+    }
+
+    /// A session stands where its job says it runs, and a list read before
+    /// its agent changed doesn't put it back. An older rho's job doesn't
+    /// say, which leaves it to the list.
+    #[test]
+    fn a_late_list_never_moves_what_a_job_places() {
+        let runs_as = |list: &mut SessionList, kind| {
+            let job = JobSession {
+                kind,
+                ..job("s", JobActivity::Working, Some(1))
+            };
+            list.set_jobs(&here(), vec![job], TurnInstant::now(), 10);
+            rebuild(list, 10);
+            shown(list).join(" ")
+        };
+        let listed_as = |list: &mut SessionList, kind| {
+            let session = SavedSession {
+                kind,
+                ..saved("s", Some("job s"), 5)
+            };
+            list.set_saved(&here(), vec![session]);
+            rebuild(list, 10);
+            shown(list).join(" ")
+        };
+        let mut list = SessionList::default();
+        assert_eq!(runs_as(&mut list, Some(Kind::Lead)), "[Leads] job s");
+        assert_eq!(listed_as(&mut list, Kind::Session), "[Leads] job s");
+        assert_eq!(runs_as(&mut list, Some(Kind::Session)), "job s");
+        assert_eq!(listed_as(&mut list, Kind::Lead), "job s");
+        assert_eq!(runs_as(&mut list, None), "job s");
+        assert_eq!(listed_as(&mut list, Kind::Lead), "[Leads] job s");
+    }
+
+    /// A lead at rest shows at once, by its own job, over a worker that works
+    /// and the orchestrator at rest between them. That job alone doesn't keep
+    /// one the list then lacks, as a deleted one's.
+    #[test]
+    fn a_lead_at_rest_shows_with_its_worker_until_a_list_lacks_it() {
+        let jobs = |list: &mut SessionList| {
+            let lead = JobSession {
+                kind: Some(Kind::Lead),
+                ..job("lead", JobActivity::Resting, None)
+            };
+            let orchestrator = JobSession {
+                parent: Some(id("lead")),
+                ..job("orchestrator", JobActivity::Resting, None)
+            };
+            let worker = JobSession {
+                parent: Some(id("orchestrator")),
+                ..job("worker", JobActivity::Working, Some(1))
+            };
+            let jobs = vec![lead, orchestrator, worker];
+            list.set_jobs(&here(), jobs, TurnInstant::now(), 10);
+            rebuild(list, 10);
+            shown(list).join(" ")
+        };
+        let mut list = SessionList::default();
+        for _ in 0..2 {
+            assert_eq!(jobs(&mut list), "[Leads] job lead", "before any list");
+            assert!(list.row(&id("lead")).unwrap().activity.is_idle());
+        }
+        list.set_saved(&here(), Vec::new());
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["job worker"], "deleted");
+        assert_eq!(jobs(&mut list), "job worker", "nor do the next jobs");
+    }
+
+    /// A rename made here stands over the name that the session's job and an
+    /// older list still have. Any other session has its job's.
+    #[test]
+    fn a_rename_made_here_outlasts_the_name_its_job_has() {
+        let mut list = SessionList::default();
+        let works = |list: &mut SessionList| {
+            let jobs = ["a", "b"].map(|name| job(name, JobActivity::Working, Some(0)));
+            list.set_jobs(&here(), jobs.into(), TurnInstant::now(), 10);
+        };
+        works(&mut list);
+        list.rename(&id("a"), "Mine".into());
+        let mut late = vec![saved("a", Some("old"), 5), saved("b", Some("old"), 4)];
+        list.keep_changed(&HashSet::from([id("a")]), &HashSet::new(), &mut late);
+        list.set_saved(&here(), late);
+        works(&mut list);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["Mine", "job b"]);
+    }
+
+    /// A new session never leaves the list, though its turn ended, seen
+    /// elsewhere or in its view here, before any list had it: a list asked for before
+    /// it was saved may land after. One no list has goes with the next.
+    #[test]
+    fn a_session_saved_late_never_leaves_the_list() {
+        for (ever_listed, on_screen) in [(true, false), (false, false), (true, true)] {
+            let mut list = SessionList::default();
+            let row = |list: &mut SessionList| {
+                rebuild(list, 10);
+                let title = list.row(&id("s")).and_then(|row| row.title.clone());
+                (title, !list.missing(&here()).is_empty())
+            };
+            let lands = |list: &mut SessionList, saved| {
+                list.set_saved(&here(), saved);
+                row(list)
+            };
+            let works = |list: &mut SessionList, jobs| {
+                list.set_jobs(&here(), jobs, TurnInstant::now(), 10);
+                row(list)
+            };
+            let lacked = (Some("job s".into()), true);
+            let queued = job("s", JobActivity::Queued(None), None);
+            assert_eq!(works(&mut list, vec![queued]), lacked);
+            assert_eq!(lands(&mut list, Vec::new()), lacked, "not saved yet");
+            if on_screen {
+                list.set_live(live("s", Some("job s"), Activity::Idle), 0, None, 10);
+                assert!(list.forget_live(&id("s")), "its end, first seen here");
+            }
+            assert_eq!(works(&mut list, Vec::new()), lacked, "its end, seen");
+            assert_eq!(lands(&mut list, Vec::new()), lacked, "asked for before");
+            let next = ever_listed.then(|| saved("s", Some("job s"), 5));
+            let then = lacked.0.filter(|_| ever_listed);
+            assert_eq!(lands(&mut list, next.into_iter().collect()), (then, false));
+        }
     }
 
     /// A session only its job names, whose starter no row holds, waits
@@ -2672,7 +2865,7 @@ mod tests {
         let now = TurnInstant::now();
         let started = |text: &str, activity| JobSession {
             parent: Some(id("gone")),
-            ..job(text, activity, None)
+            ..job(text, activity, Some(0))
         };
         let mut list = SessionList::default();
         list.set_jobs(&here(), vec![started("lost", JobActivity::Working)], now, 0);
@@ -2880,7 +3073,7 @@ mod tests {
 
         list.set_jobs(&here(), Vec::new(), later, today);
         rebuild(&mut list, today);
-        assert_eq!(shown(&list), ["older"], "the turn was activity");
+        assert_eq!(shown(&list), ["job old"], "the turn was activity");
     }
 
     /// Work already under way when the app connects is as old as the daemon
@@ -2975,14 +3168,14 @@ mod tests {
     /// A running session the saved list lacks, such as one that has saved
     /// nothing yet, is listed while its job lasts. An open session's own
     /// view outranks the job list. One the daemon never lists, as a fork, is
-    /// never Done: it goes with the list that follows its turn.
+    /// never Done: it goes with the second list after its turn.
     #[test]
     fn a_job_without_a_saved_session_gets_a_row_while_it_runs() {
         let now = TurnInstant::now();
         let mut list = SessionList::default();
         list.set_jobs(
             &here(),
-            vec![job("fresh", JobActivity::Working, None)],
+            vec![job("fresh", JobActivity::Working, Some(0))],
             now,
             3,
         );
@@ -2990,7 +3183,7 @@ mod tests {
         assert_eq!(shown(&list), ["job fresh"]);
         assert_eq!(
             list.row(&id("fresh")).map(|row| row.activity),
-            Some(Activity::Working(None))
+            Some(Activity::Working(Some(now)))
         );
 
         list.set_live(live("fresh", None, Activity::Idle), 0, None, 3);
@@ -3017,6 +3210,9 @@ mod tests {
             Some(false),
             "not Done until the daemon lists it"
         );
+        list.set_saved(&here(), Vec::new());
+        rebuild(&mut list, 5);
+        assert_eq!(shown(&list), ["job fork"], "asked for before its end");
         list.set_saved(&here(), Vec::new());
         rebuild(&mut list, 5);
         assert!(shown(&list).is_empty(), "the daemon doesn't list it");
@@ -3083,7 +3279,10 @@ mod tests {
     fn a_turns_end_never_dates_a_session_earlier() {
         type Says = fn(&mut SessionList, bool);
         let by_job: Says = |list, works| {
-            let job = works.then(|| job("a", JobActivity::Working, None));
+            let job = works.then(|| JobSession {
+                title: None,
+                ..job("a", JobActivity::Working, None)
+            });
             let jobs = job.into_iter().collect();
             list.set_jobs(&here(), jobs, TurnInstant::now(), 90);
         };
@@ -3124,7 +3323,7 @@ mod tests {
         let working = job("bot", JobActivity::Working, None);
         list.set_jobs(&here(), vec![working], TurnInstant::now(), 0);
         rebuild(&mut list, 0);
-        assert!(!list.lacks_job(&here()), "no list has it");
+        assert!(list.missing(&here()).is_empty(), "no list has it");
         assert_eq!(list.row(&id("bot")).expect("its row").ended, Ended::Nothing);
 
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 0);
@@ -3622,7 +3821,7 @@ mod tests {
             list.set_jobs(&here(), vec![asks], TurnInstant::now(), 10);
             rebuild(&mut list, 10);
             assert_eq!(shown(&list).first().map_or("", |row| row), first, "{case}");
-            assert!(!list.lacks_job(&here()), "{case}");
+            assert!(list.missing(&here()).is_empty(), "{case}");
             let row = list.row(&id("sub")).expect(&case);
             assert_eq!(row.is_delegated(), known, "{case}");
             assert_eq!(row.subagent_of(), under.map(id).as_ref(), "{case}");

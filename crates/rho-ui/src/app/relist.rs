@@ -5,9 +5,10 @@
 //! be seen ([`relist_after`]). What a daemon does say of its list as a whole
 //! has it read soon ([`RhoApp::sessions_changed`]).
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-use gpui_kit::{Context, WindowVisibility};
+use gpui_kit::{App, Context, WindowVisibility};
+use rho_ui_core::SessionKey;
 
 use super::{RhoApp, SessionsRead};
 use crate::machines::MachineId;
@@ -26,9 +27,15 @@ const RELIST_PER_SESSION: Duration = Duration::from_millis(60);
 /// time.
 const RELIST_PER_READ: u32 = 100;
 
-/// The least time between two reads that a daemon's word alone asks for: one
-/// linked with a busy machine may send it many times a second.
+/// The least time between two reads that no person asks for: a busy daemon
+/// may say many times a second that its sessions changed.
 pub(crate) const REREAD: Duration = Duration::from_secs(5);
+
+/// How long a daemon rests after a read that `took` so long, before what it
+/// says itself has the list read again.
+pub(super) fn rest_after(took: Duration) -> Duration {
+    REREAD.max(took)
+}
 
 /// How long after a read that listed `sessions` and `took` so long the next
 /// one comes, while the window can be seen.
@@ -39,12 +46,37 @@ pub(super) fn relist_after(sessions: usize, took: Duration) -> Duration {
         .max(took.saturating_mul(RELIST_PER_READ))
 }
 
+/// What a machine's list lacks that the next may have. Two lists in a row
+/// that lack the same say that the next would too, as of a fork left waiting
+/// for an approval, which no list ever has: only the timed read, or the end
+/// of its turn, has them read again.
+#[derive(Debug, Default)]
+pub(super) struct Missing {
+    /// See [`rho_ui_core::SessionList::missing`].
+    sessions: HashSet<SessionKey>,
+    /// The daemon refused to list.
+    refused: bool,
+}
+
+impl Missing {
+    /// Whether it has all of `other`.
+    pub(super) fn has(&self, other: &Self) -> bool {
+        other.sessions.is_subset(&self.sessions) && (self.refused || !other.refused)
+    }
+
+    /// The turns of `ended` ended, so the next list may have them.
+    pub(super) fn forget(&mut self, ended: &[SessionKey]) {
+        for id in ended {
+            self.sessions.remove(id);
+        }
+    }
+}
+
 impl RhoApp {
     /// The window can be seen now, or can't, as while it is minimized or
     /// its page's tab is in the background: until it can, time alone has no
-    /// list read. A change of the daemon's work still does
-    /// ([`Self::refresh_sessions`]): a session it just began says Done, and
-    /// notifies, only once listed.
+    /// list read. A session that begins or ends its turn while the list lacks
+    /// it still does: it says Done, and notifies, only once listed.
     pub(crate) fn set_visibility(
         &mut self,
         visibility: WindowVisibility,
@@ -73,36 +105,51 @@ impl RhoApp {
         }
     }
 
-    /// `machine`'s daemon says its saved sessions changed: reads them again,
-    /// [`REREAD`] after they were last asked for. Until then every further
-    /// word waits for that read, or for one that begins sooner.
+    /// What `machine`'s last list of its saved sessions lacks.
+    pub(super) fn missing(&self, machine: &MachineId, cx: &App) -> Missing {
+        Missing {
+            sessions: self.sidebar.read(cx).list().missing(machine),
+            refused: self.machines.read(cx).sessions_refused(machine),
+        }
+    }
+
+    /// The turn of session `id`, which no list has, ended, as its view saw
+    /// before the jobs said so: the next list may have it, and the one after
+    /// drops its row if neither does.
+    pub(super) fn unlisted_ended(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection_mut(&id.machine) else {
+            return;
+        };
+        connection.missed.forget(std::slice::from_ref(id));
+        if connection.sessions_read == SessionsRead::Idle {
+            self.refresh_sessions(&id.machine, cx);
+        }
+    }
+
+    /// `machine`'s saved sessions changed, as its daemon says or its jobs
+    /// show: reads them again, once the last read has [rested](rest_after).
+    /// Until then every further word waits for that read, or for one that
+    /// begins sooner.
     pub(crate) fn sessions_changed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let now = cx.background_executor().now();
         let Some(connection) = self.connection_mut(machine) else {
             return;
         };
-        if connection.reread.is_some() {
+        if connection.sessions_read == SessionsRead::Reading {
+            connection.sessions_read = SessionsRead::Stale;
+        }
+        if connection.reread.is_some() || connection.sessions_read != SessionsRead::Idle {
             return;
         }
-        let since = connection.sessions_asked.map(|asked| now - asked);
-        let left = since.map_or(Duration::ZERO, |since| REREAD.saturating_sub(since));
-        if left.is_zero() {
+        let Some(until) = connection.rests_until.filter(|until| *until > now) else {
             self.refresh_sessions(machine, cx);
             return;
-        }
+        };
         let id = machine.clone();
         connection.reread = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(left).await;
+            cx.background_executor().timer(until - now).await;
             let _ = this.update(cx, |this, cx| this.refresh_sessions(&id, cx));
         }));
-    }
-
-    /// The sidebar may show other than `machine`'s last list says: the next
-    /// one is shown even if it says the same.
-    pub(super) fn list_outdated(&mut self, machine: &MachineId) {
-        if let Some(connection) = self.connection_mut(machine) {
-            connection.listed = None;
-        }
     }
 
     /// Whether a read of some machine's sessions is under way, or may come
@@ -118,6 +165,12 @@ impl RhoApp {
     /// for UI tests.
     #[cfg(test)]
     pub(crate) fn rereads_sessions(&self) -> bool {
-        (self.connections.iter()).any(|connection| connection.reread.is_some())
+        (self.connections.iter()).any(|connection| {
+            connection.reread.is_some()
+                || matches!(
+                    connection.sessions_read,
+                    SessionsRead::Stale | SessionsRead::Outdated
+                )
+        })
     }
 }

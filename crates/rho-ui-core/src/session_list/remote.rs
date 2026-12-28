@@ -372,10 +372,10 @@ fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Ro
 mod tests {
     use super::*;
     use crate::session_list::{
-        tests::{rebuild, saved, shown},
-        Filter, Part, SavedSession,
+        tests::{job, rebuild, saved, shown},
+        Filter, JobSession, Part, SavedSession,
     };
-    use crate::{Kind, MachineStarter};
+    use crate::{JobActivity, Kind, MachineStarter, TurnInstant};
 
     /// The workstation, where the lead runs, and the mac, where it started
     /// a worker.
@@ -625,6 +625,17 @@ mod tests {
         assert!(list.row(&unknown).is_none());
         let heard = list.row(&on(&mac(), "worker")).expect("on the mac now");
         assert!(heard.only_heard(), "the mac's daemon hasn't listed it");
+        assert!(list.missing(&mac()).is_empty(), "nor may its list have it");
+
+        // The mac's jobs name it before its list does.
+        let job = JobSession {
+            id: on(&mac(), "worker"),
+            ..job("worker", JobActivity::Working, None)
+        };
+        list.set_jobs(&mac(), vec![job], TurnInstant::now(), 30);
+        rebuild(&mut list, 30);
+        assert_eq!(list.missing(&mac()), [on(&mac(), "worker")].into());
+        list.set_jobs(&mac(), Vec::new(), TurnInstant::now(), 30);
 
         list.set_saved(&mac(), vec![worker()]);
         rebuild(&mut list, 30);
