@@ -37,7 +37,7 @@ use rho_ui_core::{
 use crate::design::space;
 use crate::{
     attachments::Preview,
-    lightbox,
+    highlight, lightbox,
     link::{self, OpenHandler},
     live_diff::LiveDiff,
     path_links::{self, PathLinks},
@@ -202,7 +202,7 @@ impl DiffView {
         if files.is_empty() {
             return None;
         }
-        let state = cx.new(|cx| DiffState::new(files, cx));
+        let state = cx.new(|cx| highlight::diff(files, cx));
         let folds = cx.subscribe(&state, move |_, event, cx| {
             if let DiffEvent::FileExpanded(_) | DiffEvent::FileCollapsed(_) = event {
                 on_fold(cx);

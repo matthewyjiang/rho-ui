@@ -131,7 +131,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
         let files = DiffFile::parse(patch).expect("a patch");
-        let state = cx.update(|cx| cx.new(|cx| DiffState::new(files, cx)));
+        let state = cx.update(|cx| cx.new(|cx| crate::highlight::diff(files, cx)));
         let (header, draws) = (Rc::<Cell<Pixels>>::default(), Rc::<Cell<usize>>::default());
         let pane = cx.update(|cx| {
             cx.new(|_| Pane {

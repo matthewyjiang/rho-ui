@@ -54,6 +54,7 @@ mod forge;
 mod guest;
 mod hang_point;
 mod held_menu;
+mod highlight;
 mod in_view;
 mod input_card;
 #[cfg(test)]
@@ -814,6 +815,7 @@ fn init(cx: &mut App, db: &StateDb) {
     right_panel::bind_pull_request_keys(cx);
     right_panel::bind_files_keys(cx);
     themes::install(cx);
+    highlight::init(cx);
     window_chrome::install(cx);
     // Linux UI tests share one font database across all their windows.
     #[cfg(all(test, target_os = "linux"))]

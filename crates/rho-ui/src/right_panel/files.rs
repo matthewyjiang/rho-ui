@@ -13,7 +13,6 @@
 //! directories.
 
 mod edit;
-mod highlight;
 pub(super) mod keys;
 mod markdown;
 mod read;
@@ -813,7 +812,7 @@ impl FilesSurface {
                 let mut editor = EditorState::new(window, cx)
                     .folding(false)
                     .auto_close(false);
-                editor.set_highlighter_factory(highlight::factory(), cx);
+                editor.set_highlighter_factory(crate::highlight::editor(), cx);
                 editor
             });
             let edited = cx.observe(&editor, |this: &mut Self, editor, cx| {
@@ -1210,7 +1209,7 @@ fn replace_text(
     editor.set_scroll_offset(point(scrolled.x, y), cx);
 }
 
-/// The token Kit's highlighter finds a syntax by: the file's extension,
+/// The token a syntax is found by: the file's extension,
 /// else its name, as for a `Makefile`.
 fn language(path: &str) -> String {
     let path = Path::new(path);

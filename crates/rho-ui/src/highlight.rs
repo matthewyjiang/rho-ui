@@ -1,25 +1,34 @@
-//! Colors a file as it is edited.
+//! Colors code: in texts ([`init`]), in diffs ([`diff`]) and in a file
+//! as it is edited ([`editor`]).
 //!
-//! Kit's own highlighter parses the whole file for every change. This one
-//! keeps the parser's state after each line, so a change is parsed from its
-//! own line until a line ends in the state it ended in before; the rest
-//! keeps its colors. What takes longer than [`SLICE`] goes on in slices on
-//! the same thread, between which the window draws and takes input.
+//! Kit has a highlighter of its own, which `Cargo.toml` leaves out. With the
+//! syntaxes that GPUI Kit 1.1.0 uses, a line such as `i++ /* next */` in
+//! JavaScript never ends, and the window that draws it freezes for good.
+//!
+//! In an editor this keeps the parser's state after each line, so a change is
+//! parsed from its own line until a line ends in the state it ended in
+//! before; the rest keeps its colors. What takes longer than [`SLICE`] goes
+//! on in slices on the same thread, between which the window draws and takes
+//! input.
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use gpui_kit::base::input::{EditorState, FoldRange, InputHighlighter};
-use gpui_kit::component::input::{
-    HighlightStyleResolver, InputEdit, InputHighlighterFactory, Rope, RopeExt as _,
+use gpui_kit::base::text::TextViewDefaults;
+use gpui_kit::component::{
+    diff::{DiffFile, DiffState},
+    highlighter::HighlightTheme,
+    input::{HighlightStyleResolver, InputEdit, InputHighlighterFactory, Rope, RopeExt as _},
+    ActiveTheme as _, Theme,
 };
-use gpui_kit::{Context, HighlightStyle, SharedString, Task, Window};
+use gpui_kit::{App, Context, HighlightStyle, SharedString, Task, Window};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use web_time::Instant;
 
@@ -249,8 +258,64 @@ fn push(
     }
 }
 
+/// Has code blocks colored in the theme showing, from now on.
+pub(crate) fn init(cx: &mut App) {
+    color_texts(cx);
+    // Kit sets what its texts start from anew with every change of its theme.
+    cx.observe_global::<Theme>(color_texts).detach();
+}
+
+fn color_texts(cx: &mut App) {
+    let theme = Arc::clone(&cx.theme().highlight_theme);
+    TextViewDefaults::global(cx)
+        .with_code_block_highlighter(move |block| {
+            (block.lang()).map_or_default(|language| color(&language, &block.code(), &*theme))
+        })
+        .install(cx);
+}
+
+/// The state of a diff of `files`, colored in the theme showing.
+pub(crate) fn diff(
+    files: impl IntoIterator<Item = DiffFile>,
+    cx: &mut Context<'_, DiffState>,
+) -> DiffState {
+    let in_theme = |theme: Arc<HighlightTheme>| {
+        move |language: &str, code: &str| color(language, code, &*theme)
+    };
+    let mut shown = Arc::clone(&cx.theme().highlight_theme);
+    #[expect(clippy::disallowed_methods, reason = "the one place that makes them")]
+    let state = DiffState::new(files, cx).with_syntax_highlighter(in_theme(Arc::clone(&shown)));
+    cx.observe_global::<Theme>(move |state, cx| {
+        let theme = &cx.theme().highlight_theme;
+        if *theme != shown {
+            shown = Arc::clone(theme);
+            state.set_syntax_highlighter(in_theme(Arc::clone(&shown)), cx);
+        }
+    })
+    .detach();
+    state
+}
+
+/// The styles of `code`, all of it, in `language`: a name that a code block
+/// or Kit's diff gives. None if it is no language known here.
+fn color(
+    language: &str,
+    code: &str,
+    resolver: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(syntax) = find_syntax(language) else {
+        return Vec::new();
+    };
+    let mut parsed = Parsed::new(syntax);
+    parsed.edit(None, &Rope::from(code));
+    for row in 0..parsed.lines.len() {
+        parsed.parse_line(row);
+    }
+    parsed.styles(&(0..code.len()), resolver)
+}
+
 /// Colors files with [`Parsed`], for [`EditorState::set_highlighter_factory`].
-pub(super) fn factory() -> InputHighlighterFactory {
+pub(crate) fn editor() -> InputHighlighterFactory {
     Rc::new(|language| {
         let syntax = find_syntax(language)?;
         Some(Box::new(Highlighter {
@@ -331,11 +396,25 @@ impl InputHighlighter for Highlighter {
     }
 }
 
-/// The syntax for a file's extension or name.
+/// The one syntax two-face 0.5.3 still has with lines that never end, such as
+/// `class a@&`: its code stays plain. Of random texts in each of the 221, over
+/// 24 seconds a syntax, only Scala's never ended.
+const NEVER_ENDS: &str = "Scala";
+
+/// The syntax for a file's extension or name, or for the name of a language.
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
+    // Names that the syntaxes lack, and Kit gives for a diff or people write.
+    let token = match language.to_lowercase().as_str() {
+        "csharp" => "cs",
+        "ejs" => "erb",
+        "jsonc" => "json",
+        "ktm" => "kt",
+        "mdx" => "md",
+        _ => language,
+    };
     SYNTAXES
-        .find_syntax_by_token(language)
-        .filter(|syntax| syntax.name != "Plain Text")
+        .find_syntax_by_token(token)
+        .filter(|syntax| !matches!(&*syntax.name, "Plain Text" | NEVER_ENDS))
 }
 
 /// The theme's highlight name for each kind of `TextMate` scope, the first
@@ -431,6 +510,8 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     fn parse_all(parsed: &mut Parsed) {
@@ -444,16 +525,22 @@ mod tests {
         parsed.lines.iter().map(|line| line.spans.clone()).collect()
     }
 
-    /// Kit colors the code everywhere else. With versions of its own here, the
-    /// app would hold each crate, and its syntaxes, twice.
+    /// The parser went round and round in this line, with syntaxes from
+    /// before two-face 0.5, and so froze the window that showed it.
     #[test]
-    fn the_parser_and_syntaxes_are_the_ones_kit_uses() {
-        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
-        for name in ["syntect", "two-face"] {
-            let line = format!("name = \"{name}\"");
-            let versions = lock.lines().filter(|at| **at == line).count();
-            assert_eq!(versions, 1, "{name} must be the version GPUI Kit uses");
-        }
+    fn a_comment_after_an_operator_ends() {
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            let theme = HighlightTheme::default_light();
+            tell.send(color("js", "i++ /* next */", &*theme))
+        });
+        let styles = told
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the line ends");
+        let theme = HighlightTheme::default_light();
+        let comment = HighlightStyleResolver::style(&*theme, "comment");
+        assert_eq!(styles.last().map(|(_, style)| *style), comment);
+        assert!(find_syntax("scala").is_none(), "its lines may never end");
     }
 
     /// Edits anywhere, with parses cut short between them, leave the colors
@@ -461,7 +548,7 @@ mod tests {
     #[test]
     fn edits_color_as_the_whole_text_does() {
         let syntax = find_syntax("rs").unwrap();
-        let source = include_str!("../../line_ends.rs");
+        let source = include_str!("line_ends.rs");
         let mut parsed = Parsed::new(syntax);
         let mut text = Rope::from(source);
         parsed.edit(None, &text);

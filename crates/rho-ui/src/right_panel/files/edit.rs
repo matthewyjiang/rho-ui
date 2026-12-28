@@ -424,7 +424,7 @@ impl FilesSurface {
             .map(|(revision, sha256, files)| Difference {
                 revision,
                 sha256,
-                state: cx.new(|cx| DiffState::new(files, cx)),
+                state: cx.new(|cx| crate::highlight::diff(files, cx)),
             });
         let Some(open) = &mut self.open else { return };
         open.difference = made;

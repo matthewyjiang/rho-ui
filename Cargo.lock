@@ -3416,9 +3416,7 @@ dependencies = [
  "similar",
  "smallvec",
  "smol",
- "syntect",
  "tracing",
- "two-face",
  "unicode-bidi",
  "unicode-segmentation",
  "unicode-width",
@@ -6073,7 +6071,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syntect",
- "two-face",
+ "two-face 0.4.5",
  "unicode-linebreak",
  "unicode-segmentation",
  "unicode-width",
@@ -9019,7 +9017,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "tokio",
- "two-face",
+ "two-face 0.5.3+bat-0.27.0",
  "typed-path",
  "unicode-segmentation",
  "url",
@@ -11084,6 +11082,17 @@ name = "two-face"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39e51b6e60e545cfdae5a4639ff423818f52372211a8d9a3e892b4b0761f76b2"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
+]
+
+[[package]]
+name = "two-face"
+version = "0.5.3+bat-0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8476eba391d01c32d3ef40325aa305a890d797aa57d906d14ac632479ceb22b5"
 dependencies = [
  "serde",
  "serde_derive",
