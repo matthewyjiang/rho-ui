@@ -179,7 +179,7 @@ async fn add_ssh(
 }
 
 /// Says how to reach the daemon of `rho_home`, which takes no script.
-async fn own_setup(
+fn own_setup(
     rho_home: Option<PathBuf>,
     upgrade: axum::extract::WebSocketUpgrade,
 ) -> axum::response::Response {
@@ -280,7 +280,7 @@ fn router(
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
             wire::SETUP,
-            get(async move |upgrade| own_setup(rho_home, upgrade).await),
+            get(async move |upgrade| own_setup(rho_home, upgrade)),
         )
         .route(
             wire::SCRIPT,
