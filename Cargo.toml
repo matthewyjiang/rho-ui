@@ -68,8 +68,9 @@ rust-version = "1.100"
 # starts (`started_session_reasoning`). 1.19 reads a loaded session's
 # commands again from their files (`rho/session/commands/refresh`).
 # 1.22 uploads attachments and guards steers by turn. 1.37 queues the
-# messages sent while a session is busy.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "ada843e30b5c01cb97f8509f3ee2e88c129f95c2" }
+# messages sent while a session is busy. 1.38 keeps the order the user gives
+# pinned sessions and bots.
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "3ca0a0e6121214cda733787e416481c96f8b2e86" }
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`). Cargo.lock keeps the GPUI Fast that Kit was released with;
 # move both together, on purpose.

@@ -41,7 +41,7 @@ use std::{
 
 use web_time::Instant;
 
-use futures::future::RemoteHandle;
+use futures::{channel::oneshot, future::RemoteHandle};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -59,8 +59,8 @@ use gpui_kit::{
 use rho_ui_core::{
     server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
-    DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runs, Runtime,
-    ServiceState, Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
+    DaemonTarget, Detached, Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState,
+    Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
     RESTART_DEADLINE,
 };
 
@@ -138,7 +138,8 @@ use crate::{
     settings_view::{self, AddForge},
     shared_setup::SharedSetup,
     sidebar::{
-        Extent, ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
+        Extent, Marking, ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState,
+        SidebarView, Sight,
     },
     title_bar::top_row_height,
     transcript::Beside,
@@ -192,6 +193,9 @@ pub(crate) const REPLACE_WAIT: Duration = DAEMON_RESTART_TIMEOUT;
 /// Why a direct connection to a daemon that says how it ends closed
 /// without a word: as when it crashes, or something killed it.
 pub(crate) const EXITED: &str = "Rho exited unexpectedly";
+
+/// Why a pin, which moves a session, a move or another mark failed.
+pub(crate) const CANT_MOVE: &str = "Couldn't move the session";
 
 /// How the app reaches a remote machine.
 pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Targets>;
@@ -334,6 +338,10 @@ struct Connection {
     /// The sidebar shows them already, and a list asked for meanwhile may
     /// not: none is until the last is answered.
     saving: usize,
+    /// Ends once the daemon answered the last marks made here, for the next
+    /// to follow them: the daemon runs what it is asked at once in any
+    /// order.
+    marked: Option<oneshot::Receiver<()>>,
     /// The sessions a draft's first message starts in a new worktree or
     /// folder, held from their attach until a view takes them or they are
     /// let go, so the replay that may come first reaches them (see
@@ -514,6 +522,7 @@ impl Connection {
             changed: HashSet::new(),
             deleted: HashSet::new(),
             saving: 0,
+            marked: None,
             starting: Vec::new(),
         }
     }
@@ -1346,6 +1355,7 @@ impl RhoApp {
             fit: Fit::of(info),
             serves: Serves::of(info),
             updates_rho: info.updates_rho(),
+            keeps_order: info.keeps_order(),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {
@@ -3816,11 +3826,11 @@ impl RhoApp {
     /// connected, the user is told, and the sidebar keeps the marks it had.
     fn mark_sessions(
         &mut self,
-        marks: Vec<(SessionKey, NewSessionMark)>,
+        marks: Vec<(SessionKey, Marking)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut by_machine: Vec<(MachineId, Vec<(SessionKey, NewSessionMark)>)> = Vec::new();
+        let mut by_machine: Vec<(MachineId, Vec<(SessionKey, Marking)>)> = Vec::new();
         for (id, mark) in marks {
             match by_machine
                 .iter_mut()
@@ -3839,22 +3849,31 @@ impl RhoApp {
     fn mark_on(
         &mut self,
         machine: &MachineId,
-        marks: Vec<(SessionKey, NewSessionMark)>,
+        marks: Vec<(SessionKey, Marking)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // A pin moves it too: to the top of the list, or back off it.
-        let title = "Couldn't move the session";
+        let title = CANT_MOVE;
         let Some(daemon) = self.daemon(machine).cloned() else {
             self.not_connected(machine, title, window, cx);
             return;
         };
         let epoch = self.saving(machine, marks.iter().map(|(id, _)| id.clone()));
+        let (answered, answer) = oneshot::channel();
+        let before =
+            (self.connection_mut(machine)).and_then(|connection| connection.marked.replace(answer));
         let machine = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let _answered = answered;
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             let mut result = Ok(());
             for (id, mark) in marks {
-                result = daemon.mark_session(&id.id, mark).await;
+                result = match mark {
+                    Marking::As(mark) => daemon.mark_session(&id.id, mark).await,
+                    Marking::PinnedAt(place) => daemon.pin_session_at(&id.id, place).await,
+                };
                 if result.is_err() {
                     break;
                 }

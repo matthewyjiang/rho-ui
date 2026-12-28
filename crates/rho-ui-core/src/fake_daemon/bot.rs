@@ -413,6 +413,8 @@ impl BotService for Fake {
         let mut bot = state.bot.bot(params.bot_id.as_ref())?;
         bot.name = params.name.unwrap_or(bot.name);
         bot.face = params.face.unwrap_or(bot.face);
+        let place = params.place.filter(|_| state.keeps_order());
+        bot.place = place.or(bot.place);
         state.bot.set(params.bot_id.as_ref(), Some(bot));
         Ok(BotSetResponse::default())
     }

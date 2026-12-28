@@ -27,7 +27,8 @@
 //! one stop, which takes the same keys (see [`crate::row_keys`]).
 //!
 //! Drag the open sidebar's right edge to resize it, and double-click the
-//! edge for its default width. The sidebar collapses to a rail of buttons;
+//! edge for its default width. Drag a row to put it in an order of the
+//! user's own; see [`moving`]. The sidebar collapses to a rail of buttons;
 //! see [`rail`].
 //!
 //! The app draws this view as a cached view, so a hover or scroll here
@@ -60,15 +61,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, size, AnyElement, App, AppContext as _, Axis, ClipboardItem, Context, Div,
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Rems, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window,
+    canvas, div, rems, size, AnyElement, App, AppContext as _, Axis, Bounds, ClipboardItem,
+    Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Rems, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
-    SessionId, SessionListing, SessionMark, TurnInstant,
+    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RowPlace,
+    RunEnd, SessionId, SessionListing, SessionMark, TurnInstant,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -88,7 +89,7 @@ use crate::{
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
-    row_keys::{self, RowCursor},
+    row_keys::{self, MoveRow, RowCursor},
     session_list::{
         BotSeat, DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, PutOff,
         RemoteSession, Row, SavedSession, Section, SectionLine, SessionList, StartedBy, Status,
@@ -143,6 +144,7 @@ mod filter;
 mod inbox;
 mod keys;
 mod lead_card;
+mod moving;
 mod page_button;
 mod press;
 #[cfg(test)]
@@ -158,9 +160,9 @@ use keys::{KeyCard, RowId};
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
 
-/// Each item's height. The gap's comes from the list's height instead; see
-/// [`SidebarView::render_list`].
 impl SidebarView {
+    /// `item`'s height, but for the gap's, which comes from the list's
+    /// ([`Self::heights`]).
     fn item_rems(&self, item: Item, cx: &App) -> f32 {
         match item {
             Item::Draft(_) => self.draft_layout(cx).height().0,
@@ -171,6 +173,22 @@ impl SidebarView {
             Item::Header(_) | Item::Section(_) => HEADER_REMS,
             Item::Gap => 0.,
         }
+    }
+
+    /// The height of each item listed, known, so the list never measures a
+    /// row.
+    fn heights(&self, window: &Window, cx: &App) -> Vec<Pixels> {
+        let (rem, items) = (window.rem_size(), self.list.items());
+        let mut heights: Vec<_> = (items.iter())
+            .map(|&item| rem * self.item_rems(item, cx))
+            .collect();
+        // The gap takes whatever height the rows leave, pushing the shelves
+        // to the bottom; once they overflow it is gone.
+        if let Some(gap) = items.iter().position(|&item| item == Item::Gap) {
+            let rows: Pixels = heights.iter().copied().sum();
+            heights[gap] = (self.bounds.size.height - rows).max(Pixels::ZERO);
+        }
+        heights
     }
 }
 
@@ -356,7 +374,7 @@ pub(crate) enum SidebarEvent {
     /// in their daemon, as one move. Their rows show them already when the
     /// machine is connected.
     Mark {
-        marks: Vec<(SessionKey, NewSessionMark)>,
+        marks: Vec<(SessionKey, Marking)>,
     },
     OpenSettings,
     /// Search every session's conversation for `query`, the sidebar
@@ -374,6 +392,14 @@ pub(crate) enum SidebarEvent {
     /// Tell the session's daemon the user saw it, whether or not it was
     /// Done. Its row says Done no more already.
     Seen(SessionKey, Sight),
+}
+
+/// How the user marks a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Marking {
+    As(NewSessionMark),
+    /// Pinned, here among the pinned ones. For a Rho that keeps an order.
+    PinnedAt(RowPlace),
 }
 
 /// What the user seeing a session changed in the list.
@@ -533,6 +559,8 @@ pub(crate) struct SidebarView {
     renames: Vec<Renaming>,
     /// The row or header the mouse is down on.
     pressed: Option<press::Pressed>,
+    /// The row the user moves.
+    moving: Option<moving::Moving>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -550,9 +578,9 @@ pub(crate) struct SidebarView {
     /// The rows in view while the list is scrolled, and how far down it
     /// each is: see [`Self::hold_view`].
     in_view: Vec<(RowId, Pixels)>,
-    /// The list's height in the last frame, which the gap above the
-    /// shelves fills up to.
-    viewport: Pixels,
+    /// Where the list was in the last frame. The gap above the shelves
+    /// fills up to its height.
+    bounds: Bounds<Pixels>,
     _subscriptions: [Subscription; 8],
     _tick: Task<()>,
     /// Rebuilds once the next turn has run long enough to move its row.
@@ -698,6 +726,7 @@ impl SidebarView {
             draft_hover: None,
             renames: Vec::new(),
             pressed: None,
+            moving: None,
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
@@ -707,7 +736,7 @@ impl SidebarView {
             clicked: None,
             scroll: VirtualListScrollHandle::new(),
             in_view: Vec::new(),
-            viewport: Pixels::ZERO,
+            bounds: Bounds::default(),
             _subscriptions: subscriptions,
             _tick: tick,
             moves: None,
@@ -758,6 +787,7 @@ impl SidebarView {
                         runtime: session.runtime(),
                         agent: session.agent().map(str::to_owned),
                         mark: session.mark(),
+                        place: session.place().cloned(),
                     }
                 })
                 .collect();
@@ -869,6 +899,9 @@ impl SidebarView {
                 .map(|(id, bot)| {
                     let mut bot = bot.clone();
                     bot.name = bots.label(machine, id.as_ref(), &bot.name);
+                    if let Some(place) = bots.placing(machine, id.as_ref()) {
+                        bot.place = Some(place.clone());
+                    }
                     (id.clone(), bot)
                 })
                 .collect();
@@ -1273,9 +1306,7 @@ impl SidebarView {
     /// at `pace`.
     pub(crate) fn push(&mut self, push: Push, pace: Pace, cx: &mut Context<'_, Self>) {
         if self.layout.push(push, pace) {
-            self.hover = None;
-            self.draft_hover = None;
-            cx.notify();
+            self.leave_rows(cx);
         }
     }
 
@@ -1287,9 +1318,7 @@ impl SidebarView {
     /// The window has `room` for it: see [`crate::window_fit`].
     pub(crate) fn set_room(&mut self, room: Room, cx: &mut Context<'_, Self>) {
         if self.layout.set_room(room) {
-            self.hover = None;
-            self.draft_hover = None;
-            cx.notify();
+            self.leave_rows(cx);
         }
     }
 
@@ -1320,10 +1349,7 @@ impl SidebarView {
     /// search and scroll stay as they were.
     pub(crate) fn toggle_collapsed(&mut self, cx: &mut Context<'_, Self>) -> bool {
         self.layout.toggle();
-        // No row is under the pointer once the rows are gone.
-        self.hover = None;
-        self.draft_hover = None;
-        cx.notify();
+        self.leave_rows(cx);
         self.is_collapsed()
     }
 
@@ -1347,6 +1373,10 @@ impl SidebarView {
         });
         self.follow_rows();
         self.faces.follow(&self.list, cx);
+        if self.list.lifted().is_none() {
+            // What the user moved is gone.
+            self.moving = None;
+        }
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
         let panel = self
@@ -1468,27 +1498,33 @@ impl SidebarView {
         // A family moves as one; a session under a starter, alone.
         let mark = action.mark(now());
         let family = self.list.family(id);
+        let mark = Marking::As(mark);
         self.mark(
             family.into_iter().map(|id| (id, mark.clone())).collect(),
             cx,
         );
     }
 
-    /// Pins session `id` or unpins it. Pinning a snoozed family also brings
+    /// Pins session `id`, on top, or unpins it.
+    fn set_pinned(&mut self, id: &SessionKey, pin: Pin, cx: &mut Context<'_, Self>) {
+        match pin {
+            Pin::Pin if self.cant_move(&id.machine, cx).is_none() => {
+                let top = self.list.top_place(id, now());
+                self.pin(id, Marking::PinnedAt(top), cx);
+            }
+            Pin::Pin => self.pin(id, Marking::As(NewSessionMark::Pinned), cx),
+            Pin::Unpin => self.mark(vec![(id.clone(), Marking::As(NewSessionMark::Kept))], cx),
+        }
+    }
+
+    /// Pins session `id` as `pin` says. Pinning a snoozed family also brings
     /// back the sessions snoozed with it, as Restore does
     /// ([`SessionList::pinned_with`]).
-    fn set_pinned(&mut self, id: &SessionKey, pin: Pin, cx: &mut Context<'_, Self>) {
-        let kept = match pin {
-            Pin::Pin => self.list.pinned_with(id),
-            Pin::Unpin => Vec::new(),
-        };
-        let kept = kept.into_iter().map(|id| (id, NewSessionMark::Kept));
-        self.mark(
-            std::iter::once((id.clone(), pin.mark()))
-                .chain(kept)
-                .collect(),
-            cx,
-        );
+    fn pin(&mut self, id: &SessionKey, pin: Marking, cx: &mut Context<'_, Self>) {
+        let kept = self.list.pinned_with(id).into_iter();
+        let kept = kept.map(|id| (id, Marking::As(NewSessionMark::Kept)));
+        let marks = std::iter::once((id.clone(), pin)).chain(kept).collect();
+        self.mark(marks, cx);
     }
 
     /// Asks the app to save `marks`, each a session's mark, for sessions of
@@ -1498,7 +1534,7 @@ impl SidebarView {
     /// until the daemon's own comes, only when the daemon can take them, as
     /// a rename is; the daemon's next list replaces them either way, so a
     /// mark it refused goes.
-    fn mark(&mut self, marks: Vec<(SessionKey, NewSessionMark)>, cx: &mut Context<'_, Self>) {
+    fn mark(&mut self, marks: Vec<(SessionKey, Marking)>, cx: &mut Context<'_, Self>) {
         let machines = self.machines.read(cx);
         let connected = |id: &SessionKey| {
             matches!(
@@ -1506,14 +1542,14 @@ impl SidebarView {
                 Some(MachineStatus::Ready { .. })
             )
         };
-        let shown: Vec<(SessionKey, SessionMark)> = marks
-            .iter()
-            .filter(|(id, _)| connected(id))
-            .filter_map(|(id, mark)| Some((id.clone(), SessionMark::stamped(mark, now())?)))
-            .collect();
+        let shown = marks.iter().filter(|(id, _)| connected(id));
         let mut moved = false;
         for (id, mark) in shown {
-            moved |= self.list.set_mark(&id, mark);
+            moved |= match mark {
+                Marking::As(mark) => SessionMark::stamped(mark, now())
+                    .is_some_and(|mark| self.list.set_mark(id, mark)),
+                Marking::PinnedAt(place) => self.list.pin_at(id, place.clone(), now()),
+            };
         }
         if moved {
             // The row moves away from the pointer.
@@ -1710,6 +1746,9 @@ impl SidebarView {
     fn hover(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         // The pointer's own card follows.
         self.key_card = KeyCard::None;
+        if self.moving.is_some() {
+            return;
+        }
         if self.hover.as_ref().is_none_or(|hover| hover.id != *id) {
             self.clicked = None;
             self.hover = Some(Hover {
@@ -1874,7 +1913,9 @@ impl SidebarView {
             .map(|&item| match item {
                 Item::Draft(ix) => self.render_draft(self.list.draft_at(ix), cx),
                 Item::Session(ix) | Item::Lead(ix) => {
-                    self.render_row(self.list.row_at(ix), clock, window, cx)
+                    let row = self.list.row_at(ix);
+                    (self.landing(row, cx))
+                        .unwrap_or_else(|| self.render_row(row, clock, window, cx))
                 }
                 Item::Shelved(ix) => {
                     self.render_shelved(self.list.row_at(ix), age_width, clock, cx)
@@ -2387,6 +2428,10 @@ impl SidebarView {
     /// itself have moved, so it goes by the row that moved least.
     fn hold_view(&mut self, sizes: &[gpui_kit::Size<Pixels>]) {
         let last = std::mem::take(&mut self.in_view);
+        // The rows make room for one the user moves, and nothing else does.
+        if self.moving.is_some() {
+            return;
+        }
         let mut offset = self.scroll.offset();
         if offset.y >= Pixels::ZERO {
             return;
@@ -2407,7 +2452,7 @@ impl SidebarView {
             offset.y -= moved;
             self.scroll.set_offset(offset);
         }
-        let view = -offset.y..self.viewport - offset.y;
+        let view = -offset.y..self.bounds.size.height - offset.y;
         self.in_view = rows
             .into_iter()
             .filter(|(_, top, bottom)| *bottom > view.start && *top < view.end)
@@ -2436,29 +2481,18 @@ impl SidebarView {
                 .header(EmptyHeader::new().description(EmptyDescription::new().child(message)))
                 .into_any_element();
         }
-        // Heights are known, so the list never measures a row.
-        let rem = window.rem_size();
-        let mut sizes: Vec<_> = self
-            .list
-            .items()
-            .iter()
-            .map(|&item| size(Pixels::ZERO, rem * self.item_rems(item, cx)))
-            .collect();
-        // The gap takes whatever height the rows leave, pushing the shelves
-        // to the bottom; once they overflow it is gone.
-        if let Some(gap) = self.list.items().iter().position(|&item| item == Item::Gap) {
-            let rows: Pixels = sizes.iter().map(|size| size.height).sum();
-            sizes[gap].height = (self.viewport - rows).max(Pixels::ZERO);
-        }
+        self.keep_moving(window, cx);
+        let heights = self.heights(window, cx).into_iter();
+        let sizes: Vec<_> = heights.map(|height| size(Pixels::ZERO, height)).collect();
         self.hold_view(&sizes);
         let view = cx.entity().downgrade();
-        // Kit's list doesn't report its height, so a canvas behind it
-        // measures it and redraws the sidebar when it changes.
+        // Kit's list doesn't report where it is, so a canvas behind it
+        // measures it and redraws the sidebar when its height changes.
         let measure = canvas(
             move |bounds, _, cx| {
-                let height = bounds.size.height;
                 let changed = view.update(cx, |this, _| {
-                    std::mem::replace(&mut this.viewport, height) != height
+                    let last = std::mem::replace(&mut this.bounds, bounds);
+                    last.size.height != bounds.size.height
                 });
                 // A notify while the window is drawn schedules no frame.
                 if changed.unwrap_or_default() {
@@ -2467,12 +2501,14 @@ impl SidebarView {
                     });
                 }
             },
-            |_, (), _, _| {},
+            Self::listen_for_lifts(cx),
         )
         .absolute()
         .size_full();
-        div()
+        let lifted = self.render_lifted(window, cx);
+        Self::movable(div(), cx)
             .id("session-list")
+            .test_support()
             .aria_label("Sessions")
             .relative()
             .flex_1()
@@ -2488,7 +2524,11 @@ impl SidebarView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .children(lifted)
             .map(|list| self.cursor.list(list, Self::row_key, window, cx))
+            .on_action(cx.listener(|this, by: &MoveRow, window, cx| {
+                this.move_row(*by, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -3356,17 +3396,6 @@ enum Pin {
     Unpin,
 }
 
-impl Pin {
-    /// As [`ShelfAction::mark`]. An unpinned session is kept, on the
-    /// active list for a while.
-    fn mark(self) -> NewSessionMark {
-        match self {
-            Pin::Pin => NewSessionMark::Pinned,
-            Pin::Unpin => NewSessionMark::Kept,
-        }
-    }
-}
-
 /// This machine's time, in Unix seconds: what a snooze counts from, and
 /// what a mark made here is shown with until its daemon stamps its own.
 fn now() -> u64 {
@@ -3675,10 +3704,10 @@ impl MenuRow {
             cwd: row.cwd.clone(),
             shelf: row.shelf,
             offered: ShelfAction::for_row(row),
-            pin: match (row.family, row.pinned) {
+            pin: match (row.family, &row.pinned) {
                 (Family::Started { .. } | Family::Hidden, _) => None,
                 (Family::Top(_), Some(_)) => Some(Pin::Unpin),
-                (Family::Top(_), None) => (row.saved && !row.left_channel()).then_some(Pin::Pin),
+                (Family::Top(_), None) => row.can_pin().then_some(Pin::Pin),
             },
             busy: row.busy(),
             is_bot: row.bot.is_some(),
@@ -3708,6 +3737,7 @@ mod tests {
             cwd: PathBuf::from("/w"),
             title: None,
             updated: 1,
+            place: None,
             mark: None,
             workspace: 0,
             added: Vec::new(),

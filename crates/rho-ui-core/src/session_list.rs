@@ -31,7 +31,7 @@ use std::{
 use crate::{
     session_control::Whereabouts, visible::visible_line, Bot, BotFace, BotId, Child, DaemonId,
     InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace,
-    RunEnd, Runtime, SessionAddress, SessionControl, SessionId, SessionKey, SessionMark,
+    RowPlace, RunEnd, Runtime, SessionAddress, SessionControl, SessionId, SessionKey, SessionMark,
     TurnInstant,
 };
 
@@ -40,6 +40,7 @@ pub use bot::{is_in_bot_folder, BotDoes, BotSeat, UNREAD};
 mod family;
 mod headline;
 mod lead_tree;
+mod order;
 mod pr_tree;
 mod remote;
 mod seen;
@@ -52,6 +53,7 @@ pub use headline::Headline;
 pub use lead_tree::{
     AskLine, LeadSummary, LeadTree, PrState, Progress, Rollup, Says, Stream, StreamKind,
 };
+pub use order::{Elsewhere, Landing, Spot, Step};
 pub use pr_tree::{
     Check, EndedOf, EndedPrs, FoldEnded, Listing, Naming, Note, PrList, PrMember, PrTree, Standing,
     TreePr, Urgency,
@@ -126,6 +128,8 @@ pub struct SavedSession {
     pub updated: i64,
     /// How the user marked it, as its daemon keeps it.
     pub mark: Option<SessionMark>,
+    /// Where the user put it among the pinned ones, as its daemon keeps it.
+    pub place: Option<RowPlace>,
     /// Index into the app's workspaces.
     pub workspace: usize,
     /// Its added directories' indices into the workspaces.
@@ -379,15 +383,19 @@ pub struct Row {
     /// How the user marked it: as its daemon listed or last said, or as
     /// the user just did, until the daemon answers.
     pub mark: Option<SessionMark>,
+    /// Where the user put it among the pinned rows, by the same word as
+    /// `mark`; none while they never moved it.
+    pub place: Option<RowPlace>,
     /// The shelf it is on, as of the last rebuild.
     pub shelf: Shelf,
     /// The daemon lists it as saved. Unsaved rows are sessions made in this run,
     /// and sessions the daemon runs, or just ran a turn of, that its list
     /// doesn't have.
     pub saved: bool,
-    /// When it was pinned, if it is: pinned rows come first among the
-    /// active leads, and among the other active sessions.
-    pub pinned: Option<i64>,
+    /// Its place among the pinned rows, if it is one: they come first among
+    /// the active leads, and among the other active sessions, the latest
+    /// place on top. As of the last rebuild.
+    pub pinned: Option<RowPlace>,
     /// What its last turn's end leaves to say once no work runs, as its
     /// daemon says. As of the last rebuild.
     pub ended: Ended,
@@ -528,6 +536,7 @@ impl Row {
             updated: 0,
             activity: Activity::Idle,
             mark: None,
+            place: None,
             shelf: Shelf::Active,
             saved: false,
             pinned: None,
@@ -957,6 +966,8 @@ pub struct SessionList {
     under: HashMap<SessionKey, Counts>,
     /// The whole tree behind each visible [`Item::Lead`], by row index.
     lead_trees: HashMap<usize, LeadTree>,
+    /// The row the user moves, if one.
+    lift: Option<order::Lift>,
     /// Started jobs missing from the session catalog, by their starter.
     unlisted_workers: HashMap<SessionKey, Vec<SessionKey>>,
     /// The daemon each machine rho-ui reaches is, by the id its hello named
@@ -1105,6 +1116,7 @@ impl SessionList {
                     .unwrap_or(session.added),
                 updated: session.updated,
                 mark: session.mark,
+                place: session.place,
                 saved: true,
                 ..Row::bare(session.id, element_id)
             });
@@ -1165,6 +1177,7 @@ impl SessionList {
             } else if let Some(ix) = self.own_row(&session.id) {
                 session.title.clone_from(&self.rows[ix].title);
                 session.mark = self.rows[ix].mark;
+                session.place.clone_from(&self.rows[ix].place);
             }
         }
     }
@@ -1607,12 +1620,14 @@ impl SessionList {
     }
 
     /// Gives session `id` `mark`, as the user just did, until the daemon's
-    /// list says what it saved. Returns whether its row changed; the list
-    /// needs a rebuild after it.
+    /// list says what it saved. A pin goes by when it was made: one on top of
+    /// every other is [`Self::pin_at`] its [`Self::top_place`]. Returns
+    /// whether its row changed; the list needs a rebuild after it.
     pub fn set_mark(&mut self, id: &SessionKey, mark: SessionMark) -> bool {
         match self.rows.iter_mut().find(|row| row.id == *id) {
             Some(row) if row.mark != Some(mark) => {
                 row.mark = Some(mark);
+                row.place = None;
                 true
             }
             _ => false,
@@ -1770,14 +1785,16 @@ impl SessionList {
     /// project folders, for the filter: a session matches by any project
     /// it works in. `watching` holds the sessions whose agent watches a
     /// pull request. A busy session is always active.
-    /// Each machine's bot comes first ([`bot`]), then the active leads, then
-    /// the other active sessions; in each, pinned sessions first, the latest
-    /// pinned first, then the rest by `Attention`, newest first within each;
+    /// The bots come first ([`bot`]), then the active leads, then
+    /// the other active sessions; in each, pinned sessions first, in the
+    /// user's order ([`order`]), then the rest by `Attention`, newest first within each;
     /// a lead by its own, and by what under it wants the person ([`FamilyMarks`]). An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session stands for its family unless searching or filtering, when
     /// matching sessions appear separately. A session at work moves to its
     /// own part once its turn, by `clock`, has run a while ([`working`]).
+    /// While the user moves a row, the items stay as they were
+    /// ([`Self::lift`]).
     pub fn rebuild<'a>(
         &mut self,
         now: i64,
@@ -1794,15 +1811,8 @@ impl SessionList {
         let waiting = self.waiting_for_starters(&families);
         let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
-        // In the order of `bots`, as `merge_bots` found or made them.
-        let bots = self
-            .bots
-            .iter()
-            .flat_map(|(machine, roster)| {
-                roster
-                    .iter()
-                    .map(move |(id, bot)| bot::chat_key(machine, id.as_ref(), bot))
-            })
+        // As `merge_bots` found or made them.
+        let bots = (self.ordered_bots().into_iter())
             .filter_map(|chat| self.rows.iter().position(|row| row.id == chat));
         items.extend(
             bots.filter(|&ix| self.sift(&self.sifted(&self.rows[ix]), &named))
@@ -1825,7 +1835,6 @@ impl SessionList {
                 })
                 .map(|(ix, _)| Item::Draft(ix)),
         );
-        let grouped = self.is_grouped();
         let mut counts = [0; 4];
         for part in Part::ALL {
             let mut shown: Vec<_> = self
@@ -1836,18 +1845,15 @@ impl SessionList {
                 .filter(|&(ix, _)| self.part_of(&families, ix) == part && !waits(ix))
                 .filter_map(|(ix, row)| {
                     let rank = self.rank(row)?;
-                    self.sift(&self.sifted(row), &named).then_some((ix, rank))
+                    (self.sift(&self.sifted(row), &named)).then_some((ix, rank))
                 })
                 .collect();
             // The active by pin, then by what presses most; each part's
-            // ties by the newest activity in the family, a lead's own. One
-            // at work sorts as it did before, to not move meanwhile, unless
-            // a search or filter lists each match with its own rank.
+            // ties by the newest activity in the family, a lead's own.
             shown.sort_by_key(|&(ix, marks)| {
-                let held = self.held_rank(ix).filter(|_| grouped);
-                let sorts = held.unwrap_or(marks);
+                let sorts = self.sorts_by(ix).unwrap_or(marks);
                 let presses = (part == Part::Active)
-                    .then_some((Reverse(self.rows[ix].pinned), sorts.attention));
+                    .then_some((Reverse(self.rows[ix].pinned.as_ref()), sorts.attention));
                 (presses, Reverse(sorts.updated))
             });
             if part == Part::Active {
@@ -1893,6 +1899,7 @@ impl SessionList {
         self.counts = counts;
         self.items = items;
         self.summarize(&families);
+        self.hold();
     }
 
     /// The rows that wait for their starters, which the sidebar leaves out
@@ -2057,7 +2064,7 @@ impl SessionList {
             }
             let mut marks = families.marks(&self.rows, top, now);
             let row = &mut self.rows[top];
-            row.pinned = shelf::pinned(row.mark);
+            row.pinned = row.pinned_place();
             if row.bot.is_some() {
                 marks.rest = Shelf::Active;
                 row.pinned = None;
@@ -2506,6 +2513,7 @@ mod tests {
             title: title.map(Arc::from),
             updated,
             mark: None,
+            place: None,
             workspace: 0,
             added: Vec::new(),
             parent: None,
@@ -3843,6 +3851,7 @@ mod tests {
             title: Some(Arc::from(format!("there {text}"))),
             updated,
             mark: None,
+            place: None,
             workspace: 1,
             added: Vec::new(),
             parent: None,

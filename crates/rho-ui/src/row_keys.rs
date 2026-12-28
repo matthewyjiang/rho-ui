@@ -35,6 +35,14 @@ pub(crate) enum RowKey {
     Leave,
 }
 
+/// Moves a list's highlighted row, where the user orders the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = rho_ui, no_json)]
+pub(crate) enum MoveRow {
+    Up,
+    Down,
+}
+
 /// The key context of a list, and of a search box that walks one.
 const CONTEXT: &str = "Rows";
 
@@ -65,6 +73,8 @@ pub(crate) fn init(cx: &mut App) {
     );
     cx.bind_keys([
         KeyBinding::new("space", RowKey::Open, Some(LIST_CONTEXT)),
+        KeyBinding::new("alt-up", MoveRow::Up, Some(LIST_CONTEXT)),
+        KeyBinding::new("alt-down", MoveRow::Down, Some(LIST_CONTEXT)),
         KeyBinding::new("escape", RowKey::Leave, Some(AROUND_CONTEXT)),
     ]);
 }

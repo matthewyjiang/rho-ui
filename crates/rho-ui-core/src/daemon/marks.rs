@@ -5,9 +5,9 @@
 //! [`Daemon::mark_session`] sets one, and a change made elsewhere reaches
 //! the clients attached to the session as [`crate::SessionUpdate::mark_changed`].
 
-use rho_protocol::{methods, ErrorCode, NewSessionMark, SessionMarkParams};
+use rho_protocol::{methods, DaemonFeature, ErrorCode, NewSessionMark, Place, SessionMarkParams};
 
-use super::{Daemon, DaemonError, SessionId};
+use super::{Daemon, DaemonError, DaemonInfo, SessionId};
 
 /// A saved session's mark, as its daemon keeps it. Every time is Unix
 /// seconds on the daemon's clock, that of
@@ -73,6 +73,14 @@ impl SessionMark {
     }
 }
 
+impl DaemonInfo {
+    /// Whether it keeps the order the user gives pinned sessions and bots.
+    /// One from before it takes a place and drops it without a word.
+    pub fn keeps_order(&self) -> bool {
+        self.features.contains(&DaemonFeature::CustomOrder)
+    }
+}
+
 impl Daemon {
     /// Saves `mark` as session `id`'s mark, in place of any it had; the
     /// daemon stamps its time. Clients attached to the session hear of it
@@ -90,7 +98,24 @@ impl Daemon {
         id: &SessionId,
         mark: NewSessionMark,
     ) -> Result<(), DaemonError> {
-        let params = SessionMarkParams::new(id.to_wire(), Some(mark));
+        self.send_mark(SessionMarkParams::new(id.to_wire(), Some(mark)))
+            .await
+    }
+
+    /// Pins session `id` at `place` among the pinned ones, or moves it there
+    /// if it is pinned, on a daemon that keeps an order
+    /// ([`DaemonInfo::keeps_order`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the place, as one that is too long, or
+    /// doesn't know the session, or the connection is gone.
+    pub async fn pin_session_at(&self, id: &SessionId, place: Place) -> Result<(), DaemonError> {
+        self.send_mark(SessionMarkParams::pinned_at(id.to_wire(), place))
+            .await
+    }
+
+    async fn send_mark(&self, params: SessionMarkParams) -> Result<(), DaemonError> {
         match self
             .client
             .request::<methods::SessionMarkMethod>(&params)

@@ -980,6 +980,9 @@ pub enum SessionLists {
     /// It serves `list_detailed` as well as `list`.
     #[default]
     Detailed,
+    /// As a daemon from before the user's order of pinned sessions and bots:
+    /// it ignores their places.
+    Unordered,
     /// As a daemon from before `list_detailed`: it serves `list` alone, and
     /// `list_detailed` and `mark` answer `MethodNotFound`.
     Plain,
@@ -2060,6 +2063,21 @@ impl FakeDaemon {
         SessionMark::from_wire(&mark)
     }
 
+    /// Where session `id` was put among the pinned ones, if it was.
+    pub fn place(&self, id: &str) -> Option<rho_protocol::Place> {
+        self.service.lock().sessions.get(id)?.place.clone()
+    }
+
+    /// Pins session `id`, if it is saved, at `place` among the pinned ones, as
+    /// the user did before a test.
+    pub fn pin_at(&self, id: &str, place: rho_protocol::Place) {
+        let mut state = self.service.lock();
+        let at = state.mark_time();
+        if let Some(session) = state.sessions.get_mut(id) {
+            session.remark(Some(rho_protocol::SessionMark::Pinned { at }), Some(place));
+        }
+    }
+
     /// Saves `mark` as session `id`'s, stamped with the time, as another
     /// client or the daemon itself does, and tells the session's followers.
     ///
@@ -2074,7 +2092,7 @@ impl FakeDaemon {
             .get_mut(id)
             .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
         let mark = SessionMark::stamp(mark, at).expect("a mark the fake daemon knows");
-        session.remark(Some(mark));
+        session.remark(Some(mark), None);
     }
 
     /// How many worktrees the daemon has added for new sessions.
@@ -3106,6 +3124,8 @@ struct FakeSession {
     state_changed: Option<u64>,
     /// What `rho/session/mark` saved; a fork starts with none.
     mark: Option<rho_protocol::SessionMark>,
+    /// Where the mark, a pin, puts it among the pinned ones, if it says.
+    place: Option<rho_protocol::Place>,
     /// Listed by `rho/session/list`: a new session is once it has a prompt
     /// or an added directory.
     saved: bool,
@@ -3287,6 +3307,7 @@ impl FakeSession {
             updated_at,
             state_changed: None,
             mark: None,
+            place: None,
             saved: true,
             agent: "default".to_owned(),
             settings: Settings::new(),
@@ -3711,9 +3732,14 @@ impl FakeSession {
 
     /// Saves `mark` in place of the session's own, and tells its followers
     /// if that changed it, as rho does.
-    fn remark(&mut self, mark: Option<rho_protocol::SessionMark>) {
-        if self.mark != mark {
+    fn remark(
+        &mut self,
+        mark: Option<rho_protocol::SessionMark>,
+        place: Option<rho_protocol::Place>,
+    ) {
+        if self.mark != mark || self.place != place {
             self.mark.clone_from(&mark);
+            self.place = place;
             self.publish(SessionEvent::MarkChanged { mark });
         }
     }
@@ -5032,6 +5058,11 @@ impl State {
         let newest = self.sessions.values().map(|session| session.updated_at);
         let now = unix_now();
         newest.max().map_or(now, |newest| now.max(newest + 1))
+    }
+
+    /// Whether it keeps the user's order of pinned sessions and bots.
+    fn keeps_order(&self) -> bool {
+        self.session_lists == SessionLists::Detailed
     }
 
     /// The time a mark set now is stamped with: the time, as a daemon's

@@ -6,14 +6,14 @@
 //! Markdown, and told apart by their ids.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
 };
 
 use gpui_kit::{Context, SharedString, Task, Window};
 use rho_ui_core::{
     Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
-    DaemonError, DaemonId, PermissionMode, SessionId, WorkAsker,
+    DaemonError, DaemonId, PermissionMode, RowPlace, SessionId, WorkAsker,
 };
 
 use crate::{
@@ -23,6 +23,8 @@ use crate::{
     pull_requests,
     store::{Key, StateDb},
 };
+
+pub(crate) const CANT_MOVE: &str = "Couldn't move the bot";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct BotKey {
@@ -142,6 +144,9 @@ struct MachineBot {
     ambiguous: BTreeSet<String>,
     /// The changes with no answer yet, each with its channel's id.
     asked: Vec<(Option<BotId>, String, BotChannelChange)>,
+    /// Where the user put its bots, in turn, that its daemon hasn't
+    /// answered. What it says of them meanwhile may be from before.
+    placing: VecDeque<(Option<BotId>, RowPlace)>,
     /// The leads read, each by its bot and channel.
     leads: HashMap<(Option<BotId>, String), ChannelLead>,
 }
@@ -723,6 +728,7 @@ impl Bots {
                 Listing::TooOld
             },
             asked: Vec::new(),
+            placing: VecDeque::new(),
             leads: HashMap::new(),
         });
         if keeps {
@@ -794,6 +800,82 @@ impl Bots {
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.machines.retain(|entry| entry.id != *machine);
         cx.notify();
+    }
+
+    /// Puts bot `key` at `place` among the bots: at once, and back if its Rho
+    /// refuses.
+    pub(crate) fn place(
+        &mut self,
+        key: &BotKey,
+        place: RowPlace,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let client = self.client(key);
+        let entry = self.entry_mut(&key.machine);
+        let Some((mut client, entry)) = client.zip(entry) else {
+            let why = pull_requests::not_connected(&key.machine);
+            failure::tell(CANT_MOVE, why, window, cx);
+            return;
+        };
+        entry.placing.push_back((key.id.clone(), place.clone()));
+        cx.notify();
+        // One at a time: the daemon runs what it is asked at once in any
+        // order.
+        if entry.placing.len() > 1 {
+            return;
+        }
+        let (machine, daemon) = (key.machine.clone(), entry.daemon.clone());
+        let mut place = place;
+        cx.spawn_in(window, async move |this, cx| loop {
+            let answer = client.place_bot(place).await;
+            let next = this.update_in(cx, |this, window, cx| {
+                this.placed(&machine, &daemon, answer, window, cx)
+            });
+            let Ok(Some(next)) = next else {
+                return;
+            };
+            (client, place) = next;
+        })
+        .detach();
+    }
+
+    /// `daemon` answered the first move of `machine`'s bots it was asked
+    /// for. Returns the next to ask for.
+    fn placed(
+        &mut self,
+        machine: &MachineId,
+        daemon: &Daemon,
+        answer: Result<(), DaemonError>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<(BotClient, RowPlace)> {
+        let saved = answer.is_ok();
+        if let Err(error) = answer {
+            failure::tell(CANT_MOVE, error.to_string(), window, cx);
+        }
+        let entry = self.entry_mut(machine)?;
+        if !entry.daemon.is_same_connection(daemon) {
+            return None;
+        }
+        let (id, place) = entry.placing.pop_front()?;
+        if let Listing::Read(roster) = &mut entry.listing {
+            let bot = roster.get_mut(&id).and_then(|entry| entry.bot.as_mut());
+            if let Some(bot) = bot.filter(|_| saved) {
+                bot.place = Some(place);
+            }
+        }
+        cx.notify();
+        let (id, place) = entry.placing.front()?;
+        Some((entry.daemon.bot_client(id.clone())?, place.clone()))
+    }
+
+    /// Where the user put `machine`'s bot `id`, until its daemon answers.
+    pub(crate) fn placing(&self, machine: &MachineId, id: Option<&BotId>) -> Option<&RowPlace> {
+        let mut moves = self.entry(machine)?.placing.iter().rev();
+        moves
+            .find(|(of, _)| of.as_ref() == id)
+            .map(|(_, place)| place)
     }
 
     /// Asks for `change` of `channel`, unless just that is on its way. What

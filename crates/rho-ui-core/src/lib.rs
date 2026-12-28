@@ -199,6 +199,9 @@ pub use rho_protocol::methods::{
 pub use rho_protocol::MeshListenResponse;
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
+/// Where the user put a row among the pinned ones or the bots, as
+/// rho-protocol has it: [`Place`] is a folder on a machine.
+pub use rho_protocol::Place as RowPlace;
 /// Who is behind a session's turn, which [`LastTurn::prompted_by`] holds, as
 /// rho-protocol has it.
 pub use rho_protocol::PromptedBy;
