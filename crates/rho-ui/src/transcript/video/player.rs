@@ -76,10 +76,10 @@ fn lacking(component: Component) -> &'static str {
             "Videos need FFmpeg’s libraries, version 4 to 9, on this computer. Install FFmpeg, then play again."
         }
         Component::H264 if cfg!(target_os = "linux") => {
-            "This computer’s FFmpeg can’t decode H.264. Install OpenH264 or an FFmpeg with H.264, then play again."
+            "This computer’s FFmpeg can’t decode H.264. Install OpenH264 or an FFmpeg with H.264, then restart Rho UI."
         }
         Component::Aac if cfg!(target_os = "linux") => {
-            "This computer’s FFmpeg can’t decode AAC. Install an FFmpeg with AAC, then play again."
+            "This computer’s FFmpeg can’t decode AAC. Install an FFmpeg with AAC, then restart Rho UI."
         }
         Component::Adapter | Component::H264 | Component::Aac | Component::MediaFoundation => {
             "Video playback is unavailable on this system."
