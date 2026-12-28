@@ -1032,6 +1032,11 @@ impl Notice {
         )
     }
 
+    /// Whether it says what the person answered, such as on a surface.
+    pub fn is_answer(&self) -> bool {
+        matches!(self.subject(), Some(NotificationSubject::Answer))
+    }
+
     /// The session of the work it says was started, and the linked machine
     /// that is on, unless it is on this one's.
     pub fn started_work(&self) -> Option<(SessionId, Option<&DaemonId>)> {

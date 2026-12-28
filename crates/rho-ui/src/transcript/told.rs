@@ -5,7 +5,7 @@
 //! What came together is one block, at the first row of it. A session that
 //! got a reply in the turn its message came in is on the "Messaged" line, and
 //! one that got none on "Message from". A bot's chat has a block only over
-//! what the bot wrote. What the bot posted in another channel has a line in
+//! what it shows of the bot's. What the bot posted in another channel has a line in
 //! its place, whatever else its turn shows.
 
 mod draw;
@@ -413,7 +413,11 @@ impl Transcript {
 
     /// The daemon's turn that `row` is in, by its turns here, with its rows.
     /// Rows before the first are one too.
-    fn daemon_turn(&self, row: usize, entries: &[Entry]) -> (Range<usize>, Range<usize>) {
+    pub(super) fn daemon_turn(
+        &self,
+        row: usize,
+        entries: &[Entry],
+    ) -> (Range<usize>, Range<usize>) {
         let turns = self.timeline.turns().len();
         let start = |turn: usize| match turn {
             turn if turn < turns => self.turn_start(turn, entries),
