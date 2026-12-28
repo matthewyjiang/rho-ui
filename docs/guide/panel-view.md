@@ -2,7 +2,7 @@
 title: A panel's view
 ---
 
-`view.tsx` draws a [custom panel](./custom-panels). Its default export is a component, and it imports only from `rho-ui`. Rho UI compiles it, so there is no build step, and a saved edit shows at once.
+`view.tsx` draws a [custom panel](./custom-panels). Its default export is a component, and it imports only from `rho-ui`. Rho UI compiles it: no build step, and a saved edit shows at once.
 
 ## Data
 
@@ -37,8 +37,8 @@ export default () => (
 
 - **`data<T>()`** is what `show` last gave. Call what it returns to read it: `jobs()`.
 - **`now()`** is the time in Unix seconds. What uses it stays current.
-- **`signal(value)`** holds what the view itself remembers. `log()` reads it and `log.set(…)` changes it. It is gone once the panel closes.
-- **`saved(name, value)`** is a signal that stays when the panel closes and Rho UI restarts, for choices, such as a filter, and unsent text. **Remove…** in Settings deletes it.
+- **`signal(value)`** holds what the view itself remembers until the panel closes. `log()` reads it and `log.set(…)` changes it.
+- **`saved(name, value)`** is a signal that stays when the panel closes and Rho UI restarts, for choices, such as a filter, and unsent text. **Remove…** in Settings deletes it. Call `set` before slow work, which closing cuts off.
 - **`computed(…)`** is a value made from others.
 
 What reads one of these is drawn again when it changes. So read them where you draw or in a `computed`, not at the top of the file, where a `saved` still has its default.
@@ -63,7 +63,7 @@ const Reason = () => <>{failed().length > 0 && <Field label="Reason" value={reas
 
 A part behind `&&` stays while the condition holds, so typing isn't lost when new data comes in.
 
-**A form for an item also stays when you pick another item**, with the first one's text. Save would then write that to the second. `Each` makes a new form for each `key`:
+**A form for an item also stays when you pick another item**, with the first one's text. Save would write that to the second. `Each` makes a new form for each `key`:
 
 ```tsx
 const picked = signal<Job | null>(null);
@@ -105,10 +105,10 @@ Rho UI keeps the types of its components in `panels/.rho-ui`. A `tsconfig.json` 
 { "extends": "../.rho-ui/tsconfig.json" }
 ```
 
-VS Code, and any editor with TypeScript, then completes components and marks mistakes. To check a panel in a terminal, run `npx -p typescript tsc` in its folder.
+VS Code, and any editor with TypeScript, completes components and marks mistakes. To check a panel in a terminal, run `npx -p typescript tsc` in its folder.
 
 ## When something is wrong
 
-- **`panel.json` or `view.tsx` doesn't read.** The panel says why, and where the syntax is wrong, on which line.
+- **`panel.json` or `view.tsx` doesn't read.** The panel says why, and on which line the syntax is wrong.
 - **The view fails as it runs.** The panel shows the error, without a line.
 - **The program fails.** The panel shows its error, and keeps the last data.
