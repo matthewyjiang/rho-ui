@@ -5,6 +5,7 @@ import contextlib
 import functools
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -96,6 +97,11 @@ esac
         new.chmod(0o755)
         # The server may be starting the old one, which can't be written to then.
         os.replace(new, self.rho)
+
+    def add_panel(self):
+        """Gives the machine's user the example panel, "tickets"."""
+        panel = self.home / ".config/rho-ui/panels/tickets"
+        shutil.copytree(ROOT / "examples/panels/tickets", panel)
 
     def _runs(self, command):
         return (self.home / "rho-runs").read_text().splitlines().count(command)

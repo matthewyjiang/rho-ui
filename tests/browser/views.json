@@ -27,6 +27,7 @@
 
   "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "changes": { "from": "panel", "open": ["open-surface-diff"], "shows": "diff-summary" },
+  "custom-panel": { "from": "panel", "panel": true, "open": ["open-panel-tickets"], "shows": "panel-view" },
   "panel-menu": { "from": "changes", "open": ["panel-surfaces"], "shows": "popup-menu" },
   "pull-requests": { "from": "panel-menu", "open": ["Pull requests"], "shows": "pr-empty" },
   "browser": { "from": "pull-requests", "open": ["panel-surfaces", "Browser"], "shows": "browser-not-started" },

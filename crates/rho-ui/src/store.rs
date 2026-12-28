@@ -128,6 +128,15 @@ const ADDED: &str = "
     CREATE TABLE IF NOT EXISTS closed_hooks_notices (
         session TEXT NOT NULL UNIQUE
     ) STRICT;
+
+    -- What the user chose in each custom panel, by the name its view gives
+    -- the value, as JSON; see crate::panels::Kept.
+    CREATE TABLE IF NOT EXISTS panels (
+        panel TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (panel, name)
+    ) STRICT, WITHOUT ROWID;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows
@@ -572,6 +581,7 @@ const SHARED: &[&str] = &[
     "guest_origins",
     "graph_positions",
     "closed_hooks_notices",
+    "panels",
 ];
 
 /// The tables of what the user hasn't sent, whose rows an [`image`] has only
@@ -824,6 +834,7 @@ mod tests {
         INSERT INTO guest_origins VALUES ('b', 'd1', 'http://b'), ('a', 'd2', 'http://a');
         INSERT INTO graph_positions VALUES ('machine:b', -1, 2), ('machine:a', 3, 4);
         INSERT INTO closed_hooks_notices VALUES ('b'), ('a');
+        INSERT INTO panels VALUES ('b', 'tab', '1'), ('a', 'tab', '2');
         INSERT INTO unsent VALUES
             ('draft/2', 'local', NULL, NULL, '{}', 'secret text', 0),
             ('draft/1', 'local', NULL, NULL, '{}', '', 1);

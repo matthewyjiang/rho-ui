@@ -4,7 +4,7 @@ Thanks for contributing.
 
 ## Setup
 
-You need Rust and Zig at the versions in [`mise.toml`](mise.toml) (`mise install` gets both), and the build tools and system packages for your OS in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/). The README's [Development](README.md#development) section has the commands for the browser and release builds.
+You need Rust and Zig at the versions in [`mise.toml`](mise.toml) (`mise install` gets both), and the build tools and system packages for your OS in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/). On Linux and Windows it also needs libclang (`libclang-dev` on Ubuntu and Debian, LLVM on Windows). The README's [Development](README.md#development) section has the commands for the browser and release builds.
 
 From the repo root:
 

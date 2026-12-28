@@ -4,6 +4,8 @@
 //! person looks at the panel.
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod compile;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod folder;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod program;
@@ -14,10 +16,11 @@ use futures::{future::LocalBoxFuture, FutureExt as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 #[cfg(not(target_family = "wasm"))]
 use notify::RecursiveMode;
-use rho_ui_core::panel::{PanelCall, PanelFolder};
+use rho_ui_core::panel::{PanelCall, PanelCode, PanelFolder};
 use serde_json::Value;
 
 use crate::right_panel::Visibility;
+use crate::store::StateDb;
 #[cfg(not(target_family = "wasm"))]
 use crate::themes::folder::Watch;
 
@@ -32,6 +35,29 @@ pub(crate) type Answer = LocalBoxFuture<'static, Result<Value, String>>;
 pub(crate) struct Host(pub(crate) Rc<dyn Fn(String, PanelCall) -> Answer>);
 
 impl Global for Host {}
+
+/// What the user chose in each panel, by the name its view gives the value.
+pub(crate) struct Kept(pub(crate) StateDb);
+
+impl Global for Kept {}
+
+impl Kept {
+    pub(crate) fn of(&self, panel: &str) -> Value {
+        let sql = "SELECT name, value FROM panels WHERE panel = ?";
+        let rows: Vec<(String, String)> =
+            (self.0).query(sql, [panel], |row| Ok((row.get(0)?, row.get(1)?)));
+        let read = |(name, value): (String, String)| Some((name, value.parse::<Value>().ok()?));
+        rows.into_iter().filter_map(read).collect()
+    }
+
+    pub(crate) fn keep(&self, panel: &str, name: &str, value: &Value) {
+        self.0.execute(
+            "INSERT INTO panels (panel, name, value) VALUES (?, ?, ?) \
+             ON CONFLICT (panel, name) DO UPDATE SET value = excluded.value",
+            (panel, name, value.to_string()),
+        );
+    }
+}
 
 /// Follows this machine's panels.
 #[cfg(not(target_family = "wasm"))]
@@ -97,8 +123,8 @@ impl Panels {
 pub(crate) enum View {
     /// It comes once the panel is on screen.
     Loads,
-    Code(SharedString),
-    /// `panel.json` or `view.js` can't be used: why, for people.
+    Code(Rc<PanelCode>),
+    /// `panel.json` or `view.tsx` can't be used: why, for people.
     Failed(SharedString),
 }
 
@@ -217,8 +243,12 @@ impl Panel {
                 (!matches!(this.view, View::Code(_))).then(|| this.ask(PanelCall::View, cx))
             };
             if let Ok(Some(code)) = this.read_with(cx, lacks_code) {
-                let view = match code.await {
-                    Ok(code) => View::Code(code.as_str().unwrap_or_default().to_owned().into()),
+                let code = code.await.and_then(|code| {
+                    serde_json::from_value(code)
+                        .map_err(|why| format!("The panel's code doesn't read: {why}."))
+                });
+                let view = match code {
+                    Ok(code) => View::Code(Rc::new(code)),
                     Err(why) => View::Failed(why.into()),
                 };
                 let _ = this.update(cx, |this, cx| {

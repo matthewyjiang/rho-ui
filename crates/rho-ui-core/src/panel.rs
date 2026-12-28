@@ -33,15 +33,24 @@ pub struct PanelFolder {
     pub name: String,
     /// Its `panel.json`, or why that can't be used, for people.
     pub config: Result<PanelConfig, String>,
-    /// Differs once its `view.js` was written again.
+    /// Differs once its `view.tsx` was written again.
     pub view_written: String,
+}
+
+/// The code that draws a panel, compiled where its folder is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelCode {
+    /// Its `view.tsx`.
+    pub view: String,
+    /// Rho UI's own modules, which that imports, by name.
+    pub rho_ui: Vec<(String, String)>,
 }
 
 /// What a panel is asked for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelCall {
-    /// The code in its `view.js`, which no program is run for.
+    /// Its [`PanelCode`], which no program is run for.
     View,
     /// Its data.
     Show,

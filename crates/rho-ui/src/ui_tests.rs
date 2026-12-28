@@ -107,6 +107,7 @@ mod composer_footer;
 mod configured;
 mod copy_image;
 mod cross_machine;
+mod custom_panel;
 mod devices;
 mod devin;
 mod diagram_viewer;

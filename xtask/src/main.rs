@@ -76,6 +76,15 @@ const FONTS: [(&str, &str); 9] = [
 const NOTO: &str = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535/fonts/NotoSans/unhinted/ttf";
 const MONO: &str = "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/JetBrainsMono/Ligatures";
 
+/// nsh's player for custom panels in a page (`crates/rho-ui/web/panels.js`),
+/// Apache-2.0, of the version that `crates/rho-ui/Cargo.toml` pins: the release
+/// has it as part of its playground.
+const NSH: &str = "https://github.com/longbridge/nsh/releases/download/v0.11.1/nsh-web-play.tar.gz";
+const NSH_SHA256: &str = "2b19a16605e40e69bbb4eefca49cfc5c994b964d06cdf77a8281fb9268d187dd";
+/// What of it the page loads. `browser/LICENSES.txt` has the notices of what
+/// that has of others.
+const NSH_FILES: [&str; 3] = ["./nsh.js", "./nsh.wasm", "./browser"];
+
 /// How the wasm is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Profile {
@@ -358,6 +367,7 @@ fn web(profile: Profile) -> Result<()> {
         .with_context(|| format!("wasm-bindgen couldn't make glue for {}", wasm.display()))?;
     fs::write(out.join("index.html"), page(&[])?).context("couldn't write the page")?;
     fonts(&out.join("fonts"))?;
+    nsh(&out.join("nsh"))?;
     let web = match profile {
         Profile::Release | Profile::Dev => "",
         Profile::Test => " --web target/web-test",
@@ -405,19 +415,42 @@ fn fonts(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     for (base, pinned) in FONTS {
         let (sum, name) = pinned.split_once(' ').expect("each font is `HASH NAME`");
-        let file = cache.join(name);
-        // A pin may have changed since the file was kept.
-        if !fs::read(&file).is_ok_and(|kept| sha256(&kept) == sum) {
-            run(Command::new("curl")
-                .args(["-sSLf", "--retry", "5", "--retry-all-errors", "-o"])
-                .arg(&file)
-                .arg(format!("{base}/{name}")))?;
-        }
-        let bytes = fs::read(&file)?;
-        let got = sha256(&bytes);
-        ensure!(got == sum, "{name} has SHA-256 {got}, not the pinned {sum}");
+        let bytes = pinned_file(&cache.join(name), &format!("{base}/{name}"), sum)?;
         fs::write(dir.join(name), bytes)?;
     }
+    Ok(())
+}
+
+/// The bytes at `url`, whose hash must be `sum`, downloaded once to `file`.
+fn pinned_file(file: &Path, url: &str, sum: &str) -> Result<Vec<u8>> {
+    // A pin may have changed since the file was kept.
+    if !fs::read(file).is_ok_and(|kept| sha256(&kept) == sum) {
+        run(Command::new("curl")
+            .args(["-sSLf", "--retry", "5", "--retry-all-errors", "-o"])
+            .arg(file)
+            .arg(url))?;
+    }
+    let bytes = fs::read(file)?;
+    let got = sha256(&bytes);
+    ensure!(got == sum, "{url} has SHA-256 {got}, not the pinned {sum}");
+    Ok(bytes)
+}
+
+/// Puts [`NSH_FILES`] in `dir`.
+fn nsh(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let packed = root().join("target/nsh-web.tar.gz");
+    pinned_file(&packed, NSH, NSH_SHA256)?;
+    run(Command::new("tar")
+        .arg("-xzf")
+        .arg(&packed)
+        .arg("-C")
+        .arg(dir)
+        .args(NSH_FILES))?;
+    fs::copy(
+        root().join("crates/rho-ui/themes/gpui-kit/LICENSE-APACHE"),
+        dir.join("LICENSE"),
+    )?;
     Ok(())
 }
 

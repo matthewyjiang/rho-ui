@@ -80,7 +80,6 @@ mod motion;
 mod no_project;
 mod on_reach;
 mod onboarding;
-#[expect(dead_code, reason = "a panel's tab uses what is left over")]
 mod panels;
 mod parts;
 mod path_links;
@@ -458,6 +457,7 @@ gpui_kit::assets::icon_assets!(
         SkipBack,
         SquareDashed,
         StarHalf,
+        Ticket,
         Upload,
         Volume,
         Volume1,
@@ -839,6 +839,7 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(machines::ClientId::load(db));
     cx.set_global(session_view::GuestOrigins(db.clone()));
     cx.set_global(session_view::ClosedHooksNotices(db.clone()));
+    cx.set_global(panels::Kept(db.clone()));
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     session_settings::bind_keys(cx);

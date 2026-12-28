@@ -4,17 +4,26 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::component::{attachment::AttachmentGroup, ActiveTheme as _, ElementExt as _};
+use gpui_kit::component::{attachment::AttachmentGroup, ActiveTheme as _, ElementExt as _, Icon};
 use gpui_kit::{
     div, point, App, Context, Entity, IntoElement, ParentElement as _, Pixels, ScrollHandle,
     SharedString, Styled as _, Subscription, WeakEntity,
 };
 
 use super::{
-    agents::AgentsSurface, browser::BrowserSurface, context::ContextSurface, diff::DiffSurface,
-    files::FilesSurface, history::HistorySurface, hooks::HooksSurface, note::NoteSurface,
-    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, Owner,
-    RightPanel, Surface,
+    agents::AgentsSurface,
+    browser::BrowserSurface,
+    context::ContextSurface,
+    diff::DiffSurface,
+    files::FilesSurface,
+    history::HistorySurface,
+    hooks::HooksSurface,
+    note::NoteSurface,
+    panel::{panel_icon, PanelSurface},
+    pull_request::PullRequestSurface,
+    tab_mark::TabSpots,
+    terminal::TerminalTab,
+    Home, Owner, RightPanel, Surface,
 };
 use rho_ui_core::Kind;
 
@@ -89,6 +98,13 @@ pub(super) enum Tab {
         number: u32,
         view: Entity<SessionView>,
     },
+    /// One of the user's panels, with the subscription that redraws the right
+    /// panel as its label changes.
+    Custom {
+        number: u32,
+        view: Entity<PanelSurface>,
+        _redraw: Subscription,
+    },
 }
 
 impl Tab {
@@ -107,6 +123,7 @@ impl Tab {
             Tab::PullRequest { .. } => (Surface::PullRequest, 1),
             Tab::Terminal { number, .. } => (Surface::Terminal, *number),
             Tab::SideChat { number, .. } => (Surface::SideChat, *number),
+            Tab::Custom { number, .. } => (Surface::Custom, *number),
         };
         TabKey { surface, number }
     }
@@ -122,6 +139,7 @@ impl Tab {
                 .unwrap_or_else(|| Surface::Terminal.label().into()),
             Tab::PullRequest { view, .. } => view.read(cx).label(),
             Tab::Agents(agents) => agents.read(cx).label(cx),
+            Tab::Custom { view, .. } => view.read(cx).panel().read(cx).title(),
             Tab::SideChat { number: 1, .. } => Surface::SideChat.label().into(),
             Tab::SideChat { number, .. } => {
                 format!("{} {number}", Surface::SideChat.label()).into()
@@ -135,6 +153,13 @@ impl Tab {
             | Tab::Context(_)
             | Tab::Hooks(_)
             | Tab::History(_) => self.key().surface.label().into(),
+        }
+    }
+
+    pub(super) fn icon(&self, cx: &App) -> Icon {
+        match self {
+            Tab::Custom { view, .. } => panel_icon(view.read(cx).panel().read(cx), cx),
+            _ => Icon::new(self.key().surface.icon()),
         }
     }
 }
@@ -165,6 +190,8 @@ pub(super) struct TabSet {
     next_terminal: u32,
     /// The number the next side chat's tab gets.
     next_side_chat: u32,
+    /// The number the next custom panel's tab gets.
+    next_custom: u32,
     /// The session's own kind: a lead alone lists its own ([`Surface::home`]), and
     /// Agents and Brief open as a lead's is decided. `None` until its agent is known,
     /// which may be after the set is made; decided once, so tabs the user
@@ -236,6 +263,7 @@ impl TabSet {
             spots: TabSpots::new(SharedString::from(mark)),
             next_terminal: 1,
             next_side_chat: 1,
+            next_custom: 1,
             kind: None,
             agents_offered: false,
             browser_offered: false,
@@ -371,6 +399,10 @@ impl TabSet {
             Surface::SideChat => {
                 self.next_side_chat += 1;
                 self.next_side_chat - 1
+            }
+            Surface::Custom => {
+                self.next_custom += 1;
+                self.next_custom - 1
             }
             Surface::PullRequest
             | Surface::Background
