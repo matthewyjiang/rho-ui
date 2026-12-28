@@ -355,7 +355,12 @@ impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.start_if_new(cx);
         match &self.shell {
-            PaneShell::Running { view: terminal, .. } => terminal.clone().into_any_element(),
+            // In a box of its own: when a view draws only another view, and
+            // that one moves in the element tree as its clip changes, GPUI
+            // Fast can panic ("invalid SlotMap key used").
+            PaneShell::Running { view: terminal, .. } => {
+                div().size_full().child(terminal.clone()).into_any_element()
+            }
             PaneShell::Stopped(last) => stopped(last, &self.restart, window, cx),
             PaneShell::Refused(why) => refused(why.clone(), cx),
             PaneShell::New => div().into_any_element(),
