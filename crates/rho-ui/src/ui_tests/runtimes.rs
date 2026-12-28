@@ -24,7 +24,7 @@ fn agy(name: &str) -> ModelRef {
 }
 
 /// The draft's session, once it is followed on `runtime` with `model`.
-fn wait_for_draft_on(ui: &mut Harness, runtime: Runtime, model: Option<&ModelRef>) {
+pub(super) fn wait_for_draft_on(ui: &mut Harness, runtime: Runtime, model: Option<&ModelRef>) {
     ui.wait_until("the draft's session on the runtime", |_, cx, app| {
         app.draft().is_some_and(|draft| {
             draft.read(cx).session().is_some_and(|session| {

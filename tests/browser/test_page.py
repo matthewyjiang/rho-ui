@@ -632,6 +632,36 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 
 
 @on_a_phone
+def test_a_tap_on_a_panels_tab_brings_its_close_button_to_stay(page):
+    open_session_on_a_phone(page)
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-files")
+    page.tap("panel-tab-files")
+    page.tap("close-panel-tab-files")
+    page.wait("the tab to close", lambda: not page.find("panel-tab-files"))
+
+
+@on_a_phone
+def test_a_swipe_over_a_session_brings_its_buttons_to_stay(page):
+    page.tap("toggle-sidebar")
+    x, y = middle(page.wait_still("the session", lambda: page.find("session-local-tally"))["box"])
+    page.swipe(*((x + 20 * n, y) for n in range(4)), rests=True)
+    page.tap("snooze")
+    page.tap("snooze-1h")
+    page.wait("the session to go", lambda: not page.find("session-local-tally"))
+
+
+@on_a_phone
+def test_a_flick_glides_on_once_the_finger_lifts(page, daemon):
+    open_session_on_a_phone(page)
+    daemon.reply(json.dumps("\n\n".join(f"line {n}." for n in range(60))))
+    page.wait("the reply", lambda: page.says("line 59."))
+    page.swipe(*((195, 300 + 60 * n) for n in range(4)), rests=False)
+    # Far above what the finger alone brings up, and where the glide ends.
+    page.wait("the first line", lambda: page.says("line 0."))
+
+
+@on_a_phone
 def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
     # As iOS can leave one once its keyboard is gone, whatever its styles say.
     page.tab.evaluate("""() => {
@@ -852,6 +882,17 @@ def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
     typed("mat", "s3", "next", "la", "go")
 
 
+def test_a_shortcut_amid_a_word_is_pressed_once(page):
+    open_session(page)
+    page.compose("sec")
+    page.wait("the word", lambda: page.value("composer") == "sec")
+    page.press("Mod+b")
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    page.press("Mod+b")
+    page.wait("the sidebar", lambda: page.find("session-local-tally"))
+    assert page.value("composer") == "sec"
+
+
 @pytest.mark.parametrize("browser", ["Safari", "Chromium"])
 def test_a_word_half_composed_stays_out_of_the_next_field(page, browser):
     open_session(page)
@@ -927,7 +968,7 @@ def test_a_tap_amid_a_word_keeps_it(page):
     assert page.value("composer") == "newone two"
 
 
-def test_a_word_ends_as_the_text_it_was_converted_to(page):
+def test_a_word_ends_as_the_text_it_was_converted_to(page, daemon):
     open_session(page)
     # Safari may tell of the text chosen only as the word ends.
     page.tab.evaluate("""addEventListener("compositionupdate", (event) => {
@@ -935,10 +976,15 @@ def test_a_word_ends_as_the_text_it_was_converted_to(page):
     }, true)""")
     page.compose("kana")
     page.wait("the letters", lambda: page.value("composer") == "kana")
+    # The Enter that picks the word doesn't send the message. Safari ends the
+    # word before it tells of that key.
+    page.taken_key("Enter")
     page.browser_tab.send("Input.insertText", {"text": "仮名"})
+    page.taken_key("Enter")
     page.type("!")
     page.wait("the end", lambda: page.value("composer").endswith("!"))
     assert page.value("composer") == "仮名!"
+    assert daemon.prompts("tally") == 0
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):

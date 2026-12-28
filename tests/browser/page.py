@@ -161,6 +161,19 @@ class Page:
         found = self.wait_still(f"{id} to tap", lambda: self.find(id))
         self.tab.touchscreen.tap(*middle(found["box"]))
 
+    def swipe(self, *points, rests):
+        """Moves a finger over `points`, 10 ms apart, however long a slow
+        machine takes to send them. One that `rests` before it lifts leaves
+        nothing gliding on."""
+        lifts = len(points) + (10 if rests else 0)
+        began = time.time() - lifts / 100
+        for n, (x, y) in enumerate(points):
+            self._touch("touchMove" if n else "touchStart", [{"x": x, "y": y}], began + n / 100)
+        self._touch("touchEnd", [], began + lifts / 100)
+
+    def _touch(self, kind, fingers, at):
+        self.browser_tab.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": fingers, "timestamp": at})
+
     def keyboard_is_up(self):
         """Whether a phone would show its keyboard for what has the focus."""
         return self.tab.evaluate("document.activeElement.inputMode") == "text"
@@ -185,8 +198,12 @@ class Page:
 
     def unnamed_key(self):
         """The key Android sends ahead of each edit."""
+        self.taken_key("Unidentified")
+
+    def taken_key(self, key):
+        """A `key` that an input method takes, as its code says."""
         self.browser_tab.send("Input.dispatchKeyEvent", {
-            "type": "rawKeyDown", "key": "Unidentified", "windowsVirtualKeyCode": 229,
+            "type": "rawKeyDown", "key": key, "windowsVirtualKeyCode": 229,
         })
 
     def replace_last(self, word, by):

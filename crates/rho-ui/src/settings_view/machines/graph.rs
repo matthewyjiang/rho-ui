@@ -929,6 +929,8 @@ impl Card<'_> {
         frame(item, Border::Solid, cx)
             .when(mcp.via(id), |card| card.border_color(theme.ring))
             .when(refused, |card| card.opacity(0.5))
+            // The name shrinks less than its card, so it takes room here.
+            .when(brief, gpui_kit::Styled::pr_1)
             .child(mark)
             .child(
                 v_flex()

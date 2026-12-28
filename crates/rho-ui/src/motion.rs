@@ -126,9 +126,17 @@ impl Openness {
     }
 
     /// This frame's sample, once the pane was laid out; before its first,
-    /// at rest `toward`, its width unknown and, at rest, unread.
-    pub(crate) fn shown(&self, toward: Toward) -> Shown {
-        (self.last.get()).unwrap_or_else(|| Shown::at_rest(toward, (Rems(0.), Rems(0.))))
+    /// at rest `toward`, its width unknown and, at rest, unread. For a view
+    /// as it draws: while the pane moves, the view draws anew each frame, up
+    /// to the one it comes to rest, as GPUI doesn't see it read the sample
+    /// and would keep it as it was.
+    pub(crate) fn shown(&self, toward: Toward, window: &Window) -> Shown {
+        let at_rest = || Shown::at_rest(toward, (Rems(0.), Rems(0.)));
+        let shown = self.last.get().unwrap_or_else(at_rest);
+        if shown.is_moving() {
+            window.request_animation_frame();
+        }
+        shown
     }
 }
 
@@ -249,9 +257,9 @@ pub(crate) enum Anchor {
 /// `open` wide against the column's `anchor` edge and clipped by it, so its
 /// content doesn't reflow as it moves; shut, it is laid out `rest` wide.
 /// While it moves, the column draws the pane's border, in `edge`, on its
-/// other side, where the pane's own is clipped away. Its view draws anew
-/// each frame it moves, and is cached at rest, from the frame it comes to
-/// rest, when it reads [`Openness::shown`].
+/// other side, where the pane's own is clipped away. Its view is cached at
+/// rest, from the frame it comes to rest, when it reads
+/// [`Openness::shown`].
 pub(crate) fn column(
     pane: AnyView,
     (rest, open): (Rems, Rems),

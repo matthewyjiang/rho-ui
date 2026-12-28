@@ -3375,8 +3375,7 @@ impl RhoApp {
         if self.sidebar.read(cx).is_collapsed() {
             self.toggle_sidebar(window, cx);
         }
-        let search = self.sidebar.read(cx).search_focus_handle(cx);
-        window.focus(&search, cx);
+        (self.sidebar).update(cx, |sidebar, cx| sidebar.focus_search(window, cx));
     }
 
     /// Opens the palette that searches every connected machine's saved
@@ -5152,7 +5151,6 @@ impl RhoApp {
                         ),
                 )
                 .children(window_chrome::top_strip(window, cx))
-                .children(window_chrome::drag_areas(cx))
                 .children(window_chrome::caption_buttons(window, cx))
                 .into_any_element(),
         )
@@ -5657,7 +5655,6 @@ impl Render for RhoApp {
                 .children(panel),
         };
         root.child(line.id("page-and-sides").test_support())
-            .children(window_chrome::drag_areas(cx))
             .children(window_chrome::caption_buttons(window, cx))
             .child(copy_image::menu(cx))
             .into_any_element()

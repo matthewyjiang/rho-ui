@@ -9055,8 +9055,8 @@ fn a_terminal_selection_scrolls_past_its_edges() {
     );
 
     // Hidden mid-drag, the terminal stops scrolling soon after it is shut,
-    // where a second of ticks would scroll 66 rows. It scrolls on while
-    // the panel shuts over it: a row each 15 ms tick of the shutting.
+    // where a second of ticks and frames would scroll 66 rows. It scrolls on
+    // while the panel shuts over it: a row each 15 ms tick of the shutting.
     let shutting = ui
         .cx
         .update(|cx| cx.theme().motion_tokens().duration_normal);
@@ -9069,7 +9069,10 @@ fn a_terminal_selection_scrolls_past_its_edges() {
         window.pointer_move(above, Some(MouseButton::Left), cx);
         window.press("secondary-alt-b", cx);
     });
-    ui.cx.advance_clock(Duration::from_secs(1));
+    for _ in 0..66 {
+        ui.cx.advance_clock(Duration::from_millis(15));
+        ui.frame();
+    }
     ui.act(|window, cx| {
         window.pointer_up(above, MouseButton::Left, cx);
         window.press("secondary-alt-b", cx);
@@ -9328,8 +9331,7 @@ fn the_terminal_names_itself_and_draws_nerd_font_icons() {
         lines.contains(&named) && lines.iter().any(|line| line.contains(&answer))
     });
     ui.act(|window, cx| window.press("ctrl-u", cx));
-    // What GPUI couldn't draw: macOS's text system reports nothing, so
-    // there the screenshots show it.
+    // What GPUI couldn't draw.
     let missing: Rc<RefCell<Vec<String>>> = Rc::default();
     let _missing = ui.cx.update(|cx| {
         let missing = Rc::clone(&missing);

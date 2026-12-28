@@ -167,6 +167,74 @@ fn a_board_lays_out_its_buttons_as_it_appears() {
     assert_eq!(below(&mut ui), stacked, "and it stays");
 }
 
+/// A row given just the room its buttons take side by side keeps them on
+/// one line at a display scale that ends that room within a device pixel,
+/// also where some of them are a picker's options.
+#[test]
+fn a_row_with_room_for_its_buttons_keeps_one_line_at_every_display_scale() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-scales", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    let button = |id: &str| {
+        [
+            json!({"id":id,"component":"Button","child":format!("{id}_label"),
+                "action":{"event":{"name":id}}}),
+            json!({"id":format!("{id}_label"),"component":"Text","text":id}),
+        ]
+    };
+    // An option is wider than a button of the same label. Were it not, the
+    // picker would have room to spare, and could ask for more than its share.
+    let sizes = ["S", "M", "L"].map(|size| json!({"label":size,"value":size}));
+    let picker = json!({"id":"size","component":"ChoicePicker","displayStyle":"chips",
+        "variant":"mutuallyExclusive","value":{"@path":"/size"},
+        "options":sizes});
+    let buttons = ["Now", "Soon", "Later"];
+    let rows = [
+        ("when", json!(buttons), buttons.map(button).concat()),
+        (
+            "size",
+            json!(["size", "M"]),
+            [vec![picker], button("M").to_vec()].concat(),
+        ),
+    ];
+    for (surface, actions, mut components) in rows {
+        components.push(json!({"id":"root","component":"Collapsible",
+            "@catalogId":RHO_CATALOG,"title":"Which?","actions":actions,"content":"more"}));
+        components.push(json!({"id":"more","component":"Text","text":"More"}));
+        let create = json!({"version":"1.0", "createSurface":{"surfaceId":surface,
+            "catalogId":BASIC_CATALOG, "components":components}});
+        (ui.fake()).stream(&session, StreamPart::Surface(surface, surface, &[create]));
+    }
+    let option = |ix| element_id("size", Part::Option(&Target::new("size"), ix));
+    let rows = [
+        ("when", buttons.map(|id| control("when", id)).to_vec()),
+        (
+            "size",
+            vec![option(0), option(1), option(2), control("size", "M")],
+        ),
+    ];
+    ui.wait_until("both rows", |window, _, _| {
+        (rows.iter().flat_map(|(_, row)| row)).all(|id| is_drawn(window, id))
+    });
+    scale_window(&mut ui, 100, (1320., 700.));
+    for scale in [1., 1.25, 1.5, 1.75] {
+        ui.cx.simulate_window_scale_factor_change(ui.window, scale);
+        ui.frame();
+        for (surface, row) in &rows {
+            let title = ui.bounds_of(control(surface, "root"));
+            for id in row {
+                let bounds = ui.bounds_of(id.clone());
+                assert!(
+                    bounds.left() > title.right() && bounds.top() < title.bottom(),
+                    "{id} is beside the title at {scale}: {bounds:?} {title:?}"
+                );
+            }
+        }
+    }
+}
+
 /// An update to a nested question must not release the outer answer,
 /// even if the reader edited that answer's form in the meantime. Nor does an
 /// edit open what they shut, also not a section that is in two tabs.

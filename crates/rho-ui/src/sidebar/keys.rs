@@ -116,6 +116,15 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// Gives the search the keyboard, for a shortcut, and scrolls to the
+    /// highlighted row, which Enter opens. [`Self::follow_keyboard`] doesn't:
+    /// GPUI doesn't count a key held with Ctrl or Cmd as keyboard input.
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        window.focus(&self.search_focus_handle(cx), cx);
+        self.reveal_highlight();
+        cx.notify();
+    }
+
     /// Shows the highlight while the search or the list has the keyboard.
     /// As either gets it, scrolls to the highlighted row. With none, the
     /// list highlights the open one, else the first.

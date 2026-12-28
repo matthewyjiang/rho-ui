@@ -589,7 +589,8 @@ impl TerminalView {
     /// keys, to any other full-screen one that hasn't turned that off, or
     /// scrolls back.
     fn scroll(&mut self, event: &ScrollEvent, line: Pixels, cx: &mut Context<'_, Self>) {
-        self.scrolled += event.delta.pixel_delta(line).y;
+        let page = self.layout.map_or(Size::default(), |grid| grid.bounds.size);
+        self.scrolled += event.delta.pixel_delta_for_viewport(line, page).y;
         let lines = (self.scrolled / line).trunc();
         if lines == 0. {
             return;

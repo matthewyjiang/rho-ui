@@ -177,7 +177,8 @@ struct Inputs {
     _refusals: Task<()>,
 }
 
-/// A key the browser has no name for, as GPUI's web platform gives it.
+/// A key with no name, as GPUI's web platform gives it: the one that
+/// `keyboard.rs`'s `refill_box` presses.
 const NAMELESS: &str = "unidentified";
 
 /// Where a refused action says why.
@@ -955,6 +956,11 @@ impl BrowserSurface {
                 -f64::from(delta.x) * WHEEL_LINE,
                 -f64::from(delta.y) * WHEEL_LINE,
             ),
+            // A wheel that Windows has turn a page at a time.
+            ScrollDelta::Pages(delta) => (
+                -f64::from(delta.x) * f64::from(drawn.viewport.width),
+                -f64::from(delta.y) * f64::from(drawn.viewport.height),
+            ),
         };
         let modifiers = modifiers(event.modifiers);
         self.send(
@@ -979,8 +985,6 @@ impl BrowserSurface {
         if !self.driving(cx) || browser_types(&event.keystroke, cx) {
             return;
         }
-        // Android's keyboards send one ahead of each edit, which says what
-        // was typed.
         if event.keystroke.key == NAMELESS {
             return;
         }

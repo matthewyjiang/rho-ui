@@ -12,7 +12,7 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -22,10 +22,10 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledText,
-    TextRun, Window,
+    div, font, AnyElement, App, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, StyledText, TextRun, Window,
 };
 
 mod touch;
@@ -407,7 +407,7 @@ pub(crate) fn command_line(
 
 /// Digits of one width, so a time that ticks doesn't twitch.
 pub(crate) fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+    FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)])
 }
 
 /// A round button that floats over what scrolls under it: the
@@ -427,8 +427,8 @@ pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
 /// its text still reads at full contrast's 80%.
 pub(crate) const HOVER_OPACITY: f32 = 0.8;
 
-/// How wide `text` draws on one line in the UI font at `size`. Measured,
-/// not a constant: the font is the user's choice.
+/// How wide a box is that `text` sizes, on one line in the UI font at
+/// `size`. Measured, not a constant: the font is the user's choice.
 pub(crate) fn text_width(text: &str, size: Rems, window: &Window) -> Pixels {
     let run = window.text_style().to_run(text.len());
     runs_width(text, &[run], size, window)
@@ -439,7 +439,15 @@ pub(crate) fn runs_width(text: &str, runs: &[TextRun], size: Rems, window: &Wind
     let text = SharedString::from(text.replace('\n', " "));
     let size = size.to_pixels(window.rem_size());
     let line = window.text_system().shape_line(text, size, runs, None);
-    line.width.ceil()
+    whole_device_pixels(line.width.ceil(), window)
+}
+
+/// `width` up to a whole device pixel, as GPUI sizes a box by its text. It
+/// rounds a width it is given to the nearest one, at 125% often down: text
+/// measured for that box is then cut, or its row wraps.
+pub(crate) fn whole_device_pixels(width: Pixels, window: &Window) -> Pixels {
+    let scale = window.scale_factor();
+    (width * scale).ceil() / scale
 }
 
 /// What a control that takes no change fades to, where Kit's disabled
@@ -540,3 +548,75 @@ pub(crate) trait OnIconLine: Styled + Sized {
 }
 
 impl<E: Styled> OnIconLine for E {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{px, rems, size, Context, HeadlessAppContext};
+
+    use super::*;
+
+    const TEXT: &str = "Write the lexer, then port the parser to it and run its tests";
+
+    /// Each start of [`TEXT`], in a box it sizes and in one as wide as
+    /// [`text_width`] says.
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            v_flex()
+                .items_start()
+                .children((1..=TEXT.len()).flat_map(|end| {
+                    let text = &TEXT[..end];
+                    let line = |of| {
+                        div()
+                            .id((of, end))
+                            .test_support()
+                            .text_size(rems(1.))
+                            .whitespace_nowrap()
+                            .child(text)
+                    };
+                    [
+                        line("sized"),
+                        line("set").w(text_width(text, rems(1.), window)),
+                    ]
+                }))
+        }
+    }
+
+    /// GPUI rounds a width it is given to the nearest device pixel, so at a
+    /// display scale such as Windows' 125% a box could end up narrower than
+    /// the text it was measured for, which was then cut.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test sizes its window")]
+    fn a_box_as_wide_as_its_text_holds_it_at_every_display_scale() {
+        let mut cx = HeadlessAppContext::with_platform(
+            crate::ui_tests::text_system(),
+            Arc::new(crate::Assets),
+            crate::ui_tests::headless_renderer,
+        );
+        cx.update(gpui_kit::init);
+        let window = cx
+            .open_window(size(px(800.), px(600.)), |_, cx| cx.new(|_| Page))
+            .expect("open a window")
+            .into();
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            cx.simulate_window_scale_factor_change(window, scale);
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                for end in 1..=TEXT.len() {
+                    let width = |of: &'static str| window.find((of, end)).bounds().size.width;
+                    assert!(
+                        width("set") >= width("sized"),
+                        "{:?} is cut at {scale}",
+                        &TEXT[..end]
+                    );
+                }
+            })
+            .expect("the window is open");
+        }
+    }
+}

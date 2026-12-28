@@ -9,28 +9,17 @@
 //! GPUI Kit's `TitleBar` is a bar of its own above the window's content,
 //! and its window buttons are private to it; this merges into the rows
 //! already there instead, moving the window on macOS as Kit's bar does.
-//!
-//! The rows sit in cached views, and GPUI forgets a reused view's window
-//! control areas (`Window::reuse_paint` replays its hitboxes, not their
-//! areas), so Windows would lose a row's drag area on every frame that
-//! view sits out. Each drag area records its hitbox in [`DragAreas`] as it
-//! lays out, and [`drag_areas`], in the uncached root, marks every one
-//! each frame. A reused view keeps its hitbox, id and all; GPUI numbers
-//! hitboxes afresh for the window's life, so a stale one never matches.
 #![expect(
     clippy::disallowed_methods,
     reason = "window buttons, traffic lights and the top row's hairline are the platform's, in pixels"
 )]
 
-use std::collections::HashMap;
-
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    canvas, deferred, div, point, px, App, Div, Global, Hitbox, HitboxBehavior, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
-    WindowControlArea,
+    deferred, div, point, px, App, Div, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TitlebarOptions, Window, WindowControlArea,
 };
 
 use crate::title_bar::{top_row_height, TOP_ROW_REMS};
@@ -179,7 +168,7 @@ pub(crate) fn traffic_light_room(window: &Window, cx: &App) -> Option<Div> {
             // The row's own gap spaces the first control after the lights.
             .w(LIGHTS_X + LIGHTS_SPAN)
             .h_full()
-            .moves_window(DragArea::TrafficLights, window, cx)
+            .moves_window(window, cx)
     })
 }
 
@@ -222,7 +211,7 @@ pub(crate) fn top_strip(window: &Window, cx: &App) -> Option<Div> {
             .left_0()
             .right_0()
             .h(top_row_height(window))
-            .moves_window(DragArea::TopStrip, window, cx)
+            .moves_window(window, cx)
     })
 }
 
@@ -240,41 +229,17 @@ pub(crate) fn caption_buttons(window: &Window, cx: &App) -> Option<impl IntoElem
     }))
 }
 
-/// A part of the top row that moves the window. At most one of each is on
-/// screen at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum DragArea {
-    SidebarTitle,
-    SessionTitle,
-    PanelHeader,
-    TopStrip,
-    TrafficLights,
-}
-
 /// Moving the window from a part of the top row.
-pub(crate) trait MovesWindow: InteractiveElement + ParentElement + Sized {
-    /// Makes this element `area`, which moves the window as a title bar
-    /// does where the app draws its own: dragged, and on macOS
-    /// double-clicked too, as the system settings say. Put it on parts that
-    /// take no clicks: on Windows the system takes every click in it, so a
-    /// button inside loses its clicks.
-    fn moves_window(self, area: DragArea, window: &Window, cx: &App) -> Self {
+pub(crate) trait MovesWindow: InteractiveElement + Sized {
+    /// Makes this element move the window as a title bar does where the app
+    /// draws its own: dragged, and on macOS double-clicked too, as the
+    /// system settings say. Put it on parts that take no clicks: on Windows
+    /// the system takes every click in it, so a button inside loses its
+    /// clicks.
+    fn moves_window(self, window: &Window, cx: &App) -> Self {
         match drawn(window, cx) {
             None => self,
-            // A hitbox laid over the element, which [`drag_areas`] marks.
-            Some(Drawn::Windows { .. }) => self.child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                        cx.default_global::<DragAreas>().0.insert(area, hitbox);
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            ),
+            Some(Drawn::Windows { .. }) => self.window_control_area(WindowControlArea::Drag),
             // As GPUI Kit's title bar: the window moves once a press moves,
             // so a click stays a click.
             Some(Drawn::Mac) => self
@@ -299,34 +264,7 @@ pub(crate) trait MovesWindow: InteractiveElement + ParentElement + Sized {
     }
 }
 
-impl<E: InteractiveElement + ParentElement> MovesWindow for E {}
-
-/// The hitbox each drag area last laid out. Windows only; one window's, as
-/// rho-ui has one.
-#[derive(Default)]
-struct DragAreas(HashMap<DragArea, Hitbox>);
-
-impl Global for DragAreas {}
-
-/// Marks every drag area's hitbox as one each frame, those of reused
-/// views too: see the module's docs. For the uncached root to draw after
-/// the views, whose hitboxes are laid out by then; `None` off Windows.
-pub(crate) fn drag_areas(cx: &App) -> Option<impl IntoElement> {
-    matches!(Chrome::get(cx), Chrome::Windows { .. }).then(|| {
-        canvas(
-            |_, _, _| {},
-            |_, (), window, cx| {
-                let Some(areas) = cx.try_global::<DragAreas>() else {
-                    return;
-                };
-                for hitbox in areas.0.values() {
-                    window.insert_window_control_hitbox(WindowControlArea::Drag, hitbox.clone());
-                }
-            },
-        )
-        .absolute()
-    })
-}
+impl<E: InteractiveElement> MovesWindow for E {}
 
 /// Whether the left button went down on a part of the top row that moves
 /// the window and hasn't moved it yet. macOS only.

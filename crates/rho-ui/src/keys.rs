@@ -253,34 +253,41 @@ pub(crate) fn written(keystroke: &Keystroke, cx: &App) -> Option<String> {
     (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.clone())
 }
 
-/// A key pressed in a page, as the browser's `keydown` tells it, for
-/// whether an input method takes it. Delete it with `web/typing.rs`.
+/// The shortcut that a browser's `keydown` is while a word is composed, when
+/// GPUI's web platform leaves every key to the input method. `None` for a key
+/// that is the input method's. Delete it with `web/typing.rs`.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) struct Composing<'a> {
-    pub(crate) key: &'a str,
-    pub(crate) key_code: u32,
-    /// Whether the browser says a composition is under way.
-    pub(crate) active: bool,
-    /// Cmd and Ctrl alone.
-    pub(crate) held: Modifiers,
-}
-
-#[cfg(any(target_family = "wasm", test))]
-impl Composing<'_> {
+pub(crate) fn shortcut_amid_word(
+    key: &str,
+    key_code: u32,
+    mut held: Modifiers,
+) -> Option<Keystroke> {
     /// The `KeyboardEvent.keyCode` of a key an input method took.
     const TAKEN: u32 = 229;
-
-    /// Whether the key is the input method's, and the app mustn't see it.
-    pub(crate) fn takes_key(&self) -> bool {
-        // Safari ends the composition before the key that ended it, which
-        // only its code then tells. Android's keyboards give every key that
-        // code, and no name.
-        let took = self.key_code == Self::TAKEN && self.key != "Unidentified";
-        // A shortcut is the app's still, whatever is being composed, but not
-        // one with Enter: that would send the unfinished text.
-        let shortcut = self.key != "Enter" && (self.held.platform || (self.held.control && !took));
-        (self.active || took) && !shortcut
+    // Such as Ctrl+N, down an input method's list of words.
+    let is_shortcut = held.platform || (held.control && key_code != TAKEN);
+    // Enter would send the unfinished text.
+    let is_other = matches!(
+        key,
+        "Enter" | "Control" | "Shift" | "Alt" | "Meta" | "CapsLock" | "Process"
+    );
+    if !is_shortcut || is_other {
+        return None;
     }
+    // As GPUI names keys, and leaves Shift out of one it changed.
+    let mut key = key.to_lowercase();
+    if let Some(arrow) = key.strip_prefix("arrow") {
+        key = arrow.to_owned();
+    } else if key == " " {
+        "space".clone_into(&mut key);
+    } else if key.chars().count() == 1 && key.to_uppercase() == key {
+        held.shift = false;
+    }
+    Some(Keystroke {
+        modifiers: held,
+        key,
+        key_char: None,
+    })
 }
 
 #[cfg(test)]
@@ -548,39 +555,23 @@ mod tests {
     /// it, or it would send the unfinished text; other shortcuts are the
     /// app's, unless the input method took them.
     #[test]
-    fn an_input_method_takes_enter_from_every_shortcut() {
-        let (none, cmd, ctrl) = (
-            Modifiers::default(),
-            Modifiers::command(),
-            Modifiers::control(),
-        );
-        // The key, its code, whether the browser says it is composing, what
-        // is held, and whether the input method takes it.
-        for (key, key_code, active, held, taken) in [
-            ("Enter", 229, true, none, true),
-            ("Enter", 229, true, cmd, true),
-            ("Enter", 13, true, cmd, true),
-            ("Enter", 13, true, ctrl, true),
-            // Safari's order: the composition has ended.
-            ("Enter", 229, false, none, true),
-            ("Escape", 229, true, none, true),
-            ("f", 229, true, cmd, false),
-            ("b", 66, true, ctrl, false),
-            // Such as Ctrl+N, down an input method's list of words.
-            ("n", 229, true, ctrl, true),
-            // Not composing.
-            ("Enter", 13, false, none, false),
-            ("Enter", 13, false, cmd, false),
-            ("Unidentified", 229, false, none, false),
+    fn an_input_method_leaves_the_app_its_shortcuts() {
+        for (key, key_code, held, shortcut) in [
+            ("Enter", 229, "a", None),
+            ("Enter", 229, "cmd-a", None),
+            ("Enter", 13, "ctrl-a", None),
+            ("a", 229, "a", None),
+            ("F", 229, "cmd-shift-a", Some("cmd-shift-f")),
+            ("b", 66, "ctrl-a", Some("ctrl-b")),
+            ("ArrowUp", 38, "ctrl-a", Some("ctrl-up")),
+            ("?", 191, "ctrl-shift-a", Some("ctrl-?")),
+            ("n", 229, "ctrl-a", None),
+            ("Control", 17, "ctrl-a", None),
         ] {
-            let pressed = Composing {
-                key,
-                key_code,
-                active,
-                held,
-            };
-            let case = format!("{key} {key_code}, composing {active}, {held:?}");
-            assert_eq!(pressed.takes_key(), taken, "{case}");
+            let held = Keystroke::parse(held).expect("a key").modifiers;
+            let expected = shortcut.map(|keys| Keystroke::parse(keys).expect("a key"));
+            let given = shortcut_amid_word(key, key_code, held);
+            assert_eq!(given, expected, "{key} {key_code}, {held:?}");
         }
     }
 }

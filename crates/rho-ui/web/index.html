@@ -132,6 +132,21 @@
         });
         return device;
       };
+      // A finger or pen that lifts still points at what it tapped, but the browser
+      // says that it left, as a mouse does that leaves the page. GPUI Fast would
+      // take that tap's hover away, and stop a flick's scroll at once. A touch
+      // the browser cancels does leave, and so does a pen that hovered on. Delete
+      // this once `gpui-fast-web`'s `events.rs` tells these apart.
+      let lifted;
+      for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, ({ pointerId, pointerType }) => {
+        lifted = type === "pointerup" && pointerType !== "mouse" ? pointerId : undefined;
+      }, true);
+      addEventListener("pointerleave", (event) => {
+        if (event.pointerId !== lifted) return;
+        event.stopPropagation();
+        // Has GPUI redraw, as the exit did, and find what a swipe ended on.
+        event.target.dispatchEvent(new PointerEvent("pointerenter"));
+      }, true);
       // While an on-screen keyboard covers part of the page, the canvas is
       // what still shows, so the app lays itself out above the keyboard. It
       // also keeps to what shows of a page scrolled up, as iOS can leave one
@@ -155,7 +170,7 @@
       // keyboard, an emoji picker) lands too far on. So the box holds a stand-in
       // for each `\r`, turned back on every way out: GPUI's read of the box, a
       // composition, and the browser's own copy and cut. Delete this, with the
-      // Backspace below, once `gpui_platform_web`'s `ime_mirror.rs` counts what
+      // Backspace below, once `gpui-fast-web`'s `ime_mirror.rs` counts what
       // its box holds.
       let standIn = "\uFDD0";
       const turnedBack = (text) => text.replaceAll(standIn, "\r");
@@ -192,7 +207,7 @@
       // keyboard picked. Only for those, as it costs a second undo step, GPUI
       // first hears that the range was removed. Properties laid over the text
       // box's own make it read that way, as really changing it would restart the
-      // keyboard. Delete this once `gpui_platform_web`'s `events.rs` replaces the
+      // keyboard. Delete this once `gpui-fast-web`'s `events.rs` replaces the
       // range that the browser does.
       let known = []; // The selection GPUI last heard of.
       let composes, held; // Whether a composition has edited; its text until then.

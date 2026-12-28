@@ -1,11 +1,10 @@
 //! Emoji, drawn as images on Linux, in a terminal's cells and as a bot's
-//! reaction. GPUI's Linux text system draws a glyph
-//! from its COLR v0 layers, a bitmap or its outline (swash, in
-//! `gpui_renderer_wgpu`'s `cosmic_text_system.rs`), and a COLR v1 emoji font has
-//! none of them: Fedora's only emoji font, Noto Color Emoji in COLR v1,
-//! draws every emoji blank. GPUI's SVG renderer (usvg) draws COLR v0 and
-//! v1, and bitmap fonts too, so an emoji cell is drawn from an SVG `<text>`
-//! of its grapheme, in the emoji font the renderer picks.
+//! reaction. GPUI's Linux text system can draw every emoji font, but takes
+//! an emoji from the text's own font first, which may have it in black and
+//! white (`DejaVu Sans Mono` has U+2705, a check mark), and at the text's
+//! size, wider than the emoji's cells. So an emoji cell is drawn from an SVG
+//! `<text>` of its grapheme, as big as fits, in the emoji font GPUI's SVG
+//! renderer (usvg) picks.
 
 use std::{cell::RefCell, collections::HashMap, mem, sync::Arc};
 

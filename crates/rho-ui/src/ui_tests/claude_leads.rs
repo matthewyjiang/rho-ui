@@ -12,6 +12,7 @@ use super::agent_sign_in::{paste_code, wait_for_page, PICKER};
 use super::configured::wait_gone;
 use super::experimental::offer;
 use super::onboarding::{next, unset};
+use super::runtimes::wait_for_draft_on;
 use super::setup_agents::{open_in, wait_for_draft, wait_for_row, with_agents, Row};
 use super::*;
 use crate::session_settings::runtime_id;
@@ -69,15 +70,6 @@ fn pick_opus(ui: &mut Harness, machine: &MachineId) {
     ui.wait_until("Opus", |window, _, _| is_usable(window, OPUS));
     ui.click(OPUS);
     wait_for_draft(ui, machine, Runtime::ClaudeCode);
-}
-
-/// What the lead's draft on screen will run on.
-fn draft_model(ui: &mut Harness) -> Option<ModelRef> {
-    let app = ui.app.clone();
-    ui.cx.update(|cx| {
-        let draft = app.read(cx).draft()?.read(cx);
-        Some(draft.session()?.options()?.model().current().clone())
-    })
 }
 
 /// A lead's draft offers Claude Code's models beside Rho's and no other
@@ -290,11 +282,11 @@ fn a_moved_lead_goes_back_to_rho_where_claude_code_runs_none() {
     ui.click("project-machine");
     click_menu_item(&mut ui, "newer");
     wait_for_draft(&mut ui, &MachineId::remote("newer"), Runtime::ClaudeCode);
-    ui.wait_until("still on Opus", |window, _, _| {
+    let opus = ModelRef::new("claude-code", "opus");
+    wait_for_draft_on(&mut ui, Runtime::ClaudeCode, Some(&opus));
+    ui.wait_until("the button to name Opus", |window, _, _| {
         label_of(window, "config-panel").is_some_and(|label| label.contains("Opus"))
     });
-    let opus = Some(ModelRef::new("claude-code", "opus"));
-    assert_eq!(draft_model(&mut ui), opus);
 
     ui.click("project-machine");
     click_menu_item(&mut ui, "older");

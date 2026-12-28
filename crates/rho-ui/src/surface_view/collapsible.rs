@@ -27,7 +27,7 @@ use super::{
     title::Title,
     Part, SurfaceEvent, SurfacePanel, SURFACE_WIDTH,
 };
-use crate::design::space;
+use crate::design::{self, space};
 
 /// The widest the buttons' block gets beside the questions: half of a
 /// full-size surface.
@@ -73,7 +73,9 @@ fn needed(actions: &[Child], window: &Window, cx: &App) -> Pixels {
         .max()
         .unwrap_or_default();
     let places = actions.iter().map(|action| places(&action.node)).sum();
-    side_by_side(widest, places, window)
+    // Rounded here only: a picker in the row gets its share of this, and
+    // would ask for more than that if its own sum were rounded too.
+    design::whole_device_pixels(side_by_side(widest, places, window), window)
 }
 
 fn side_by_side(width: Pixels, places: usize, window: &Window) -> Pixels {

@@ -2,11 +2,8 @@
 //!
 //! Kit's `Diff` learns its width as it is laid out, and asks for another
 //! frame with a notify. That one is lost, as GPUI schedules nothing for a
-//! notify made while it draws. A later one, as when the syntax is
-//! highlighted, is lost too: the panes that hold the viewer are cached, and
-//! GPUI draws a cached view again only for its own notify, not for that of a
-//! state it shows. Nothing need draw the pane again soon in a browser, so
-//! there the diff stayed blank.
+//! notify made while it draws. Nothing need draw the pane again soon in a
+//! browser, so there the diff stayed blank.
 //!
 //! Still so in GPUI Kit 1.1.0. Once its `Diff` redraws by itself, use it
 //! bare.

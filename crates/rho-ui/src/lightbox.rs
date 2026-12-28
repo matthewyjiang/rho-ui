@@ -286,9 +286,10 @@ impl Lightbox {
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.stop_propagation();
         match event.delta {
-            // A mouse wheel zooms, as in an image viewer.
-            ScrollDelta::Lines(lines) => {
-                self.zoom_by(WHEEL_STEP.powf(lines.y), Some(event.position), cx);
+            // A mouse wheel zooms, as in an image viewer, also one that
+            // Windows has turn a page at a time.
+            ScrollDelta::Lines(steps) | ScrollDelta::Pages(steps) => {
+                self.zoom_by(WHEEL_STEP.powf(steps.y), Some(event.position), cx);
             }
             // A trackpad moves the picture, or zooms with a pinch or the
             // platform's zoom modifier held, as in a browser.
