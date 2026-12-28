@@ -529,9 +529,8 @@ fn only_a_lost_view_is_asked_for_again() {
     let panel = made.panel(&cx);
     let view = || cx.read(|cx| panel.read(cx).view().clone());
     edit("two", &cx);
-    for call in [PanelCall::View, PanelCall::Show] {
-        made.answers(&call, Err("lost".to_owned()), &cx);
-    }
+    made.answers(&PanelCall::View, Err("lost".to_owned()), &cx);
+    assert_eq!(made.asked(), [], "it waits");
     assert_eq!(view(), View::Loads);
     assert!(cx.read(|cx| panel.read(cx).trouble().is_some()));
     cx.executor().advance_clock(POLL);
@@ -543,6 +542,58 @@ fn only_a_lost_view_is_asked_for_again() {
     assert_eq!(made.asked(), []);
     edit("three", &cx);
     assert_eq!(made.asked(), [PanelCall::View]);
+}
+
+/// Has `view` be there but not be read until the answer is called.
+#[cfg(windows)]
+fn hold(view: PathBuf) -> impl FnOnce() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(view)
+        .expect("nobody else has it");
+    move || drop(held)
+}
+
+/// Here nobody can keep others from a file, but a folder can't be read as one.
+#[cfg(not(windows))]
+fn hold(view: PathBuf) -> impl FnOnce() {
+    let aside = view.with_extension("aside");
+    std::fs::rename(&view, &aside).expect("renamed");
+    std::fs::create_dir(&view).expect("a folder");
+    move || {
+        std::fs::remove_dir(&view).expect("deleted");
+        std::fs::rename(aside, view).expect("renamed");
+    }
+}
+
+/// A `view.tsx` that another program has open for a moment, as on Windows, is
+/// read again though its folder doesn't change.
+#[test]
+fn a_view_that_is_held_is_read_once_it_is_let_go() {
+    let (dir, cx) = (tempfile::tempdir().unwrap(), TestAppContext::single());
+    let panels = dir.path().to_owned();
+    write_panel(&panels, "it", &["no-such-program"]);
+    let let_go = hold(panels.join("it/view.tsx"));
+    let panel = cx.update(|cx| {
+        super::keep_in(panels.clone(), cx);
+        Panels::take(folder::read(&panels).unwrap(), cx);
+        Panels::all(cx).remove(0)
+    });
+    see(&panel, Visibility::Shown, &cx);
+    let wait = |what, done: fn(&Panel) -> bool| {
+        until(what, || {
+            cx.run_until_parked();
+            cx.executor().advance_clock(POLL);
+            cx.read(|cx| done(panel.read(cx)))
+        });
+    };
+    wait("it says why", |panel| {
+        panel.trouble().is_some() || matches!(panel.view(), View::Failed(_))
+    });
+    let_go();
+    wait("it is there", |panel| matches!(panel.view(), View::Code(_)));
 }
 
 /// The end of an act, also one that failed or that nobody waits for, ends the

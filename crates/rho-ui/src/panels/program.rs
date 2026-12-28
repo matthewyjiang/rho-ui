@@ -8,7 +8,7 @@ use futures::{
     future::{select, try_join3, Either},
     AsyncRead, AsyncReadExt as _, AsyncWriteExt as _,
 };
-use rho_ui_core::panel::PanelCall;
+use rho_ui_core::panel::{PanelCall, PanelCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -32,7 +32,8 @@ pub(crate) async fn run(here: Here, name: String, call: PanelCall) -> Result<Val
     let panel = folder::find(&here.panels, &name)?;
     let at = here.panels.join(name);
     if call == PanelCall::View {
-        let code = view(&at.join("view.tsx")).and_then(|view| compile::compile(&view));
+        let unread = |why| format!("view.tsx can't be read: {why}.");
+        let code = view(&at.join("view.tsx")).map_err(unread)?;
         return serde_json::to_value(code).map_err(|why| why.to_string());
     }
     let command = command(&panel.config?.command, &at, &here);
@@ -52,13 +53,13 @@ fn command(words: &[String], at: &Path, here: &Here) -> Command {
     command
 }
 
-fn view(path: &Path) -> Result<String, String> {
-    let unreadable = |why| format!("view.tsx can't be read: {why}.");
-    let bytes = std::fs::metadata(path).map_err(unreadable)?.len();
-    if bytes > MAX_VIEW_BYTES {
-        return Err("view.tsx is over 1 MiB.".to_owned());
+/// The code of the view at `path`, or why that can't be used. It may be read
+/// another time if not now: another program can have it open for a moment.
+fn view(path: &Path) -> io::Result<Result<PanelCode, String>> {
+    if std::fs::metadata(path)?.len() > MAX_VIEW_BYTES {
+        return Ok(Err("view.tsx is over 1 MiB.".to_owned()));
     }
-    std::fs::read_to_string(path).map_err(unreadable)
+    Ok(compile::compile(&std::fs::read_to_string(path)?))
 }
 
 /// What a program prints.
