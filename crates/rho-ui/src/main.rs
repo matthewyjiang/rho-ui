@@ -623,9 +623,13 @@ impl AssetSource for Assets {
 const USAGE: &str = "usage: rho-ui [DIR] [--rho PROGRAM]
        rho-ui serve [--help]   Rho UI in a browser";
 
-/// Parses `[DIR] [--rho PROGRAM]`. Returns the usage text on bad input.
+/// Parses `[DIR] [--rho PROGRAM]`, for the Rho of `rho_home`. Returns the
+/// usage text on bad input.
 #[cfg(not(target_family = "wasm"))]
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, String> {
+fn parse_args(
+    args: impl IntoIterator<Item = String>,
+    rho_home: Option<PathBuf>,
+) -> Result<LaunchConfig, String> {
     let mut args = args.into_iter().peekable();
     let plain = args.peek().is_none();
     let mut dir: Option<PathBuf> = None;
@@ -663,7 +667,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             exe.as_deref().and_then(Path::parent),
         ))
     };
-    let daemon = DaemonTarget::rho(&rho).ok_or("can't find Rho's home: set RHO_HOME or HOME")?;
+    let daemon = DaemonTarget::Home {
+        home: rho_home.ok_or("can't find Rho's home: set RHO_HOME or HOME")?,
+        rho: rho.clone(),
+    };
     Ok(LaunchConfig {
         plain,
         tab: None,
@@ -704,16 +711,19 @@ fn main() {
 )]
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1).peekable();
+    // Only here, so that no test finds this machine's Rho and acts on the
+    // user's own sessions: one that runs this program gives it another home.
+    let rho_home = rho_ui_core::platform::rho_home();
     if args.peek().is_some_and(|arg| arg == "serve") {
         #[cfg(unix)]
-        return serve::main(args.skip(1));
+        return serve::main(args.skip(1), rho_home);
         #[cfg(not(unix))]
         {
             eprintln!("rho-ui serve runs on Unix only");
             return std::process::ExitCode::FAILURE;
         }
     }
-    let launch = match parse_args(args) {
+    let launch = match parse_args(args, rho_home) {
         Ok(launch) => launch,
         Err(message) => {
             eprintln!("{message}");
@@ -1182,7 +1192,8 @@ mod tests {
     }
 
     fn parse(args: &[&str]) -> Result<LaunchConfig, String> {
-        parse_args(args.iter().map(std::string::ToString::to_string))
+        let args = args.iter().map(std::string::ToString::to_string);
+        parse_args(args, Some("/srv/rho".into()))
     }
 
     #[test]
@@ -1194,11 +1205,11 @@ mod tests {
             launch.dir,
             LaunchDir::Given(rho_ui_core::platform::canonicalize(&dir).unwrap())
         );
-        // Both sides read the rho home from this process's environment.
-        assert_eq!(
-            launch.local.daemon,
-            DaemonTarget::rho("/opt/rho/bin/rho").unwrap()
-        );
+        let through = |rho: &str| DaemonTarget::Home {
+            home: "/srv/rho".into(),
+            rho: rho.into(),
+        };
+        assert_eq!(launch.local.daemon, through("/opt/rho/bin/rho"));
         assert_eq!(
             launch.local.rho,
             Some(RhoInstall::Here {
@@ -1206,10 +1217,7 @@ mod tests {
                 daemon: launch.local.daemon.clone(),
             })
         );
-        assert_eq!(
-            parse(&[workspace]).unwrap().local.daemon,
-            DaemonTarget::rho("rho").unwrap()
-        );
+        assert_eq!(parse(&[workspace]).unwrap().local.daemon, through("rho"));
     }
 
     #[test]

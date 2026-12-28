@@ -41,18 +41,18 @@ pub struct Setup {
     /// The host's `HOME`.
     pub(crate) home: PathBuf,
     /// The login environment, for sessions to run in; from
-    /// [`Setup::here`], this process's.
+    /// [`Setup::at`], this process's.
     pub(crate) environment: ClientEnvironment,
 }
 
 #[cfg(local)]
 impl Setup {
-    /// This process's own: where its rho home's daemon listens, and what the
-    /// setup script would start from. `None` with no home, or one no daemon
-    /// ran in yet.
+    /// This machine's own: where the daemon of the rho home `rho_home`
+    /// listens, and what the setup script would start from. `None` if no
+    /// daemon ran in that home yet, or this user has no home.
     #[must_use]
-    pub fn here() -> Option<Self> {
-        let daemon = rho_protocol::LocalDaemon::new(crate::platform::rho_home()?);
+    pub fn at(rho_home: PathBuf) -> Option<Self> {
+        let daemon = rho_protocol::LocalDaemon::new(rho_home);
         let socket = daemon.endpoint().ok()??.socket;
         Some(Self {
             socket: socket.to_str()?.to_owned(),

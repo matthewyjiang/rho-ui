@@ -1,6 +1,7 @@
 //! `rho-ui serve` in a test's own process, for a page or the app in a
 //! headless window to reach, with folders of its own and a keychain in
-//! memory. A test cuts it off, as a network that goes does.
+//! memory. It knows no Rho of this machine's: a page reaches the one of the
+//! `rho` its test gives. A test cuts it off, as a network that goes does.
 
 use std::{
     io,
@@ -150,11 +151,12 @@ impl InProcess {
         let kept = keychain.clone();
         runtime.spawn(async move {
             // The router starts tasks of its own.
-            let routes = router(entry, web, shared, updates, kept);
+            let routes = router(entry, web, shared, updates, kept, None);
             axum::serve(listening, routes).await
         });
         Self {
-            target: ServerTarget::new(origin.as_str(), token.as_str(), VERSION),
+            target: ServerTarget::new(origin.as_str(), token.as_str(), VERSION)
+                .with_rho("/nonexistent/rho"),
             origin,
             keychain,
             settings,

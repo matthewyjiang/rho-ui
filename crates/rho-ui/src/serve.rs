@@ -178,15 +178,18 @@ async fn add_ssh(
     })
 }
 
-/// Says how to reach the daemon here, which takes no script.
-async fn own_setup(upgrade: axum::extract::WebSocketUpgrade) -> axum::response::Response {
+/// Says how to reach the daemon of `rho_home`, which takes no script.
+async fn own_setup(
+    rho_home: Option<PathBuf>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> axum::response::Response {
     use axum::extract::ws::Message;
 
     upgrade.on_upgrade(async move |mut socket| {
         if socket.recv().await.is_none() {
             return;
         }
-        let setup = tokio::task::spawn_blocking(Setup::here).await;
+        let setup = tokio::task::spawn_blocking(|| Setup::at(rho_home?)).await;
         if let Ok(json) = serde_json::to_string(&setup.ok().flatten()) {
             let _ = socket.send(Message::Text(json.into())).await;
         }
@@ -248,13 +251,14 @@ fn runtime() -> tokio::runtime::Runtime {
 /// The routes: the page's files and the one a sign-in's browser comes back
 /// to, open to anyone, and the endpoints the page uses, behind `entry`,
 /// `shared` and `updates` among them. `keychain` keeps the linked machines'
-/// keys.
+/// keys. A page needs no script to reach the daemon of `rho_home`.
 fn router(
     entry: Entry,
     web: Web,
     shared: Result<state::Shared, String>,
     updates: Updates,
     keychain: Keychain,
+    rho_home: Option<PathBuf>,
 ) -> Router {
     let shared = shared.map(Arc::new);
     let linked = shared.clone().map(|shared| {
@@ -274,7 +278,10 @@ fn router(
     }
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
-        .route(wire::SETUP, get(own_setup))
+        .route(
+            wire::SETUP,
+            get(async move |upgrade| own_setup(rho_home, upgrade).await),
+        )
         .route(
             wire::SCRIPT,
             get(async move |Query(asked), upgrade| script::open(asked, upgrade, scripts)),
@@ -315,8 +322,9 @@ fn router(
         ))
 }
 
-/// Runs `rho-ui serve` with `args`, those after `serve`, until Ctrl-C.
-pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
+/// Runs `rho-ui serve` with `args`, those after `serve`, until Ctrl-C, for
+/// the Rho of `rho_home`.
+pub(crate) fn main(args: impl Iterator<Item = String>, rho_home: Option<PathBuf>) -> ExitCode {
     let fail = |why: &dyn std::fmt::Display| {
         say(why);
         ExitCode::FAILURE
@@ -358,6 +366,7 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         program: updated_program(&options.web, &version),
         web: options.web,
         version,
+        rho_home,
         pages: Arc::default(),
     };
     let mut offer = None;
@@ -406,6 +415,8 @@ struct Server {
     version: String,
     /// What its updates replace, if it updates itself.
     program: Option<Program>,
+    /// Where this machine's Rho is.
+    rho_home: Option<PathBuf>,
     pages: Arc<Mutex<state::Pages>>,
 }
 
@@ -435,7 +446,14 @@ impl Server {
             token: Arc::clone(&self.token),
             version: self.version.clone(),
         };
-        let router = router(entry, self.web.clone(), shared, updates, Keychain::Os);
+        let router = router(
+            entry,
+            self.web.clone(),
+            shared,
+            updates,
+            Keychain::Os,
+            self.rho_home.clone(),
+        );
         let served = axum::serve(listener, router).with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         });

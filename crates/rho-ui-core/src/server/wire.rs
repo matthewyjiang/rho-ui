@@ -55,7 +55,7 @@ pub const MACHINE: &str = "machine";
 
 /// What a page needs to say hello to the daemon of the server's own machine,
 /// without running a program there: the server answers any text with
-/// `Setup::here`'s, or `null`.
+/// `Setup::at`'s, or `null`.
 pub const SETUP: &str = "/setup";
 
 /// Without `machine`, lists literal SSH aliases. With it, signs in before
