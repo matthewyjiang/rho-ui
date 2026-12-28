@@ -557,6 +557,9 @@ fn look(window: &Window, cx: &App) -> Look {
     } else {
         theme.accent
     };
+    // On a disabled control's fill, which would show through one less opaque
+    // (gpui-component 1.2.0 `styled.rs`, `disabled_on_fill`).
+    let faded = |color: Hsla| theme.background.alpha(1.).blend(color.opacity(0.5));
     let colors: serde_json::Map<String, Value> = [
         ("background", theme.background),
         ("foreground", theme.foreground),
@@ -567,15 +570,22 @@ fn look(window: &Window, cx: &App) -> Look {
         ("primary-foreground", theme.button_primary_foreground),
         ("primary-hover", theme.button_primary_hover),
         ("primary-active", theme.button_primary_active),
-        ("primary-disabled", theme.button_primary.opacity(0.15)),
+        ("primary-disabled", theme.button_primary.opacity(0.5)),
+        (
+            "primary-disabled-foreground",
+            faded(theme.button_primary_foreground),
+        ),
         ("danger", theme.button_danger),
         ("danger-foreground", theme.button_danger_foreground),
         ("danger-hover", theme.button_danger_hover),
         ("danger-active", theme.button_danger_active),
-        ("danger-disabled", theme.button_danger.opacity(0.15)),
+        ("danger-disabled", theme.button_danger.opacity(0.5)),
+        (
+            "danger-disabled-foreground",
+            faded(theme.button_danger_foreground),
+        ),
         ("secondary-foreground", theme.secondary_foreground),
         ("field", theme.input_background()),
-        ("field-disabled", theme.input.opacity(0.4)),
         ("outline-foreground", theme.button_foreground),
         ("outline-hover", theme.input.mix_oklab(clear, 0.5)),
         ("outline-active", theme.input.mix_oklab(clear, 0.7)),
@@ -583,7 +593,6 @@ fn look(window: &Window, cx: &App) -> Look {
         ("ghost-active", theme.button_active),
         ("ghost-open", theme.secondary_active),
         ("muted-foreground", theme.muted_foreground),
-        ("disabled-foreground", theme.muted_foreground.opacity(0.5)),
         ("accent", theme.accent),
         ("accent-foreground", theme.accent_foreground),
         ("picked", theme.sidebar_accent),
@@ -605,6 +614,7 @@ fn look(window: &Window, cx: &App) -> Look {
         ("switch-thumb", theme.switch_thumb),
         ("check", theme.primary),
         ("check-foreground", theme.primary_foreground),
+        ("check-disabled-foreground", faded(theme.primary_foreground)),
         ("tab", theme.tab_foreground),
         ("tab-active", theme.tab_active_foreground),
         ("thumb", theme.scrollbar_thumb),

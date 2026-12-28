@@ -44,8 +44,11 @@ export default () => (
     <Button look="danger" icon="trash" label="Danger" onPress={no} />
     <Checkbox label="Off" checked={false} onChange={no} />
     <Checkbox label="On" checked onChange={no} />
+    <Checkbox label="Off" checked={false} disabled onChange={no} />
+    <Checkbox label="On" checked disabled onChange={no} />
     <Switch label="Off" checked={false} onChange={no} />
     <Switch label="On" checked onChange={no} />
+    <Switch label="On" checked disabled onChange={no} />
     <Segmented choices={["All", "Failed"]} value="All" onChange={no} />
     <Field label="Name" value="nightly" onChange={no} />
     <Field label="Empty" value="" placeholder="Anything" onChange={no} />
@@ -110,12 +113,35 @@ impl Twin {
                     .checked(true)
                     .into_any_element(),
             ),
+            (
+                "disabled checkbox",
+                Checkbox::new("p")
+                    .label("Off")
+                    .disabled(true)
+                    .into_any_element(),
+            ),
+            (
+                "checked disabled checkbox",
+                Checkbox::new("q")
+                    .label("On")
+                    .checked(true)
+                    .disabled(true)
+                    .into_any_element(),
+            ),
             ("switch", Switch::new("j").label("Off").into_any_element()),
             (
                 "switch that is on",
                 Switch::new("k")
                     .label("On")
                     .checked(true)
+                    .into_any_element(),
+            ),
+            (
+                "disabled switch",
+                Switch::new("r")
+                    .label("On")
+                    .checked(true)
+                    .disabled(true)
                     .into_any_element(),
             ),
             (

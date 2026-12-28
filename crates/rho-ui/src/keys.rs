@@ -362,7 +362,7 @@ mod tests {
             ("cmd-v", "Terminal", ["-", "-"]),
             ("ctrl-shift-v", "Terminal", ["-", "-"]),
             ("cmd-n", "Input", ["-", "-"]),
-            ("ctrl-n", "Input", ["-", "-"]),
+            ("ctrl-n", "Input", ["MoveDown", "-"]),
             ("cmd-q", "Input", ["-", "-"]),
             ("ctrl-q", "Input", ["-", "-"]),
             ("cmd-t", "Terminal", ["-", "-"]),

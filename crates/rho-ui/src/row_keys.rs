@@ -50,6 +50,9 @@ const CONTEXT: &str = "Rows";
 /// is bound here.
 const LIST_CONTEXT: &str = "RowList";
 
+/// The text field of a search box that walks a list.
+const SEARCH_CONTEXT: &str = "Rows > Input";
+
 /// The key context around a list whose rows hold Tab stops ([`leaves`]).
 const AROUND_CONTEXT: &str = "AroundRows";
 
@@ -76,6 +79,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-up", MoveRow::Up, Some(LIST_CONTEXT)),
         KeyBinding::new("alt-down", MoveRow::Down, Some(LIST_CONTEXT)),
         KeyBinding::new("escape", RowKey::Leave, Some(AROUND_CONTEXT)),
+        // Kit's input opens its own menu on it.
+        KeyBinding::new("shift-f10", RowKey::Menu, Some(SEARCH_CONTEXT)),
     ]);
 }
 
