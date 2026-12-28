@@ -1,0 +1,29 @@
+# The Swift bindings: module `RhoMobileCore`, over the C module
+# `RhoMobileCoreFFI` that the XCFramework's headers hold.
+[bindings.swift]
+module_name = "RhoMobileCore"
+ffi_module_name = "RhoMobileCoreFFI"
+# `var` fields: the app keeps a session's timeline and applies the core's
+# changes to it (`TimelineChanged` replaces its rows from one on), and the
+# mockups build theirs.
+generate_immutable_records = false
+
+# The Kotlin bindings, over `librho_mobile_core.so` (`android/core`).
+[bindings.kotlin]
+package_name = "com.matthewyjiang.rho.core"
+cdylib_name = "rho_mobile_core"
+android = true
+kotlin_target_version = "2.4.0"
+
+# An error is a Kotlin exception, whose own `message` a field can't share.
+[bindings.kotlin.rename]
+"ClientError.Busy.message" = "reason"
+"ClientError.Daemon.message" = "reason"
+"ClientError.InvalidAddress.message" = "reason"
+"ClientError.InvalidAnswer.message" = "reason"
+"ClientError.InvalidAttachment.message" = "reason"
+"ClientError.SurfaceRefused.message" = "reason"
+"ClientError.Unsupported.message" = "reason"
+"ImageError.Refused.message" = "reason"
+"ImageError.Unread.message" = "reason"
+"PairFailure.Failed.message" = "reason"

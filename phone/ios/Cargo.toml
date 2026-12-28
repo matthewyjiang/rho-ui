@@ -1,0 +1,16 @@
+[package]
+name = "rho-nsh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "lib.rs"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nsh-app-nsh = { path = ".." }
+nsh-base = { version = "=0.11.1", default-features = false }
+nsh-core = "=0.11.1"
+nsh-ios-app = { version = "=0.11.1", default-features = false }
+nsh-platform-ios = { version = "=0.11.1", default-features = false, features = ["svg"] }

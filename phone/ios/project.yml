@@ -1,0 +1,90 @@
+name: Rho
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.0"
+targets:
+  Rho:
+    type: application
+    platform: iOS
+    sources:
+      - Rho/main.c
+      - Rho/PrivacyInfo.xcprivacy
+      - ../../apple/Rho/Resources/AppIcon.icon
+      - path: ../target/nsh
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: rho
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.matthewyjiang.rho
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS: $(inherited) -ObjC @$(SRCROOT)/../target/rho-link.rsp
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
+    dependencies:
+      - target: RhoNotifications
+        embed: true
+        codeSign: true
+        copy:
+          destination: plugins
+    info:
+      path: Rho/Info.plist
+      properties:
+        CFBundleDisplayName: rho
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: Scan pairing codes and take photos to send.
+        NSLocalNetworkUsageDescription: Reach the rho bridges on your machines.
+        NSPhotoLibraryUsageDescription: Choose photos to send.
+        RhoKeychainAccessGroup: $(DEVELOPMENT_TEAM).com.matthewyjiang.rho.shared
+        CADisableMinimumFrameDurationOnPhone: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UILaunchScreen: {}
+    entitlements:
+      path: Rho/Rho.entitlements
+      properties:
+        aps-environment: $(APS_ENVIRONMENT)
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)com.matthewyjiang.rho.shared
+  RhoNotifications:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ../../apple/RhoNotifications/NotificationService.swift
+      - ../../apple/RhoShared
+    settings:
+      base:
+        PRODUCT_NAME: RhoNotifications
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.matthewyjiang.rho.notifications
+        APPLICATION_EXTENSION_API_ONLY: YES
+        INFOPLIST_FILE: ../../apple/RhoNotifications/Info.plist
+    entitlements:
+      path: RhoNotifications/RhoNotifications.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)com.matthewyjiang.rho.shared
+schemes:
+  Rho:
+    build:
+      targets:
+        Rho: all

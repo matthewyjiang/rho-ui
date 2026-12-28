@@ -1,0 +1,62 @@
+[package]
+name = "rho-mobile-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# The apps' Rust core: one `Client` over rho-ui-core, bound to Swift and
+# Kotlin through UniFFI.
+[features]
+# Hooks for tests, never in a build the app ships: a bridge target with a
+# quick heartbeat, shorter redial timings, and `FakeMachine`, rho-ui-core's
+# fake daemon behind its fake bridge, for the app's XCTest
+# (`scripts/build-xcframework.sh --test-support`) and instrumented tests
+# (`scripts/build-android.sh --test-support`).
+test-support = ["rho-ui-core/test-support", "dep:tempfile"]
+
+[dependencies]
+# Animated bot mascot, rasterized flat with tiny-skia (`mascot.rs`).
+bot-mascot-core.workspace = true
+bot-mascot-render.workspace = true
+# Joins a reconnect's attaches with its job list, so the attaches go first.
+futures = "0.3"
+rho-ui-core.workspace = true
+# What a surface's controls write to its data model (`surface.rs`).
+serde_json = "1"
+thiserror = "2"
+# The Client's own runtime, for its background work: each machine's event
+# pump, job list and redial. `macros` races a dial, and a connection's
+# events, against the app's commands (`link.rs`); `time` paces redials and
+# ends a first connect at its deadline.
+tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "sync", "time"] }
+# The fake daemon's rho home and a pictured session's folder go under
+# /tmp in the Simulator (`testing.rs`): the version rho-ui-core's fake
+# daemon makes its home with.
+tempfile = { version = "3", optional = true }
+uniffi.workspace = true
+
+# Hands the app's JVM and Context to the OS certificate check behind
+# `wss://` (`android.rs`): the versions rho-ui-core's TLS builds.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+# A `wss://` server with a self-signed certificate (`tests/client.rs`):
+# on ring, as rho-ui-core's TLS is.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rho-mobile-core = { path = ".", features = ["test-support"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+smol = "2"
+# The machine's home and rho home for the fake daemon (`tests/start.rs`).
+tempfile = "3"
+# rho-ui-core's fake daemon and bridge.
+rho-ui-core = { workspace = true, features = ["test-support"] }
+# Paused time for the first connect's deadline (`link.rs`).
+tokio = { version = "1.36", features = ["test-util"] }
+
+[lints]
+workspace = true

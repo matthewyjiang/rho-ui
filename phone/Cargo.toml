@@ -1,0 +1,57 @@
+[package]
+name = "nsh-app-nsh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["ios"]
+
+[dependencies]
+nsh-core = { version = "0.11.1", features = ["svg"] }
+nsh-base = "0.11.1"
+env_logger = "0.11"
+log = "0.4"
+rho-mobile-core = { path = "../crates/rho-mobile-core" }
+
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.11.1", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.11.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nsh-platform-ios = { version = "=0.11.1", default-features = false }
+block2 = "0.6"
+core-foundation = "0.10"
+dispatch2 = "0.3"
+getrandom = "0.4"
+uuid = { version = "1", features = ["v4"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSPathUtilities", "NSString", "NSError", "NSURL", "NSValue"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIApplication", "block2"] }
+security-framework-sys = "2"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[[test]]
+name = "phone"
+path = "src/phone/model.rs"
+
+[dev-dependencies]
+rho-mobile-core = { path = "../crates/rho-mobile-core", features = ["test-support"] }
+getrandom = "0.4"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+nsh-engine = { version = "0.11.1", default-features = false }
+nsh-testing = { version = "0.11.1", default-features = false }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
