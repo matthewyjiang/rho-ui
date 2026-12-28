@@ -306,7 +306,7 @@ const OFF: u8 = 8;
 fn a_panels_components_look_like_kits() {
     alone(|| {
         let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
-        scale_window(&mut ui, 100, (1200., 1000.));
+        scale_window(&mut ui, 100, (1200., 1200.));
         ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
         drawn(&mut ui);
         let panel = ui
