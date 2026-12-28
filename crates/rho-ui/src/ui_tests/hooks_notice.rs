@@ -12,13 +12,13 @@ use super::*;
 const NOTICE: &str = "hooks-notice";
 
 /// Opens "old".
-fn open_old(ui: &mut Harness) {
+pub(super) fn open_old(ui: &mut Harness) {
     ui.click("session-local-old");
     ui.wait_for_session("old open", |session| session.id().as_str() == "old");
     ui.settle();
 }
 
-fn skips_hooks(ui: &mut Harness) {
+pub(super) fn skips_hooks(ui: &mut Harness) {
     ui.wait_until("its hooks read as skipped", |_, cx, app| {
         app.active_session()
             .is_some_and(|view| view.read(cx).skips_hooks())

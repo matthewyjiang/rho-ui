@@ -4380,9 +4380,19 @@ impl SessionView {
                     .children(self.render_error(cx))
                     .children(self.render_kept())
                     .children(self.render_background(cx))
-                    .children(self.render_hooks_notice(cx))
+                    .children(self.render_hooks_notice(cx).map(|(row, _)| row))
                     .child(self.render_subagent_status(cx)),
             );
+        }
+        let (mut hooks, mut scrolled) = (self.render_hooks_notice(cx), None);
+        // Where the notice may scroll out of sight, the request says it too.
+        if window_fit::is_short(window) {
+            scrolled = hooks.take().map(|(row, says)| {
+                if let Some((card, _)) = &self.card {
+                    card.update(cx, |card, _| card.hooks_off = says);
+                }
+                row
+            });
         }
         wrap(
             inner
@@ -4416,9 +4426,9 @@ impl SessionView {
                             .child(card.clone()),
                     )
                 })
-                .children(self.render_beside(window, cx))
+                .children(self.render_beside(scrolled, window, cx))
                 .children(self.render_not_restored(cx))
-                .children(self.render_hooks_notice(cx))
+                .children(hooks.map(|(row, _)| row))
                 .when(!alone || self.in_channel(), |this| {
                     this.child(self.render_message_bar(shape, window, cx))
                 }),
@@ -4581,10 +4591,12 @@ impl SessionView {
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
     }
 
-    /// The running work and the plan. Where the page is too low, they give way
-    /// before a request or the message does, down to one row, and scroll.
+    /// The running work, the plan and `hooks`, a notice of them. Where the page
+    /// is too low, they give way before a request or the message does, down to
+    /// one row, and scroll.
     fn render_beside(
         &self,
+        hooks: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<impl IntoElement> {
@@ -4602,13 +4614,14 @@ impl SessionView {
         // A bot's is its own notes, not for who reads its chats.
         .filter(|_| self.bot_session().is_none());
         let work = self.render_background(cx);
-        let is_any = work.is_some() || plan.is_some();
+        let is_any = work.is_some() || plan.is_some() || hooks.is_some();
         let rows = v_flex()
             .gap(space::SIBLING)
             // What scrolls cuts off a focus ring at its edge.
             .p(composer::FOCUS_RING)
             .children(work)
-            .children(plan);
+            .children(plan)
+            .children(hooks);
         is_any.then(|| {
             scrolls("beside-message", &self.beside, rows)
                 .m(-composer::FOCUS_RING)

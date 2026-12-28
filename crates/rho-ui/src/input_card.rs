@@ -67,9 +67,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Subscription, Task, TextInputAction, Window,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Rems, Render, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Task, TextInputAction,
+    Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, PermissionMode, Question,
@@ -268,6 +269,9 @@ pub(crate) struct InputCard {
     composition: Composition,
     /// What the header of [`Shape::Alone`] names.
     mode: Option<PermissionMode>,
+    /// The words and color of the notice that hooks are off, where it may be out
+    /// of sight.
+    pub(crate) hooks_off: Option<(SharedString, Hsla)>,
     _subscriptions: Vec<Subscription>,
     /// Redraws the countdown.
     tick: Option<Task<()>>,
@@ -312,6 +316,7 @@ impl InputCard {
             shape: Shape::default(),
             composition: Composition::Editable,
             mode: None,
+            hooks_off: None,
             _subscriptions: subscriptions,
             tick: None,
         };
@@ -493,6 +498,7 @@ impl InputCard {
         self.composition = composition;
         self.take_shape(shape);
         self.mode = mode;
+        self.hooks_off = None;
     }
 
     fn take_shape(&mut self, shape: Shape) {
@@ -937,6 +943,12 @@ impl InputCard {
                 )
             })
             .children(queue)
+            .children(self.hooks_off.clone().map(|(says, tint)| {
+                hint("input-hooks-off", says.into(), cx)
+                    .role(Role::Alert)
+                    .test_support()
+                    .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(tint))
+            }))
             .children(self.render_mode(cx))
             .map(|header| match self.shape {
                 // A finger's size is more than the header's: it lies over its

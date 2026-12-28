@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, Context, Entity, Global, InteractiveElement as _, IntoElement as _,
+    div, AnyElement, Context, Entity, Global, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, Window,
 };
@@ -372,12 +372,16 @@ impl SessionView {
         };
     }
 
-    pub(super) fn render_hooks_notice(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    /// The notice, and its words and color unless only its room is kept.
+    pub(super) fn render_hooks_notice(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<(AnyElement, Option<(SharedString, Hsla)>)> {
         let notice = self.hooks_notice.as_ref()?;
         match notice.stands {
             Stands::Nothing => return None,
             Stands::Room => {
-                return Some(div().flex_none().h(HEIGHT).into_any_element());
+                return Some((div().flex_none().h(HEIGHT).into_any_element(), None));
             }
             Stands::Notice => {}
         }
@@ -400,7 +404,8 @@ impl SessionView {
                 Files::Refused { why, .. } => says.but(format!("couldn't reload: {why}")),
                 Files::InStarted => says.but("still off in an agent it started".to_owned()),
             };
-            return Some(self.render_missing(notice, &says, cx));
+            let row = self.render_missing(notice, &says, cx);
+            return Some((row, Some((says.whole.clone(), says.color(cx)))));
         }
         let problem = notice.settings.read(cx).hook_trust_problem(machine);
         let failed = problem.is_some();
@@ -408,6 +413,7 @@ impl SessionView {
             || SharedString::from("Project hooks are off"),
             |why| format!("Couldn't trust hooks: {why}").into(),
         );
+        let words = (says.clone(), cx.theme().warning);
         let trust = Button::new("hooks-notice-trust")
             .outline()
             .with_size(TOOL)
@@ -445,7 +451,7 @@ impl SessionView {
             Some(close),
             cx,
         );
-        Some(row.flex_none().h(HEIGHT).into_any_element())
+        Some((row.flex_none().h(HEIGHT).into_any_element(), Some(words)))
     }
 
     /// The notice of hooks the session runs without, as `says`.
