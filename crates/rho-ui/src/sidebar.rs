@@ -152,7 +152,7 @@ pub(crate) use lead_card::says_shown;
 pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
 
-use faces::{Faces, Places};
+use faces::Faces;
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
 use keys::{KeyCard, RowId};
@@ -540,9 +540,7 @@ pub(crate) struct SidebarView {
     cursor: RowCursor<RowId>,
     /// The menu open on a row, which stays put as the rows move.
     menu: Entity<HeldMenu>,
-    /// Where the bots' rows leave room for their faces, and what draws them.
-    places: Places,
-    faces: Entity<Faces>,
+    faces: Faces,
     /// The row it was last opened on: see [`Self::menu_row`].
     menu_on: Option<RowId>,
     key_card: KeyCard,
@@ -679,7 +677,6 @@ impl SidebarView {
             }
         });
         let list = first_list(&state, cx);
-        let places = Places::default();
         Self {
             bots,
             list,
@@ -705,8 +702,7 @@ impl SidebarView {
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
-            faces: Faces::new(places.clone(), cx),
-            places,
+            faces: Faces::default(),
             menu_on: None,
             key_card: KeyCard::default(),
             clicked: None,
@@ -1252,11 +1248,6 @@ impl SidebarView {
         self.layout.openness()
     }
 
-    /// What draws the bots' faces, to lie over the sidebar.
-    pub(crate) fn faces(&self) -> Entity<Faces> {
-        self.faces.clone()
-    }
-
     /// Makes the open sidebar `width` rems wide, held to the `room` the
     /// row leaves it, as a drag of its edge goes.
     pub(crate) fn resize(&mut self, width: f32, room: f32) {
@@ -1350,6 +1341,7 @@ impl SidebarView {
             })
         });
         self.follow_rows();
+        self.faces.follow(&self.list, cx);
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
         let panel = self
@@ -2890,7 +2882,6 @@ fn quiet_line(
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.close_stray_menu(window, cx);
-        self.places.clear();
         let theme = cx.theme();
         let frame = v_flex()
             .id("sidebar")

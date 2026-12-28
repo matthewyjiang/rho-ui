@@ -3,8 +3,6 @@
 //! more than one set up, and a pull request whose checks fail. Its card ([`super::card`])
 //! says the rest. Shelf actions share the title line on hover.
 
-use std::sync::Arc;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -28,7 +26,7 @@ use crate::pull_requests::Mark as PrMark;
 use crate::session_list::{contains_ignore_case, Check, Headline, Row};
 use crate::time;
 use crate::workspaces::Workspace;
-use rho_ui_core::{BotFace, Kind};
+use rho_ui_core::Kind;
 
 /// The lines of a row in the active list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,8 +272,9 @@ impl SidebarView {
         let inner = h_flex()
             .id(SharedString::from(&row.element_id))
             .test_support()
-            .when_some(row.bot, |line, face| {
-                line.gap(space::SIBLING).child(self.face_room(row, face))
+            .when(row.bot.is_some(), |line| {
+                line.gap(space::SIBLING)
+                    .children(self.faces.of(&row.element_id))
             })
             .child(inner);
         self.row_frame(row, lines.height(), state, words, inner, cx)
@@ -291,14 +290,6 @@ impl SidebarView {
             self.list.bot_calls(row).map(Into::into),
             does.map(Into::into),
         ]
-    }
-
-    /// The room for the face of the bot in `row`.
-    fn face_room(&self, row: &Row, face: BotFace) -> impl IntoElement {
-        let (openness, heading) = self.layout.openness();
-        let opacity = openness.shown(heading.toward).fade().unwrap_or(1.);
-        let shows = (face, self.list.bot_does(row));
-        (self.places).room(Arc::clone(&row.element_id), shows, opacity)
     }
 
     /// The client that started `row`, where a search found the row by it.

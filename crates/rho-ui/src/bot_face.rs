@@ -347,8 +347,8 @@ impl Mascot {
         raster
     }
 
-    pub(crate) fn release(self, cx: &mut App) {
-        if let Some((_, raster)) = self.raster {
+    pub(crate) fn release(&mut self, cx: &mut App) {
+        if let Some((_, raster)) = self.raster.take() {
             cx.drop_image(raster, None);
         }
     }

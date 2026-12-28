@@ -5644,8 +5644,8 @@ impl Render for RhoApp {
         // together and leave the pane its room.
         let (sidebar_is_drawn, sidebar_drawn) = (shown.is_drawn(), shown.drawn());
         let edge = cx.theme().sidebar_border;
-        let (list, faces) = (self.sidebar.clone().into(), self.sidebar.read(cx).faces());
-        let sidebar = motion::column(list, (rail, open), shown, Anchor::Start, edge).child(faces);
+        let sidebar = self.sidebar.clone().into();
+        let sidebar = motion::column(sidebar, (rail, open), shown, Anchor::Start, edge);
         let (openness, heading) = PanelLayout::openness(cx);
         let width = match fits {
             Room::Page => over::panel_width(window),

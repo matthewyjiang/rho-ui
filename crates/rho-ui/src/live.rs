@@ -720,7 +720,7 @@ fn delay_text(delay: Delay) -> String {
 
 impl Live {
     fn clear_mascot(&mut self, cx: &mut App) {
-        if let Some(mascot) = self.mascot.take() {
+        if let Some(mut mascot) = self.mascot.take() {
             mascot.release(cx);
         }
         self.goes = None;

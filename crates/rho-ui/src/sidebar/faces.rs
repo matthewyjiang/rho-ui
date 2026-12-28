@@ -1,144 +1,87 @@
-//! The faces in the bots' rows, which move as their bots work. The rows only
-//! leave them room: GPUI draws all of a view anew when something in it
-//! changes, so within the sidebar each move would draw the list. [`Faces`]
-//! lies over it instead ([`crate::app::RhoApp`]), as the live line does over
-//! the transcript, and the sidebar stays cached.
+//! The face in a bot's row, which moves as its bot works: a view of its own
+//! within the row, laid out on its own, so that GPUI draws it anew for each
+//! move and keeps the rest of the sidebar as it was.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    canvas, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Entity,
-    IntoElement, ParentElement as _, Pixels, Rems, Render, Styled as _, Task, Window,
+    App, AppContext as _, Context, Entity, IntoElement, Rems, Render, StyleRefinement, Styled as _,
+    Task, Window,
 };
 use rho_ui_core::{session_list::BotDoes, BotFace};
 
 use crate::bot_face::{self, Mascot};
+use crate::session_list::{Item, SessionList};
 
 /// How large a face is in a row.
 const SIZE: Rems = Rems(3.);
 
-/// Where a row leaves room for its face, and what that is to show.
-struct Place {
-    bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
-    /// As the sidebar fades on its way open or shut.
-    opacity: f32,
-    face: BotFace,
-    does: BotDoes,
-}
-
-/// The places as the sidebar was last drawn, by their rows' element IDs.
-#[derive(Clone, Default)]
-pub(super) struct Places(Rc<RefCell<HashMap<Arc<str>, Place>>>);
-
-impl Places {
-    /// The sidebar is drawn anew.
-    pub(super) fn clear(&self) {
-        self.0.borrow_mut().clear();
-    }
-
-    /// The room for the face of the bot in row `id`.
-    pub(super) fn room(
-        &self,
-        id: Arc<str>,
-        (face, does): (BotFace, BotDoes),
-        opacity: f32,
-    ) -> impl IntoElement {
-        let places = self.clone();
-        let note = move |bounds, window: &mut Window, _: &mut App| {
-            let mask = window.content_mask();
-            let place = Place {
-                bounds,
-                mask,
-                opacity,
-                face,
-                does,
-            };
-            places.0.borrow_mut().insert(id, place);
-        };
-        canvas(note, |_, (), _, _| {}).size(SIZE).flex_shrink_0()
-    }
-}
-
-pub(crate) struct Faces {
-    places: Places,
-    mascots: HashMap<Arc<str>, Mascot>,
+pub(super) struct Face {
+    shows: (BotFace, BotDoes),
+    mascot: Mascot,
     tick: Option<Task<()>>,
 }
 
-impl Faces {
-    pub(super) fn new(places: Places, cx: &mut App) -> Entity<Self> {
+impl Face {
+    fn new(shows: (BotFace, BotDoes), cx: &mut App) -> Entity<Self> {
+        let now = bot_face::last_tick(cx);
         cx.new(|cx| {
-            cx.on_release(|this: &mut Self, cx| {
-                for (_, mascot) in this.mascots.drain() {
-                    mascot.release(cx);
-                }
-            })
-            .detach();
+            cx.on_release(|this: &mut Self, cx| this.mascot.release(cx))
+                .detach();
             Self {
-                places,
-                mascots: HashMap::new(),
+                shows,
+                mascot: Mascot::new(shows.0, shows.1, now),
                 tick: None,
             }
         })
     }
+}
 
-    /// The faces where the sidebar, drawn just before, left them room.
-    fn lay(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Vec<(gpui_kit::AnyElement, ContentMask<Pixels>)> {
-        let places = Rc::clone(&self.places.0);
-        let places = places.borrow();
-        let gone = |id: &Arc<str>, _: &mut Mascot| !places.contains_key(id);
-        for (_, mascot) in self.mascots.extract_if(gone) {
-            mascot.release(cx);
-        }
-        let now = bot_face::last_tick(cx);
-        let (mut laid, mut tick) = (Vec::new(), None);
-        for (id, place) in places.iter() {
-            let mascot = (self.mascots.entry(Arc::clone(id)))
-                .or_insert_with(|| Mascot::new(place.face, place.does, now));
-            mascot.set(place.face, place.does);
-            if !place.mask.bounds.intersects(&place.bounds) {
-                continue;
-            }
-            let face = mascot.element(SIZE, window, cx);
-            tick = tick.into_iter().chain(mascot.every(window, cx)).min();
-            let mut face = gpui_kit::div()
-                .opacity(place.opacity)
-                .child(face)
-                .into_any_element();
-            let room = place.bounds.size.map(AvailableSpace::Definite);
-            window.with_content_mask(Some(place.mask), |window| {
-                face.prepaint_as_root(place.bounds.origin, room, window, cx);
-            });
-            laid.push((face, place.mask));
-        }
-        self.tick = tick.map(|every| {
+impl Render for Face {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let element = self.mascot.element(SIZE, window, cx);
+        self.tick = self.mascot.every(window, cx).map(|every| {
             let wait = bot_face::next_tick(every, cx);
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
-        laid
+        element
     }
 }
 
-impl Render for Faces {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let this = cx.entity();
-        canvas(
-            move |_, window, cx| this.update(cx, |this, cx| this.lay(window, cx)),
-            |_, laid, window, cx| {
-                for (mut face, mask) in laid {
-                    window.with_content_mask(Some(mask), |window| face.paint(window, cx));
+/// The faces of the bots `list` has, by their rows' element IDs.
+#[derive(Default)]
+pub(super) struct Faces(HashMap<Arc<str>, Entity<Face>>);
+
+impl Faces {
+    /// Has each show what its bot does by `list`.
+    pub(super) fn follow(&mut self, list: &SessionList, cx: &mut App) {
+        let bots: HashMap<_, _> = (list.items().iter())
+            .filter_map(|&item| match item {
+                Item::Session(ix) => {
+                    let row = list.row_at(ix);
+                    Some((&row.element_id, (row.bot?, list.bot_does(row))))
                 }
-            },
-        )
-        .absolute()
-        .size_0()
+                _ => None,
+            })
+            .collect();
+        self.0.retain(|id, _| bots.contains_key(id));
+        for (id, shows) in bots {
+            let face = (self.0.entry(Arc::clone(id))).or_insert_with(|| Face::new(shows, cx));
+            face.update(cx, |face, cx| {
+                if face.shows != shows {
+                    face.shows = shows;
+                    face.mascot.set(shows.0, shows.1);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(super) fn of(&self, row: &str) -> Option<impl IntoElement> {
+        let room = StyleRefinement::default().size(SIZE).flex_shrink_0();
+        Some(self.0.get(row)?.clone().cached(room))
     }
 }
