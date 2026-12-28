@@ -70,7 +70,7 @@ rust-version = "1.100"
 # 1.22 uploads attachments and guards steers by turn. 1.37 queues the
 # messages sent while a session is busy. 1.38 keeps the order the user gives
 # pinned sessions and bots.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "3ca0a0e6121214cda733787e416481c96f8b2e86" }
+rho-protocol = "1.38.0"
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`). Cargo.lock keeps the GPUI Fast that Kit was released with;
 # move both together, on purpose.
