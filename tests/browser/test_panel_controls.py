@@ -547,7 +547,8 @@ def test_a_panel_on_a_phone_has_room_for_a_finger_and_a_keyboard(page, machine):
 
 
 def test_a_view_keeps_which_row_is_open(page, machine):
-    """The example has it in a `saved` value, so a reload finds it open."""
+    """The example has it in a `saved` value, so a reload finds it open, in the
+    panel, which is back too."""
     install(machine)
     open_session(page)
     page.click("toggle-right-panel")
@@ -562,7 +563,6 @@ def test_a_view_keeps_which_row_is_open(page, machine):
     expect(row).to_contain_text("Ask first")
     page.wait("the server to keep it", lambda: '2' in kept(machine))
     page.reload()
-    page.click("open-panel-gallery")
     expect(row).to_have_attribute("aria-expanded", "true")
     expect(note).to_have_value("Ask first")
 

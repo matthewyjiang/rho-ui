@@ -174,6 +174,9 @@ pub(crate) enum Key {
     WindowGeometry,
     /// The session last on screen and its machine and daemon IDs, as JSON.
     LastSession,
+    /// The tab that shows in the right panel, and its session, as JSON; see
+    /// `crate::right_panel::last_tab`.
+    LastTab,
     /// The draft on screen, by its ID, in a page's own database.
     LastDraft,
     /// The version of the page that last loaded itself anew for its server's
@@ -239,6 +242,7 @@ impl Key {
             #[cfg(not(target_family = "wasm"))]
             Key::WindowGeometry => "window-geometry",
             Key::LastSession => "last-session",
+            Key::LastTab => "last-tab",
             Key::LastDraft => "last-draft",
             Key::Reloaded => "reloaded",
             Key::LostInUpdate => "lost-in-update",

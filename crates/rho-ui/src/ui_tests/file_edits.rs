@@ -736,8 +736,7 @@ fn unsaved_text_outlives_the_app() {
     wait_shown(&mut ui, row);
     ui.click(row);
     ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
-    wait_shown(&mut ui, "open-surface-files");
-    ui.click("open-surface-files");
+    // So does Files, which showed.
     wait_shown(&mut ui, "files-entry-src");
     ui.click("files-entry-src");
     show(&mut ui, "files-entry-src/notes.txt");

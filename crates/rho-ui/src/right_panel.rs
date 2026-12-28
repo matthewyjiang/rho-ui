@@ -29,7 +29,8 @@
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
 //! has Agents and Brief, Agents showing. Any other session's Agents opens
-//! by itself once the session has an agent ([`TabSet::agents_offered`]).
+//! by itself once the session has an agent ([`TabSet::agents_offered`]). The
+//! tab that shows comes back in the next run ([`last_tab`]).
 //!
 //! Ghostty's shortcuts for tabs and splits ([`TerminalShortcut`]) act on
 //! the terminal with the keyboard, or else the one under the pointer.
@@ -50,6 +51,7 @@ mod files;
 mod follow;
 mod history;
 mod hooks;
+mod last_tab;
 mod links;
 mod note;
 mod panel;
@@ -98,6 +100,7 @@ use self::history::HistorySurface;
 #[cfg(test)]
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
+use self::last_tab::LastTab;
 use self::links::TabLinks;
 use self::note::{Note, NoteSurface};
 use self::panel::panel_icon;
@@ -742,6 +745,7 @@ pub(crate) struct RightPanel {
     sidebar: Entity<SidebarView>,
     /// Whether each machine trusts projects' hooks, for the Hooks surface.
     rho_settings: Entity<RhoSettings>,
+    last_tab: LastTab,
     /// The panel's, around every surface: whether it holds the keyboard
     /// says whether something in the panel does.
     focus: FocusHandle,
@@ -759,6 +763,7 @@ impl RightPanel {
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
         rho_settings: Entity<RhoSettings>,
+        own: StateDb,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let layout = cx.observe_global::<PanelLayout>(|this, cx| this.sync_shown(cx));
@@ -771,6 +776,16 @@ impl RightPanel {
         cx.subscribe(&unsaved, |this, _, _: &Saved, cx| this.read_changes(cx))
             .detach();
         cx.observe_global::<Panels>(Self::panels_changed).detach();
+        cx.on_app_quit(|this, _| {
+            this.leave_tab();
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, _| {
+            // Its window closed.
+            this.leave_tab();
+        })
+        .detach();
         Self {
             workspaces,
             unsaved,
@@ -780,6 +795,7 @@ impl RightPanel {
             prs,
             sidebar,
             rho_settings,
+            last_tab: LastTab::take(own),
             focus: cx.focus_handle(),
             _layout: layout,
             _children: children,
@@ -1556,8 +1572,12 @@ impl RightPanel {
         }
     }
 
-    /// Shows the tab `key` of the session on screen.
+    /// Shows the tab `key` of the session on screen, in place of the one the
+    /// last run may have left it.
     fn show(&mut self, key: TabKey, cx: &mut Context<'_, Self>) {
+        if let Some((session, _)) = &self.session {
+            self.last_tab.done(session);
+        }
         if let Some(set) = self.set_mut() {
             set.show(key);
         }
@@ -1637,6 +1657,7 @@ impl RightPanel {
             _ => {}
         }
         set.remove(|removed| removed == key);
+        self.last_tab.done(session);
         self.forget_closed_hover();
         self.sync_shown(cx);
         cx.notify();
@@ -2384,6 +2405,7 @@ fn failed_read(
 
 impl Render for RightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        cx.defer_in(window, Self::sync_tab);
         let body = match self.set() {
             None => message("No session open", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {

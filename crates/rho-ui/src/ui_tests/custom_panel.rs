@@ -636,10 +636,6 @@ fn a_field_the_view_keeps_has_the_last_letter() {
 
         program = Program::install(view, Ok(json!(1)), &mut ui);
         ui.open_old_session();
-        if ui.label("open-panel-tickets").is_none() {
-            ui.toggle_panel_key();
-        }
-        ui.click("open-panel-tickets");
         hears(&mut ui, &program, "starts", json!(["abc", ""]));
     });
 }
@@ -660,5 +656,93 @@ fn an_icon_there_is_none_of_is_named() {
         waits_for_label(&mut ui, "panel-icon", "Rho UI has no icon \"tickets\".");
         ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
         ui.shot("named");
+    });
+}
+
+/// The tab that showed is there again in the next run, in its session, unless
+/// it would start a shell or its panel is gone. The user's pick comes first,
+/// and a subagent's tab doesn't count.
+#[test]
+fn the_tab_that_showed_comes_back() {
+    let start = |state: &StateDb, daemon: &FakeDaemon| {
+        let machines = Machines::default();
+        Harness::open_on("last-tab", daemon.target(), None, machines, state.clone())
+    };
+    let run = |state: &StateDb, daemon: &FakeDaemon| {
+        let mut ui = start(state, daemon);
+        ui.open_old_session();
+        ui
+    };
+    let open_tabs = |ui: &mut Harness| {
+        ui.settle();
+        let app = ui.app.clone();
+        ui.cx.update(|cx| app.read(cx).panel_tabs(cx))
+    };
+    let open_surface = |ui: &mut Harness, surface| {
+        ui.act(|window, cx| {
+            window.dispatch_action(Box::new(crate::right_panel::OpenSurface(surface)), cx);
+        });
+    };
+    alone(|| {
+        let daemon = FakeDaemon::start(Script {
+            replay_turns: 4,
+            ..Script::default()
+        });
+        keep(&daemon, &["s1", "old"]);
+        let state = StateDb::in_memory();
+        let view = "import { Panel, Text } from \"rho-ui\"; export default () => <Panel><Text>Hi</Text></Panel>;";
+
+        let mut ui = run(&state, &daemon);
+        show(&mut ui, view, Ok(json!({})));
+        assert_eq!(open_tabs(&mut ui), [Surface::Custom]);
+        drop(ui);
+
+        let mut ui = run(&state, &daemon);
+        assert_eq!(open_tabs(&mut ui), [], "the panels aren't listed yet");
+        Program::install(view, Ok(json!({})), &mut ui);
+        assert_eq!(open_tabs(&mut ui), [Surface::Custom]);
+        ui.click("session-local-s1");
+        ui.wait_until("the other session", |_, _, app| {
+            app.active_session().is_some()
+        });
+        assert_eq!(open_tabs(&mut ui), [], "it is the other session's");
+        ui.click("session-local-old");
+        drop(ui);
+
+        let mut ui = run(&state, &daemon);
+        ui.cx.update(|cx| Panels::take(Vec::new(), cx));
+        assert_eq!(open_tabs(&mut ui), [], "its folder is gone");
+        ui.click("open-surface-files");
+        assert_eq!(open_tabs(&mut ui), [Surface::Files]);
+        drop(ui);
+
+        let mut ui = run(&state, &daemon);
+        assert_eq!(open_tabs(&mut ui), [Surface::Files]);
+        ui.toggle_panel_key();
+        drop(ui);
+
+        let mut ui = run(&state, &daemon);
+        ui.click("composer-usage");
+        assert_eq!(open_tabs(&mut ui), [Surface::Context], "the user's pick");
+        open_surface(&mut ui, Surface::Terminal);
+        drop(ui);
+
+        let mut ui = run(&state, &daemon);
+        assert_eq!(open_tabs(&mut ui), [], "a shell doesn't start by itself");
+        ui.send("subagent");
+        ui.wait_for_session("its subagent running", |session| {
+            session.state() == &RunState::Idle && !session.background().is_empty()
+        });
+        open_surface(&mut ui, Surface::Files);
+        ui.settle();
+        agents::open_the_subagent(&mut ui);
+        ui.click("open-surface-diff");
+        assert_eq!(open_tabs(&mut ui), [Surface::Diff]);
+        drop(ui);
+
+        let mut ui = start(&state, &daemon);
+        ui.open_working();
+        ui.open_old_session();
+        assert!(open_tabs(&mut ui).contains(&Surface::Files));
     });
 }

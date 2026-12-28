@@ -184,7 +184,6 @@ def test_a_panel_keeps_choices_opens_links_and_copies(page, machine):
     page.wait("the choice", lambda: "second: mine" in shown(page))
     page.wait("the server to keep it", lambda: '"mine"' in kept(machine))
     page.reload()
-    page.click("open-panel-rows")
     page.wait("the choice again", lambda: panel.count() and "second: mine" in shown(page))
 
 
