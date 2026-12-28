@@ -10,7 +10,7 @@ use rho_protocol::{
     BotChannelWebAccessParams, BotChannelWorkApprovalParams, BotChannelsParams,
     BotDiscordAddParams, BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel,
     BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState,
-    BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
+    BotVisibleChannel, DaemonFeature, DaemonId, Place, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -160,6 +160,21 @@ impl BotClient {
         self.daemon
             .client
             .request::<methods::BotSet>(&target!(self, BotSetParams::new(Some(name), None)))
+            .await?;
+        Ok(())
+    }
+
+    /// Puts the bot at `place` among the bots, on a daemon that keeps an
+    /// order ([`DaemonInfo::keeps_order`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the place or has no such bot, or the
+    /// connection is gone.
+    pub async fn place_bot(&self, place: Place) -> Result<(), DaemonError> {
+        self.daemon
+            .client
+            .request::<methods::BotSet>(&target!(self, BotSetParams::at_place(place)))
             .await?;
         Ok(())
     }

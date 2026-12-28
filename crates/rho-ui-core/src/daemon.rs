@@ -86,6 +86,7 @@ use crate::{
         Worktree,
     },
     surface::SurfaceAction,
+    RowPlace,
 };
 
 mod agents;
@@ -776,6 +777,7 @@ pub struct SessionSummary {
     parent_address: Option<SessionAddress>,
     started_by_machine: Option<MachineStarter>,
     mark: Option<SessionMark>,
+    place: Option<RowPlace>,
     runtime: Option<Runtime>,
     bot_channel: Option<String>,
 }
@@ -794,6 +796,7 @@ impl SessionSummary {
             parent_address: None,
             started_by_machine: None,
             mark: None,
+            place: None,
             runtime: None,
             bot_channel: None,
         }
@@ -807,6 +810,7 @@ impl SessionSummary {
             parent_address: session.parent_address,
             started_by_machine: session.started_by_machine,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
+            place: session.place,
             runtime: session.engine.and_then(Runtime::from_wire),
             bot_channel: session.bot_channel,
             ..Self::from_wire(session.summary)
@@ -874,6 +878,13 @@ impl SessionSummary {
     /// while it has no mark, and from a daemon that keeps none.
     pub fn mark(&self) -> Option<SessionMark> {
         self.mark
+    }
+
+    /// Where the user put the session among the pinned ones, as its daemon
+    /// keeps it; `None` while they never moved it, and from a daemon that
+    /// keeps no order ([`DaemonInfo::keeps_order`]).
+    pub fn place(&self) -> Option<&RowPlace> {
+        self.place.as_ref()
     }
 
     /// What runs the session's turns; `None` from a rho before 3.10, which

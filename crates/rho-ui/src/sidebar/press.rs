@@ -21,8 +21,16 @@ const STILL: Pixels = px(4.);
 
 /// A press whose release hasn't come.
 pub(super) struct Pressed {
-    row: RowId,
-    at: Point<Pixels>,
+    pub(super) row: RowId,
+    pub(super) at: Point<Pixels>,
+}
+
+impl Pressed {
+    /// Whether the pointer, at `position`, has moved no more than a hand
+    /// shakes.
+    pub(super) fn is_still(&self, position: Point<Pixels>) -> bool {
+        (position - self.at).magnitude() <= f64::from(STILL)
+    }
 }
 
 impl SidebarView {
@@ -69,14 +77,18 @@ impl SidebarView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                    let Some(Pressed { row, at }) = this.pressed.take() else {
-                        return;
-                    };
-                    let still = (event.position - at).magnitude() <= f64::from(STILL);
-                    if still && this.row_ids().contains(&row) {
-                        this.act_on(&row, cx);
-                    }
+                    this.release_press(event.position, cx);
                 }),
             )
+    }
+
+    /// Takes a release at `position` that no row took as its click.
+    pub(super) fn release_press(&mut self, position: Point<Pixels>, cx: &mut Context<'_, Self>) {
+        let Some(pressed) = self.pressed.take() else {
+            return;
+        };
+        if pressed.is_still(position) && self.row_ids().contains(&pressed.row) {
+            self.act_on(&pressed.row, cx);
+        }
     }
 }

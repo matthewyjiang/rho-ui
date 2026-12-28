@@ -57,14 +57,6 @@ pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
     }
 }
 
-/// When a session with `mark` was pinned, if it is.
-pub fn pinned(mark: Option<SessionMark>) -> Option<i64> {
-    match mark {
-        Some(SessionMark::Pinned { at }) => Some(secs(at)),
-        _ => None,
-    }
-}
-
 /// Whether `mark` says the session is Done, rho's mark or the user's,
 /// with no activity since, given its last activity `updated`.
 pub fn marked_done(mark: Option<SessionMark>, updated: i64) -> bool {

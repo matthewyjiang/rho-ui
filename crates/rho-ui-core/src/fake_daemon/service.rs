@@ -344,6 +344,7 @@ pub(super) fn detailed(
     )
     .with_parent_address(session.parent_address.clone())
     .with_started_by_machine(session.started_by_machine.clone())
+    .with_place(session.place.clone())
     .with_bot_channel(session.bot_channel.clone());
     match runtimes {
         RuntimeMethods::Absent => row,
@@ -1454,6 +1455,7 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.extend(ALWAYS_NAMED);
+        features.extend(state.keeps_order().then_some(DaemonFeature::CustomOrder));
         if state.uploads.is_some() {
             features.extend([
                 DaemonFeature::SessionUploads,
@@ -2388,6 +2390,7 @@ impl Service for Fake {
             ));
         }
         let at = state.mark_time();
+        let place = params.place.filter(|_| state.keeps_order());
         let mark = match &params.mark {
             None => None,
             Some(new) => Some(crate::SessionMark::stamp(new, at).ok_or_else(|| {
@@ -2404,7 +2407,11 @@ impl Service for Fake {
                 format!("session {} has saved nothing yet", params.session),
             ));
         }
-        session.remark(mark.clone());
+        // A session moved stays pinned since when it was.
+        let pinned = |mark: &_| matches!(mark, Some(rho_protocol::SessionMark::Pinned { .. }));
+        let moved = place.is_some() && pinned(&session.mark);
+        let mark = if moved { session.mark.clone() } else { mark };
+        session.remark(mark.clone(), place);
         Ok(SessionMarkResponse::new(mark))
     }
 
@@ -2978,6 +2985,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
             usage: None,
+            activity: None,
             inputs: session.inputs(),
         }),
     };

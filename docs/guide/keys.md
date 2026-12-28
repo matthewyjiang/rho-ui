@@ -26,12 +26,12 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>Enter</kbd> | Send or steer, unless [set](./appearance#sending) to <kbd>Ctrl</kbd>+<kbd>Enter</kbd> |
 | <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Alt</kbd>+<kbd>Enter</kbd> | New line |
 | <kbd>Alt</kbd>+<kbd>Enter</kbd>, in a turn | Send [after it](./steering#after-the-turn) |
-| <kbd>Ctrl</kbd>+<kbd>V</kbd>, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on any platform | Paste text, an image, or a copied file |
+| <kbd>Ctrl</kbd>+<kbd>V</kbd>, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on any platform | Paste text, an image or a file |
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
 | <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
-| <kbd>Escape</kbd> | Close the completion menu, cancel an unchanged message edit, or stop a running turn |
+| <kbd>Escape</kbd> | Close the completion menu, cancel an unchanged edit, or stop the turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
 ## Approvals, plans and questions
@@ -40,7 +40,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | --- | --- |
 | <kbd>Tab</kbd> | Move from a new approval or plan to its answers. Until then, <kbd>Space</kbd> and <kbd>Enter</kbd> do nothing |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll a long command or plan until you <kbd>Tab</kbd> to the answers |
-| <kbd>Escape</kbd> | Go to the composer, keeping the answers you've entered. Press it again to stop the turn. In a request for a secret, decline it |
+| <kbd>Escape</kbd> | Go to the composer, keeping your answers. Pressed again, stop the turn. In a request for a secret, decline it |
 
 ## Project window
 
@@ -58,7 +58,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll it, from the composer too, unless the text there scrolls |
 | <kbd>Alt</kbd>+<kbd>Up</kbd>, <kbd>Alt</kbd>+<kbd>Down</kbd> | Go to the previous or next turn |
 | <kbd>Alt</kbd>+<kbd>U</kbd>, or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> on macOS | Next [waiting question](./replies) |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move to the next and previous match, <kbd>Escape</kbd> closes. With no session open, it goes to **Filter sessions** |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> go through the matches, <kbd>Escape</kbd> closes. With no session open, it goes to **Filter sessions** |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search conversations |
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom; <kbd>Ctrl</kbd>+<kbd>C</kbd> copies the image; <kbd>Escape</kbd> closes it.
@@ -73,7 +73,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 ## Lists
 
-The sidebar, Agents, Files, and what folds in the transcript are one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves.
+The sidebar, Agents, Files, and what folds in the transcript are one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves. In the sidebar, <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Down</kbd> [moves the row](./session-list).
 
 ## Terminal
 

@@ -1,5 +1,5 @@
 //! A machine's bot heads the list with a row of its own, always there and
-//! always in the same place: its private chat's. The sessions that answer in
+//! where the user put it among the bots: its private chat's. The sessions that answer in
 //! its Discord channels fold under it, as those a session started do under
 //! that one, though Rho names them no starter and lists them only while they
 //! have a job or a pin. What no list has gets a row that stands in for it, of
@@ -340,7 +340,7 @@ mod tests {
             rebuild(&mut list, 40);
             assert_eq!(shown(&list), ["helper", "a"]);
             let row = list.row(&id("chat")).expect("its row");
-            assert_eq!((row.shelf, row.pinned), (Shelf::Active, None));
+            assert_eq!((row.shelf, &row.pinned), (Shelf::Active, &None));
         }
         let now = Some(TurnInstant::now());
         list.set_live(live("chat", None, Activity::Working(now)), 0, None, 40);

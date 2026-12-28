@@ -17,7 +17,7 @@ use std::{
 use crate::{Kind, SessionKey, TurnInstant};
 
 use super::{
-    family::{Families, Rank},
+    family::{Families, FamilyMarks, Rank},
     headline::Headline,
     shelf::Shelf,
     Activity, Attention, Family, Part, Row, SessionList, Status,
@@ -76,10 +76,19 @@ impl SessionList {
     /// Where row `ix` is drawn: with its main session, if that works.
     pub(super) fn part_of(&self, families: &Families, ix: usize) -> Part {
         let top = &self.rows[families.starter(ix).unwrap_or(ix)];
-        match self.spots.rows.get(&top.id) {
-            Some(spot) if spot.working => Part::Working,
-            _ => top.shelf.into(),
+        if self.is_under_working(top) {
+            Part::Working
+        } else {
+            top.shelf.into()
         }
+    }
+
+    /// Whether the main session `row` is under Working.
+    pub(super) fn is_under_working(&self, row: &Row) -> bool {
+        self.spots
+            .rows
+            .get(&row.id)
+            .is_some_and(|spot| spot.working)
     }
 
     /// Whether the user has row `ix`, or one of the family it heads, on
@@ -90,9 +99,27 @@ impl SessionList {
             .any(|&ix| self.is_on_screen(ix) || self.in_use.contains(&self.rows[ix].id))
     }
 
-    /// What row `ix` sorts by in the grouped list, if it has a spot there.
-    pub(super) fn held_rank(&self, ix: usize) -> Option<Rank> {
-        Some(self.spots.rows.get(&self.rows[ix].id)?.rank)
+    /// What row `ix` sorts by in its part, if it lists there. One at work
+    /// sorts as it did before, to not move meanwhile, unless a search or
+    /// filter lists each match with its own rank.
+    pub(super) fn sorts_by(&self, ix: usize) -> Option<Rank> {
+        let row = &self.rows[ix];
+        let spot = (self.spots.rows.get(&row.id)).filter(|_| self.is_grouped());
+        spot.map(|spot| spot.rank).or_else(|| self.rank(row))
+    }
+
+    /// Whether the active row `ix` would show under Working by `clock` if it
+    /// weren't pinned.
+    pub(super) fn goes_to_working(
+        &self,
+        families: &Families,
+        ix: usize,
+        clock: TurnInstant,
+    ) -> bool {
+        let row = &self.rows[ix];
+        matches!(row.family, Family::Top(marks) if runs(row, marks))
+            && !self.stays_shown(families, ix)
+            && self.due_in(families, ix, clock).is_none()
     }
 
     /// Works out each active row's spot as of `clock` from its last one.
@@ -121,8 +148,7 @@ impl SessionList {
             if shelved || !row.saved {
                 continue;
             }
-            let runs =
-                marks.busy && marks.rank.attention >= Attention::Rests && row.kind != Kind::Lead;
+            let runs = runs(row, marks);
             let used = self.stays_shown(families, ix);
             let held = runs || used || gone;
             let mut spot = was.copied().filter(|_| held).unwrap_or(Spot {
@@ -166,6 +192,12 @@ impl SessionList {
             .min()
             .filter(|left| !left.is_zero())
     }
+}
+
+/// Whether `row`, whose family comes to `marks`, works without the user. A
+/// lead never leaves its section for it.
+fn runs(row: &Row, marks: FamilyMarks) -> bool {
+    marks.busy && marks.rank.attention >= Attention::Rests && row.kind != Kind::Lead
 }
 
 #[cfg(test)]

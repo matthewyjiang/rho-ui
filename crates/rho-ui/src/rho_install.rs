@@ -1082,6 +1082,7 @@ mod tests {
             fit: crate::machines::Fit::Fits,
             serves: crate::machines::Serves::Host,
             updates_rho: true,
+            keeps_order: true,
         };
         for (state, upgrade, want) in cases {
             assert_eq!(

@@ -193,7 +193,8 @@ impl SidebarView {
             Some(actions) => (None, Some(actions)),
             None => (None, Some(self.state_mark(row, clock, cx))),
         };
-        let pin = (row.pinned.is_some()).then(|| {
+        let pinned = self.is_pinned(row);
+        let pin = pinned.then(|| {
             // The slot's padding hangs outside, so the icon ends near the
             // state under it.
             let pin = Self::pin_mark(row, state, window, cx);
@@ -233,7 +234,7 @@ impl SidebarView {
             does,
             pr.as_ref().map(|mark| mark_label(mark).into()),
             lead.map(|lead| format!("from {}", lead.display_title()).into()),
-            row.pinned.is_some().then(|| "pinned".into()),
+            pinned.then(|| "pinned".into()),
         ]);
         let inner = v_flex()
             .min_w_0()
@@ -277,6 +278,7 @@ impl SidebarView {
                     .children(self.faces.of(&row.element_id))
             })
             .child(inner);
+        let inner = self.liftable(inner, row);
         self.row_frame(row, lines.height(), state, words, inner, cx)
     }
 

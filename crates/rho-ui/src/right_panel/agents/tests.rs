@@ -132,6 +132,7 @@ fn family(statuses: &[(&str, Status)]) -> SessionList {
         cwd: PathBuf::from("/w"),
         title: Some(id.into()),
         updated: 1,
+        place: None,
         mark: None,
         workspace: 0,
         added: Vec::new(),

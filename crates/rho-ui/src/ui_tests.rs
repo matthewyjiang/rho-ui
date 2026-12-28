@@ -168,6 +168,7 @@ mod model_groups;
 mod model_prompts;
 mod models;
 mod motion;
+mod moving;
 mod narrow_transcript;
 mod narrow_window;
 mod needs_you;
