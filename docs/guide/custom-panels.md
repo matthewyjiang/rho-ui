@@ -2,44 +2,98 @@
 title: Custom panels
 ---
 
-A custom panel shows data that a program of yours gives, such as your team's tickets, in a tab of the right panel. Open it from the list in an empty panel or from **+**.
+A custom panel is a tab of your own in the right panel: your builds, your team's tickets, a robot's battery. It has two parts. A **program** in any language gives the data, and a **view** in TypeScript draws it. There is nothing to install or build.
 
-A panel is a folder in `panels` beside the settings file: `~/.config/rho-ui/panels/<name>/` (`$XDG_CONFIG_HOME/rho-ui/panels/<name>/`) on Linux and macOS, `%APPDATA%\rho-ui\config\panels\<name>\` on Windows. It holds two files:
+## Your first panel
 
-- **`panel.json`** names the panel and its program:
+The starter is a small to-do list. Copy it into [the panels folder](./files):
 
-  ```json
-  {
-    "title": "Tickets",
-    "command": ["python3", "tickets.py"],
-    "icon": "ticket",
-    "components": 1
-  }
-  ```
+```bash
+mkdir -p ~/.config/rho-ui/panels/todo
+cd ~/.config/rho-ui/panels/todo
+curl -fsSL https://github.com/matthewyjiang/rho-ui/archive/main.tar.gz |
+  tar xz --strip-components=4 rho-ui-main/examples/panels/starter
+```
 
-  `command` is the program and its arguments. No shell reads it. `./tickets` is a program in the panel's folder. `icon`, `$schema` and `components`, the version of Rho UI's components it is made for (now 1), are optional.
-- **`view.tsx`** draws the data. It can be up to 1 MiB, and imports what it draws with from `rho-ui`.
+On Windows, in PowerShell:
 
-Rho UI follows the folder, so a saved edit counts at once. Only add panels you trust: a panel's program runs as you. A project or a session can't add one.
+```powershell
+mkdir $env:APPDATA\rho-ui\config\panels\todo
+cd $env:APPDATA\rho-ui\config\panels\todo
+curl.exe -fsSLo starter.tgz https://github.com/matthewyjiang/rho-ui/archive/main.tar.gz
+tar xzf starter.tgz --strip-components=4 rho-ui-main/examples/panels/starter
+del starter.tgz
+```
 
-## The program
+The starter's program needs Python. Open the right panel and pick **To do** from its list, or from **+** if it shows something else. Now change a word in `view.tsx` and save. The panel changes with it.
 
-Rho UI runs the program once for each call, in the panel's folder, with the call's name as the last argument and one line of JSON on stdin. The program prints its answer as JSON and exits.
+![The starter beside a session](/shots/panel-starter.webp)
 
-| Call | When | stdin | Time limit |
-| --- | --- | --- | --- |
-| `show` | While the panel is on screen, 5 seconds after the last answer | `{}` | 20 s |
-| `read` | The view asks for the details of one thing | `{"name": …, "args": …}` | 20 s |
-| `act` | You do something in the panel | `{"name": …, "args": …}` | 60 s |
+## What is in the folder
 
-- **An answer** is `{"data": …}`, up to 2 MiB. The panel's data comes from `show` alone, which runs again right after each `act`.
-- **An error** is `{"error": "…"}`, in words for you. A program that exits with another status than 0 fails with its last line on stderr.
-- **An `act` is never sent twice.** If its answer gets lost, the panel says that it isn't known whether it was done.
+The folder's name is the panel's. `panel.json` says what to show and what to run:
 
-If a call takes too long, prints too much or nobody waits for it any more, Rho UI ends the program and what it started (on Windows, only the program). A program that exits may leave something running, such as a browser it opened. Give that an output of its own, or the call takes a second longer. If the app quits during a call, the program finishes by itself.
+```json
+{
+  "$schema": "https://matthewyjiang.github.io/rho-ui/schemas/panel.json",
+  "title": "To do",
+  "icon": "list-checks",
+  "command": ["python3", "todo.py"],
+  "windows": ["py", "todo.py"],
+  "components": 1
+}
+```
 
-[The example](https://github.com/matthewyjiang/rho-ui/tree/main/examples/panels/tickets) lists tickets, and its program, in Python, keeps a note for each.
+- **`$schema`** has your editor complete and check this file.
+- **`icon`** is one of [the icons](./panel-components#icons) Rho UI has.
+- **`command`** is the program and its arguments, run in the panel's folder. `./todo` is a program in that folder, and `python3` one on your PATH. No shell reads it, so `~` and `$HOME` mean nothing.
+- **`windows`** is the command on Windows, if it differs.
+- **`components`** is the version of the [components](./panel-components) the panel is made for, now 1. A Rho UI with an older version says which one the panel needs, and to update Rho UI.
 
-## In a browser
+`view.tsx` draws the data and asks the program to act:
 
-With [`rho-ui serve`](./browser), panels come from the folder on the server's machine, and their programs run there. When the page closes, `show` and `read` end, and an `act` goes on until it is done or its time is over. What you choose in a panel, such as a filter, is kept with the server's Rho UI. If the app there is open too, each shows the other's choices once it starts again, and the last one counts. A page opened from a [guest link](./guest-links) has no custom panels.
+```tsx
+import { act, Button, data, Field, List, Panel, Row, signal } from "rho-ui";
+
+type Todo = { id: string; title: string };
+
+const todos = data<Todo[]>();
+const title = signal("");
+
+async function add() {
+  await act("add", { title: title() });
+  title.set("");
+}
+
+export default () => (
+  <Panel>
+    <Field label="New" value={title()} onChange={title.set} onSubmit={add} />
+    <Button label="Add" disabled={!title()} onPress={add} />
+    <List items={todos()} empty="Nothing to do.">
+      {(todo) => (
+        <Row
+          title={todo().title}
+          end={<Button label="Done" onPress={() => act("done", { id: todo().id })} />}
+        />
+      )}
+    </List>
+  </Panel>
+);
+```
+
+`todo.py` keeps the list in a file and prints it as JSON. `tsconfig.json` lets your editor complete and check the view.
+
+## Go on
+
+- [The program](./panel-program): what it is asked, and how it answers.
+- [The view](./panel-view): data, actions, and errors.
+- [Components](./panel-components) and [controls](./panel-controls): what a view is made of.
+- [Share a panel](./panel-sharing): install one from GitHub, or publish yours.
+
+To have an agent write one, give it a link to this page and say what the panel should show.
+
+## Where it runs
+
+A panel's program runs as you, on the computer Rho UI runs on. In a browser, that is the computer that runs [`rho-ui serve`](./browser), and the panels are the ones in its folder. What you choose in a panel, such as a filter, is kept there too. If the app there is open as well, each shows the other's choices once it starts again, and the last one counts. A page opened from a [guest link](./guest-links) has no custom panels.
+
+Only add panels you trust. Rho UI takes none from a project, but an agent that can write to your files can add one.

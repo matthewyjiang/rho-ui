@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "es2023",
+    "lib": ["es2023"],
+    "types": [],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "jsxImportSource": "rho-ui",
+    "paths": {
+      "rho-ui": ["./rho-ui.d.ts"],
+      "rho-ui/jsx-runtime": ["./rho-ui.d.ts"]
+    }
+  }
+}

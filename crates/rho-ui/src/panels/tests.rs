@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 #[cfg(unix)]
 use super::repo_tests::Rig;
-use super::{compile, folder, program, Answer, Host, Panel, Panels, View, POLL};
+use super::{compile, editor, folder, program, Answer, Host, Panel, Panels, View, POLL};
 #[cfg(unix)]
 use crate::serve::in_process::InProcess;
 use crate::{right_panel::Visibility, themes::folder::Watch};
@@ -278,6 +278,7 @@ fn a_page_follows_the_folder() {
         }
     };
     assert_eq!(next().len(), 1);
+    assert!(panels.join(".rho-ui/rho-ui.d.ts").exists());
     std::fs::write(panels.join("it/view.tsx"), "export default 23;").unwrap();
     assert_eq!(next().len(), 1);
     server.cut_off();
@@ -341,25 +342,60 @@ fn a_panel_for_newer_components_says_so() {
     assert!(goes_along("\"showInOpenedSession\": 0").is_err());
 }
 
-/// The desktop app hears of an edit inside a panel's folder. A wrong
+/// An editor gets the types once there is a panel, and who has none gets no
+/// folder. Those of another version, which may run too, stay until the next
+/// start. A panel shows where they can't be written.
+#[test]
+fn an_editor_gets_the_types_once_there_is_a_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let panels = dir.path().join(folder::NAME);
+    let cx = TestAppContext::single();
+    let shown = || {
+        cx.update(|cx| {
+            folder::show(&panels, cx);
+            Panels::all(cx).len()
+        })
+    };
+    assert_eq!(shown(), 0);
+    assert!(!panels.exists());
+
+    write_panel(&panels, "it", &["true"]);
+    assert_eq!(shown(), 1);
+    let types = panels.join(".rho-ui/rho-ui.d.ts");
+    let read = || std::fs::read_to_string(&types).unwrap();
+    let ours = read();
+    std::fs::write(&types, "another version's").unwrap();
+    assert_eq!(shown(), 1);
+    assert_eq!(read(), "another version's");
+    let starts = || editor::write(&panels, &folder::read(&panels).unwrap());
+    starts();
+    assert_eq!(read(), ours);
+
+    std::fs::remove_dir_all(panels.join(".rho-ui")).unwrap();
+    std::fs::write(panels.join(".rho-ui"), "in the way").unwrap();
+    starts();
+    assert_eq!(shown(), 1);
+}
+
+/// The desktop app hears of the first panel, before which there is no folder,
+/// and of an edit inside a panel's folder. A wrong
 /// `panel.json` says why, and costs no other panel anything.
 #[test]
 fn the_app_follows_the_folder() {
     thread_local!(static FOLDER: RefCell<PathBuf> = RefCell::default());
     let reload = |cx: &mut gpui_kit::App| {
-        let folders = folder::read(&FOLDER.with_borrow(Clone::clone));
-        Panels::take(folders.expect("they list"), cx);
+        folder::show(&FOLDER.with_borrow(Clone::clone), cx);
     };
     let dir = tempfile::tempdir().unwrap();
     let panels = dir.path().join(folder::NAME);
     FOLDER.set(panels.clone());
-    write_panel(&panels, "a", &["true"]);
-    write_panel(&panels, "b", &["true"]);
     let cx = TestAppContext::single();
     cx.update(reload);
     let _watch = cx.update(|cx| {
         Watch::start(&panels, notify::RecursiveMode::Recursive, reload, cx).expect("a watch")
     });
+    write_panel(&panels, "a", &["true"]);
+    write_panel(&panels, "b", &["true"]);
     let wait = |failed: [bool; 2]| {
         until("the app shows the edit", || {
             cx.run_until_parked();

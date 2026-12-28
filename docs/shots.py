@@ -34,6 +34,9 @@ SHOTS = {
     "pr-overview-board": "pr-overview",
     "pull-request-pr": "pull-request-pr",
     "recorded-session": "work-steps",
+    "panel-example-starter": "panel-starter",
+    "panel-example-gallery-alone": "panel-gallery",
+    "panel-example-dialog-alone": "panel-dialog",
 }
 
 root = Path(__file__).resolve().parent.parent

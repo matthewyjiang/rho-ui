@@ -201,3 +201,13 @@
 /rho-ui/guide/triggers.html
 /rho-ui/guide/session-messages
 /rho-ui/guide/session-messages.html
+/rho-ui/guide/panel-program
+/rho-ui/guide/panel-program.html
+/rho-ui/guide/panel-view
+/rho-ui/guide/panel-view.html
+/rho-ui/guide/panel-components
+/rho-ui/guide/panel-components.html
+/rho-ui/guide/panel-controls
+/rho-ui/guide/panel-controls.html
+/rho-ui/guide/panel-sharing
+/rho-ui/guide/panel-sharing.html
