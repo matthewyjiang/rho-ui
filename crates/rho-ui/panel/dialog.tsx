@@ -1,5 +1,5 @@
 // A question or a form over the panel, in the panel's own box.
-import { cleanup, context, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, context, Scroll, signal, Text, View } from "nsh";
 import { Dialog as Base } from "nsh/base";
 import { action, Trouble, Where, within, type Place } from "rho-ui/action";
 import { Column, Drawing } from "rho-ui/button";
@@ -16,6 +16,8 @@ export const Asking = context<{ confirm?: () => void; close: () => void } | null
 const dialogs = new Map<string, { shown: boolean; closes: number }>();
 
 export function Dialog(props: Props) {
+  // nsh draws the box anew when what this reads changes, also when it stays true, as `!!form()` does while a field writes to `form`.
+  const open = computed(() => props.open);
   const where = within(() => props.title);
   const kept = () => {
     const place = `${where.name()}/${where.id()}`;
@@ -23,12 +25,14 @@ export function Dialog(props: Props) {
     if (!dialog) dialogs.set(place, (dialog = { shown: false, closes: 0 }));
     return dialog;
   };
-  const close = () => { kept().closes++; props.onClose(); };
+  // Of the box on screen, whose title may change.
+  let dialog = kept();
+  const close = () => { dialog.closes++; props.onClose(); };
   return (
-    <Base open={props.open} animation="fade" onOpenChange={({ open }) => { if (!open) close(); }}
+    <Base open={open()} animation="fade" onOpenChange={({ open }) => { if (!open) close(); }}
       accessibilityLabel={props.title} role={props.confirm ? "alertdialog" : "dialog"}
       class="flex-1 px-4 pt-4" style={{ paddingBottom: "calc(env(keyboard-inset-height) + 16px)" }}>
-      <Column><Opened {...props} onClose={close} where={where} dialog={kept()} /></Column>
+      <Column><Opened {...props} onClose={close} where={where} dialog={(dialog = kept())} /></Column>
     </Base>
   );
 }
