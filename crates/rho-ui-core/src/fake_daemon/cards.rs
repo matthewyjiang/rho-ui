@@ -42,6 +42,8 @@ pub enum FakeSubject {
     /// How work the bot asked its person for ended: with this session, on
     /// the linked machine of this id if not on the bot's own.
     BotApproval(&'static str, Option<&'static str>),
+    /// What the person answered on a surface.
+    Answer,
 }
 
 impl FakeSubject {
@@ -80,6 +82,7 @@ impl FakeSubject {
                 machine: machine
                     .map(|id| DaemonId::try_from(id.to_owned()).expect("a daemon's id")),
             },
+            Self::Answer => NotificationSubject::Answer,
         }
     }
 
@@ -116,6 +119,7 @@ impl FakeSubject {
                 ("Rho", "you", None, Some(why))
             }
             Self::BotApproval(..) => ("Rho", "you", None, None),
+            Self::Answer => ("user", "session", None, Some("on surface plan")),
         }
     }
 }
@@ -314,6 +318,20 @@ pub const REPORTED: FakeCard = FakeCard {
     body: "Every row was measured again on each frame.\n\n\
         - **Before:** 41 ms a frame\n- **After:** 6 ms a frame\n\n\
         The fix is in `transcript/heights.rs`. Shall I open the pull request?",
+};
+
+/// What the person answered on a surface, which begins a turn.
+pub const ANSWERED: FakeCard = FakeCard {
+    id: "n-answer",
+    title: "Which color? Blue",
+    subject: FakeSubject::Answer,
+    items: &[(
+        NotificationOutcome::Update,
+        NotificationUrgency::Routine,
+        NotificationTone::Neutral,
+        "Which color? Blue",
+    )],
+    body: "",
 };
 
 /// The session of the work the bot was let start.

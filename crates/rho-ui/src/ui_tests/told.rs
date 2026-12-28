@@ -340,7 +340,8 @@ fn page_in_before(ui: &mut Harness, id: &SessionId, call: &str) {
 fn a_bots_chat_has_the_line_after_its_first_turn() {
     let (mut ui, id) = bot::open_chat("told-bot-first");
     scale_window(&mut ui, 100, (1000., 1600.));
-    let first = [from(SCROLL, "Done.")];
+    // What the bot wrote shows in a turn that its person wrote in.
+    let first = [Delivered::Prompt("Hello."), from(SCROLL, "Done.")];
     told(&mut ui, &id, &first, "Nothing to do.");
     let posts = Delivered::Post("", "It is done.", Ok(()));
     told(&mut ui, &id, &[from(MENU, "Done."), posts.clone()], "");

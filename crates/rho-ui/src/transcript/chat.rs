@@ -1,7 +1,8 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
 //! and a box for each message it sent. What it did for
-//! that shows only with details; how a turn ended that gave no answer always
-//! does. Others' messages are drawn as they were typed, never as Markdown.
+//! that shows only with details; how a turn ended that gave no answer to
+//! someone who wrote always does, as does one cut short. Others' messages are
+//! drawn as they were typed, never as Markdown.
 
 mod participant;
 
@@ -75,8 +76,8 @@ enum ChatRow {
     /// Said in it, by whomever, a surface to use, how what the bot asked for
     /// ended, or a handoff to another model.
     Said,
-    /// What the bot wrote last in a turn that gave no answer: it shows in
-    /// place of a message.
+    /// What the bot wrote last in a turn that gave no answer to its person,
+    /// who wrote in it: it shows in place of a message.
     Unsent,
     /// A message on its way or refused, which shows with details alone.
     NotSent,
@@ -88,9 +89,18 @@ enum ChatRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ending<'a> {
     Cut(&'a CutShort),
-    /// It sent nothing here, not even a reaction. In a private chat, with
-    /// the entry of what it wrote last, if anything.
+    /// It sent nothing here, not even a reaction, though someone wrote. In a
+    /// private chat, with the entry of what it wrote last, if anything.
     Silent(Option<usize>),
+}
+
+/// Whether someone wrote `entry` in the chat, or answered so on a surface.
+fn is_from_person(entry: &Entry) -> bool {
+    match entry {
+        Entry::User(message) => message.origin().is_none() || message.asked().is_some(),
+        Entry::Notice(notice) => notice.is_answer(),
+        _ => false,
+    }
 }
 
 /// The messages of `entry`, if it came from Discord.
@@ -375,9 +385,7 @@ impl Transcript {
         };
         match &entries[ix] {
             // Rho's own prompts are none of the chat.
-            Entry::User(message) if message.origin().is_some() && message.asked().is_none() => {
-                ChatRow::Detail
-            }
+            entry @ Entry::User(_) if !is_from_person(entry) => ChatRow::Detail,
             // A handoff may take a while, and offers Retry if it fails.
             Entry::User(_) | Entry::Surface(_) | Entry::Handoff(_) => ChatRow::Said,
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
@@ -417,10 +425,14 @@ impl Transcript {
         }
         // It may have begun, and sent something, in older history.
         let is_whole = joined.start > 0 || self.older == super::Older::None;
-        if !is_whole || !self.timeline.is_answered(last, entries) {
+        if !is_whole
+            || !self.timeline.is_answered(last, entries)
+            // Nobody here waits for an answer of a turn that Rho or a
+            // session began: what the bot wrote is a note of its own.
+            || !self.asked_here(last, entries)
+        {
             return None;
         }
-        let mut asked = joined.clone();
         let mut ran = self.timeline.entries_of(joined);
         let mut said = entries[ran.clone()].iter();
         // A card is for the person alone.
@@ -433,21 +445,18 @@ impl Transcript {
         let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
         let wrote = ran.rfind(wrote).filter(|_| chat.private);
         match wrote {
-            // A post elsewhere is no answer, but says enough alone. Nobody
-            // here waits for one of a turn that Rho or a session began.
-            None if !asked.any(|turn| self.asked_here(turn, entries))
-                || said.any(|entry| sent(entry).is_some()) =>
-            {
-                None
-            }
+            // A post elsewhere is no answer, but says enough alone.
+            None if said.any(|entry| sent(entry).is_some()) => None,
             wrote => Some(Ending::Silent(wrote)),
         }
     }
 
-    /// Whether someone wrote what opens `turn` in this chat.
+    /// Whether someone wrote in the daemon's turn that `turn` is of.
     fn asked_here(&self, turn: usize, entries: &[Entry]) -> bool {
-        matches!(self.timeline.opener(turn, entries), Some(Entry::User(message))
-            if message.origin().is_none() || message.asked().is_some())
+        let (_, mut rows) = self.daemon_turn(self.timeline.turns()[turn], entries);
+        rows.any(|row| {
+            matches!(self.timeline.rows()[row], Row::Message(ix) if is_from_person(&entries[ix]))
+        })
     }
 
     /// What the bot reacted with to entry `ix`, the message that began its

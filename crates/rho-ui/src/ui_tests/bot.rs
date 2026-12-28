@@ -3,11 +3,11 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, MeshMethods, NextHandoff, Pose, StreamPart, CARDS,
+        BotMethods, Delivered, MeshMethods, NextHandoff, Pose, StreamPart, ANSWERED, CARDS,
         REFUSED_BOT_TOKEN, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
-    DiscordMessage, HandoffState, Origin,
+    DiscordMessage, HandoffState, Origin, RhoNotice,
 };
 use serde_json::json;
 
@@ -1672,6 +1672,70 @@ fn a_turn_that_sends_nothing_says_so_without_details() {
     ui.fake().pose(id.as_str(), Pose::Approval("rm -r build"));
     ui.wait_until("what it asks", |window, _, _| {
         is_visible(window, "approval-allow-once")
+    });
+}
+
+/// What the bot wrote in a turn its person had no part in is a note of its
+/// own, which only details show. It still shows in place of a message in a
+/// turn they joined, or began on a surface.
+#[test]
+fn only_a_turn_its_person_wrote_in_shows_unsent_text() {
+    let (mut ui, id) = open_chat("bot-notes");
+    // The list draws only what is in view.
+    scale_window(&mut ui, 100, (1000., 2400.));
+    let session = Origin::Session {
+        id: "w1".into(),
+        title: Some("Fix the scrolling".to_owned()),
+        on: None,
+    };
+    let session = Delivered::Message(session, "It's merged.");
+    let restart = Delivered::Message(Origin::Rho(RhoNotice::Restart), "Go on.");
+    let (own, theirs) = (false, true);
+    let turns = [
+        (vec![Delivered::Card(&CARDS[0])], "The test failed.", own),
+        (vec![restart], "It still fails.", own),
+        (
+            vec![session.clone(), Delivered::Prompt("And the tests?")],
+            "They pass.",
+            theirs,
+        ),
+        // The answer right after it began the next turn, not this one.
+        (vec![session], "Noted.", own),
+        (vec![Delivered::Card(&ANSWERED)], "Blue it is.", theirs),
+        (vec![Delivered::Card(&CARDS[4])], "Nothing to do.", own),
+    ];
+    for (delivered, reply, _) in &turns {
+        let before = ui.session().entries().len();
+        ui.fake().deliver_messages(&id, delivered, reply);
+        ui.wait_for_session("the turn", |session| {
+            session.entries().len() > before && !session.state().is_busy()
+        });
+    }
+    ui.settle();
+    ui.shot("plain");
+    let shown = |ui: &mut Harness| {
+        let mut texts = Vec::new();
+        ui.act(|window, _| {
+            let drawn = gpui_kit::base::test_support::texts(window);
+            texts.extend(drawn.iter().map(|text| text.text().to_string()));
+        });
+        turns
+            .each_ref()
+            .map(|(_, reply, _)| texts.iter().any(|text| text == reply))
+    };
+    let theirs = turns.each_ref().map(|(_, _, theirs)| *theirs);
+    assert_eq!(shown(&mut ui), theirs);
+    assert!(!ui.labels_seen().contains("Ended without an answer."));
+
+    show_details(&mut ui);
+    ui.shot("details");
+    assert_eq!(shown(&mut ui), turns.each_ref().map(|_| true));
+    ui.act(|window, _| {
+        let unsent = window.find_all_by_label("Not sent as a message");
+        assert_eq!(
+            unsent.len(),
+            theirs.iter().filter(|theirs| **theirs).count()
+        );
     });
 }
 
