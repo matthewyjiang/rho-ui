@@ -60,6 +60,14 @@ export function Drawing(props: Drawn) {
   const over = signal(false);
   const at = self();
   const ink = () => (props.disabled ? "disabled-foreground" : LOOK[props.look].ink);
+  // Made once: nsh reads `tooltip` again with each other prop that changes, and a new one starts out hidden.
+  const hint = computed(() => (props.label ? undefined : (
+    // Not for the keyboard's focus, which Kit's shows no tooltip for either.
+    <Tooltip open={over()} onOpenChange={({ open, reason }) => over.set(open && reason === "hover")} placement="top" offset={12}
+      class="rounded-(--radius) border border-border bg-popover px-2 py-0.5 shadow-md transition-all duration-150" startingClass="opacity-0 translate-y-1">
+      <Text class="text-sm leading-[1.618] text-popover-foreground">{props.name}</Text>
+    </Tooltip>
+  )));
   const room = () => (props.label ? (small ? "h-6 px-2 gap-1" : "h-8 px-2.5 gap-2") : small ? "size-6" : "size-8");
   return (
     <Base
@@ -69,13 +77,7 @@ export function Drawing(props: Drawn) {
       accessibilityLabel={props.name ?? props.label}
       class={`min-h-(--finger) min-w-(--finger) max-w-full flex-row shrink-0 items-center justify-center ${at} rounded-(--radius) cursor-default
         ${room()} ${LOOK[props.look].rest} ${props.busy ? "opacity-80" : LOOK[props.look].live} ${RING}`}
-      tooltip={props.label ? undefined : (
-        // Not for the keyboard's focus, which Kit's shows no tooltip for either.
-        <Tooltip open={over()} onOpenChange={({ open, reason }) => over.set(open && reason === "hover")} placement="top" offset={12}
-          class="rounded-(--radius) border border-border bg-popover px-2 py-0.5 shadow-md transition-all duration-150" startingClass="opacity-0 translate-y-1">
-          <Text class="text-sm leading-[1.618] text-popover-foreground">{props.name}</Text>
-        </Tooltip>
-      )}
+      tooltip={hint()}
     >
       {props.busy ? <Spinner size={small ? 14 : 16} class={`tint-${ink()}`} /> : props.icon ? <Icon name={props.icon} size={small ? 14 : 16} class={`tint-${ink()}`} /> : null}
       {!!props.label && <Text class={`min-w-0 shrink text-sm leading-[1.25] text-${ink()}`} style={{ numberOfLines: 1 }}>{props.label}</Text>}

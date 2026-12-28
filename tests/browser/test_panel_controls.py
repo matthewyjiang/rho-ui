@@ -317,6 +317,91 @@ def test_segments_show_all_their_words(page, machine):
     expect(panel.get_by_role("radio")).to_have_text([f"{kind} 334" for kind in kinds])
 
 
+STEADY = """
+import {
+  Button, Checkbox, Dialog, Each, Field, Footer, If, List, Menu, MenuItem, Notice, Panel, Row, Search, Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
+} from "rho-ui";
+const tick = signal(0);
+const same = (value) => { tick(); return value; };
+const Clock = () => { setInterval(() => tick.set(tick() + 1), 100); return <Text>{`Tick ${tick()}`}</Text>; };
+const choices = () => same(["one", "two"].map((value) => ({ value, label: `The ${value}` })));
+const rows = () => same([{ id: 1 }, { id: 2 }]);
+const form = signal(null);
+const write = (typed) => form.set({ ...form(), ...typed });
+const no = () => {};
+export default () => (
+  <Panel>
+    <Tabs label="Tabs" choices={choices()} value={same("one")} onChange={no} />
+    <Toolbar end={same(true) && <Button label="End" onPress={no} />}>
+      <Search value={same("a")} placeholder={same("Search")} onChange={no} />
+      <Button icon={same("plus")} name={same("Add it")} look={same("ghost")} disabled={same(false)} onPress={same(no)} />
+    </Toolbar>
+    <Clock />
+    <Button label="Form…" onPress={() => form.set({ first: "", second: "" })} />
+    <Segmented label="Segmented" choices={choices()} value={same("one")} onChange={no} />
+    <Select label="Select" choices={choices()} value={same("one")} onChange={no} />
+    <Field label={same("Field")} value={same("a")} error={same("Wrong")} disabled={same(false)} onChange={no} />
+    <Checkbox label={same("Checkbox")} checked={same(true)} disabled={same(false)} onChange={no} />
+    <Switch label={same("Switch")} checked={same(true)} disabled={same(false)} onChange={no} />
+    <Notice tone={same("warning")} onClose={same(no)}>{same("Notice")}</Notice>
+    <Menu label={same("Menu")}>{same(true) && <MenuItem label={same("Item")} checked={same(true)} onPress={no} />}</Menu>
+    <Row title={same("Row")} icon={same("file")} note={same("note")} end={same(true) && <Button label="At end" onPress={no} />}
+      menu={<MenuItem label="In menu" onPress={no} />}><Text>Open</Text></Row>
+    <List items={rows()} empty={same("None")}>{(item) => <Row title={same(`Item ${item().id}`)} end={<Button label="Do" onPress={no} />}><Text>In</Text></Row>}</List>
+    <If when={same(true)}><Button label="In if" onPress={no} /></If>
+    <Each of={rows()} key={(item) => item.id}>{(item) => <Button label={`Each ${item().id}`} onPress={no} />}</Each>
+    <Footer><Button label={same("Foot")} onPress={no} /></Footer>
+    <Dialog open={!!form()} title={same("Form")} onClose={() => form.set(null)} confirm={{ label: same("Save"), disabled: !form()?.second, onPress: no }}>
+      <Field label="First" value={form()?.first ?? ""} onChange={(first) => write({ first })} />
+      <Field label="Second" value={form()?.second ?? ""} onChange={(second) => write({ second })} />
+    </Dialog>
+  </Panel>
+);
+"""
+
+
+def test_controls_stay_while_what_they_read_is_worked_out_anew(page, machine):
+    """Of each kind, with values that come out the same, as when data comes in.
+    One made anew loses the keyboard, its menu or its tooltip."""
+    Folder(machine, STEADY)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-rows")
+    panel = page.tab.locator(".rho-panel")
+    expect(panel.get_by_role("button", name="Foot")).to_be_visible()
+
+    def stay():
+        """Those there now, while the values are worked out a few times."""
+        page.tab.evaluate("""() => { globalThis.controls = [...document.querySelectorAll(".rho-panel :is([role], input, button)")]; }""")
+        for _ in range(3):
+            seen = panel.get_by_text(re.compile("^Tick")).first.inner_text()
+            expect(panel.get_by_text(seen, exact=True)).to_have_count(0)
+        gone = """() => controls.filter((it) => !it.isConnected).map((it) => it.getAttribute("role") + " " + (it.ariaLabel ?? it.innerText))"""
+        assert page.tab.evaluate(gone) == []
+
+    stay()
+    panel.get_by_role("button", name="Menu").click()
+    expect(panel.get_by_role("menuitemcheckbox", name="Item")).to_be_visible()
+    stay()
+    page.press("Escape")
+    panel.get_by_role("combobox", name="Select").click()
+    expect(panel.get_by_role("option", name="The two")).to_be_visible()
+    stay()
+    page.press("Escape")
+    panel.get_by_role("button", name="Add it").hover()
+    expect(panel.get_by_text("Add it")).to_be_visible()
+
+    panel.get_by_role("button", name="Form…").click()
+    dialog = panel.get_by_role("alertdialog")
+    second = dialog.get_by_role("textbox", name="Second")
+    second.click()
+    for typed in ("m", "my", "my ", "my w"):
+        page.tab.keyboard.type(typed[-1])
+        expect(second).to_have_value(typed)
+    expect(dialog.get_by_role("textbox", name="First")).to_have_value("")
+    stay()
+
+
 WRITING = """
 import { Button, Field, List, Panel, Row, signal, Text } from "rho-ui";
 const code = signal("");

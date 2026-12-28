@@ -18,14 +18,14 @@ function Named(props: { label?: string; children: JSX.Element }) {
 export const Segmented = (props: Props) => (
   <Named label={props.label}>
     <RadioGroup axis="horizontal" accessibilityLabel={props.label} class={`max-w-full shrink-0 flex-row flex-wrap items-center pt-px pl-px ${self()}`}>
-      {choices(props).map(({ value, label }, at, all) => (
-        <Radio checked={props.value === value} onChange={() => props.onChange(value)}
-          class={`-mt-px -ml-px h-8 min-h-(--finger) max-w-full ${touch() ? "min-w-(--finger)" : at === 0 ? "min-w-8" : "min-w-[33px]"} shrink-0 items-center justify-center border border-border bg-background px-2 cursor-default transition-colors duration-150
+      <Each of={choices(props)} key={(choice) => choice.value}>{(choice, at) => (
+        <Radio checked={props.value === choice().value} onChange={() => props.onChange(choice().value)}
+          class={`-mt-px -ml-px h-8 min-h-(--finger) max-w-full ${touch() ? "min-w-(--finger)" : at() === 0 ? "min-w-8" : "min-w-[33px]"} shrink-0 items-center justify-center border border-border bg-background px-2 cursor-default transition-colors duration-150
             hover:bg-picked-hover checked:bg-picked checked:shadow-[inset_0_-1px_0_var(--ring)] focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]
-            ${at === 0 ? "rounded-l-(--radius)" : ""} ${at === all.length - 1 ? "rounded-r-(--radius)" : ""}`}>
-          <Text class="min-w-0 max-w-full text-sm leading-[1.25] text-foreground" style={{ numberOfLines: 1 }}>{label}</Text>
+            ${at() === 0 ? "rounded-l-(--radius)" : ""} ${at() === props.choices.length - 1 ? "rounded-r-(--radius)" : ""}`}>
+          <Text class="min-w-0 max-w-full text-sm leading-[1.25] text-foreground" style={{ numberOfLines: 1 }}>{choice().label}</Text>
         </Radio>
-      ))}
+      )}</Each>
     </RadioGroup>
   </Named>
 );
@@ -62,12 +62,12 @@ export const Tabs = (props: Props) => inBar("top", (room) => (
   <View class={`shrink-0 pt-1 ${room}`}><View>
     <View class="absolute inset-x-0 bottom-0 h-px bg-border" />
     <BaseTabs orientation="horizontal" accessibilityLabel={props.label} class="max-w-full shrink-0 flex-row gap-4 self-start" indicatorClass="bottom-0 h-0.5 bg-check">
-      {choices(props).map(({ value, label }) => (
-        <Tab selected={props.value === value} onPress={() => props.onChange(value)}
+      <Each of={choices(props)} key={(choice) => choice.value}>{(choice) => (
+        <Tab selected={props.value === choice().value} onPress={() => props.onChange(choice().value)}
           class="group h-9 min-h-(--finger) min-w-(--finger) shrink justify-center pb-[3px] rounded-(--radius-small) cursor-default focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]">
-          <Text class="text-sm leading-[1.25] text-tab group-hover:text-tab-active group-selected:text-tab-active" style={{ numberOfLines: 1 }}>{label}</Text>
+          <Text class="text-sm leading-[1.25] text-tab group-hover:text-tab-active group-selected:text-tab-active" style={{ numberOfLines: 1 }}>{choice().label}</Text>
         </Tab>
-      ))}
+      )}</Each>
     </BaseTabs>
   </View></View>
 ));
