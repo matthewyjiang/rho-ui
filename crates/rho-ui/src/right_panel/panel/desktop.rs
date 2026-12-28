@@ -14,10 +14,15 @@ use serde_json::Value;
 use super::{Heard, Look, CALLS, ENTRY};
 use crate::panels::compile;
 
+/// nsh runs what waits for the code, such as the last letter typed, before it
+/// ends code that listens for that, and drops it otherwise.
+const LAST: &str =
+    "import { Application } from \"nsh/desktop\";\nApplication.on(\"quit\", () => {});\n";
+
 /// How a [`Call`](super::Call) is answered.
 pub(super) type Reply = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
-/// See [`super::PanelSurface`]. Dropping it ends the code.
+/// See [`super::PanelSurface`].
 pub(super) struct Script {
     view: Entity<AppView>,
 }
@@ -62,7 +67,7 @@ impl Script {
     /// Runs `code`, in place of what ran.
     pub(super) fn run(&self, code: &PanelCode, look: &Look, cx: &mut App) {
         self.wear(look, cx);
-        let mut bundle = Bundle::source(ENTRY.to_owned());
+        let mut bundle = Bundle::source(format!("{LAST}{ENTRY}"));
         let mut may = Capabilities::default();
         may.host = vec!["*".into()];
         bundle.policy.declared = Some(may);
@@ -71,6 +76,11 @@ impl Script {
         chunks.push(Chunk::source("view", code.view.clone()));
         bundle.chunks = Arc::new(chunks);
         self.view.read(cx).load(Program::Js(bundle));
+    }
+
+    /// Ends the code. What it said by then is in `heard`.
+    pub(super) fn stop(self, cx: &App) {
+        self.view.read(cx).stop();
     }
 
     /// Tells the code, once it runs.

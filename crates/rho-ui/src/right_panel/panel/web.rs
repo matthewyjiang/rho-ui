@@ -183,6 +183,9 @@ impl Script {
         self.page.run(ENTRY, &modules, &page_look(look));
     }
 
+    /// Ends the code, whose posts are in `heard` as soon as it makes them.
+    pub(super) fn stop(self, _: &App) {}
+
     /// Tells the code, once it runs.
     pub(super) fn send(&self, event: &str, data: &Value, _: &App) {
         self.page.send(event, &data.to_string());

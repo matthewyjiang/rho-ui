@@ -6,12 +6,12 @@
 #[cfg_attr(not(target_family = "wasm"), path = "panel/desktop.rs")]
 mod script;
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use futures::{
     channel::mpsc::{unbounded, UnboundedReceiver},
     future::LocalBoxFuture,
-    stream::FuturesUnordered,
+    stream::{poll_fn, FuturesUnordered},
     FutureExt as _, StreamExt as _,
 };
 use gpui_kit::base::TestSupportExt as _;
@@ -103,12 +103,18 @@ struct Look {
     theme: Value,
 }
 
+/// What the code says, and the task that hears it.
+struct Hearing {
+    heard: Rc<RefCell<UnboundedReceiver<Heard>>>,
+    _task: Task<()>,
+}
+
 /// A panel's surface, one for all the sessions that have its tab open.
 pub(super) struct PanelSurface {
     panel: Entity<Panel>,
-    /// What runs the code, and the task that hears it. Made with the first
-    /// code there is, and kept.
-    script: Option<(Script, Task<()>)>,
+    /// What runs the code, and what hears it. Made with the first code there
+    /// is, and kept.
+    script: Option<(Script, Hearing)>,
     /// The code it runs.
     code: Option<Rc<PanelCode>>,
     /// The look it has.
@@ -131,6 +137,12 @@ impl PanelSurface {
         let follow = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.follow(window, cx);
         });
+        cx.on_app_quit(|this, cx| {
+            this.stop(cx);
+            async {}
+        })
+        .detach();
+        cx.on_release(Self::stop).detach();
         let mut this = Self {
             panel,
             script: None,
@@ -147,6 +159,26 @@ impl PanelSurface {
 
     pub(super) fn panel(&self) -> &Entity<Panel> {
         &self.panel
+    }
+
+    /// Ends the code, and keeps what it saved last: the task that would hear
+    /// that ends too.
+    fn stop(&mut self, cx: &mut App) {
+        let Some((script, hearing)) = self.script.take() else {
+            return;
+        };
+        script.stop(cx);
+        while let Ok(heard) = hearing.heard.borrow_mut().try_recv() {
+            if let Heard::Ask(Call::Save { name, args }, _) = heard {
+                self.keep(&name, &args, cx);
+            }
+        }
+    }
+
+    /// Keeps `value` as what the user chose for `name`.
+    fn keep(&self, name: &str, value: &Value, cx: &App) {
+        let panel = self.panel.read(cx).name();
+        cx.global::<Kept>().keep(panel, name, value);
     }
 
     /// Has the script run the code and draw the data the panel has now. After
@@ -183,8 +215,11 @@ impl PanelSurface {
 
     /// Answers what the code asks for as long as the surface is there. An act
     /// goes on without it ([`Panel::act`]).
-    fn listen(mut heard: UnboundedReceiver<Heard>, cx: &Context<'_, Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+    fn listen(heard: UnboundedReceiver<Heard>, cx: &Context<'_, Self>) -> Hearing {
+        let heard = Rc::new(RefCell::new(heard));
+        let queue = Rc::clone(&heard);
+        let task = cx.spawn(async move |this, cx| {
+            let mut heard = poll_fn(|cx| queue.borrow_mut().poll_next_unpin(cx)).fuse();
             let mut answers = FuturesUnordered::new();
             loop {
                 futures::select! {
@@ -198,7 +233,8 @@ impl PanelSurface {
                     () = answers.select_next_some() => {}
                 }
             }
-        })
+        });
+        Hearing { heard, _task: task }
     }
 
     fn hear(
@@ -228,8 +264,7 @@ impl PanelSurface {
                 return Some(answered.map(answer).boxed_local());
             }
             Call::Save { name, args } => {
-                cx.global::<Kept>()
-                    .keep(self.panel.read(cx).name(), &name, &args);
+                self.keep(&name, &args, cx);
                 Ok(Value::Null)
             }
             Call::Icon(name) => drawing(&name, cx).map(Value::String),

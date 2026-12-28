@@ -525,6 +525,78 @@ fn tab_goes_into_the_panel_and_out() {
     });
 }
 
+/// What the user typed in a field that the view keeps is there after the tab
+/// closes and after Rho UI quits, to the last letter. A plain signal is not.
+#[test]
+fn a_field_the_view_keeps_has_the_last_letter() {
+    let view = "import { act, Panel, saved, signal } from \"rho-ui\"; import { Input } from \"nsh/base\";
+        const kept = saved(\"note\", \"\");
+        const plain = signal(\"\");
+        const typed = ({ value }) => { kept.set(value); plain.set(value); act(\"typed\", value); };
+        export default () => {
+            act(\"starts\", [kept(), plain()]);
+            return <Panel><Input value={kept()} onChange={typed} onFocus={() => act(\"in\")} /></Panel>;
+        };";
+    alone(|| {
+        let (mut ui, mut program) = open("panel-typed", view, Ok(json!(1)));
+        let hears = |ui: &mut Harness, program: &Program, name: &str, args: Value| {
+            let call = PanelCall::Act {
+                name: name.to_owned(),
+                args,
+            };
+            let asked = Rc::clone(&program.asked);
+            ui.wait_until(&format!("{call:?}"), move |_, _, _| {
+                asked.borrow().contains(&call)
+            });
+        };
+        let types = |ui: &mut Harness, program: &Program| {
+            ui.poll(
+                WAIT,
+                "the field to have the keyboard",
+                |ui| {
+                    ui.act(|window, cx| window.press("tab", cx));
+                    let asked = program.asked.borrow();
+                    asked
+                        .iter()
+                        .any(|call| matches!(call, PanelCall::Act { name, .. } if name == "in"))
+                },
+                Harness::labels_seen,
+            );
+            ui.act(|window, cx| window.press("end", cx));
+        };
+        // Types the last letter, and leaves no time for more.
+        let last = |ui: &mut Harness, letter: &str| {
+            ui.cx
+                .update_window(ui.window, |_, window, cx| window.input(letter, cx))
+                .expect("window is open");
+        };
+        hears(&mut ui, &program, "starts", json!(["", ""]));
+        types(&mut ui, &program);
+        ui.act(|window, cx| window.input("a", cx));
+        hears(&mut ui, &program, "typed", json!("a"));
+        last(&mut ui, "b");
+        ui.cx.update(|cx| Panels::take(Vec::new(), cx));
+        ui.frame();
+
+        program.asked.borrow_mut().clear();
+        ui.cx.update(|cx| Panels::take(vec![folder("2")], cx));
+        ui.frame();
+        ui.click("open-panel-tickets");
+        hears(&mut ui, &program, "starts", json!(["ab", ""]));
+        types(&mut ui, &program);
+        last(&mut ui, "c");
+        ui = ui.reopen("panel-typed-again");
+
+        program = Program::install(view, Ok(json!(1)), &mut ui);
+        ui.open_old_session();
+        if ui.label("open-panel-tickets").is_none() {
+            ui.toggle_panel_key();
+        }
+        ui.click("open-panel-tickets");
+        hears(&mut ui, &program, "starts", json!(["abc", ""]));
+    });
+}
+
 /// A name that no icon of Rho UI's has is said, in `panel.json` and in the
 /// view, and the panel goes on.
 #[test]
