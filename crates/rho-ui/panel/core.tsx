@@ -49,7 +49,7 @@ export function computed<T>(make: () => T): () => T {
   return () => made!();
 }
 
-/** Draws `Body` once there is data for it. */
+/** Draws `Body` once there is data for it, and tells Rho UI. */
 export function start(Body: () => JSX.Element) {
   host.on("data", (value) => {
     answer.set(value);
@@ -58,6 +58,7 @@ export function start(Body: () => JSX.Element) {
     waiting = null;
     for (const make of ready) make();
     mount(() => <Body />);
+    host.post("drawn", null);
   });
 }
 

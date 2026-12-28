@@ -60,7 +60,7 @@ enum Heard {
 /// The names of a [`Call`].
 #[cfg(not(target_family = "wasm"))]
 const CALLS: &[&str] = &[
-    "act", "read", "save", "icon", "open", "copy", "session", "failed",
+    "act", "read", "save", "icon", "open", "copy", "session", "failed", "drawn",
 ];
 
 /// A `host.call` of the code's, or a `host.post`.
@@ -83,6 +83,8 @@ enum Call {
     Session { id: String, machine: Option<String> },
     /// Says an error that nobody caught.
     Failed(String),
+    /// It has drawn its first data.
+    Drawn,
     /// The user presses or types something in it. Only a page says so: in the
     /// desktop app the window hears it.
     Used,
@@ -132,6 +134,8 @@ pub(super) struct PanelSurface {
     look: Option<Look>,
     /// The data it has, which it draws once there is some.
     data: Option<Value>,
+    /// Whether that shows yet, or an error over it.
+    drawn: bool,
     /// The last error in it, until the person closes the notice.
     failed: Option<SharedString>,
     /// Why nothing of it is left to show.
@@ -162,6 +166,7 @@ impl PanelSurface {
             code: None,
             look: None,
             data: None,
+            drawn: false,
             failed: None,
             ended: None,
             _panel: follow,
@@ -216,6 +221,7 @@ impl PanelSurface {
             script.send("saved", &kept, cx);
             self.script = Some((script, hears));
             (self.code, self.look) = (Some(code), Some(look));
+            self.drawn = false;
             (self.data, self.failed, self.ended) = (None, None, None);
         }
         if let (Some((script, _)), Some(data)) = (&self.script, data) {
@@ -311,6 +317,11 @@ impl PanelSurface {
                 self.fail(&why, cx);
                 Ok(Value::Null)
             }
+            Call::Drawn => {
+                self.drawn = true;
+                cx.notify();
+                Ok(Value::Null)
+            }
         };
         answer(answered);
         None
@@ -318,6 +329,7 @@ impl PanelSurface {
 
     fn fail(&mut self, why: &str, cx: &mut Context<'_, Self>) {
         self.failed = Some(message_of(why));
+        self.drawn = true;
         cx.notify();
     }
 
@@ -325,7 +337,8 @@ impl PanelSurface {
     fn instead(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let panel = self.panel.read(cx);
         if let View::Failed(why) = panel.view() {
-            return Some(trouble(why.clone(), None, cx));
+            let code = why.contains('\n').then(|| excerpt(why.clone(), cx));
+            return Some(trouble(why, code.unwrap_or_else(|| words(why, None))));
         }
         // New code waits for data, and the old code's end is old news then.
         let waits = matches!(panel.view(), View::Code(code) if self.code.as_ref() != Some(code));
@@ -338,13 +351,13 @@ impl PanelSurface {
                     this.code = None;
                     this.follow(window, cx);
                 }));
-            return Some(trouble(why.clone(), Some(retry.into_any_element()), cx));
+            return Some(trouble(why, words(why, Some(retry.into_any_element()))));
         }
-        if self.data.is_some() && self.ended.is_none() {
+        if self.drawn && self.data.is_some() && self.ended.is_none() {
             return None;
         }
         Some(match panel.trouble() {
-            Some(why) => trouble(why.clone(), None, cx),
+            Some(why) => trouble(why, words(why, None)),
             None => message("Loading…", Some(Spinner::new().into_any_element())),
         })
     }
@@ -390,7 +403,8 @@ impl Render for PanelSurface {
             .children((!notices.is_empty()).then(|| {
                 v_flex()
                     .flex_shrink_0()
-                    .px_4()
+                    // Where the panel's own notices are.
+                    .px_3()
                     .py_2()
                     .gap(space::PART)
                     .children(notices)
@@ -487,36 +501,50 @@ pub(super) fn panel_icon(panel: &Panel, cx: &App) -> Icon {
 /// What an error says, without its stack, which is of compiled code. One the
 /// author threw, or their program's, is in its own words alone.
 fn message_of(error: &str) -> SharedString {
+    // nsh's words, of its own limits, before the engine's.
+    if error.starts_with("the script was interrupted: ") {
+        return "The panel's code ran too long and was stopped. It may have an endless loop."
+            .into();
+    }
+    if error.starts_with("the script ran out of memory ") {
+        return "The panel's code ran out of memory and was stopped.".into();
+    }
     let text = error.split("\n    at ").next().unwrap_or(error);
     let text = text.strip_prefix("Error: ").unwrap_or(text);
     text.trim_end().to_owned().into()
 }
 
-/// `why` there is no view, in its place: a line, or an excerpt of the code
-/// with the error marked. `retry` is under it.
-fn trouble(why: SharedString, retry: Option<AnyElement>, cx: &App) -> AnyElement {
-    let body = if why.contains('\n') {
-        div()
-            .size_full()
-            .overflow_scrollbar()
-            .child(
-                v_flex()
-                    .p_4()
-                    .gap(space::PART)
-                    .items_start()
-                    .text_sm()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .whitespace_nowrap()
-                    .child(why.clone())
-                    .children(retry),
-            )
-            .into_any_element()
-    } else {
-        message_with_action(why.clone(), None, retry)
-    };
+/// Some of the code, with the error in it marked.
+fn excerpt(code: SharedString, cx: &App) -> AnyElement {
+    div()
+        .size_full()
+        .overflow_scrollbar()
+        .child(
+            div()
+                .p_4()
+                .text_sm()
+                .font_family(cx.theme().mono_font_family.clone())
+                .whitespace_nowrap()
+                .child(code),
+        )
+        .into_any_element()
+}
+
+/// `why` in words, which may be many, with `retry` under it.
+fn words(why: &SharedString, retry: Option<AnyElement>) -> AnyElement {
+    let words = message_with_action(why.clone(), None, retry);
+    div()
+        .size_full()
+        .overflow_y_scrollbar()
+        .child(v_flex().min_h_full().child(words))
+        .into_any_element()
+}
+
+/// `why` there is no view, in its place, as `body` shows it.
+fn trouble(why: &SharedString, body: AnyElement) -> AnyElement {
     div()
         .id("panel-trouble")
-        .aria_label(why)
+        .aria_label(why.clone())
         .test_support()
         .size_full()
         .child(body)

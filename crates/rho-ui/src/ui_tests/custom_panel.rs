@@ -121,6 +121,11 @@ pub(super) fn alone(test: impl FnOnce()) {
 /// What the panel's view shows.
 fn picture(ui: &mut Harness) -> image::RgbaImage {
     ui.frame();
+    pictured(ui)
+}
+
+/// What it shows in this frame.
+fn pictured(ui: &mut Harness) -> image::RgbaImage {
     let at = ui.bounds_of("panel-view");
     let shown = ui
         .cx
@@ -165,7 +170,17 @@ pub(super) fn drawn(ui: &mut Harness) -> image::RgbaImage {
         "the view to be drawn",
         |ui| {
             ui.cx.advance_clock(Duration::from_millis(50));
-            let now = picture(ui);
+            ui.frame();
+            let is_there = |_, window: &mut Window, _: &mut App| is_visible(window, "panel-view");
+            // An edit's isn't until it has drawn.
+            if !ui
+                .cx
+                .update_window(ui.window, is_there)
+                .expect("it is open")
+            {
+                return false;
+            }
+            let now = pictured(ui);
             if now != last {
                 (last, since) = (now, Instant::now());
             }
@@ -277,6 +292,26 @@ fn an_error_in_the_view_shows_until_the_edit_that_mends_it() {
         *program.shows.borrow_mut() = Err("No login.".to_owned());
         ui.cx.update(|cx| Panels::take(vec![folder("mended")], cx));
         waits_for_label(&mut ui, "panel-trouble", "No login.");
+    });
+}
+
+/// A view that never gets to draw is stopped, and says so in plain words.
+/// Until an edit has drawn, its panel says that it loads.
+#[test]
+fn a_view_that_never_ends_loads_until_it_is_stopped() {
+    alone(|| {
+        let view = "import { Panel } from \"rho-ui\";\n\
+            export default () => { while (true) {} return <Panel />; };";
+        let (mut ui, program) = open("panel-loops", view, Ok(json!(1)));
+        waits_for_label(&mut ui, "panel-failed", "ran too long");
+        program.view.replace(view.replace("true", "1"));
+        ui.cx.update(|cx| Panels::take(vec![folder("edited")], cx));
+        ui.wait_until("the view to be gone", |window, _, _| {
+            !is_visible(window, "panel-view")
+        });
+        ui.shot("loads");
+        waits_for_label(&mut ui, "panel-failed", "ran too long");
+        ui.shot("stopped");
     });
 }
 

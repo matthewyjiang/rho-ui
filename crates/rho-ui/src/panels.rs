@@ -107,6 +107,7 @@ pub(crate) fn start(cx: &mut App) {
     if let Ok(listed) = folder::read(&folder) {
         editor::write(&folder, &listed);
     }
+    look_again(folder.clone(), cx);
     if let Some(watch) = Watch::start(&folder, RecursiveMode::Recursive, folder::reload, cx) {
         watch.detach();
     }
@@ -133,6 +134,23 @@ pub(crate) fn keep_in(panels: PathBuf, cx: &mut App) {
         let done = repo::change(here(), change);
         background.spawn(done).boxed_local()
     })));
+}
+
+/// Reads the panels in `panels` again as long as a `panel.json` can't be used:
+/// another program may only have it open, and nothing says when it no longer
+/// does.
+#[cfg(not(target_family = "wasm"))]
+fn look_again(panels: PathBuf, cx: &App) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(POLL).await;
+        cx.update(|cx| {
+            let mut all = Panels::all(cx).into_iter();
+            if all.any(|panel| panel.read(cx).problem().is_some()) {
+                folder::show(&panels, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Has `server` run the panels, which it lists ([`Panels::take`]).
