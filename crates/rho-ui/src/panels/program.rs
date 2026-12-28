@@ -18,11 +18,11 @@ use rho_ui_core::{panel::PanelCall, platform};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::folder;
+use super::{compile, folder};
 
 /// The most bytes a program may print for one call.
 const MAX_ANSWER_BYTES: usize = 2 << 20;
-/// The most bytes of a `view.js`.
+/// The most bytes of a `view.tsx`.
 const MAX_VIEW_BYTES: u64 = 1 << 20;
 /// How long what a program printed is waited for once it exited. All of it is
 /// there by then, but a process it left behind may hold the pipe open.
@@ -36,16 +36,17 @@ pub(crate) async fn run(panels: PathBuf, name: String, call: PanelCall) -> Resul
     let panel = panel.ok_or("This panel is no longer there.")?;
     let at = panels.join(name);
     if call == PanelCall::View {
-        return view(&at.join("view.js")).map(Value::String);
+        let code = compile::compile(&view(&at.join("view.tsx"))?)?;
+        return serde_json::to_value(code).map_err(|why| why.to_string());
     }
     answer(&at, &panel.config?.command, &call, call.deadline()).await
 }
 
 fn view(path: &Path) -> Result<String, String> {
-    let unreadable = |why| format!("view.js can't be read: {why}.");
+    let unreadable = |why| format!("view.tsx can't be read: {why}.");
     let bytes = std::fs::metadata(path).map_err(unreadable)?.len();
     if bytes > MAX_VIEW_BYTES {
-        return Err("view.js is over 1 MiB.".to_owned());
+        return Err("view.tsx is over 1 MiB.".to_owned());
     }
     std::fs::read_to_string(path).map_err(unreadable)
 }

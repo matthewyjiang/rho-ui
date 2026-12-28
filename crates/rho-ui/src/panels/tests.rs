@@ -16,7 +16,7 @@ use futures::{
 };
 use gpui_kit::{Entity, TestAppContext};
 use rho_ui_core::{
-    panel::{PanelCall, PanelConfig, PanelFolder},
+    panel::{PanelCall, PanelCode, PanelConfig, PanelFolder},
     server::SharedNews,
 };
 use serde_json::{json, Value};
@@ -39,7 +39,7 @@ fn write_panel(panels: &Path, name: &str, command: &[&str]) {
     std::fs::create_dir_all(&folder).expect("a folder");
     let config = json!({ "title": name, "command": command });
     std::fs::write(folder.join("panel.json"), config.to_string()).expect("written");
-    std::fs::write(folder.join("view.js"), "code").expect("written");
+    std::fs::write(folder.join("view.tsx"), "export default 1;").expect("written");
 }
 
 /// A server with a panel `it` in Python, whose program is `lines`, and that
@@ -56,6 +56,15 @@ fn python(lines: &str) -> (InProcess, PathBuf) {
     let program = format!("{start}{lines}");
     write_panel(&panels, "it", &["python3", "-c", &program]);
     (server, panels.join("it"))
+}
+
+/// The code of a view, as a panel answers it.
+fn code() -> Value {
+    let code = PanelCode {
+        view: "code".to_owned(),
+        rho_ui: Vec::new(),
+    };
+    serde_json::to_value(code).expect("plain JSON")
 }
 
 /// Waits until `done`, a condition another process makes true.
@@ -117,7 +126,9 @@ fn a_panel_runs_in_its_folder_and_no_shell() {
     let shown = ask("tickets", PanelCall::Show).unwrap();
     assert_eq!(shown["tickets"][0]["note"], odd);
     assert!(ask("tickets", reply("fail")).is_err());
-    assert_eq!(ask("shell", PanelCall::View), Ok(json!("code")));
+    std::fs::copy(example.join("view.tsx"), panels.join("tickets/view.tsx")).unwrap();
+    ask("tickets", PanelCall::View).expect("the example compiles");
+    assert!(ask("shell", PanelCall::View).is_ok());
     assert!(ask("shell", PanelCall::Show)
         .unwrap_err()
         .contains("can't run"));
@@ -224,7 +235,7 @@ fn a_page_follows_the_folder() {
         }
     };
     assert_eq!(next().len(), 1);
-    std::fs::write(panels.join("it/view.js"), "other code").unwrap();
+    std::fs::write(panels.join("it/view.tsx"), "export default 23;").unwrap();
     assert_eq!(next().len(), 1);
     server.cut_off();
     std::fs::remove_dir_all(panels.join("it")).unwrap();
@@ -321,7 +332,7 @@ impl Made {
         edit("one", cx);
         let panel = cx.update(|cx| Panels::all(cx).remove(0));
         see(&panel, Visibility::Shown, cx);
-        self.answers(&PanelCall::View, Ok(json!("code")), cx);
+        self.answers(&PanelCall::View, Ok(code()), cx);
         panel
     }
 

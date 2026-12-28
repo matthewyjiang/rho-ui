@@ -2,7 +2,7 @@
 title: Custom panels
 ---
 
-A custom panel shows data that a program of yours gives, such as your team's tickets. This version runs the program. The tab that draws the panel isn't in it yet.
+A custom panel shows data that a program of yours gives, such as your team's tickets, in a tab of the right panel. Open it from the list in an empty panel or from **+**.
 
 A panel is a folder in `panels` beside the settings file: `~/.config/rho-ui/panels/<name>/` (`$XDG_CONFIG_HOME/rho-ui/panels/<name>/`) on Linux and macOS, `%APPDATA%\rho-ui\config\panels\<name>\` on Windows. It holds two files:
 
@@ -18,7 +18,7 @@ A panel is a folder in `panels` beside the settings file: `~/.config/rho-ui/pane
   ```
 
   `command` is the program and its arguments. No shell reads it. `./tickets` is a program in the panel's folder. `icon`, `$schema` and `components`, the version of Rho UI's components it is made for (now 1), are optional.
-- **`view.js`** draws the data. It can be up to 1 MiB.
+- **`view.tsx`** draws the data. It can be up to 1 MiB, and imports what it draws with from `rho-ui`.
 
 Rho UI follows the folder, so a saved edit counts at once. Only add panels you trust: a panel's program runs as you. A project or a session can't add one.
 
@@ -38,8 +38,8 @@ Rho UI runs the program once for each call, in the panel's folder, with the call
 
 If a call takes too long, prints too much or nobody waits for it any more, Rho UI ends the program and what it started (on Windows, only the program). A program that exits may leave something running, such as a browser it opened. Give that an output of its own, or the call takes a second longer. If the app quits during a call, the program finishes by itself.
 
-[The example](https://github.com/matthewyjiang/rho-ui/tree/main/examples/panels/tickets) is a program in Python that keeps a note for each ticket.
+[The example](https://github.com/matthewyjiang/rho-ui/tree/main/examples/panels/tickets) lists tickets, and its program, in Python, keeps a note for each.
 
 ## In a browser
 
-With [`rho-ui serve`](./browser), panels come from the folder on the server's machine, and their programs run there. When the page closes, `show` and `read` end, and an `act` goes on until it is done or its time is over. A page opened from a [guest link](./guest-links) has no custom panels.
+With [`rho-ui serve`](./browser), panels come from the folder on the server's machine, and their programs run there. When the page closes, `show` and `read` end, and an `act` goes on until it is done or its time is over. What you choose in a panel, such as a filter, is kept with the server's Rho UI. If the app there is open too, each shows the other's choices once it starts again, and the last one counts. A page opened from a [guest link](./guest-links) has no custom panels.

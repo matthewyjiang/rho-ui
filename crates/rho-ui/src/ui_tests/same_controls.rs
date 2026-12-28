@@ -5,8 +5,10 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
+    rc::Rc,
 };
 
+use futures::FutureExt as _;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{MouseButton, Pixels, Point, Window};
 use rho_ui_core::fake_daemon::FakeDaemon;
@@ -14,7 +16,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{scale_window, Harness, Machines, WAIT};
-use crate::{app::LaunchDir, settings::Settings};
+use crate::{
+    app::LaunchDir,
+    panels::{folder, program, Host, Panels},
+    settings::Settings,
+};
 
 /// The window's size unless a view says another, as the page's half has it:
 /// tall enough for all of each settings page, which draws only what is in
@@ -32,6 +38,9 @@ struct View {
     /// Whether another client gives the machine a bot first.
     #[serde(default)]
     bot: bool,
+    /// Whether the user has the example panel, "tickets".
+    #[serde(default)]
+    panel: bool,
     /// What to click there, by id as text or by label.
     open: Vec<String>,
     /// What to right-click then.
@@ -88,6 +97,24 @@ fn open(folder: &Path) -> Harness {
     Harness::open_with("views", daemon.target(), Some(daemon), machines)
 }
 
+/// Gives the app the example panel, in the folder `panels`.
+fn add_panel(ui: &mut Harness, panels: &Path) {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/panels/tickets");
+    let own = panels.join("tickets");
+    std::fs::create_dir_all(&own).expect("create the panel's folder");
+    for file in ["panel.json", "tickets.py", "view.tsx"] {
+        std::fs::copy(example.join(file), own.join(file)).expect("copy the example");
+    }
+    let folders = folder::read(panels).expect("the panels list");
+    let panels = panels.to_owned();
+    ui.act(|_, cx| {
+        cx.set_global(Host(Rc::new(move |name, call| {
+            program::run(panels.clone(), name, call).boxed_local()
+        })));
+        Panels::take(folders, cx);
+    });
+}
+
 /// Opens each view on the way to `name` on the daemon that `open` started in
 /// `folder`, and writes down its controls.
 fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &Path, out: &Path) {
@@ -104,6 +131,9 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &P
     if view.bot {
         let fake = ui.daemon.as_ref().expect("the views' daemon");
         fake.keep_bot(folder);
+    }
+    if view.panel {
+        add_panel(ui, &folder.with_file_name("panels"));
     }
     let within = view.within.as_deref();
     if !view.open.is_empty() || view.menu.is_some() {

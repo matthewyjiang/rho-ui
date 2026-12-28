@@ -1,0 +1,45 @@
+//! Compiles a panel's `view.tsx`, and Rho UI's own modules that it imports, to
+//! the JavaScript nsh runs: here for a page too, which has no compiler.
+
+use std::sync::LazyLock;
+
+use nsh_base::parts;
+use nsh_core::element::Registry;
+use rho_ui_core::panel::PanelCode;
+
+/// Rho UI's modules, by the name they are imported by.
+const MODULES: &[(&str, &str)] = &[
+    ("rho-ui", include_str!("../../panel/rho-ui.tsx")),
+    ("rho-ui/core", include_str!("../../panel/core.tsx")),
+];
+
+static RHO_UI: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+    let compiled = MODULES.iter().map(|(name, source)| {
+        let code = module(&format!("{name}.tsx"), source).expect("Rho UI's own module compiles");
+        ((*name).to_owned(), code)
+    });
+    compiled.collect()
+});
+
+/// The controls of nsh's that [`MODULES`] draw with. The rest, such as its code
+/// editor and its emoji picker, would add 21 MB to the app on Windows.
+pub(crate) fn controls() -> Registry {
+    let used: [parts::Part; 4] = [parts::core, parts::menu, parts::overlays, parts::select];
+    nsh_base::registry_of(used)
+}
+
+/// The code of a panel whose `view.tsx` is `source`, or what is wrong with
+/// that and where, for people.
+pub(crate) fn compile(source: &str) -> Result<PanelCode, String> {
+    Ok(PanelCode {
+        view: module("view.tsx", source).map_err(|why| {
+            let why = why.trim_matches('\n');
+            format!("view.tsx doesn't compile:\n{why}")
+        })?,
+        rho_ui: RHO_UI.clone(),
+    })
+}
+
+fn module(name: &str, source: &str) -> Result<String, String> {
+    nsh_bundler::compile_module(name, source, &[controls().into()])
+}

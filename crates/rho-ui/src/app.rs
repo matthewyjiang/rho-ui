@@ -127,7 +127,7 @@ use crate::{
     rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
     right_panel::{
-        OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
+        OpenPanel, OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
         TerminalShortcut, MIN_PANE_REMS,
     },
     session_list::{BotSeat, DraftRow, LiveSession},
@@ -5456,6 +5456,9 @@ impl RhoApp {
             }))
             .on_action(cx.listener(|this, _: &crate::OpenBotSettings, window, cx| {
                 this.open_settings_at(settings_view::Start::Bot, window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenPanel, window, cx| {
+                this.open_panel(&open.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

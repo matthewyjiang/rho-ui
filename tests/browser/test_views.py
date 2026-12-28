@@ -19,19 +19,19 @@ OUT = ROOT / "target/views-page"
 ENDS = VIEWS.keys() - {view.get("from") for view in VIEWS.values()}
 
 
-def walk(page, daemon, name, opened, window=None):
+def walk(page, machine, name, opened, window=None):
     """Opens each view on the way to `name`, and calls `opened` with the name
     of each once it shows. All in a `window` of that size, or their own."""
     view = VIEWS[name]
     if "from" in view:
-        walk(page, daemon, view["from"], opened, window)
+        walk(page, machine, view["from"], opened, window)
     else:
         page.resize(*window or view.get("window", [1200, 1600]))  # As the desktop's, TALL.
-    open_view(page, daemon, name)
+    open_view(page, machine, name)
     opened(name)
 
 
-def open_view(page, daemon, name):
+def open_view(page, machine, name):
     """Opens view `name` from the one before it."""
     view = VIEWS[name]
     within = {view["within"]} if "within" in view else set()
@@ -41,9 +41,11 @@ def open_view(page, daemon, name):
         return page.find(view["shows"], lambda e: not e["disabled"] and within <= set(e["path"]))
 
     if view.get("syncs"):
-        daemon.share_settings()
+        machine.daemon.share_settings()
     if view.get("bot"):
-        daemon.keep_bot()
+        machine.daemon.keep_bot()
+    if view.get("panel"):
+        machine.add_panel()
     if view["open"] or "menu" in view:
         assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
     for id in view["open"]:
@@ -70,7 +72,7 @@ def scroll_to(page, id):
 
 
 @pytest.mark.parametrize("end", sorted(ENDS))
-def test_views_open(page, daemon, end):
+def test_views_open(page, machine, end):
     def drawn():
         shown = ((e["path"][-1], e["label"] or "", bool(e["disabled"])) for e in page.seen()["elements"])
         return sorted(shown)
@@ -80,7 +82,7 @@ def test_views_open(page, daemon, end):
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / f"{name}.json").write_text(json.dumps(controls))
 
-    walk(page, daemon, end, write_down)
+    walk(page, machine, end, write_down)
 
 
 # The windows of small iPhones, a first SE's screen upright and a later one's on
@@ -94,7 +96,7 @@ KNOWN = {"upright": {}, "on-its-side": {}}
 
 @pytest.mark.parametrize("computer", ["phone"], indirect=True)
 @pytest.mark.parametrize("size", SMALL)
-def test_a_small_phone_reaches_every_control(page, daemon, logs, size):
+def test_a_small_phone_reaches_every_control(page, machine, logs, size):
     """None is out of the window for good, in any view of a phone's."""
     window, typing = SMALL[size]
     reach = Reach(page, logs, KNOWN[size])
@@ -107,7 +109,7 @@ def test_a_small_phone_reaches_every_control(page, daemon, logs, size):
             page.resize(*typing)
             # A page as short but narrower may have no room for the settings.
             for menu in ["phone-session-menu", *(["phone-modes", "phone-models"] if size == "on-its-side" else [])]:
-                open_view(page, daemon, menu)
+                open_view(page, machine, menu)
                 reach.look(menu)
             page.press("Escape")
             page.wait("the menu to go", lambda: not page.find(VIEWS[menu]["shows"]))
@@ -116,7 +118,7 @@ def test_a_small_phone_reaches_every_control(page, daemon, logs, size):
     try:
         for end in sorted(filter(on_a_phone, ENDS)):
             reach.reload()
-            walk(page, daemon, end, opened, window)
+            walk(page, machine, end, opened, window)
         reach.reload()
         type_on_a_phone(page, reach.look, window, typing)
     finally:  # Also where a view didn't open, maybe as its button is one.

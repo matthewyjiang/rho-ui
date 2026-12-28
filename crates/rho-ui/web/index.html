@@ -115,6 +115,9 @@
       }).observe(document.body, { childList: true });
       const trapped = (event, error) => {
         if (!(error instanceof WebAssembly.RuntimeError)) return;
+        // A custom panel's own engine, which `panels.js` sees to.
+        const from = /https?:[^\s)]+/.exec(error.stack ?? "")?.[0];
+        if (from && new URL(from).pathname.startsWith("/nsh/")) return;
         // For `src/web/tab.rs`.
         globalThis.rhoUiStopped = true;
         if (reported) event.preventDefault();

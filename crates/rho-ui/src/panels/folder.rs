@@ -1,5 +1,5 @@
 //! The panels folder on this machine: `panels` beside the settings file,
-//! with a folder for each panel that holds its `panel.json` and `view.js`.
+//! with a folder for each panel that holds its `panel.json` and `view.tsx`.
 
 use std::{
     io,
@@ -47,7 +47,7 @@ pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
         .into_iter()
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
-            let written = std::fs::metadata(entry.path().join("view.js"))
+            let written = std::fs::metadata(entry.path().join("view.tsx"))
                 .and_then(|file| Ok((file.modified()?, file.len())))
                 .ok();
             PanelFolder {

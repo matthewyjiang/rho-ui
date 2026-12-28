@@ -191,7 +191,7 @@ fn tell_window(app: &AsyncApp, event: FileDropEvent) {
     });
 }
 
-pub(super) fn document() -> Option<Document> {
+pub(crate) fn document() -> Option<Document> {
     web_sys::window()?.document()
 }
 

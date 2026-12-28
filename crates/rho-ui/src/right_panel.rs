@@ -34,6 +34,9 @@
 //! Ghostty's shortcuts for tabs and splits ([`TerminalShortcut`]) act on
 //! the terminal with the keyboard, or else the one under the pointer.
 //!
+//! The user's own panels ([`crate::panels`]) come after the surfaces, and open
+//! one tab each, which goes with the panel's folder.
+//!
 //! To add a surface: add a [`Surface`] variant with its name and icon, and
 //! draw it in [`RightPanel::render_surface`]. A surface that keeps state,
 //! such as [`diff::DiffSurface`], is a view of its own, made when its tab
@@ -49,6 +52,7 @@ mod history;
 mod hooks;
 mod links;
 mod note;
+mod panel;
 mod pull_request;
 mod report_read;
 mod tab_mark;
@@ -70,7 +74,7 @@ use gpui_kit::component::{
     separator::Separator,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName,
-    InteractiveElementExt as _, Selectable as _, Sizable as _, Size,
+    InteractiveElementExt as _, Placement, Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -96,6 +100,7 @@ pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
 use self::links::TabLinks;
 use self::note::{Note, NoteSurface};
+use self::panel::panel_icon;
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 #[cfg(test)]
@@ -115,6 +120,7 @@ use crate::{
     machines::{Place, SessionKey},
     menus::DropdownMenu as _,
     motion::{Heading, Openness, Pace, Shown, Toward},
+    panels::{Panel, Panels},
     path_links::Located,
     pull_requests::{PrLink, PullRequests},
     rho_settings::RhoSettings,
@@ -184,11 +190,14 @@ pub(crate) enum Surface {
     /// The session's conversation tree: each prompt, the branches left
     /// behind, and the moves along it.
     History,
+    /// One of the user's own panels, each a tab of its own: its title and icon
+    /// are the panel's ([`Tab::label`]).
+    Custom,
 }
 
 impl Surface {
-    /// Every surface, in the order the panel and the ⋯ menu list them: a
-    /// lead's own, then the work surfaces, then the rest.
+    /// Every surface of Rho UI's, in the order the panel and the ⋯ menu list
+    /// them: a lead's own, then the work surfaces, then the rest.
     const ALL: [Surface; 13] = [
         Surface::Agents,
         Surface::Brief,
@@ -215,7 +224,7 @@ impl Surface {
             (Surface::Memory | Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
             (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
             | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
-            | (Surface::Brief | Surface::Memory | Surface::Context, _) => None,
+            | (Surface::Brief | Surface::Memory | Surface::Context | Surface::Custom, _) => None,
             (
                 Surface::Files
                 | Surface::Browser
@@ -255,6 +264,7 @@ impl Surface {
             Surface::Context => "context",
             Surface::Hooks => "hooks",
             Surface::History => "history",
+            Surface::Custom => "custom",
         }
     }
 
@@ -273,6 +283,7 @@ impl Surface {
             Surface::Context => "Context",
             Surface::Hooks => "Hooks",
             Surface::History => "History",
+            Surface::Custom => "Panel",
         }
     }
 
@@ -291,6 +302,7 @@ impl Surface {
             Surface::Context => Lucide::Gauge,
             Surface::Hooks => Lucide::Webhook,
             Surface::History => Lucide::ListTree,
+            Surface::Custom => Lucide::LayoutDashboard,
         }
     }
 
@@ -319,7 +331,8 @@ impl Surface {
             | Surface::Agents
             | Surface::Browser
             | Surface::Brief
-            | Surface::Memory => None,
+            | Surface::Memory
+            | Surface::Custom => None,
         }
     }
 }
@@ -367,6 +380,11 @@ pub(crate) enum TerminalShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = rho_ui, no_json)]
 pub(crate) struct OpenSurface(pub(crate) Surface);
+
+/// Opens the user's panel of this folder name, as [`OpenSurface`] does.
+#[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = rho_ui, no_json)]
+pub(crate) struct OpenPanel(pub(crate) SharedString);
 
 /// What a session asks the panel to show ([`RightPanel::show_request`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,7 +644,19 @@ enum Step {
 struct DragTab {
     key: TabKey,
     label: SharedString,
+    icon: Icon,
     index: usize,
+}
+
+impl DragTab {
+    fn of(tab: &Tab, index: usize, cx: &App) -> Self {
+        Self {
+            key: tab.key(),
+            label: tab.label(cx),
+            icon: tab.icon(cx),
+            index,
+        }
+    }
 }
 
 impl Render for DragTab {
@@ -642,8 +672,18 @@ impl Render for DragTab {
             .border_color(theme.border)
             .bg(theme.secondary)
             .opacity(0.85)
-            .child(Icon::new(self.key.surface.icon()).small())
+            .child(self.icon.clone().small())
             .child(self.label.clone())
+    }
+}
+
+/// Keeps `button`'s tooltip beside it in a page, whose custom panels are drawn
+/// over what the canvas has under the header.
+fn tip_in_header(button: Button) -> Button {
+    if cfg!(target_family = "wasm") {
+        button.tooltip_placement(Placement::Left)
+    } else {
+        button
     }
 }
 
@@ -660,6 +700,7 @@ pub(crate) fn toggle_button(window: &Window, cx: &App) -> Button {
     };
     Button::new("toggle-right-panel")
         .ghost()
+        .map(tip_in_header)
         .with_size(CHROME)
         .touch_area(window)
         .icon(icon)
@@ -729,6 +770,7 @@ impl RightPanel {
         cx.observe(&unsaved, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&unsaved, |this, _, _: &Saved, cx| this.read_changes(cx))
             .detach();
+        cx.observe_global::<Panels>(Self::panels_changed).detach();
         Self {
             workspaces,
             unsaved,
@@ -866,6 +908,14 @@ impl RightPanel {
                     _ => {}
                 }
             }
+        }
+        let custom = match self.active_tab() {
+            Some(Tab::Custom { view, .. }) if panel => Some(view.read(cx).panel().clone()),
+            _ => None,
+        };
+        for panel in Panels::all(cx) {
+            let visibility = Visibility::from(custom.as_ref() == Some(&panel));
+            panel.update(cx, |panel, cx| panel.set_visibility(visibility, cx));
         }
     }
 
@@ -1086,6 +1136,7 @@ impl RightPanel {
                     browser.update(cx, |browser, cx| browser.follow(&set.view, cx));
                 }
                 Tab::Background
+                | Tab::Custom { .. }
                 | Tab::Agents(_)
                 | Tab::PullRequest { .. }
                 | Tab::Terminal { .. }
@@ -1342,6 +1393,7 @@ impl RightPanel {
                 browser_tab(&view, cx)
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
+            Surface::Custom => unreachable!("pick_panel() opens it"),
             Surface::Context => {
                 let context = cx.new(|_| ContextSurface::new(place.machine.clone(), links));
                 if let Some(set) = self.sets.get(session) {
@@ -1478,13 +1530,17 @@ impl RightPanel {
         dropped: &[Entity<SessionView>],
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_tabs(
+            |tab, _| matches!(tab, Tab::SideChat { view, .. } if dropped.contains(view)),
+            cx,
+        );
+    }
+
+    /// Closes the tabs that are `gone`, in every session.
+    fn close_tabs(&mut self, gone: impl Fn(&Tab, &App) -> bool, cx: &mut Context<'_, Self>) {
         for set in self.sets.values_mut() {
-            let keys: Vec<TabKey> = set
-                .tabs
-                .iter()
-                .filter(|tab| matches!(tab, Tab::SideChat { view, .. } if dropped.contains(view)))
-                .map(Tab::key)
-                .collect();
+            let tabs = set.tabs.iter().filter(|tab| gone(tab, cx));
+            let keys: Vec<TabKey> = tabs.map(Tab::key).collect();
             set.remove(|key| keys.contains(&key));
         }
         self.forget_closed_hover();
@@ -1880,12 +1936,14 @@ impl RightPanel {
         }
     }
 
-    /// +'s menu: the surfaces it can open.
+    /// +'s menu: the surfaces it can open, and the user's `panels`.
     fn surface_menu(
         mut menu: PopupMenu,
         view: &WeakEntity<Self>,
         openable: &[(Surface, Option<SharedString>)],
+        panels: &[Entity<Panel>],
         owner: Owner,
+        cx: &App,
     ) -> PopupMenu {
         for (ix, (surface, refused)) in openable.iter().enumerate() {
             if starts_work(openable, ix, owner) {
@@ -1898,6 +1956,17 @@ impl RightPanel {
                     .disabled(refused.is_some())
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.pick(surface, window, cx));
+                    }),
+            );
+        }
+        for panel in panels {
+            let (panel, view) = (panel.read(cx), view.clone());
+            let name = panel.name().to_owned();
+            menu = menu.item(
+                PopupMenuItem::new(panel.title())
+                    .icon(panel_icon(panel, cx))
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.pick_panel(&name, window, cx));
                     }),
             );
         }
@@ -1938,6 +2007,7 @@ impl RightPanel {
                 .icon(IconName::Close)
                 .accessibility_label(does)
                 .tooltip(does)
+                .map(tip_in_header)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // Kit's Button passes the click on, and the tab's own
                     // click would open the surface again.
@@ -1946,7 +2016,7 @@ impl RightPanel {
                 }))
                 .into_any_element()
         } else {
-            let icon = Icon::new(surface.icon()).small();
+            let icon = tab.icon(cx).small();
             if unsaved {
                 let dot = Mark::Dot(cx.theme().primary);
                 StatusMark::new(icon, dot).into_any_element()
@@ -1974,7 +2044,7 @@ impl RightPanel {
                     .child(lead),
             )
             // A remote shell's title can run long.
-            .child(div().max_w(rems(10.)).truncate().child(label.clone()))
+            .child(div().max_w(rems(10.)).truncate().child(label))
             .on_hover(move |&hovered, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if hovered {
@@ -2005,7 +2075,7 @@ impl RightPanel {
             .on_prepaint(move |bounds, window, _| {
                 spots.tab_drawn((key, index), bounds, panel, window);
             })
-            .on_drag(DragTab { key, label, index }, |drag, _, _, cx| {
+            .on_drag(DragTab::of(tab, index, cx), |drag, _, _, cx| {
                 cx.stop_propagation();
                 cx.new(|_| drag.clone())
             })
@@ -2043,12 +2113,12 @@ impl RightPanel {
         let cx = &*cx;
         let openable = set.map_or_default(|set| set.openable(self.workspaces.read(cx), cx));
         let owner = set.map_or(Owner::Session(Kind::Session), |set| set.owner(cx));
-        let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
+        let panels = set.map_or_default(|set| Self::unopened(set, cx));
+        let offers_more = set.is_some_and(|set| set.active.is_some())
+            && !(openable.is_empty() && panels.is_empty());
         // Greyed when it offers nothing it can open, as at the terminals'
         // limit with every other surface open, saying why.
-        let refused = openable
-            .iter()
-            .all(|(_, refused)| refused.is_some())
+        let refused = (panels.is_empty() && openable.iter().all(|(_, refused)| refused.is_some()))
             .then(|| {
                 openable
                     .iter()
@@ -2080,8 +2150,9 @@ impl RightPanel {
                             .accessibility_label("Open a surface")
                             .disabled(refused.is_some())
                             .tooltip(refused.unwrap_or_else(|| "Open a surface".into()))
-                            .dropdown_menu(move |menu, _, _| {
-                                Self::surface_menu(menu, &menu_view, &openable, owner)
+                            .map(tip_in_header)
+                            .dropdown_menu(move |menu, _, cx| {
+                                Self::surface_menu(menu, &menu_view, &openable, &panels, owner, cx)
                             })
                     }))
                     .child(div().flex_1().h_full().moves_window(window, cx)),
@@ -2095,18 +2166,13 @@ impl RightPanel {
     }
 
     /// The surfaces `set` can open, centered: a lead's own over the work
-    /// surfaces.
+    /// surfaces, and the user's panels under them.
     fn render_list(&self, set: &TabSet, cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let openable = set.openable(self.workspaces.read(cx), cx);
-        let mut rows = Vec::new();
-        for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
-            if starts_work(&openable, ix, set.owner(cx)) {
-                rows.push(Separator::horizontal().my_1().into_any_element());
-            }
-            let label = surface.label();
-            let row = ListItem::new(SharedString::from(format!("open-surface-{}", surface.id())))
-                .accessibility_label(label)
+        let row = |id: String, label: SharedString, icon: Icon| {
+            ListItem::new(SharedString::from(id))
+                .accessibility_label(label.clone())
                 .px_2()
                 .py_1()
                 .text_sm()
@@ -2114,9 +2180,17 @@ impl RightPanel {
                 .child(
                     h_flex()
                         .gap(space::SIBLING)
-                        .child(Icon::new(surface.icon()).small().flex_shrink_0())
+                        .child(icon.small().flex_shrink_0())
                         .child(div().flex_1().min_w_0().truncate().child(label)),
-                );
+                )
+        };
+        let mut rows = Vec::new();
+        for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
+            if starts_work(&openable, ix, set.owner(cx)) {
+                rows.push(Separator::horizontal().my_1().into_any_element());
+            }
+            let id = format!("open-surface-{}", surface.id());
+            let row = row(id, surface.label().into(), Icon::new(surface.icon()));
             rows.push(match refused.clone() {
                 Some(why) => {
                     let said = why.clone();
@@ -2144,6 +2218,21 @@ impl RightPanel {
                     .into_any_element(),
             });
         }
+        for panel in Self::unopened(set, cx) {
+            let panel = panel.read(cx);
+            let name = panel.name().to_owned();
+            rows.push(
+                row(
+                    format!("open-panel-{name}"),
+                    panel.title(),
+                    panel_icon(panel, cx),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_panel(&name, window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
         v_flex()
             .id("panel-surface-list")
             .test_support()
@@ -2170,6 +2259,7 @@ impl RightPanel {
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),
             Tab::History(history) => history.clone().into_any_element(),
+            Tab::Custom { view, .. } => view.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
             Tab::SideChat { view, .. } => {

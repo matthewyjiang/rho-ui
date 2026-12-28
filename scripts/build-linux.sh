@@ -18,13 +18,13 @@ IMAGE="quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d
 
 cd "$(dirname "$0")/.."
 
-# GCC, and what .github/actions/setup installs with apt, by AlmaLinux's
-# names. Bounded, as there: a mirror that stops answering must not hold the
-# job.
+# GCC, the libclang with which nsh's QuickJS reads its C headers, and what
+# .github/actions/setup installs with apt, by AlmaLinux's names. Bounded, as
+# there: a mirror that stops answering must not hold the job.
 timeout 10m docker build --tag rho-ui-build-linux - <<DOCKERFILE
 FROM $IMAGE
 RUN dnf install -y --setopt=timeout=30 --setopt=retries=3 --enablerepo=powertools \
-  gcc-toolset-13-gcc gcc-toolset-13-gcc-c++ \
+  gcc-toolset-13-gcc gcc-toolset-13-gcc-c++ clang-libs \
   fontconfig-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libX11-devel libxcb-devel
 ENV PATH=/opt/rh/gcc-toolset-13/root/usr/bin:\$PATH
 DOCKERFILE

@@ -43,7 +43,7 @@ To install a release without the script, see <a id="install-a-release-by-hand" h
 
 ## Other platforms {#from-source}
 
-There's no release for Intel Macs, ARM Linux or ARM Windows yet. On those, build Rho UI from source with Rust and Zig at the versions the repository's `mise.toml` pins, and on Linux the system packages in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
+There's no release for Intel Macs, ARM Linux or ARM Windows yet. On those, build Rho UI from source with Rust and Zig at the versions the repository's `mise.toml` pins, on Linux and Windows libclang (`libclang-dev` on Ubuntu and Debian, LLVM on Windows), and on Linux the system packages in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
 
 ```bash
 git clone https://github.com/matthewyjiang/rho-ui

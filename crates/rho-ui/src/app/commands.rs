@@ -9,10 +9,13 @@ use gpui_kit::component::{
     kbd::Kbd,
     WindowExt as _,
 };
-use gpui_kit::{Action, App, AppContext as _, Context, ParentElement as _, Styled as _, Window};
+use gpui_kit::{
+    Action, App, AppContext as _, Context, ParentElement as _, SharedString, Styled as _, Window,
+};
 
 use super::{Pane, RhoApp};
-use crate::right_panel::{OpenSurface, Surface};
+use crate::panels::Panels;
+use crate::right_panel::{OpenPanel, OpenSurface, Surface};
 use crate::title_bar::ProjectCard;
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextNeedsYou,
@@ -63,6 +66,13 @@ impl RhoApp {
             .update(cx, |panel, cx| panel.pick(surface, window, cx));
     }
 
+    /// Opens the user's panel `name` as [`Self::open_surface`] does a surface.
+    pub(super) fn open_panel(&self, name: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.reveal_panel(window, cx);
+        self.panel
+            .update(cx, |panel, cx| panel.pick_panel(name, window, cx));
+    }
+
     pub(super) fn show_commands(&self, window: &mut Window, cx: &mut App) {
         if window.has_active_dialog(cx) {
             return;
@@ -96,7 +106,19 @@ impl RhoApp {
             }
         }
         commands.push(("Settings", Box::new(OpenSettings)));
-        let commands: Rc<[_]> = commands.into();
+        let mut panels = Vec::new();
+        if self.limits.is_none() && matches!(self.pane, Pane::Session(_)) {
+            panels = Panels::all(cx);
+        }
+        let panels = panels.iter().map(|panel| {
+            let panel = panel.read(cx);
+            let open: Box<dyn Action> = Box::new(OpenPanel(panel.name().to_owned().into()));
+            (panel.title(), open)
+        });
+        let own = commands
+            .into_iter()
+            .map(|(label, action)| (label.into(), action));
+        let commands: Rc<[(SharedString, Box<dyn Action>)]> = own.chain(panels).collect();
         let root = self.focus_handle.clone();
         let state = cx.new(|cx| CommandState::new(window, cx));
         let first = Cell::new(true);
@@ -112,17 +134,19 @@ impl RhoApp {
                 // Kit's item.action dispatches before the dialog closes, with
                 // the palette's key context rather than the app's.
                 let items = commands.iter().map(|(label, action)| {
-                    let (label, action) = (*label, action.boxed_clone());
-                    CommandItem::new().label(label).child(move |window, _| {
-                        let key = ["RhoApp", "SessionView"].into_iter().find_map(|context| {
-                            Kbd::binding_for_action(action.as_ref(), Some(context), window)
-                        });
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .child(label)
-                            .children(key)
-                    })
+                    let (label, action) = (label.clone(), action.boxed_clone());
+                    CommandItem::new()
+                        .label(label.clone())
+                        .child(move |window, _| {
+                            let key = ["RhoApp", "SessionView"].into_iter().find_map(|context| {
+                                Kbd::binding_for_action(action.as_ref(), Some(context), window)
+                            });
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(label.clone())
+                                .children(key)
+                        })
                 });
                 let root = root.clone();
                 let palette = Command::new(&state)
