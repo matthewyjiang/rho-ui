@@ -241,6 +241,51 @@ impl Terminal {
             .mode()
             .contains(TermMode::BRACKETED_PASTE)
     }
+    /// A swipe over a zero-based viewport cell. Positive lines scroll up.
+    pub fn scroll(&self, lines: i32, column: usize, row: usize) {
+        let mut screen = lock(&self.screen);
+        let mode = *screen.mode();
+        let report = if mode.intersects(TermMode::MOUSE_MODE) {
+            let button = if lines > 0 { 64 } else { 65 };
+            let x = column.min(screen.columns() - 1) + 1;
+            let y = row.min(screen.screen_lines() - 1) + 1;
+            if mode.contains(TermMode::SGR_MOUSE) {
+                format!("\x1b[<{button};{x};{y}M").into_bytes()
+            } else {
+                let mut bytes = vec![0x1b, b'[', b'M', 32 + button];
+                for value in [x, y] {
+                    if mode.contains(TermMode::UTF8_MOUSE) {
+                        let Ok(code) = u32::try_from(value + 32) else {
+                            return;
+                        };
+                        let Some(c) = char::from_u32(code) else {
+                            return;
+                        };
+                        bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                    } else if let Ok(byte) = u8::try_from(value + 32) {
+                        bytes.push(byte);
+                    } else {
+                        return;
+                    }
+                }
+                bytes
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let prefix = if mode.contains(TermMode::APP_CURSOR) {
+                b'O'
+            } else {
+                b'['
+            };
+            vec![0x1b, prefix, if lines > 0 { b'A' } else { b'B' }]
+        } else {
+            screen.scroll_display(Scroll::Delta(lines));
+            return;
+        };
+        drop(screen);
+        if let Ok(count) = usize::try_from(lines.unsigned_abs()) {
+            self.write(&report.repeat(count));
+        }
+    }
     /// Send a key to this shell, never a replacement.
     pub fn write(&self, bytes: &[u8]) {
         self.input.write(bytes);

@@ -1,10 +1,10 @@
-use crate::design::{SWAP_MS, chrome, ink};
+use crate::design::{GROUP, SWAP_MS, chrome, ink, selection};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
     Replies, Terminal,
     alacritty::{
         Term,
-        grid::{Dimensions, Scroll},
+        grid::Dimensions,
         index::{Column, Line, Point as Cell, Side},
         selection::{Selection, SelectionType},
         term::{TermMode, cell::Flags},
@@ -13,6 +13,9 @@ use rho_mobile_core::{
 };
 use std::{sync::Arc, time::Duration};
 
+const SIDE: f32 = GROUP.0;
+const VERTICAL: f32 = 15.;
+
 type Screen = Term<Replies>;
 fn metrics() -> (f32, f32, f32) {
     let font = (13. * font_scale()).clamp(12., 18.);
@@ -20,14 +23,20 @@ fn metrics() -> (f32, f32, f32) {
 }
 pub(super) fn size(width: f32, height: f32) -> (u16, u16) {
     let (_, w, h) = metrics();
-    (((width / w) as u16).max(2), ((height / h) as u16).max(1))
+    (
+        (((width - 2. * SIDE) / w) as u16).max(2),
+        (((height - 2. * VERTICAL) / h) as u16).max(1),
+    )
+}
+fn viewport(x: f32, y: f32) -> (usize, usize) {
+    let (_, w, h) = metrics();
+    (((x - SIDE) / w) as usize, ((y - VERTICAL) / h) as usize)
 }
 fn at(s: &Screen, x: f32, y: f32) -> Cell {
-    let (_, w, h) = metrics();
-    let line = (y / h).floor() as i32;
+    let (column, row) = viewport(x, y);
     Cell::new(
-        Line(line.clamp(0, s.screen_lines() as i32 - 1) - s.grid().display_offset() as i32),
-        Column(((x / w) as usize).min(s.columns() - 1)),
+        Line(row.min(s.screen_lines() - 1) as i32 - s.grid().display_offset() as i32),
+        Column(column.min(s.columns() - 1)),
     )
 }
 
@@ -104,23 +113,26 @@ pub(super) fn screen(
             }));
         })
         .on_responder_move(move |e: &ResponderEvent| {
-            shell.get().screen(|s| {
-                let y = e.location.y.0;
-                if let Some(anchor) = drag.get() {
-                    let point = at(s, e.location.x.0, y);
+            let x = e.location.x.0;
+            let y = e.location.y.0;
+            if let Some(anchor) = drag.get() {
+                shell.get().screen(|s| {
+                    let point = at(s, x, y);
                     let mut selection = Selection::new(SelectionType::Simple, anchor, Side::Left);
                     selection.update(point, Side::Right);
                     selection.include_all();
                     s.selection = Some(selection);
-                } else {
-                    let h = metrics().2;
-                    let lines = ((y - last.get()) / h) as i32;
-                    if lines != 0 {
-                        last.replace(last.get() + lines as f32 * h);
-                        s.scroll_display(Scroll::Delta(lines));
-                    }
+                });
+            } else {
+                let h = metrics().2;
+                let lines = ((y - last.get()) / h) as i32;
+                if lines == 0 {
+                    return;
                 }
-            });
+                last.replace(last.get() + lines as f32 * h);
+                let (column, row) = viewport(x, y);
+                shell.get().scroll(lines, column, row);
+            }
             redraw();
         })
         .child(
@@ -153,9 +165,10 @@ pub(super) fn screen(
 }
 
 fn indexed(n: u32) -> u32 {
+    // libghostty-vt's Name.default (src/terminal/color.zig), as on desktop.
     const ANSI: [u32; 16] = [
-        0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
-        0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+        0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
+        0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
     ];
     match n {
         0..16 => ANSI[n as usize],
@@ -175,27 +188,27 @@ fn indexed(n: u32) -> u32 {
 }
 fn draw(s: &Screen, preedit: &str) -> Painter {
     let (font, w, h) = metrics();
-    let (fg, bg, highlight) = if dark() {
-        (0xeff0f5, 0x1c1d21, 0x6b8fe04d)
-    } else {
-        (0x1d1e25, 0xffffff, 0x4a6fd033)
-    };
+    let fg = color(ink());
+    let bg = color(nsh_base::theme().background);
+    let highlight = color(selection());
     let color = |c| match c {
-        Ink::Spec(c) => u32::from_be_bytes([0, c.r, c.g, c.b]),
+        Ink::Spec(c) => rgb(u32::from_be_bytes([0, c.r, c.g, c.b])).into(),
         Ink::Named(NamedColor::Background) => bg,
-        Ink::Named(n) if (n as u32) < 16 => indexed(n as u32),
-        Ink::Indexed(i) => indexed(i.into()),
+        Ink::Named(n) if (n as u32) < 16 => rgb(indexed(n as u32)).into(),
+        Ink::Indexed(i) => rgb(indexed(i.into())).into(),
         _ => fg,
     };
-    let mut painter = Painter::new().font(&format!("{font}px monospace"));
+    let normal = format!("{font}px monospace");
+    let bold = format!("bold {normal}");
+    let mut painter = Painter::new().translate(SIDE, VERTICAL).font(&normal);
     let offset = s.grid().display_offset() as i32;
     let selection = s.selection.as_ref().and_then(|sel| sel.to_range(s));
     let mut run = String::new();
+    let mut run_style = (fg, false);
     for row in 0..s.screen_lines() {
         let y = row as f32 * h;
         let line = Line(row as i32 - offset);
         let mut start = 0.;
-        let mut run_color = fg;
         for col in 0..s.columns() {
             let point = Cell::new(line, Column(col));
             let cell = &s.grid()[point];
@@ -213,28 +226,36 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
             } else {
                 w
             };
+            if cell.flags.contains(Flags::DIM) {
+                front = front.opacity(0.6);
+            }
+            let style = (front, cell.flags.contains(Flags::BOLD));
             if back != bg {
-                painter = painter.fill_style(rgb(back)).fill_rect(x, y, span, h);
+                painter = painter.fill_style(back).fill_rect(x, y, span, h);
             }
             if selection.is_some_and(|r| r.contains(point)) {
-                painter = painter.fill_style(rgba(highlight)).fill_rect(x, y, span, h);
+                painter = painter.fill_style(highlight).fill_rect(x, y, span, h);
             }
             let single = cell.c.is_ascii()
                 && cell.zerowidth().is_none()
                 && !cell
                     .flags
                     .intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER);
-            if !run.is_empty() && (!single || front != run_color) {
+            if !run.is_empty() && (!single || style != run_style) {
                 painter =
                     painter
-                        .fill_style(rgb(run_color))
+                        .fill_style(run_style.0)
                         .fill_text(run.trim_end(), start, y + font);
                 run.clear();
+            }
+            if run.is_empty() && style.1 != run_style.1 {
+                painter = painter.font(if style.1 { &bold } else { &normal });
+                run_style.1 = style.1;
             }
             if single {
                 if run.is_empty() {
                     start = x;
-                    run_color = front;
+                    run_style = style;
                 }
                 if !run.is_empty() || cell.c != ' ' {
                     run.push(cell.c);
@@ -247,18 +268,16 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
                 if let Some(z) = cell.zerowidth() {
                     run.extend(z);
                 }
-                painter = painter.fill_style(rgb(front)).fill_text(&run, x, y + font);
+                painter = painter.fill_style(front).fill_text(&run, x, y + font);
                 run.clear();
             }
             if cell.flags.contains(Flags::UNDERLINE) {
-                painter = painter
-                    .fill_style(rgb(front))
-                    .fill_rect(x, y + font + 1., w, 1.);
+                painter = painter.fill_style(front).fill_rect(x, y + font + 1., w, 1.);
             }
         }
         if !run.is_empty() {
             painter = painter
-                .fill_style(rgb(run_color))
+                .fill_style(run_style.0)
                 .fill_text(run.trim_end(), start, y + font);
             run.clear();
         }
@@ -268,7 +287,7 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
             let x = (p.column.0 + usize::from(end)) as f32 * w;
             let y = (p.line.0 + offset) as f32 * h;
             painter = painter
-                .fill_style(rgb(fg))
+                .fill_style(fg)
                 .fill_rect(x, y, 2., h)
                 .begin_path()
                 .arc(
@@ -285,8 +304,9 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
         let x = point.column.0 as f32 * w;
         let y = (point.line.0 + offset) as f32 * h;
         painter = painter
-            .fill_style(rgb(fg))
+            .fill_style(fg)
             .fill_rect(x, y, 2., h)
+            .font(&normal)
             .fill_text(preedit, x, y + font);
     }
     painter

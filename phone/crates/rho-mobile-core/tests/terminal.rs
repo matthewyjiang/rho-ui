@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[track_caller]
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready() {
@@ -84,4 +85,43 @@ fn shells_keep_their_output_and_never_switch_input_on_disconnect() {
     next.write(b"echo next-$((7+2))\r");
     until(|| contains(&next, "next-9"));
     assert!(!contains(&next, "stale"), "stale key went to the new shell");
+}
+
+#[test]
+fn swipes_scroll_history_or_reach_the_foreground_program() {
+    let machine = FakeMachine::start();
+    machine.save_pictures_session("atlas", "Atlas");
+    let client = Client::new();
+    client
+        .connect(&machine.machine("desk".into()))
+        .expect("connect");
+    until(|| client.can_open_terminal("desk", "atlas"));
+    let shell = client
+        .open_terminal("desk", "atlas", (80, 6))
+        .expect("open");
+    shell.write(b"printf 'row-%s\\n' 1 2 3 4 5 6 7 8\r");
+    until(|| contains(&shell, "row-8"));
+    shell.scroll(2, 3, 4);
+    assert_eq!(shell.screen(|s| s.grid().display_offset()), 2);
+    // A tiny pager: read two down arrows, then turn on mouse tracking.
+    shell.write(
+        br#"(stty raw -echo
+printf '\033[?1049h\033[?1h'
+read_keys() { dd bs=1 count=$1 2>/dev/null; }
+if [ "$(read_keys 6)" = "$(printf '\033OB\033OB')" ]; then
+    printf '\033[?1000h\033[?1006h'
+    [ "$(read_keys 10)" = "$(printf '\033[<64;4;5M')" ] && printf 'scrolled'
+fi)"#,
+    );
+    shell.write(b"\r");
+    until(|| shell.application_cursor());
+    shell.scroll(-2, 3, 4);
+    until(|| {
+        shell.screen(|s| {
+            s.mode()
+                .contains(rho_mobile_core::alacritty::term::TermMode::SGR_MOUSE)
+        })
+    });
+    shell.scroll(1, 3, 4);
+    until(|| contains(&shell, "scrolled"));
 }

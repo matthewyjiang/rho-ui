@@ -8,7 +8,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use rho_mobile_core::Terminal;
 
-use crate::design::{BODY, chrome, ink};
+use crate::design::{SMALL, chrome, ink};
 
 #[derive(Clone, Copy)]
 struct Keys {
@@ -235,10 +235,11 @@ impl Keys {
                     })
                     .child(
                         text(label)
-                            .text_size(BODY)
+                            .text_size(SMALL)
+                            .max_font_size_multiplier(1.1)
                             .font_weight(FontWeight::SEMIBOLD)
                             .py(px(8.0))
-                            .px(px(4.0))
+                            .px(px(3.0))
                             .rounded(px(9.0))
                             .bg(move || if armed() { theme().primary } else { chrome() })
                             .text_color(move || {

@@ -3,7 +3,7 @@ draw with the same colors: `python3 theme.py`."""
 import json
 from pathlib import Path
 
-# NSH's token, and the rho-ui color it is. The last five are rho's own.
+# NSH's token, and the rho-ui color it is. The last six are rho's own.
 TOKENS = {
     "background": "background", "foreground": "foreground",
     "card": "group_box.background", "card-foreground": "group_box.foreground",
@@ -16,6 +16,7 @@ TOKENS = {
     "input": "input.border", "ring": "ring",
     "link": "link", "thought": "base.magenta", "added": "success.background",
     "removed": "danger.background", "chrome": "title_bar.background",
+    "selection": "selection.background",
 }
 source = Path(__file__).resolve().parents[1] / "crates/rho-ui/themes/rho-ui.json"
 themes = {t["mode"]: t["colors"] for t in json.loads(source.read_text())["themes"]
