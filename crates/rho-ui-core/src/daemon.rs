@@ -2,7 +2,8 @@
 //! connection follows many sessions.
 //!
 //! ```ignore
-//! let target = DaemonTarget::rho("rho").expect("a rho home");
+//! let home = platform::rho_home().expect("a rho home");
+//! let target = DaemonTarget::Home { home, rho: "rho".into() };
 //! let (daemon, mut events) = Daemon::connect(target).await?;
 //! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, OpenWith::on(Runtime::Rho)).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
@@ -243,19 +244,6 @@ impl DaemonTarget {
         } else {
             None
         }
-    }
-}
-
-#[cfg(local)]
-impl DaemonTarget {
-    /// The daemon of the rho home `rho` itself uses
-    /// ([`platform::rho_home`]), started through the program `rho`; `None`
-    /// when no variable places the rho home.
-    pub fn rho(rho: impl Into<PathBuf>) -> Option<Self> {
-        Some(Self::Home {
-            home: platform::rho_home()?,
-            rho: rho.into(),
-        })
     }
 }
 
