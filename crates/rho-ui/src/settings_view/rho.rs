@@ -49,7 +49,8 @@ use rho_ui_core::{
 
 use self::{
     setting::{
-        settings_of, typed_change, BoxText, Place, SettingInput, SettingRef, TextKind, Typed,
+        settings_of, typed_change, BoxText, LastDrawn, Place, SettingInput, SettingRef, TextKind,
+        Typed,
     },
     shared_lines::{offers_removal, reset_lines, settles, Settles},
 };
@@ -362,6 +363,7 @@ impl SettingsView {
                 number: shown.parse().ok(),
                 shown,
                 empty,
+                drawn: LastDrawn::default(),
                 _subscription: subscription,
             });
         }
@@ -764,7 +766,7 @@ impl SettingsView {
                 self.number_control(spec, *unit, settings, setting, place)?
             }
             SettingKind::Text => {
-                let state = self.input_for(&setting)?;
+                let (state, drawn) = self.input_for(&setting)?;
                 Box::new(move |options, _, _| {
                     let input = Input::new(&state)
                         .aria_label(label.clone())
@@ -772,7 +774,8 @@ impl SettingsView {
                         .w(width)
                         .max_w_full();
                     let setting = setting.clone();
-                    reverting(&state, move |cx| setting.give_up(cx), input).into_any_element()
+                    let field = reverting(&state, move |cx| setting.give_up(cx), input);
+                    drawn.watch(&state, field, options).into_any_element()
                 })
             }
             SettingKind::Model { .. } => {
@@ -798,7 +801,7 @@ impl SettingsView {
         let id = SharedString::from(format!("{}-no-cap", place.id));
         let label = place.name;
         let column = place.column;
-        let state = self.input_for(&setting)?;
+        let (state, drawn) = self.input_for(&setting)?;
         let unit = unit.and_then(unit_label);
         let takes_no_cap = settings.takes_no_cap(&spec.key);
         let can_be_automatic = settings.can_be_automatic(&spec.key);
@@ -820,7 +823,8 @@ impl SettingsView {
                 div().child(input)
             } else {
                 let setting = setting.clone();
-                reverting(&state, move |cx| setting.give_up(cx), input)
+                let field = reverting(&state, move |cx| setting.give_up(cx), input);
+                drawn.watch(&state, field, options)
             };
             let no_cap = takes_no_cap.then(|| {
                 let (view, setting) = (view.clone(), setting.clone());
@@ -859,14 +863,26 @@ impl SettingsView {
         }))
     }
 
+    /// Keeps the box in use in view as the window gets lower, as when a
+    /// phone's keyboard comes up. Kit doesn't draw a group out of view, so
+    /// the box would lose the keyboard, which saves what is half typed.
+    pub(super) fn keep_box_in_view(&self, window: &Window, cx: &mut App) {
+        let mut inputs = self.rho.inputs.iter();
+        let in_use = inputs.find(|input| input.state.focus_handle(cx).is_focused(window));
+        if let Some(group) = in_use.and_then(|input| input.drawn.cut_off(window, cx)) {
+            self.panel
+                .update(cx, |panel, cx| panel.set_selected_index(group, cx));
+        }
+    }
+
     /// The text box of `setting`, once [`Self::sync_rho_controls`]
-    /// made it.
-    fn input_for(&self, setting: &SettingRef) -> Option<Entity<InputState>> {
+    /// made it, and where it was drawn.
+    fn input_for(&self, setting: &SettingRef) -> Option<(Entity<InputState>, LastDrawn)> {
         self.rho
             .inputs
             .iter()
             .find(|input| input.at.0 == setting.scope && input.at.1 == setting.key)
-            .map(|input| input.state.clone())
+            .map(|input| (input.state.clone(), input.drawn.clone()))
     }
 }
 

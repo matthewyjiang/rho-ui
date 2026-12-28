@@ -2133,6 +2133,12 @@ impl FakeDaemon {
         self.service.lock().config.move_revision();
     }
 
+    /// How many times rho's settings were written, whether by a client or by
+    /// hand.
+    pub fn agent_settings_writes(&self) -> usize {
+        self.service.lock().config.writes()
+    }
+
     /// How many times a client read rho's settings.
     pub fn agent_settings_reads(&self) -> usize {
         self.service.lock().config.reads()

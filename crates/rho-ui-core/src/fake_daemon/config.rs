@@ -602,6 +602,11 @@ impl FakeConfig {
         self.write(values, None);
     }
 
+    /// How many writes landed.
+    pub(super) fn writes(&self) -> usize {
+        self.writers.len()
+    }
+
     /// How many `rho/config/get` requests it answered.
     pub(super) fn reads(&self) -> usize {
         self.reads

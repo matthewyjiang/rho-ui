@@ -2,8 +2,16 @@
 //! a change to it goes ([`SettingRef`]), what its box holds, and what typing
 //! there does ([`typed_change`]).
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::{App, Entity, SharedString, Subscription, Window};
+use std::{cell::Cell, rc::Rc};
+
+use gpui_kit::component::{
+    input::InputState,
+    setting::{RenderOptions, SelectIndex},
+    ElementExt as _,
+};
+use gpui_kit::{
+    App, Div, Entity, Focusable as _, Pixels, SharedString, Styled as _, Subscription, Window,
+};
 use rho_ui_core::{
     agent_settings::{no_cap, SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue},
     AgentSettings,
@@ -11,8 +19,10 @@ use rho_ui_core::{
 
 use super::shared_rows;
 use crate::{
+    in_view::RING_ROOM,
     machines::MachineId,
     rho_settings::{Loaded, Problem, RhoSettings, Tried},
+    settings_view::dialog_size,
     shared_changes::{Scope, SharedChanges},
 };
 
@@ -28,7 +38,57 @@ pub(super) struct SettingInput {
     /// The last number it showed, which a setting with no cap goes back to:
     /// a new box, as for a machine picked again, starts from the default.
     pub(super) number: Option<u64>,
+    pub(super) drawn: LastDrawn,
     pub(super) _subscription: Subscription,
+}
+
+/// Where a box was last drawn, once it was.
+#[derive(Clone, Default)]
+pub(super) struct LastDrawn(Rc<Cell<Option<Drawn>>>);
+
+#[derive(Clone, Copy)]
+struct Drawn {
+    group: SelectIndex,
+    /// How far above the page's end the box ended.
+    room: Pixels,
+    /// How high the dialog was, whose end the page's follows.
+    dialog: Pixels,
+}
+
+impl LastDrawn {
+    /// Draws `field`, the box of `state` in the group `options` are for.
+    pub(super) fn watch(
+        &self,
+        state: &Entity<InputState>,
+        field: Div,
+        options: &RenderOptions,
+    ) -> Div {
+        let (last, state) = (self.clone(), state.clone());
+        let group = SelectIndex {
+            page_ix: options.page_ix(),
+            group_ix: Some(options.group_ix()),
+        };
+        field.relative().on_prepaint(move |bounds, window, cx| {
+            // Kit's input asks for this too, but in the browser a frame
+            // early, before the canvas has the window's new size.
+            if state.focus_handle(cx).is_focused(window) && last.cut_off(window, cx).is_some() {
+                window.request_autoscroll(bounds.dilate(RING_ROOM));
+            }
+            last.0.set(Some(Drawn {
+                group,
+                room: window.content_mask().bounds.bottom() - bounds.bottom(),
+                dialog: dialog_size(window, cx).height,
+            }));
+        })
+    }
+
+    /// The group to scroll to for the box to stay in view, if the dialog has
+    /// since become too low for where it was.
+    pub(super) fn cut_off(&self, window: &Window, cx: &App) -> Option<SelectIndex> {
+        let drawn = self.0.get()?;
+        let lost = drawn.dialog - dialog_size(window, cx).height;
+        (lost > Pixels::ZERO && lost > drawn.room).then_some(drawn.group)
+    }
 }
 
 impl SettingInput {

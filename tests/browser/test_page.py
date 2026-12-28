@@ -1201,3 +1201,30 @@ def test_a_tap_on_a_hooks_timeout_brings_the_keyboard(page):
     page.tap("hooks-add")
     page.tap("hooks-timeout")
     page.wait("the keyboard", page.keyboard_is_up)
+
+
+@on_a_phone
+def test_a_setting_stays_above_a_phones_keyboard(page):
+    """The page's canvas gets its new size after the app has drawn for it."""
+    page.tap("toggle-sidebar")
+    page.tap("open-settings")
+    page.tap("Rho")
+    page.wait("the page", lambda: page.find("settings-back"))
+    page.tab.mouse.move(200, 500)
+    is_a_field = lambda element: element["path"][-1].startswith("number-input")
+    field = lambda: page.find("Questionnaire timeout", is_a_field)
+
+    def shown():
+        """The field, once none of it is past the page's end."""
+        found, settings = field(), page.find("settings-view")
+        return found if found and found["box"][3] <= settings["box"][3] else None
+
+    page.wait("the setting", lambda: shown() or page.tab.mouse.wheel(0, 60))
+    page.wait_still("the setting", field)
+    page.tab.touchscreen.tap(*middle(field()["box"]))
+    page.wait("the keyboard", page.keyboard_is_up)
+    # Its group is higher than what the keyboard leaves of the page.
+    page.cover(450)
+    page.wait("the page to get lower", lambda: page.find("settings-view")["box"][3] < 844 - 450)
+    page.wait("the setting above the keyboard", shown)
+    assert page.keyboard_is_up()
