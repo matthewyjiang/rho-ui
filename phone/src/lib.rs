@@ -14,6 +14,7 @@ mod rows;
 mod search;
 mod session;
 mod settings;
+mod terminal;
 mod transcript;
 
 use design::{BODY, Icon, SIBLING, SMALL, icon, ink, quiet};
@@ -64,6 +65,8 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let owner = Owner::current();
     let sessions = stored(HashMap::new());
     let page = signal(None);
+    let shell = signal(false);
+    provide_context(TerminalPage(shell));
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
@@ -187,6 +190,22 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .child(body)
             },
         ))
+        .child(when(
+            move || shell.get() && live.open.get().is_some(),
+            move || {
+                let open = live.open.get_untracked().unwrap();
+                let (machine, session) = open.target.get_untracked();
+                let client = live.client.get_untracked();
+                let folder = client
+                    .terminal_folder(&machine, &session)
+                    .unwrap_or_default();
+                let leave = move || shell.set(false);
+                nav_page()
+                    .header_visible(false)
+                    .on_dismiss(leave)
+                    .child(terminal::page(client, machine, session, folder, leave))
+            },
+        ))
         .child(pair.page(live, move || {
             query.set(String::new());
             filter.set(None);
@@ -290,6 +309,35 @@ fn home(
         ))
 }
 
+#[derive(Clone, Copy)]
+struct TerminalPage(Signal<bool>);
+
+fn terminal_button(open: session::Open) -> impl IntoElement {
+    let live = use_context::<live::Live>().unwrap();
+    let TerminalPage(showing) = use_context::<TerminalPage>().unwrap();
+    when(
+        move || {
+            live.machines().get();
+            let client = live.client.get();
+            let (machine, id) = open.target.get();
+            client.can_open_terminal(&machine, &id) || !client.terminals(&machine, &id).is_empty()
+        },
+        move || {
+            button()
+                .test_id("terminal")
+                .accessibility_label("Terminal")
+                .size(px(44.))
+                .items_center()
+                .justify_center()
+                .on_press(move || {
+                    dismiss_keyboard();
+                    showing.set(true);
+                })
+                .child(icon(Icon::Execute, 22., ink))
+        },
+    )
+}
+
 fn header(
     title: String,
     back: impl Fn() + 'static,
@@ -325,6 +373,7 @@ fn header(
                 )
                 .children(session.map(model)),
         )
+        .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }
 fn model(open: session::Open) -> impl IntoElement {
@@ -476,6 +525,39 @@ mod tests {
         app.press("id:send")?;
         app.wait_for("label:Stop")?;
         assert_eq!(desk.prompts("atlas"), 1);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn terminal_switches_shells_and_ctrl_only_changes_one_key() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_pictures_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:terminal")?;
+        app.press("id:terminal")?;
+        app.wait_for("id:terminal-grid")?;
+        app.press("id:terminals")?;
+        app.wait_for("id:new-terminal")?;
+        app.press("id:new-terminal")?;
+        app.wait_for("text:Terminal 2")?;
+        app.press("id:terminal-grid")?;
+        app.wait_for("id:terminal-keys")?;
+        app.press("label:Ctrl")?;
+        app.press_char("c")?;
+        for c in ["e", "x", "i", "t"] {
+            app.press_char(c)?;
+        }
+        app.press_key("Enter")?;
+        app.wait_for("id:shell-ended")?;
+        app.press("id:terminals")?;
+        app.wait_for("id:terminal-1")?;
+        app.press("id:terminal-1")?;
+        app.wait_for_gone("id:shell-ended", Duration::from_secs(5))?;
+        app.press("id:terminal-back")?;
+        app.wait_for("id:composer")?;
         Ok(())
     }
 

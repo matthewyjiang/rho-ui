@@ -2,6 +2,10 @@
 
 `src/lib.rs` mounts the Rust app on NSH 0.11.1. On iPhone the app reads SwiftUI's saved machines and Keychain tokens. Tap a session to follow it. The arrow sends or steers; clear the draft to stop a running turn. The shield beside the arrow opens the session’s mode, reasoning and model. Focus the editor to see all three. A crossed-out shield means Bypass. During a turn, you can cancel a waiting model switch from the same sheet.
 
+Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
+
+If the connection ends, so do its shells. The last output stays on screen. On iPhone, a short switch to another app keeps the connection open until iOS ends the background task.
+
 In a bot’s Discord channel, posts show the bot’s name. You can answer input cards and open Details, but the message box and its settings are only for ordinary sessions and private chats.
 
 Other platforms start unpaired. From this directory on Linux with GTK 4 development libraries:
