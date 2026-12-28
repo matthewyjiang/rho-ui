@@ -172,6 +172,7 @@ async fn add_ssh(
         };
         if let Ok(json) = serde_json::to_string(&reply) {
             let _ = socket.send(Message::Text(json.into())).await;
+            socket::close(socket).await;
         }
     })
 }

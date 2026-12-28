@@ -19,7 +19,7 @@ use tokio::{
     process::{Child, Command},
 };
 
-use super::update::Count;
+use super::{socket, update::Count};
 
 /// How much of stdout one message carries at most. The client gathers it
 /// all, so this only bounds a message: 64 KiB, as a pipe holds on Linux.
@@ -48,7 +48,7 @@ async fn run(socket: WebSocket, asked: Asked, scripts: &Count) {
         return;
     };
     // Not before: a client may open the WebSocket and send nothing.
-    let _running = match asked.on_restart {
+    let running = match asked.on_restart {
         OnRestart::Waits => Some(scripts.one()),
         OnRestart::Ends => None,
     };
@@ -67,7 +67,10 @@ async fn run(socket: WebSocket, asked: Asked, scripts: &Count) {
     if let Some(end) = end {
         let json = serde_json::to_string(&end).expect("a ScriptEnd is plain JSON");
         let _ = send.send(Message::Text(json.into())).await;
-        let _ = send.send(Message::Close(None)).await;
+        // A restart needn't wait for the page to close it.
+        drop(running);
+        let socket = send.reunite(receive).expect("the halves of one socket");
+        socket::close(socket).await;
     }
 }
 

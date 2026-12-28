@@ -10,7 +10,7 @@ use axum::{
 use rho_ui_core::{panel::PanelCall, server::wire::PanelAsk};
 use serde::Serialize;
 
-use super::update::Count;
+use super::{socket, update::Count};
 use crate::panels::{folder::Here, program, repo};
 
 /// Answers the page from the panels in `panels`. Closing the WebSocket first
@@ -33,7 +33,10 @@ pub(super) fn open(panels: Option<PathBuf>, upgrade: WebSocketUpgrade, acts: Cou
             answer
         });
         tokio::select! {
-            Ok(answer) = &mut run => say(&mut socket, &answer).await,
+            Ok(answer) = &mut run => {
+                say(&mut socket, &answer).await;
+                socket::close(socket).await;
+            }
             // The page sends nothing more: whatever comes, it went.
             _ = socket.recv() => if !goes_on {
                 run.abort();
@@ -52,8 +55,11 @@ pub(super) fn change(panels: Option<PathBuf>, upgrade: WebSocketUpgrade, acts: C
         let (Some(here), Ok(asked)) = (here(panels), serde_json::from_str(&asked)) else {
             return;
         };
-        let _acting = acts.one();
+        let acting = acts.one();
         say(&mut socket, &repo::change(here, asked).await).await;
+        // A restart needn't wait for the page to close it.
+        drop(acting);
+        socket::close(socket).await;
     })
 }
 

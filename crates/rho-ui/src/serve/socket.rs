@@ -57,6 +57,14 @@ fn refused(why: String) -> Response {
     (StatusCode::BAD_GATEWAY, why).into_response()
 }
 
+/// Closes `socket` after its last message, and waits for the page to close it
+/// too. Dropped before that, the connection would answer the page's own close
+/// with a reset, which Safari reports as an error.
+pub(super) async fn close(mut socket: WebSocket) {
+    let _ = socket.send(Message::Close(None)).await;
+    while let Some(Ok(_)) = socket.recv().await {}
+}
+
 /// Relays bytes each way until either side closes or fails, then closes
 /// both.
 pub(super) async fn relay(socket: WebSocket, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
