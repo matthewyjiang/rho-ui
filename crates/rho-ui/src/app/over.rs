@@ -13,15 +13,23 @@ use gpui_kit::{
 
 use super::{RhoApp, SidebarView};
 use crate::{
-    design::PANE_INSET, right_panel::PanelLayout, title_bar::top_row_height, window_fit::Room,
+    design::PANE_INSET,
+    right_panel::PanelLayout,
+    title_bar::top_row_height,
+    window_fit::{over_width, Room},
 };
 
 /// The widest the sidebar lies over the page, in rems: its titles need no
 /// more.
-pub(super) const SIDEBAR_MOST: f32 = 24.;
+const SIDEBAR_MOST: f32 = 24.;
 
 /// The widest the right panel does: its diffs and files take all they get.
 const PANEL_MOST: f32 = 40.;
+
+/// How wide the sidebar lies over the page.
+pub(super) fn sidebar_width(window: &Window) -> Rems {
+    over_width(SIDEBAR_MOST, window)
+}
 
 /// How wide the right panel lies over the page: over all of a phone's.
 pub(super) fn panel_width(window: &Window) -> Rems {
@@ -142,6 +150,14 @@ impl RhoApp {
             }
         });
         let beside = self.is_covered(cx).then(|| {
+            // Where the side slides to. A press there is meant for it, also
+            // while it is still on its way.
+            let place = div().absolute().top_0().h_full().occlude();
+            let place = if sidebar_open {
+                place.left_0().w(sidebar_width(window))
+            } else {
+                place.right_0().w(panel_width(window))
+            };
             div()
                 .id("beside-side")
                 .test_support()
@@ -151,6 +167,7 @@ impl RhoApp {
                 .occlude()
                 .bg(cx.theme().overlay)
                 .on_click(cx.listener(|this, _, window, cx| this.uncover(window, cx)))
+                .child(place)
                 .into_any_element()
         });
         // The open one last, over what covers the rest.

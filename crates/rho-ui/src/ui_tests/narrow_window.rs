@@ -63,8 +63,8 @@ fn shows(ui: &mut Harness, id: &'static str) -> bool {
     shows
 }
 
-/// Presses the page in the strip a side over it leaves, at `x`.
-fn press_beside(ui: &mut Harness, x: f32) {
+/// Presses the window at `x`, halfway down.
+fn press_at(ui: &mut Harness, x: f32) {
     let at = point(px(x), px(400.));
     ui.act(|window, cx| {
         window.pointer_move(at, None, cx);
@@ -238,14 +238,18 @@ fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
 
 /// One side at a time lies over the page and keeps the keyboard. Its own
 /// toggle, a press beside it and Escape each shut it, the keyboard goes
-/// back to the page, and none of it is saved.
+/// back to the page, and none of it is saved. A press where a side is still
+/// sliding to doesn't.
 #[test]
 fn a_side_over_a_narrow_page_shuts_beside_it_and_on_escape() {
     let mut ui = start("narrow-panel");
-    ui.toggle_pane("toggle-sidebar");
+    ui.click("toggle-sidebar");
+    press_at(&mut ui, 200.);
+    assert!(shows(&mut ui, BESIDE), "the sidebar stays open");
     ui.click(ROW);
     ui.settle();
-    ui.toggle_panel_key();
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    press_at(&mut ui, 200.);
     let panel = ui.bounds_of("right-panel");
     assert_eq!((panel.left(), panel.right()), (px(0.), px(390.)));
     shots(&mut ui, "panel");
@@ -256,7 +260,7 @@ fn a_side_over_a_narrow_page_shuts_beside_it_and_on_escape() {
     ui.settle();
     assert!(shows(&mut ui, ROW) && !shows(&mut ui, "right-panel"));
 
-    press_beside(&mut ui, 370.);
+    press_at(&mut ui, 370.);
     assert!(!shows(&mut ui, BESIDE), "a press beside it shuts it");
     assert!(!composer_has_keyboard(&mut ui));
 
