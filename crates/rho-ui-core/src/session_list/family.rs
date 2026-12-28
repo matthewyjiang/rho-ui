@@ -89,8 +89,6 @@ pub struct Counts {
     pub waiting: usize,
     /// Those whose turn failed since a person last saw them.
     pub failed: usize,
-    /// Those that are Done.
-    pub done: usize,
     /// Those that work.
     pub working: usize,
     /// Those that work, wait on background work, watch a pull request, ask
@@ -100,34 +98,41 @@ pub struct Counts {
 
 #[derive(Debug, Default)]
 pub(super) struct Agents {
-    counts: Counts,
+    /// How many wait for the user.
+    waiting: usize,
     only_request: Option<SessionKey>,
     /// See [`Row::failed_for_user`].
     pub(super) failed_for_user: usize,
     indirect: HashSet<SessionKey>,
 }
 
-impl Agents {
+impl Counts {
     fn add(&mut self, row: &Row) {
-        self.counts.agents += 1;
-        self.failed_for_user += usize::from(row.failed_for_user());
-        self.counts.in_progress += usize::from(row.in_progress());
+        self.agents += 1;
+        // One marked Done may still watch a pull request.
+        self.in_progress += usize::from(row.in_progress() && !row.finished());
         match row.attention() {
-            Attention::Asks => {
-                self.counts.waiting += 1;
-                self.only_request = (self.counts.waiting == 1).then(|| row.id.clone());
-            }
-            Attention::Failed if !row.away() => self.counts.failed += 1,
-            Attention::Done if !row.away() => self.counts.done += 1,
+            Attention::Asks => self.waiting += 1,
+            Attention::Failed if !row.away() => self.failed += 1,
             Attention::Runs
                 if matches!(
                     row.activity,
                     Activity::Working(_) | Activity::Asking | Activity::Queued(_)
                 ) =>
             {
-                self.counts.working += 1;
+                self.working += 1;
             }
             Attention::Failed | Attention::Done | Attention::Rests | Attention::Runs => {}
+        }
+    }
+}
+
+impl Agents {
+    fn add(&mut self, row: &Row) {
+        self.failed_for_user += usize::from(row.failed_for_user());
+        if row.attention() == Attention::Asks {
+            self.waiting += 1;
+            self.only_request = (self.waiting == 1).then(|| row.id.clone());
         }
     }
 }
@@ -222,6 +227,12 @@ impl Row {
     /// but a subagent whose parent the list doesn't hold.
     pub fn listed(&self) -> bool {
         self.family != Family::Hidden
+    }
+
+    /// Whether it stands under the session that started it, which reads its
+    /// results.
+    pub fn is_started(&self) -> bool {
+        matches!(self.family, Family::Started { .. })
     }
 
     /// Whether its last turn failed on a prompt of the user, who hasn't seen
@@ -435,9 +446,11 @@ impl SessionList {
     /// search or a filter also gives them their own rows.
     pub(super) fn summarize(&mut self, families: &Families) {
         self.agents.clear();
+        self.under.clear();
         self.representative = None;
+        self.count_under(families);
         for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
-            if let Some(parent) = families.parents[ix] {
+            if families.parents[ix].is_some() {
                 if self.is_on_screen(ix) {
                     let shown = |index| {
                         self.items.iter().any(|item| {
@@ -449,20 +462,33 @@ impl SessionList {
                         .filter(|&top| shown(top) && !shown(ix))
                         .map(|top| self.rows[top].id.clone());
                 }
-                let starter = &self.rows[parent];
-                if starter.kind == Kind::Session {
-                    self.agents.entry(starter.id.clone()).or_default().add(row);
-                }
-                if let Some(top) = families.starter(ix).filter(|&top| top != parent) {
-                    let root = &self.rows[top];
-                    if root.kind == Kind::Session {
-                        let agents = self.agents.entry(root.id.clone()).or_default();
-                        agents.indirect.insert(row.id.clone());
-                        agents.add(row);
-                    }
-                }
             } else if let Some(holder) = row.parent_id().and_then(|id| self.holders.get_mut(id)) {
                 holder.include(row);
+            }
+        }
+    }
+
+    /// Counts what all the sessions under each do, those they started in turn
+    /// too, once: an Agents tab asks for many rows' at every draw.
+    fn count_under(&mut self, families: &Families) {
+        for (ix, row) in self.rows.iter().enumerate() {
+            // One without a top starter is a top itself or in a loop.
+            let Some(top) = families.starter(ix).filter(|_| row.listed()) else {
+                continue;
+            };
+            let parent = families.parents[ix];
+            let mut next = parent;
+            while let Some(up) = next {
+                let starter = &self.rows[up];
+                self.under.entry(starter.id.clone()).or_default().add(row);
+                if starter.kind == Kind::Session {
+                    let agents = self.agents.entry(starter.id.clone()).or_default();
+                    agents.add(row);
+                    if up == top && parent != Some(top) {
+                        agents.indirect.insert(row.id.clone());
+                    }
+                }
+                next = families.parents[up];
             }
         }
     }
@@ -478,41 +504,20 @@ impl SessionList {
         })
     }
 
-    /// The activity of [`Self::agents_of`] at the last rebuild. None for
-    /// leads and sessions without children.
+    /// What all the sessions under `id` do, however deep, as of the last
+    /// rebuild. None for leads and sessions without children.
     pub fn agent_counts(&self, id: &SessionKey) -> Option<Counts> {
-        self.agents.get(id).map(|agents| agents.counts)
+        let counts = self.under.get(id)?;
+        self.agents.contains_key(id).then_some(*counts)
     }
 
     /// What `row` says in an Agents tab of the sessions under it, however
     /// deep, if anything: that some need the user, and where it has no
     /// `status` of its own to say, that some failed or are in progress.
     pub(super) fn counts_shown(&self, row: &Row, status: Option<Status>) -> Option<Counts> {
-        // Most rows have none under them.
-        if row.kind == Kind::Session && !self.agents.contains_key(&row.id) {
-            return None;
-        }
-        let counts = self.counts_under(&row.id);
+        let counts = *self.under.get(&row.id)?;
         let presses = counts.failed + counts.in_progress > 0;
         (counts.waiting > 0 || (status.is_none() && presses)).then_some(counts)
-    }
-
-    /// What all the sessions under `id` do, those they started in turn too.
-    fn counts_under(&self, id: &SessionKey) -> Counts {
-        let mut found = HashSet::from([id]);
-        let mut agents = Agents::default();
-        loop {
-            let before = found.len();
-            for row in self.rows() {
-                let under = row.folds_under().is_some_and(|id| found.contains(id));
-                if under && found.insert(&row.id) {
-                    agents.add(row);
-                }
-            }
-            if found.len() == before {
-                return agents.counts;
-            }
-        }
     }
 
     /// The only session under `id` that needs the user, if exactly one does.
@@ -709,6 +714,7 @@ mod tests {
         list.set_saved(
             &here(),
             vec![
+                started("tip", "Lint", 6, "leaf"),
                 started("leaf", "Check", 5, "w1"),
                 started("w2", "Test", 4, "lead"),
                 started("w1", "Write", 3, "lead"),
@@ -725,12 +731,13 @@ mod tests {
             assert_eq!(got, expected, "started by {starter}");
         }
 
-        // The top session represents even the grandchild that's waiting.
+        // Each above it represents the one that's waiting, however deep.
         let root = id("lead");
         let waiting = |text| job(text, JobActivity::Waiting, None);
-        list.set_jobs(&here(), vec![waiting("leaf")], TurnInstant::now(), 6);
+        list.set_jobs(&here(), vec![waiting("tip")], TurnInstant::now(), 6);
         rebuild(&mut list, 6);
-        assert_eq!(list.only_request(&root), Some(id("leaf")));
+        assert_eq!(list.only_request(&root), Some(id("tip")));
+        assert_eq!(list.only_request(&id("w1")), Some(id("tip")));
         list.set_jobs(
             &here(),
             vec![waiting("leaf"), waiting("w2")],
@@ -742,7 +749,7 @@ mod tests {
         assert_eq!(
             list.agent_counts(&root),
             Some(Counts {
-                agents: 3,
+                agents: 4,
                 waiting: 2,
                 ..Counts::default()
             })
@@ -751,7 +758,7 @@ mod tests {
             .agents_of(&root)
             .map(|row| row.id.id.as_str())
             .collect();
-        assert_eq!(agents, ["leaf", "w2", "w1"]);
+        assert_eq!(agents, ["tip", "leaf", "w2", "w1"]);
     }
 
     /// A family ranks by its newest activity and most pressing session.
@@ -815,7 +822,6 @@ mod tests {
                 agents: 2,
                 working: 1,
                 in_progress: 1,
-                done: 1,
                 ..Counts::default()
             })
         );
@@ -906,7 +912,6 @@ mod tests {
             list.agent_counts(&id("lead")),
             Some(Counts {
                 agents: 3,
-                done: 1,
                 working: 1,
                 in_progress: 1,
                 ..Counts::default()

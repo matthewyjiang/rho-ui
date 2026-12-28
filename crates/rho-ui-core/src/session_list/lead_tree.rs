@@ -177,7 +177,7 @@ impl Row {
     /// Its [`Row::status`] in the list of the session that started it. Never
     /// Done, which marks a result the user has yet to read: the starter
     /// reads this one.
-    fn status_for_starter(&self) -> Option<Status> {
+    pub fn status_for_starter(&self) -> Option<Status> {
         match self.status() {
             Some(Status::Done) => self.watching.then_some(Status::Watching),
             status => status,
@@ -954,7 +954,7 @@ mod tests {
     /// The starter reads what its sessions come to, so none of them says
     /// Done to it: at rest one says how its pull request stands, or that it
     /// is idle, seen by a person or not, and how many under it go on. One
-    /// that needs the person comes first. The sidebar still says Done.
+    /// that needs the person comes first.
     #[test]
     fn a_session_never_says_done_to_its_starter() {
         use JobActivity::{Asking, Background, Waiting, Working};

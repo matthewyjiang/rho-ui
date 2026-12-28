@@ -6,7 +6,7 @@ mod lead;
 
 use self::keys::RowId;
 use super::parts::{ask_row, header_type, part, part_header, part_rows, row};
-use super::{Agent, Part, Stage};
+use super::{Agent, OpenWork, Part, Stage};
 use crate::right_panel::{message, Surface};
 use rho_ui_core::{Kind, PullRequestId};
 use std::collections::HashSet;
@@ -272,6 +272,7 @@ impl AgentsSurface {
     fn rows(&self, cx: &Context<'_, Self>) -> Rows {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
+        let open = OpenWork::of(list, prs);
         let mut rows = Rows::default();
         let lead = self.kind == Kind::Lead;
         let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
@@ -289,8 +290,8 @@ impl AgentsSurface {
                         continue;
                     }
                     let row = list.row_at(ix);
-                    if let Some(agent) =
-                        Agent::of(list, row, prs).filter(|agent| self.filters.matches(agent, prs))
+                    if let Some(agent) = Agent::of(list, row, prs, &open)
+                        .filter(|agent| self.filters.matches(agent, prs))
                     {
                         // The lead's own don't say that they are under it.
                         let parent = row.folds_under().filter(|id| **id != self.session);
@@ -301,21 +302,19 @@ impl AgentsSurface {
             } else {
                 let asks = tree.asks.iter().filter(|line| {
                     !self.filters.active()
-                        || Agent::of(list, list.row_at(line.row), prs)
+                        || Agent::of(list, list.row_at(line.row), prs, &open)
                             .is_some_and(|agent| self.filters.matches(&agent, prs))
                 });
                 rows.needs_you
                     .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
                 for stream in streams {
                     let head = list.row_at(stream.row);
-                    let items = self.stream_rows(list, stream, prs, cx);
-                    // Folded, a session under it that needs the user would be out
-                    // of sight.
-                    let needed = std::iter::once(&stream.row)
-                        .chain(&stream.workers)
-                        .filter_map(|&ix| list.agent_counts(&list.row_at(ix).id))
-                        .any(|under| under.waiting > 0);
-                    if head.finished() && !needed && !items.is_empty() && !self.filters.active() {
+                    let items = self.stream_rows(list, stream, prs, &open, cx);
+                    if head.finished()
+                        && !open.is_under(&head.id)
+                        && !items.is_empty()
+                        && !self.filters.active()
+                    {
                         rows.finished_count += 1;
                         rows.finished.extend(items);
                     } else {
@@ -328,8 +327,8 @@ impl AgentsSurface {
             if tree.is_some() && !row.is_delegated() {
                 continue;
             }
-            if let Some(agent) =
-                Agent::of(list, row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
+            if let Some(agent) = Agent::of(list, row, prs, &open)
+                .filter(|agent| !lead || self.filters.matches(agent, prs))
             {
                 let item = if lead && self.board {
                     self.card(&agent, row, None, cx)
@@ -397,13 +396,15 @@ impl AgentsSurface {
         list: &SessionList,
         stream: &Stream,
         prs: &PullRequests,
+        open: &OpenWork,
         cx: &Context<'_, Self>,
     ) -> Vec<Item> {
         let theme = cx.theme();
         let head = list.row_at(stream.row);
         let matches = |row| {
             !self.filters.active()
-                || Agent::of(list, row, prs).is_some_and(|agent| self.filters.matches(&agent, prs))
+                || Agent::of(list, row, prs, open)
+                    .is_some_and(|agent| self.filters.matches(&agent, prs))
         };
         let mut workers = stream
             .workers

@@ -923,6 +923,9 @@ pub struct SessionList {
     representative: Option<SessionKey>,
     /// The same sessions as the Agents tab, as of the last rebuild.
     agents: HashMap<SessionKey, Agents>,
+    /// What all the sessions under each do, however deep, as of the last
+    /// rebuild.
+    under: HashMap<SessionKey, Counts>,
     /// The whole tree behind each visible [`Item::Lead`], by row index.
     lead_trees: HashMap<usize, LeadTree>,
     /// Started jobs missing from the session catalog, by their starter.
