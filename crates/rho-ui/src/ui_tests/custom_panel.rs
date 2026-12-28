@@ -43,8 +43,10 @@ impl Program {
 
     fn answer(&self, call: &PanelCall) -> Result<Value, String> {
         match call {
-            PanelCall::View => compile::compile(&self.view.borrow())
-                .map(|code| serde_json::to_value(code).expect("plain JSON")),
+            PanelCall::View => {
+                let code = compile::compile(&self.view.borrow());
+                Ok(serde_json::to_value(code).expect("plain JSON"))
+            }
             PanelCall::Show => self.shows.borrow().clone(),
             PanelCall::Act { name, .. } if name == "refuse" => Err("It is closed.".to_owned()),
             PanelCall::Read { args, .. } | PanelCall::Act { args, .. } => Ok(args.clone()),

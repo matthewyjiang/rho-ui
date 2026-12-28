@@ -4,6 +4,7 @@
 use std::{io, path::Path, time::Duration};
 
 use async_io::Timer;
+use futures::lock::Mutex;
 use rho_ui_core::panel::{PanelChange, PanelsChanged};
 
 use super::{
@@ -75,6 +76,7 @@ async fn add(here: &Here, url: &str) -> Result<(), String> {
     }
     folder::config(&config)?;
     // Another clone of it may have come first.
+    let _one = ADDING.lock().await;
     is_new()?;
     let name = name.to_string_lossy();
     let name = name.trim_start_matches('.');
@@ -88,13 +90,23 @@ async fn add(here: &Here, url: &str) -> Result<(), String> {
         .map_err(unwritten)
 }
 
+/// Held while a clone is made a panel, so that of two at once the second
+/// finds the first.
+static ADDING: Mutex<()> = Mutex::new(());
+
 /// What tells the repository at `url` from others, whichever way it is
-/// reached. A web address's case doesn't count, as on GitHub.
+/// reached. A web address's case doesn't count, as on GitHub. A port of ssh's
+/// own does, as another server may answer there.
 pub(super) fn repository(url: &str) -> String {
+    let at = url
+        .strip_prefix("ssh://")
+        .and_then(|at| at.split('/').next());
+    let port = at.and_then(|at| at.rsplit_once(':')).map(|(_, port)| port);
+    let port = port.filter(|port| *port != "22").unwrap_or_default();
     match repo::web_url(url) {
         Some(page) => page
             .split_once("://")
-            .map_or_default(|(_, at)| at.to_lowercase()),
+            .map_or_default(|(_, at)| format!("{}:{port}", at.to_lowercase())),
         None => url
             .trim_end_matches('/')
             .trim_end_matches(".git")

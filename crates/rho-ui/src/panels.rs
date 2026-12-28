@@ -20,7 +20,10 @@ mod tree;
 use std::{cell::RefCell, path::PathBuf};
 use std::{rc::Rc, time::Duration};
 
-use futures::{future::LocalBoxFuture, FutureExt as _};
+use futures::{
+    future::{LocalBoxFuture, OptionFuture},
+    FutureExt as _,
+};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 #[cfg(not(target_family = "wasm"))]
 use notify::RecursiveMode;
@@ -352,28 +355,32 @@ impl Panel {
     /// Asks the program for its data now and then every [`POLL`], while the
     /// panel is on screen. A `show` under way is ended.
     fn follow_anew(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.visible || self.folder.config.is_err() {
+        if !self.visible || matches!(self.view, View::Failed(_)) {
             self.follow = Task::ready(());
             return;
         }
         self.follow = cx.spawn(async move |this, cx| loop {
-            // Asked for after each `show` until it is there.
+            // Asked for after each `show` until it is there, or can't be used:
+            // the folder changes before it can.
             let lacks_code = |this: &Self, cx: &App| {
-                (!matches!(this.view, View::Code(_))).then(|| this.ask(PanelCall::View, cx))
+                matches!(this.view, View::Loads).then(|| this.ask(PanelCall::View, cx))
             };
-            if let Ok(Some(code)) = this.read_with(cx, lacks_code) {
-                let code = code.await.and_then(|code| {
-                    serde_json::from_value(code)
-                        .map_err(|why| format!("The panel's code doesn't read: {why}."))
-                });
-                let view = match code {
-                    Ok(code) => View::Code(Rc::new(code)),
-                    Err(why) => View::Failed(why.into()),
-                };
+            let code = this.read_with(cx, lacks_code).ok().flatten();
+            // Without an answer, `show` says why.
+            if let Some(Ok(code)) = OptionFuture::from(code).await {
+                let code = serde_json::from_value(code)
+                    .unwrap_or_else(|why| Err(format!("The panel's code doesn't read: {why}.")));
+                let is_usable = code.is_ok();
                 let _ = this.update(cx, |this, cx| {
-                    this.view = view;
+                    this.view = match code {
+                        Ok(code) => View::Code(Rc::new(code)),
+                        Err(why) => View::Failed(String::into(why)),
+                    };
                     cx.notify();
                 });
+                if !is_usable {
+                    return;
+                }
             }
             let Ok(show) = this.read_with(cx, |this, cx| this.ask(PanelCall::Show, cx)) else {
                 return;

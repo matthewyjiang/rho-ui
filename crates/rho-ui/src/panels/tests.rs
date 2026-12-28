@@ -81,10 +81,10 @@ fn ask(panels: &Path, name: &str, call: PanelCall) -> Result<Value, String> {
 
 /// The code of a view, as a panel answers it.
 fn code() -> Value {
-    let code = PanelCode {
+    let code = Ok::<_, String>(PanelCode {
         view: "code".to_owned(),
         rho_ui: Vec::new(),
-    };
+    });
     serde_json::to_value(code).expect("plain JSON")
 }
 
@@ -155,8 +155,10 @@ fn a_panel_runs_in_its_folder_and_no_shell() {
     assert_eq!(shown["tickets"][0]["note"], odd);
     assert!(ask("tickets", reply("fail")).is_err());
     std::fs::copy(example.join("view.tsx"), panels.join("tickets/view.tsx")).unwrap();
-    ask("tickets", PanelCall::View).expect("the example compiles");
-    assert!(ask("shell", PanelCall::View).is_ok());
+    for panel in ["tickets", "shell"] {
+        let code = ask(panel, PanelCall::View).unwrap();
+        assert!(code["Ok"].is_object(), "it compiles: {code}");
+    }
     assert!(ask("shell", PanelCall::Show)
         .unwrap_err()
         .contains("can't run"));
@@ -340,6 +342,9 @@ fn a_panel_for_newer_components_says_so() {
     assert_eq!(goes_along("\"icon\": \"inbox\""), Ok(true));
     assert_eq!(goes_along("\"showInOpenedSession\": false"), Ok(false));
     assert!(goes_along("\"showInOpenedSession\": 0").is_err());
+    let none = config("\"windows\": []").err();
+    assert_eq!(none.is_some(), cfg!(windows));
+    assert!(none.is_none_or(|why| why.contains("\"windows\"")));
 }
 
 /// An editor gets the types once there is a panel, and who has none gets no
@@ -513,6 +518,31 @@ fn a_program_is_asked_only_while_its_panel_is_on_screen() {
     assert_eq!(data(&panel, &cx), Some(json!(2)));
     edit("two", &cx);
     assert_eq!(data(&panel, &cx), None);
+}
+
+/// A page that lost its server asks for the code again. A view that can't be
+/// used is asked for once, and its program not at all, until its folder
+/// changes.
+#[test]
+fn only_a_lost_view_is_asked_for_again() {
+    let (cx, made) = (TestAppContext::single(), Made::default());
+    let panel = made.panel(&cx);
+    let view = || cx.read(|cx| panel.read(cx).view().clone());
+    edit("two", &cx);
+    for call in [PanelCall::View, PanelCall::Show] {
+        made.answers(&call, Err("lost".to_owned()), &cx);
+    }
+    assert_eq!(view(), View::Loads);
+    assert!(cx.read(|cx| panel.read(cx).trouble().is_some()));
+    cx.executor().advance_clock(POLL);
+    made.answers(&PanelCall::View, Ok(json!({ "Err": "line 1" })), &cx);
+    assert_eq!(view(), View::Failed("line 1".into()));
+    cx.executor().advance_clock(POLL * 3);
+    see(&panel, Visibility::Hidden, &cx);
+    see(&panel, Visibility::Shown, &cx);
+    assert_eq!(made.asked(), []);
+    edit("three", &cx);
+    assert_eq!(made.asked(), [PanelCall::View]);
 }
 
 /// The end of an act, also one that failed or that nobody waits for, ends the
