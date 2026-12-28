@@ -282,8 +282,12 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
             run.clear();
         }
     }
+    let visible = |p: Cell| (0..s.screen_lines() as i32).contains(&(p.line.0 + offset));
     if let Some(range) = selection {
         for (p, end) in [(range.start, false), (range.end, true)] {
+            if !visible(p) {
+                continue;
+            }
             let x = (p.column.0 + usize::from(end)) as f32 * w;
             let y = (p.line.0 + offset) as f32 * h;
             painter = painter
@@ -299,7 +303,7 @@ fn draw(s: &Screen, preedit: &str) -> Painter {
                 )
                 .fill();
         }
-    } else if s.mode().contains(TermMode::SHOW_CURSOR) {
+    } else if s.mode().contains(TermMode::SHOW_CURSOR) && visible(s.grid().cursor.point) {
         let point = s.grid().cursor.point;
         let x = point.column.0 as f32 * w;
         let y = (point.line.0 + offset) as f32 * h;

@@ -8,7 +8,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use rho_mobile_core::Terminal;
 
-use crate::design::{SMALL, chrome, ink};
+use crate::design::{BODY, chrome, ink};
 
 #[derive(Clone, Copy)]
 struct Keys {
@@ -235,7 +235,7 @@ impl Keys {
                     })
                     .child(
                         text(label)
-                            .text_size(SMALL)
+                            .text_size(BODY)
                             .max_font_size_multiplier(1.1)
                             .font_weight(FontWeight::SEMIBOLD)
                             .py(px(8.0))
