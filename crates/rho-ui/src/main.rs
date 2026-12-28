@@ -332,6 +332,8 @@ gpui_kit::assets::icon_assets!(
         Terminal,
         Brain,
         Wrench,
+        // A panel's own icon.
+        Hammer,
         Shield,
         Zap,
         CornerDownRight,
@@ -1078,6 +1080,8 @@ fn app_icon(cx: &App) -> Option<Arc<image::RgbaImage>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// Every icon of Lucide's full catalog the source names (imported as
@@ -1154,6 +1158,22 @@ mod tests {
             Vec::<SharedString>::new(),
             "add them to `KitIcons`"
         );
+    }
+
+    /// `rho-ui.d.ts` names each icon that a custom panel can draw, and no
+    /// other: an editor completes and checks them by it.
+    #[test]
+    fn a_panels_icons_are_the_bundled_ones() {
+        let types = include_str!("../panel/rho-ui.d.ts");
+        let (_, icons) = types.split_once("export type Icon =").expect("the type");
+        let (icons, _) = icons.split_once(';').expect("its end");
+        let named: BTreeSet<&str> = icons.split('"').skip(1).step_by(2).collect();
+        let paths = Assets.list("icons/").expect("the app lists its icons");
+        let bundled: BTreeSet<&str> = paths
+            .iter()
+            .filter_map(|path| path.strip_prefix("icons/")?.strip_suffix(".svg"))
+            .collect();
+        assert_eq!(named, bundled);
     }
 
     fn parse(args: &[&str]) -> Result<LaunchConfig, String> {

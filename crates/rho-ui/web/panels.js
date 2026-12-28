@@ -96,6 +96,31 @@ const inPress = {
   copy: (text) => navigator.clipboard.writeText(text),
 };
 
+/** A new panel's element. */
+function box() {
+  const element = Object.assign(document.createElement("div"), { className: "rho-panel" });
+  // nsh's controls don't take the focus: not from the canvas's textarea, nor
+  // from one another, which would keep its ring. A field ends its editing
+  // itself, and a dialog keeps the focus in it.
+  element.addEventListener("pointerdown", ({ target }) => {
+    const focused = document.activeElement;
+    if (focused?.contains(target)) return;
+    if (!focused?.closest(".rho-panel :is(.nsh-field, [role=dialog], [role=alertdialog])")) focused?.blur();
+  }, true);
+  // An on-screen keyboard makes the panel lower, over the field it came for.
+  let high = 0;
+  new ResizeObserver(([{ contentRect: { height } }]) => {
+    const lower = height < high;
+    high = height;
+    // Once nsh has laid out, which hears of it after this.
+    if (lower) requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (element.contains(focused)) focused.scrollIntoView({ block: "nearest" });
+    });
+  }).observe(element);
+  return element;
+}
+
 class Panel {
   /**
    * `ask(name, json, resolve, reject)` answers the code's `host.call`s and
@@ -107,7 +132,7 @@ class Panel {
   constructor(ask, say, leave, taken, pressed) {
     this.say = say;
     const kept = idle.pop();
-    this.element = kept?.element ?? Object.assign(document.createElement("div"), { className: "rho-panel" });
+    this.element = kept?.element ?? box();
     this.over = document.createElement("div");
     this.engine = kept?.engine ?? { player: null };
     // What the player it has now calls.
@@ -124,9 +149,7 @@ class Panel {
     this.element.prepend(this.ends[0]);
     this.element.append(this.ends[1]);
     this.element.onfocusin = ({ target }) => { if (!this.ends.includes(target)) taken(); };
-    // nsh's controls don't take the focus from the canvas's textarea.
     this.element.onpointerdown = ({ clientX, clientY }) => {
-      if (!this.element.contains(document.activeElement)) document.activeElement?.blur();
       pressed(clientX, clientY - canvasTop());
       // A menu that this closed gave the keyboard back to what had it.
       taken();

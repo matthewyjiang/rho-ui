@@ -518,40 +518,86 @@ fn look(window: &Window, cx: &App) -> Look {
     let scale = f32::from(window.rem_size()) / 16.;
     let clear = theme.transparent;
     let fixed = |pixels: f32| format!("{}px", pixels / scale);
-    let colors = json!({
-        "background": css(theme.background), "foreground": css(theme.foreground),
-        "popover": css(theme.popover), "popover-foreground": css(theme.popover_foreground),
-        "popover-ring": css(theme.foreground.alpha(0.1)),
-        "primary": css(theme.button_primary), "primary-foreground": css(theme.button_primary_foreground),
-        "primary-hover": css(theme.button_primary_hover), "primary-active": css(theme.button_primary_active),
-        "primary-disabled": css(theme.button_primary.opacity(0.15)),
-        "secondary": css(theme.secondary), "secondary-foreground": css(theme.secondary_foreground),
-        "field": css(theme.input_background()),
-        "outline-foreground": css(theme.button_foreground),
-        "outline-hover": css(theme.input.mix_oklab(clear, 0.5)),
-        "outline-active": css(theme.input.mix_oklab(clear, 0.7)),
-        "ghost-hover": css(if dark { theme.accent.opacity(0.5) } else { theme.accent }),
-        "ghost-active": css(theme.button_active),
-        "ghost-open": css(theme.secondary_active),
-        "muted": css(theme.muted), "muted-foreground": css(theme.muted_foreground),
-        "disabled-foreground": css(theme.muted_foreground.opacity(0.5)),
-        "accent": css(theme.accent), "accent-foreground": css(theme.accent_foreground),
-        "picked": css(theme.sidebar_accent), "picked-hover": css(theme.sidebar_accent.opacity(0.5)),
-        "row-hover": css(theme.list_hover), "row-selected": css(theme.list_active),
-        "destructive": css(theme.danger), "success": css(theme.success), "warning": css(theme.warning),
-        "border": css(theme.border), "input": css(theme.input),
-        "ring": css(theme.ring), "focus": css(theme.ring.alpha(0.5)),
-        "caret": css(theme.caret), "selection": css(theme.selection),
-        "thumb": css(theme.scrollbar_thumb), "thumb-hover": css(theme.scrollbar_thumb_hover),
-    });
+    // As Kit's ghost button is.
+    let hovered = if dark {
+        theme.accent.opacity(0.5)
+    } else {
+        theme.accent
+    };
+    let colors: serde_json::Map<String, Value> = [
+        ("background", theme.background),
+        ("foreground", theme.foreground),
+        ("popover", theme.popover),
+        ("popover-foreground", theme.popover_foreground),
+        ("popover-ring", theme.foreground.alpha(0.1)),
+        ("primary", theme.button_primary),
+        ("primary-foreground", theme.button_primary_foreground),
+        ("primary-hover", theme.button_primary_hover),
+        ("primary-active", theme.button_primary_active),
+        ("primary-disabled", theme.button_primary.opacity(0.15)),
+        ("danger", theme.button_danger),
+        ("danger-foreground", theme.button_danger_foreground),
+        ("danger-hover", theme.button_danger_hover),
+        ("danger-active", theme.button_danger_active),
+        ("danger-disabled", theme.button_danger.opacity(0.15)),
+        ("secondary-foreground", theme.secondary_foreground),
+        ("field", theme.input_background()),
+        ("field-disabled", theme.input.opacity(0.4)),
+        ("outline-foreground", theme.button_foreground),
+        ("outline-hover", theme.input.mix_oklab(clear, 0.5)),
+        ("outline-active", theme.input.mix_oklab(clear, 0.7)),
+        ("ghost-hover", hovered),
+        ("ghost-active", theme.button_active),
+        ("ghost-open", theme.secondary_active),
+        ("muted-foreground", theme.muted_foreground),
+        ("disabled-foreground", theme.muted_foreground.opacity(0.5)),
+        ("accent", theme.accent),
+        ("accent-foreground", theme.accent_foreground),
+        ("picked", theme.sidebar_accent),
+        ("picked-hover", theme.sidebar_accent.opacity(0.5)),
+        ("row-hover", theme.list_hover),
+        ("row-selected", theme.list_active),
+        ("destructive", theme.danger),
+        ("success", theme.success),
+        ("warning", theme.warning),
+        ("info", theme.info),
+        ("border", theme.border),
+        ("input", theme.input),
+        ("ring", theme.ring),
+        ("focus", theme.ring.alpha(0.5)),
+        ("caret", theme.caret),
+        ("selection", theme.selection),
+        ("overlay", theme.overlay),
+        ("switch", theme.switch),
+        ("switch-thumb", theme.switch_thumb),
+        ("check", theme.primary),
+        ("check-foreground", theme.primary_foreground),
+        ("tab", theme.tab_foreground),
+        ("tab-active", theme.tab_active_foreground),
+        ("thumb", theme.scrollbar_thumb),
+        ("thumb-hover", theme.scrollbar_thumb_hover),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.to_owned(), css(color).into()))
+    .collect();
     let radius = f32::from(theme.radius);
+    let touch = Room::of(window) == Room::Page;
     let event = json!({
-        "touch": Room::of(window) == Room::Page,
+        "touch": touch,
         "tokens": { "cssVars": {
             "theme": {
                 "radius": fixed(radius),
                 "radius-item": fixed((radius - 4.).max(0.)),
-                "finger": fixed(f32::from(FINGER)),
+                "radius-small": fixed(radius / 2.),
+                "radius-box": fixed(radius.min(4.)),
+                "radius-round": fixed(f32::from(theme.radius_full())),
+                "radius-lg": fixed(f32::from(theme.radius_lg)),
+                "finger": fixed(if touch { f32::from(FINGER) } else { 0. }),
+                // Kit's `input_px` and `input_py`.
+                "field-side": fixed(10.),
+                "field-top": fixed(8.),
+                // A phone's browser zooms in on a field with smaller text.
+                "field-text": if touch { fixed(16.) } else { "0.875rem".to_owned() },
                 "font-sans": format!("\"{}\"", theme.font_family),
             },
             "light": colors, "dark": colors,

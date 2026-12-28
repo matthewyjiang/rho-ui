@@ -3,3 +3,5 @@
 /docs/node_modules
 /docs/dist
 /docs/.astro
+# What `nsh check` writes for its types.
+/crates/rho-ui/panel/.nsh

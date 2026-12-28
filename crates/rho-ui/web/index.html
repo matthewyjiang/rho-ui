@@ -138,8 +138,7 @@
       // A finger or pen that lifts still points at what it tapped, but the browser
       // says that it left, as a mouse does that leaves the page. GPUI Fast would
       // take that tap's hover away, and stop a flick's scroll at once. A touch
-      // the browser cancels does leave, and so does a pen that hovered on. Delete
-      // this once `gpui-fast-web`'s `events.rs` tells these apart.
+      // the browser cancels does leave, and so does a pen that hovered on.
       let lifted;
       for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, ({ pointerId, pointerType }) => {
         lifted = type === "pointerup" && pointerType !== "mouse" ? pointerId : undefined;
@@ -182,6 +181,7 @@
       redefine(HTMLTextAreaElement.prototype, "value", ({ get, set }) => ({
         get() { return turnedBack(get.call(this)); },
         set(text) {
+          if (!this.matches("body > textarea")) return set.call(this, text);
           // U+FDD0 to U+FDEF are never characters: the first the text lacks.
           standIn = "\uFDD0";
           while (text.includes(standIn)) standIn = String.fromCharCode(standIn.charCodeAt() + 1);
@@ -197,13 +197,17 @@
         event.clipboardData.setData("text/plain", text);
         if (type === "cut") document.execCommand("delete");
       }, true);
+      // For that box alone: a panel's fields are elements of their own.
+      const onBox = (type, hear) => addEventListener(type, (event) => {
+        if (event.target.matches?.("body > textarea")) hear(event);
+      }, true);
       // The box has two characters for `\r\n`, and an on-screen keyboard's
       // Backspace would take only one.
-      addEventListener("beforeinput", ({ target, inputType, isComposing }) => {
+      onBox("beforeinput", ({ target, inputType, isComposing }) => {
         const { value, selectionStart: at, selectionEnd: end } = target;
         if (inputType === "deleteContentBackward" && !isComposing && at === end
           && value?.slice(0, at).endsWith("\r\n")) target.setSelectionRange(at - 2, at);
-      }, true);
+      });
       // GPUI gets two edits wrong that replace a range. Typed text loses the
       // letters that it and the range both begin with (`register_input`), and
       // composed text goes over GPUI's own selection, not over the word that the
@@ -240,29 +244,28 @@
         if (held !== undefined) target.dispatchEvent(new CompositionEvent("compositionupdate", { data: held }));
       };
       // In case a browser edits with no `beforeinput`, or one that hides that it composes.
-      addEventListener("input", ({ target, inputType }) => {
+      onBox("input", ({ target, inputType }) => {
         if (!composes && inputType === "insertCompositionText") tell(target);
-      }, true);
+      });
       // WebKit deletes a range before `compositionstart`, so this can't wait for it.
       addEventListener("compositionend", reset, true);
-      addEventListener("compositionstart", (event) => {
-        if (event.target === document) return;
+      onBox("compositionstart", (event) => {
         reset();
         live = true;
         // GPUI hears of no removal once it composes, which the first update
         // tells it too. `src/web/start_word.rs` listens on the document.
         event.stopPropagation();
         document.dispatchEvent(new CompositionEvent("compositionstart"));
-      }, true);
-      addEventListener("compositionupdate", (event) => {
+      });
+      onBox("compositionupdate", (event) => {
         if (over) { event.stopPropagation(); return; }
         // Android's keyboards name the word that the caret is put in, in case
         // they change it, and GPUI would type it. So this waits for an edit.
         if (composes) return;
         held = event.data;
         event.stopPropagation();
-      }, true);
-      addEventListener("beforeinput", ({ target, data, isComposing }) => {
+      });
+      onBox("beforeinput", ({ target, data, isComposing }) => {
         const { value, selectionStart: start, selectionEnd: end } = target;
         const starts = isComposing && !composes;
         const unheard = known[0] !== start || known[1] !== end;
@@ -274,7 +277,7 @@
           for (const name in removed) delete target[name];
         }
         if (starts && data !== null) tell(target);
-      }, true);
+      });
       // `cargo xtask dist` names the pieces of the packed wasm here.
       const pieces = [];
       // Only for WebKit, whose cache refuses the whole one: Chromium keeps its

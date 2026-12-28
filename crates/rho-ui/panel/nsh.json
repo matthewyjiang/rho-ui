@@ -1,0 +1,80 @@
+{
+  "name": "Rho UI panels",
+  "id": "dev.rho.panels",
+  "entry": "rho-ui.tsx",
+  "capabilities": {
+    "host": [
+      "*"
+    ]
+  },
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "1px",
+        "radius-lg": "1px",
+        "radius-small": "1px",
+        "radius-box": "1px",
+        "radius-round": "1px",
+        "radius-item": "1px",
+        "field-side": "1px",
+        "field-top": "1px",
+        "field-text": "1px",
+        "finger": "1px",
+        "font-sans": "sans-serif"
+      },
+      "light": {
+        "background": "#888888",
+        "foreground": "#888888",
+        "popover": "#888888",
+        "popover-foreground": "#888888",
+        "popover-ring": "#888888",
+        "primary": "#888888",
+        "primary-foreground": "#888888",
+        "primary-hover": "#888888",
+        "primary-active": "#888888",
+        "primary-disabled": "#888888",
+        "danger": "#888888",
+        "danger-foreground": "#888888",
+        "danger-hover": "#888888",
+        "danger-active": "#888888",
+        "danger-disabled": "#888888",
+        "secondary-foreground": "#888888",
+        "field": "#888888",
+        "field-disabled": "#888888",
+        "outline-foreground": "#888888",
+        "outline-hover": "#888888",
+        "outline-active": "#888888",
+        "ghost-hover": "#888888",
+        "ghost-active": "#888888",
+        "ghost-open": "#888888",
+        "muted-foreground": "#888888",
+        "disabled-foreground": "#888888",
+        "accent": "#888888",
+        "accent-foreground": "#888888",
+        "picked": "#888888",
+        "picked-hover": "#888888",
+        "row-hover": "#888888",
+        "row-selected": "#888888",
+        "destructive": "#888888",
+        "success": "#888888",
+        "warning": "#888888",
+        "info": "#888888",
+        "border": "#888888",
+        "input": "#888888",
+        "ring": "#888888",
+        "focus": "#888888",
+        "caret": "#888888",
+        "selection": "#888888",
+        "thumb": "#888888",
+        "thumb-hover": "#888888",
+        "overlay": "#888888",
+        "switch": "#888888",
+        "switch-thumb": "#888888",
+        "check": "#888888",
+        "check-foreground": "#888888",
+        "tab": "#888888",
+        "tab-active": "#888888"
+      }
+    }
+  }
+}

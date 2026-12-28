@@ -1,16 +1,30 @@
 //! Compiles a panel's `view.tsx`, and Rho UI's own modules that it imports, to
 //! the JavaScript nsh runs: here for a page too, which has no compiler.
 
+mod conditions;
+
 use std::sync::LazyLock;
 
 use nsh_base::parts;
 use nsh_core::element::Registry;
 use rho_ui_core::panel::PanelCode;
 
-/// Rho UI's modules, by the name they are imported by.
+/// The module `rho-ui` and those it is made of, by the names they are
+/// imported by.
 const MODULES: &[(&str, &str)] = &[
     ("rho-ui", include_str!("../../panel/rho-ui.tsx")),
+    ("rho-ui/action", include_str!("../../panel/action.tsx")),
+    ("rho-ui/bars", include_str!("../../panel/bars.tsx")),
+    ("rho-ui/button", include_str!("../../panel/button.tsx")),
+    ("rho-ui/choices", include_str!("../../panel/choices.tsx")),
     ("rho-ui/core", include_str!("../../panel/core.tsx")),
+    ("rho-ui/dialog", include_str!("../../panel/dialog.tsx")),
+    ("rho-ui/fields", include_str!("../../panel/fields.tsx")),
+    ("rho-ui/flow", include_str!("../../panel/flow.tsx")),
+    ("rho-ui/notice", include_str!("../../panel/notice.tsx")),
+    ("rho-ui/panel", include_str!("../../panel/panel.tsx")),
+    ("rho-ui/row", include_str!("../../panel/row.tsx")),
+    ("rho-ui/words", include_str!("../../panel/words.tsx")),
 ];
 
 static RHO_UI: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
@@ -41,5 +55,7 @@ pub(crate) fn compile(source: &str) -> Result<PanelCode, String> {
 }
 
 fn module(name: &str, source: &str) -> Result<String, String> {
-    nsh_bundler::compile_module(name, source, &[controls().into()])
+    let compile = |source: &str| nsh_bundler::compile_module(name, source, &[controls().into()]);
+    // What is wrong is said of the author's own words.
+    compile(&conditions::keep(source)?).or_else(|_| compile(source))
 }

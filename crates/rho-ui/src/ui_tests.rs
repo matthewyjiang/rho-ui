@@ -181,6 +181,7 @@ mod outputs;
 #[cfg(unix)]
 mod page_linked;
 mod page_update;
+mod panel_components;
 mod panel_focus;
 mod panel_menus;
 mod panel_room;

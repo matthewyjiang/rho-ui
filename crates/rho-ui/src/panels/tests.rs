@@ -21,7 +21,7 @@ use rho_ui_core::{
 };
 use serde_json::{json, Value};
 
-use super::{folder, program, Answer, Host, Panel, Panels, View, POLL};
+use super::{compile, folder, program, Answer, Host, Panel, Panels, View, POLL};
 use crate::{right_panel::Visibility, serve::in_process::InProcess, themes::folder::Watch};
 
 /// Long enough for what is under way to happen on a busy machine, but less
@@ -254,6 +254,24 @@ fn a_program_may_write_into_its_folder() {
     assert_eq!(shown, Ok(json!(1)));
     assert!(dir.join("cache").exists());
     assert_eq!(folder::read(panels).unwrap(), before);
+}
+
+/// React's way to have a form made anew for each item, which nsh ignores: what
+/// was typed for one would be saved to the next.
+#[test]
+fn a_part_with_a_key_says_to_use_each() {
+    let view = |parts: &str| {
+        let view = format!("import {{ Each, Panel }} from \"rho-ui\";\nconst Edit = () => null;\nexport default () => <Panel>\n{parts}</Panel>;");
+        compile::compile(&view)
+    };
+    let why = view("{picked() && <Edit key={picked().id} item={picked()} />}").expect_err("a key");
+    assert!(
+        why.contains("line 4: `key`") && why.contains("<Each "),
+        "{why}"
+    );
+    let each =
+        view("<Each of={picked()} key={(it) => it.id}>{(it) => <Edit item={it()} />}</Each>");
+    assert_eq!(each.map(drop), Ok(()));
 }
 
 /// A panel made for newer components says so, not that it has a field nobody
