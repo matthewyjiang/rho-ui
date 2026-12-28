@@ -276,7 +276,8 @@ impl Timeline {
     /// compaction or a handoff stays out, as the model sees what came
     /// before it only as a summary, which matters after the turn too; so
     /// does a child's card, as the child goes on after the turn, a
-    /// surface, which stays usable, and what a bot said in its channel.
+    /// surface, which stays usable, what the person answered, and what a bot
+    /// said in its channel.
     #[must_use]
     pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let stays = matches!(
@@ -291,7 +292,7 @@ impl Timeline {
                             | Entry::Surface(_)
                             | Entry::Tool(_)
                     )
-                )
+                ) || matches!(entries.get(*entry), Some(Entry::Notice(notice)) if notice.is_answer())
         );
         self.working(turn).is_some_and(|rows| rows.contains(&row)) && !stays
     }

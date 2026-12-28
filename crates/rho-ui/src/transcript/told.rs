@@ -126,6 +126,10 @@ impl News {
             news.link = Some(Link::Messages(session.clone(), at.0));
             news.session = Some(session);
         }
+        // A question whose answer isn't known has nothing more to show.
+        if matches!(item.subject, Subject::Answer) && notice.description().is_none() {
+            news.link = None;
+        }
         news.word = word(item.outcome);
         news.urgent = notice.item_urgency(item) == Urgency::NeedsYou;
         news
@@ -394,18 +398,18 @@ impl Transcript {
         match entry {
             Entry::Wake(_) => true,
             Entry::User(message) => message.origin().is_some() && message.asked().is_none(),
-            Entry::Notice(notice) => notice.is_card() && !notice.ends_bot_approval(),
+            Entry::Notice(notice) => notice.is_card() && !notice.is_said(),
             entry => self.messaged(entry).is_some() || chat::posted_to(entry).is_some(),
         }
     }
 
-    /// The first row of the daemon's turn that `turn` opens: the news right
-    /// above its opener is what began it.
+    /// The first row of the daemon's turn that `turn` opens: the news and the
+    /// answers right above its opener are what began it.
     fn turn_start(&self, turn: usize, entries: &[Entry]) -> usize {
         let is_news = |row: &usize| {
             matches!(self.timeline.rows()[*row], Row::Message(ix)
-                if matches!(entries[ix], Entry::Notice(_)))
-                && self.is_told(*row, entries)
+                if matches!(&entries[ix], Entry::Notice(notice)
+                    if notice.is_answer() || self.is_told(*row, entries)))
         };
         let opener = self.timeline.turns()[turn];
         opener - (0..opener).rev().take_while(is_news).count()
@@ -558,7 +562,7 @@ impl Transcript {
                 continue;
             }
             // Nothing the bot wrote, for the lines over it.
-            if self.is_plain_chat() && matches!(entry, Some(Entry::User(_))) {
+            if self.is_plain_chat() && entry.is_some_and(chat::is_from_person) {
                 block = Block {
                     to: std::mem::take(&mut block.to),
                     posts: block.posts.take(),
@@ -570,7 +574,7 @@ impl Transcript {
             opening &= matches!(
                 entry,
                 Some(Entry::Compaction(_) | Entry::Handoff(_) | Entry::User(_) | Entry::Wake(_))
-            );
+            ) || entry.is_some_and(chat::is_from_person);
         }
         let is_cut = || {
             let turn = rows

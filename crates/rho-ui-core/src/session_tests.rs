@@ -2453,18 +2453,22 @@ fn a_story_joins_only_what_is_about_one_thing() {
     let mut session = session();
     for (id, subject, body) in [
         ("n1", &job, "Started."),
-        ("n2", &answer, "Blue."),
+        ("n2", &answer, "Blue"),
         ("n3", &job, "Ended."),
-        ("n4", &answer, "Tomorrow."),
+        ("n4", &answer, "Tomorrow"),
     ] {
-        session.apply(card_about(id, subject, body));
+        let mut card = card_about(id, subject, body);
+        if let Some(info) = card.notification.as_mut().filter(|_| subject == &answer) {
+            info.answers = vec![NotificationAnswer::new(None, body)];
+        }
+        session.apply(card);
     }
     let story = |at| -> Vec<&str> {
         let said = said_about(session.entries(), at, 0);
         said.iter().map(|said| said.text).collect()
     };
     assert_eq!(story(0), ["Started.", "Ended."]);
-    assert_eq!(story(1), ["Blue."]);
+    assert_eq!(story(1), ["Blue"]);
 }
 
 /// What came of some news in a bot's chat is what the bot sent there, not what
@@ -2523,6 +2527,67 @@ fn a_cards_text_leaves_out_who_sent_it_to_whom() {
             panic!("a card under {first:?}");
         };
         assert_eq!(card.description(), Some(want));
+    }
+}
+
+/// Only what rho says the person answered is theirs: each question with its
+/// reply, or a surface's text as a rho that doesn't split them sends it,
+/// without the surface. A question the session asked itself is else news, whose
+/// detail is the answer as typed, never the JSON the model reads.
+#[test]
+fn only_the_persons_answers_are_theirs() {
+    let one = json!([{"question": "Which color?", "reply": "*Blue*"}]);
+    let each = [NotificationAnswer::new(
+        Some("Which color?".into()),
+        "*Blue*",
+    )];
+    let (own, surface) = (("notable", None), ("routine", Some("on surface plan")));
+    let theirs = Some(AnswerText::Each(&each));
+    let cases = [
+        (surface, json!({"answers": one}), theirs, Some("{}")),
+        (
+            surface,
+            json!({}),
+            Some(AnswerText::Whole("{}")),
+            Some("{}"),
+        ),
+        (own, json!({"answers": one}), theirs, Some(r"\*Blue\*")),
+        (
+            own,
+            json!({"answers": one, "resolution": "answered_by_session"}),
+            None,
+            Some(r"\*Blue\*"),
+        ),
+        (
+            own,
+            json!({"answers": one, "resolution": "from_a_newer_rho"}),
+            None,
+            Some(r"\*Blue\*"),
+        ),
+        (own, json!({}), None, None),
+    ];
+    for ((urgency, subtitle), said, want, detail) in cases {
+        let mut info = json!({"id": "n1", "urgency": urgency,
+            "subject": {"kind": "answer"}, "items": []});
+        for (field, value) in said.as_object().expect("fields") {
+            info[field] = value.clone();
+        }
+        let text = format!("{}\n{{}}", subtitle.unwrap_or("answer → session"));
+        let mut session = session();
+        session.apply(SessionUpdate {
+            notification: Some(serde_json::from_value(info).expect("a valid notification")),
+            ..update(
+                json!({"type": "card", "title": "Which color?", "markdown": text,
+                "plain": text, "tone": "neutral", "display": {"title": "Which color?",
+                    "sender": "answer", "recipient": "session", "delivery": "received",
+                    "tone": "neutral", "subtitle": subtitle, "body": "{}", "details": []}}),
+            )
+        });
+        let Some(Entry::Notice(card)) = session.entries().last() else {
+            panic!("a card");
+        };
+        let is = (card.answered(), card.description());
+        assert_eq!(is, (want, detail), "{urgency} {said}");
     }
 }
 

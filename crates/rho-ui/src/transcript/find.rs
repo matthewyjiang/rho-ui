@@ -37,7 +37,7 @@ use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
-use super::{chat, Ix, Transcript};
+use super::{answered, chat, Ix, Transcript};
 use crate::{
     link::Link,
     themes::MatchColors,
@@ -48,7 +48,7 @@ use crate::{
 /// draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum CardPart {
-    /// Who it is from, or whom it @s.
+    /// Who it is from, whom it @s, or the question it answers.
     Chip,
     /// What it says.
     Text,
@@ -57,8 +57,9 @@ pub(crate) enum CardPart {
 /// Where in an entry a match lies, in the order the transcript draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Field {
-    /// Name `n` in the lines of what the session was told, or message `n`
-    /// from Discord, its writer or its text.
+    /// Name `n` in the lines of what the session was told, message `n`
+    /// from Discord, its writer or its text, or answer `n`, its question or
+    /// what was answered.
     Card(usize, CardPart),
     /// What a line of what the session was told opens: its source.
     Story,
@@ -854,6 +855,18 @@ impl Transcript {
         }
         if let Some(ended) = chat::work_ended(shown) {
             found(Field::Card(0, CardPart::Text), ended);
+        }
+        let answers = match shown {
+            Entry::Notice(notice) => answered::texts(notice),
+            _ => Vec::new(),
+        };
+        for (n, (question, reply)) in answers.into_iter().enumerate() {
+            if let Some(question) = question {
+                found(Field::Card(n, CardPart::Chip), question);
+            }
+            if let Some(reply) = reply {
+                found(Field::Card(n, CardPart::Text), reply);
+            }
         }
         for (n, message) in chat::messages(shown).iter().enumerate() {
             // The owner's shows no name.
