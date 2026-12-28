@@ -23,6 +23,9 @@ const deleting = signal<Build | null>(null);
 /** The notes as typed, by build: a long list uses a row again for another item. */
 const typed = signal<Record<number, string>>({});
 const note = (build: Build) => typed()[build.id] ?? build.note ?? "";
+/** The settings as typed: a tab's part is made anew each time it shows. */
+const edits = signal<Partial<Setup>>({});
+const sure = signal(false);
 
 const builds = computed(() => {
   const found = program().builds.filter(
@@ -114,24 +117,18 @@ const Builds = () => (
 );
 
 const Settings = () => {
-  const { name, notes, branch, deploy } = program().settings;
-  const form = { name: signal(name), notes: signal(notes), branch: signal(branch), deploy: signal(deploy) };
-  const sure = signal(false);
-  const spaced = () => form.name().includes(" ");
+  const setup = () => ({ ...program().settings, ...edits() });
+  const edit = (change: Partial<Setup>) => edits.set({ ...edits(), ...change });
+  const spaced = () => setup().name.includes(" ");
   return (
     <>
-      <Field label="Name" value={form.name()} onChange={form.name.set} error={spaced() ? "A name has no spaces." : undefined} />
-      <Field label="Notes" lines={3} placeholder="For whoever is on call" value={form.notes()} onChange={form.notes.set} />
+      <Field label="Name" value={setup().name} onChange={(name) => edit({ name })} error={spaced() ? "A name has no spaces." : undefined} />
+      <Field label="Notes" lines={3} placeholder="For whoever is on call" value={setup().notes} onChange={(notes) => edit({ notes })} />
       <Field label="Machine" value="build-1" disabled onChange={() => {}} />
-      <Select label="Branch" choices={["main", "next", "stable"]} value={form.branch()} onChange={form.branch.set} />
-      <Switch label="Deploy when it passes" checked={form.deploy()} onChange={form.deploy.set} />
+      <Select label="Branch" choices={["main", "next", "stable"]} value={setup().branch} onChange={(branch) => edit({ branch })} />
+      <Switch label="Deploy when it passes" checked={setup().deploy} onChange={(deploy) => edit({ deploy })} />
       <Checkbox label="I told the others" checked={sure()} onChange={sure.set} />
-      <Button
-        look="primary"
-        label="Save"
-        disabled={!sure() || spaced()}
-        onPress={() => act("save", { name: form.name(), notes: form.notes(), branch: form.branch(), deploy: form.deploy() })}
-      />
+      <Button look="primary" label="Save" disabled={!sure() || spaced()} onPress={() => act("save", setup())} />
     </>
   );
 };
