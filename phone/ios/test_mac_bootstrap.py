@@ -31,6 +31,10 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaises(setup.Failure):
             github.check()
         rules[1]['type'] = 'tag'
+        review["prevent_self_review"] = True
+        with self.assertRaises(setup.Failure):
+            github.check()
+        review["prevent_self_review"] = False
         config['protection_rules'] = []
         with self.assertRaises(setup.Failure):
             github.check()

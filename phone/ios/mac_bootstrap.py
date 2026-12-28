@@ -233,8 +233,9 @@ class GitHub:
         require(config['deployment_branch_policy'] == {'protected_branches': False, 'custom_branch_policies': True},
                 'Select deployment branches and tags for ios-signing.')
         reviewers = [entry['reviewer'].get('login') for rule in config['protection_rules']
-                     if rule['type'] == 'required_reviewers' for entry in rule['reviewers']]
-        require(reviewers == [OWNER], 'Require the owner alone to review deployments.')
+                     if rule['type'] == 'required_reviewers' and not rule.get('prevent_self_review')
+                     for entry in rule['reviewers']]
+        require(reviewers == [OWNER], 'Require the owner alone as reviewer and allow self-review.')
         rules = self.get(f'{environment}/deployment-branch-policies')
         allowed = {(rule['name'], rule['type']) for rule in rules['branch_policies']}
         require(rules['total_count'] == 2 and allowed == {('main', 'branch'), ('v*', 'tag')},
@@ -287,6 +288,7 @@ def setup(work):
                work / 'certificate.pem', '-passin', 'stdin', '-passout', 'stdin',
                data=password + b'\n' + p12_password.encode() + b'\n')
     profiles = existing_profiles(apple, team, team_id)
+    print('Confirm administrator bypass is disabled in ios-signing before continuing.')
     require(input(f'Replace all eight signing secrets in {REPO} / {ENVIRONMENT}? Type STORE: ') == 'STORE',
             'Cancelled before writing secrets.')
     github.check()
