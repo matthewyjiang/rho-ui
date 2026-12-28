@@ -13,6 +13,7 @@ import re
 import resource
 import secrets
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -339,7 +340,7 @@ def prove_offline(project, home, work, team_id, profiles, decoded):
                                 decoded[target], development=True)
 
 
-def xcode_profiles(apple, team, team_id, work, p12, p12_password):
+def xcode_profiles(apple, team, team_id, work, p12, p12_password, marker):
     print('Xcode will build two tiny apps. It can create or renew managed profiles at Apple.\n'
           'After an interruption, check the developer portal for unexpected certificates before repeating.\n'
           'The key path, Key ID, Issuer ID and team ID will be visible to other processes, not the key or password.')
@@ -356,6 +357,9 @@ def xcode_profiles(apple, team, team_id, work, p12, p12_password):
 
     profiles = {}
     decoded = {}
+    marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with marker.open('w') as pending:
+        os.fsync(pending.fileno())
     for target in signing.TARGETS:
         output = work / ('managed-' + target)
         result = signed_build(project, output, homes[0], target, team_id, '-allowProvisioningUpdates',
@@ -368,6 +372,7 @@ def xcode_profiles(apple, team, team_id, work, p12, p12_password):
         profiles[target] = content
         decoded[target] = plistlib.loads(tool('Cannot read a profile.', SECURITY, 'cms', '-D', data=content))
         check_profile(target, team_id, decoded[target], certificate, team.phones)
+    marker.unlink()
     prove_offline(project, homes[1], work, team_id, profiles, decoded)
     return profiles
 
@@ -427,7 +432,17 @@ def private(prompt):
         return getpass.getpass(prompt).strip()
 
 
+def reconcile_provisioning(marker):
+    if marker.exists():
+        require(input('An earlier provisioning attempt stopped. Check the developer portal. '
+                      'Type EXPECTED only if you recognize all certificates: ') == 'EXPECTED',
+                'Stopped before continuing setup.')
+        marker.unlink()
+
+
 def setup(work):
+    marker = Path.home() / 'Library/Application Support/rho-ui-signing/provisioning'
+    reconcile_provisioning(marker)
     github = GitHub()
     github.check()
     root = Path.home() / 'Library/Application Support/rho-mobile-signing'
@@ -453,10 +468,10 @@ def setup(work):
     if '--xcode' not in sys.argv:
         try:
             profiles = existing_profiles(apple, team, team_id)
-        except Failure as reason:
-            print(reason)
+        except (Failure, OSError, http.client.HTTPException, TypeError, ValueError, LookupError, plistlib.InvalidFileException):
+            print('Could not read both managed profiles. Try Xcode below.')
     if not profiles:
-        profiles = xcode_profiles(apple, team, team_id, work, p12, p12_password)
+        profiles = xcode_profiles(apple, team, team_id, work, p12, p12_password, marker)
     print(f'Will replace all eight secrets in {REPO}, environment {ENVIRONMENT}:')
     for name, meaning in SECRETS.items():
         print(f'  {name}: {meaning}')
@@ -475,6 +490,8 @@ def setup(work):
 def main():
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, signal.default_int_handler)
     for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
         os.environ.pop(name, None)
     try:
@@ -486,7 +503,15 @@ def main():
             lock = Path.home() / 'Library/Application Support/rho-mobile-signing/lock'
             with lock.open('a') as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                setup(Path(work).resolve())
+                folder = Path(work).resolve()
+                try:
+                    setup(folder)
+                finally:
+                    for home in (folder / 'online', folder / 'offline'):
+                        keychain = home / 'signing.keychain-db'
+                        if keychain.exists():
+                            attempt(SECURITY, 'lock-keychain', keychain, home=home)
+                            attempt(SECURITY, 'delete-keychain', keychain, home=home)
     except Failure as reason:
         sys.exit(f'\nStopped: {reason}')
     except (KeyboardInterrupt, EOFError):

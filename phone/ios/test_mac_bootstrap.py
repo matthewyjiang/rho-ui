@@ -3,7 +3,9 @@
 import base64
 import datetime
 import plistlib
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -55,7 +57,7 @@ class Bootstrap(unittest.TestCase):
     def test_no_provisioning_without_consent(self):
         with patch('builtins.input', return_value=''), patch('mac_bootstrap.check_xcode') as xcode:
             with self.assertRaises(setup.Failure):
-                setup.xcode_profiles(None, None, None, None, None, None)
+                setup.xcode_profiles(None, None, None, None, None, None, None)
             xcode.assert_not_called()
 
     def test_interrupted_store_replaces_every_value_over_stdin(self):
@@ -76,3 +78,14 @@ class Bootstrap(unittest.TestCase):
             github.store(dict.fromkeys(setup.SECRETS, b'new'))
         self.assertEqual(len(stored), 8)
         self.assertEqual(set(stored.values()), {b'new'})
+
+    def test_interrupted_provisioning_requires_reconciliation_before_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'provisioning'
+            marker.touch()
+            with patch('builtins.input', return_value=''), self.assertRaises(setup.Failure):
+                setup.reconcile_provisioning(marker)
+            self.assertTrue(marker.exists())
+            with patch('builtins.input', return_value='EXPECTED'):
+                setup.reconcile_provisioning(marker)
+            self.assertFalse(marker.exists())
