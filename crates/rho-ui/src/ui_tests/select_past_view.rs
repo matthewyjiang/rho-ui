@@ -103,7 +103,7 @@ pub(super) fn wheel(ui: &mut Harness, pixels: f32) {
     ui.act(|window, cx| turn_wheel(pixels, window, cx));
 }
 
-fn turn_wheel(pixels: f32, window: &mut Window, cx: &mut App) {
+pub(super) fn turn_wheel(pixels: f32, window: &mut Window, cx: &mut App) {
     let event = ScrollEvent {
         position: point(px(700.), px(300.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(pixels))),

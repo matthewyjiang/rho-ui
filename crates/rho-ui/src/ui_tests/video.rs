@@ -574,10 +574,13 @@ fn a_video_comes_into_view_as_it_opens() {
             ui.act(|w, _| play = w.try_find("video-play").map(|play| play.bounds().origin));
             play.filter(|play| play.y > end - px(150.))
         });
-        ui.click("video-play");
-        if scrolls {
-            select_past_view::wheel(&mut ui, 10.);
-        }
+        ui.act(|w, cx| {
+            w.click("video-play", cx);
+            // At once: a short clip can load within a frame.
+            if scrolls {
+                select_past_view::turn_wheel(10., w, cx);
+            }
+        });
         wait_playback(&mut ui);
         if unavailable(&mut ui) {
             return;
