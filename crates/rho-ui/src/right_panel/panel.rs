@@ -261,7 +261,9 @@ impl PanelSurface {
         if let View::Failed(why) = panel.view() {
             return Some(trouble(why.clone(), None, cx));
         }
-        if let Some(why) = &self.ended {
+        // New code waits for data, and the old code's end is old news then.
+        let waits = matches!(panel.view(), View::Code(code) if self.code.as_ref() != Some(code));
+        if let Some(why) = self.ended.as_ref().filter(|_| !waits) {
             let retry = Button::new("panel-retry")
                 .outline()
                 .with_size(TOOL)
@@ -272,7 +274,7 @@ impl PanelSurface {
                 }));
             return Some(trouble(why.clone(), Some(retry.into_any_element()), cx));
         }
-        if self.data.is_some() {
+        if self.data.is_some() && self.ended.is_none() {
             return None;
         }
         Some(match panel.trouble() {

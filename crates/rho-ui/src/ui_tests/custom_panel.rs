@@ -261,6 +261,11 @@ fn an_error_in_the_view_shows_until_the_edit_that_mends_it() {
         ui.click("panel-retry");
         ui.wait_until("another run", move |_, _, _| runs() == 2);
         waits_for_label(&mut ui, "panel-trouble", "at once");
+
+        program.view.replace(TICKETS.to_owned());
+        *program.shows.borrow_mut() = Err("No login.".to_owned());
+        ui.cx.update(|cx| Panels::take(vec![folder("mended")], cx));
+        waits_for_label(&mut ui, "panel-trouble", "No login.");
     });
 }
 

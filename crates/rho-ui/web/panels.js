@@ -31,11 +31,12 @@ document.addEventListener("pointermove", (event) => {
 }, true);
 
 // A shortcut the panel has no use for is Rho UI's, whose keyboard is the
-// canvas's hidden textarea.
+// canvas's hidden textarea. After a press on text, or once the panel with the
+// keyboard is gone, the page's body has it.
 const EDITING = /^([acvxyz]|Arrow.*|Backspace|Delete|Home|End)$/i;
 document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || EDITING.test(event.key)) return;
-  if (![...open].some(({ element }) => element.contains(event.target))) return;
+  if (event.target !== document.body && ![...open].some(({ element }) => element.contains(event.target))) return;
   const copy = new KeyboardEvent("keydown", event);
   document.querySelector("body > textarea")?.dispatchEvent(copy);
   if (copy.defaultPrevented) event.preventDefault();
@@ -69,17 +70,22 @@ let back = false;
 document.addEventListener("keydown", (event) => { if (event.key === "Tab") back = event.shiftKey; }, true);
 const STOPS = '[tabindex="0"], input, textarea, select, button';
 
-// The page's default font is only in the canvas, from the same files.
-let noto;
-const fonts = (family) => {
-  if (family !== "Noto Sans") return;
-  return noto ??= Promise.all([[400, "Regular"], [500, "Medium"], [700, "Bold"]].map(async ([weight, name]) => {
-    const face = new FontFace(family, `url(/fonts/NotoSans-${name}.ttf)`, { weight });
-    document.fonts.add(face);
-    // Without it the browser's own font shows.
-    await face.load().catch(() => document.fonts.delete(face));
-  }));
+// The page's own fonts are only in the canvas, from the same files.
+const FONTS = {
+  "Noto Sans": [[400, "NotoSans-Regular"], [500, "NotoSans-Medium"], [700, "NotoSans-Bold"]],
+  "JetBrainsMono Nerd Font": [[400, "JetBrainsMonoNerdFont-Regular"], [700, "JetBrainsMonoNerdFont-Bold"]],
 };
+const loads = {};
+const fonts = (family) => loads[family] ??= Promise.all((FONTS[family] ?? []).map(async ([weight, name]) => {
+  const face = new FontFace(family, `url(/fonts/${name}.ttf)`, { weight });
+  document.fonts.add(face);
+  // Without it the browser's own font shows.
+  await face.load().catch(() => document.fonts.delete(face));
+}));
+
+// An on-screen keyboard moves the canvas alone: `fit` in `index.html`.
+const follow = () => { for (const panel of open) if (panel.placed) panel.place(...panel.placed); };
+for (const moved of [visualViewport, window]) for (const how of ["resize", "scroll"]) moved?.addEventListener(how, follow);
 
 // What the browser allows only within the press that asks for it.
 const inPress = {
@@ -193,6 +199,7 @@ class Panel {
 
   wear(look) {
     this.look = look;
+    fonts(look.font);
     apart(() => {
       this.running?.setDark(look.dark);
       this.running?.setUiScale(look.scale);
@@ -204,7 +211,9 @@ class Panel {
    * round corners. `dim` is the color a dialog has the rest take, if one is
    * open. All in the canvas's pixels.
    */
-  place([x, y, w, h], [sx, sy, sw, sh], holes, radius, dim) {
+  place(...placed) {
+    this.placed = placed;
+    const [[x, y, w, h], [sx, sy, sw, sh], holes, radius, dim] = placed;
     const top = document.querySelector("body > canvas")?.getBoundingClientRect().top ?? 0;
     this.left = x;
     this.dim = dim;
@@ -248,7 +257,10 @@ class Panel {
     if (stop) stop.focus(); else this.leave(back);
   }
 
-  hide() { this.element.style.visibility = "hidden"; }
+  hide() {
+    this.placed = null;
+    this.element.style.visibility = "hidden";
+  }
 
   /** Leaves the mouse to the canvas at the edge and under a dialog. */
   pass() { this.element.classList.toggle("through", Boolean(this.atEdge || this.dim)); }

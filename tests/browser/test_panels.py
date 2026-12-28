@@ -4,6 +4,7 @@ draws in an element over the canvas."""
 import contextlib
 import io
 import json
+import shutil
 import sqlite3
 
 import pytest
@@ -262,6 +263,22 @@ def test_tab_goes_into_the_panel_and_out(page, machine):
             assert not inside(), f"{key} goes on from the panel"
 
 
+def test_the_apps_shortcuts_go_on_after_a_click_in_the_panel(page, machine):
+    """Nothing in the page has the keyboard then, nor once a panel that had it goes."""
+    folder = Folder(machine, 'import { Input } from "nsh/base";' + VIEW.replace("<Panel>", "<Panel><Input />"))
+    open_session(page)
+    page.click("toggle-right-panel")
+    open_rows(page)
+    page.tab.locator(".rho-panel").get_by_text("second").click()
+    page.press("Mod+b")
+    page.wait("the sidebar to go", lambda: not page.find("sidebar-filter"))
+    page.tab.locator(".rho-panel input").click()
+    shutil.rmtree(folder.at)
+    page.wait("the panel to go", lambda: not page.tab.locator(".rho-panel").count())
+    page.press("Mod+b")
+    page.wait("the sidebar", lambda: page.find("sidebar-filter"))
+
+
 def test_a_closed_panels_engine_draws_the_next(page, machine):
     """nsh never gives an engine's memory back."""
     Folder(machine)
@@ -285,3 +302,19 @@ def test_a_panel_opens_on_a_phone(page, machine):
     page.tap("toggle-right-panel")
     page.tap("open-panel-rows")
     page.wait("the rows", lambda: page.tab.locator(".rho-panel").count() and "second" in shown(page))
+
+    def move(what):
+        page.tab.evaluate("""what => {
+            for (const [name, value] of Object.entries(what)) Object.defineProperty(visualViewport, name, { value, configurable: true });
+            visualViewport.dispatchEvent(new Event("scroll"));
+        }""", what)
+
+    def top():
+        return page.tab.evaluate("document.querySelector('.rho-panel').getBoundingClientRect().top")
+
+    # An iPhone leaves the page scrolled once its keyboard is gone.
+    move({"height": 600})
+    page.wait("the shorter page", lambda: page.find("panel-view")["box"][3] <= 600)
+    before = top()
+    move({"pageTop": 30})
+    page.wait("the panel to follow", lambda: top() == before + 30)
