@@ -31,7 +31,7 @@ gh repo create todo-panel --public --source . --push
 
 Before you do:
 
-- **Leave out what the program keeps.** List it in `.gitignore`, as the starter does with `todos.json`. An update then leaves it alone too.
+- **Leave out what the program keeps.** List it in `.gitignore`, as the starter does with `todos.db`. An update then leaves it alone too.
 - **Keep secrets out.** Read a key from the user's own files or an environment variable, and say in the README which.
 - **Name the program from the panel's folder**, as in `["python3", "todo.py"]`, since others' folders are elsewhere.
 - **Think of Windows.** Add a [`windows` command](./panel-program#windows) if the usual one doesn't run there.

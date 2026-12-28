@@ -93,8 +93,9 @@ mod imp {
         // SAFETY: the job was just made, and nothing else holds it.
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
         let child = super::piped(command).spawn()?;
-        // The program is still loading, and has started none of its own. This
-        // fails only for one that is over already.
+        // The program is still loading: what it starts before it is in the job
+        // would live on, but none had a child within 10 ms. This fails only
+        // for one that is over already.
         // SAFETY: both handles are open.
         unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
         Ok((child, Tree(job)))

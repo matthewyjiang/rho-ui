@@ -32,7 +32,7 @@ pub(crate) async fn run(here: Here, name: String, call: PanelCall) -> Result<Val
     let panel = folder::find(&here.panels, &name)?;
     let at = here.panels.join(name);
     if call == PanelCall::View {
-        let code = compile::compile(&view(&at.join("view.tsx"))?)?;
+        let code = view(&at.join("view.tsx")).and_then(|view| compile::compile(&view));
         return serde_json::to_value(code).map_err(|why| why.to_string());
     }
     let command = command(&panel.config?.command, &at, &here);

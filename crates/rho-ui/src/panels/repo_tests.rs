@@ -377,10 +377,16 @@ fn one_repository_has_many_urls() {
         "https://token@github.com/me/build/",
         "git@github.com:me/build.git",
         "ssh://git@github.com/me/build",
+        "ssh://git@github.com:22/me/build",
+        "ssh://git:word@github.com/me/build",
     ];
     for url in same {
         assert_eq!(repo::repository(url), repo::repository(same[0]), "{url}");
     }
-    let other = "https://github.com/you/build";
-    assert_ne!(repo::repository(other), repo::repository(same[0]));
+    for other in [
+        "https://github.com/you/build",
+        "ssh://git@github.com:2222/me/build",
+    ] {
+        assert_ne!(repo::repository(other), repo::repository(same[0]));
+    }
 }

@@ -88,7 +88,7 @@ pub(crate) fn read(folder: &Path) -> io::Result<Vec<PanelFolder>> {
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
             let written = std::fs::metadata(entry.path().join("view.tsx"))
-                .and_then(|file| Ok((file.modified()?, file.len())))
+                .and_then(|file| Ok((file.modified()?, file.len(), file.permissions())))
                 .ok();
             PanelFolder {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -135,11 +135,12 @@ pub(super) fn config(path: &Path) -> Result<PanelConfig, String> {
         }
     }
     let mut config = PanelConfig::deserialize(Value::Object(fields)).map_err(unreadable)?;
+    let mut field = "command";
     if let Some(windows) = config.windows.take().filter(|_| cfg!(windows)) {
-        config.command = windows;
+        (config.command, field) = (windows, "windows");
     }
     if config.command.is_empty() {
-        return Err("panel.json names no program in \"command\".".to_owned());
+        return Err(format!("panel.json names no program in \"{field}\"."));
     }
     Ok(config)
 }

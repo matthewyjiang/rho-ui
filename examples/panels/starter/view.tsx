@@ -1,6 +1,6 @@
 import { act, Button, data, Field, List, Panel, Row, signal } from "rho-ui";
 
-type Todo = { id: string; title: string };
+type Todo = { id: number; title: string };
 
 const todos = data<Todo[]>();
 const title = signal("");

@@ -184,7 +184,9 @@ impl Script {
     }
 
     /// Ends the code, whose posts are in `heard` as soon as it makes them.
-    pub(super) fn stop(self, _: &App) {}
+    pub(super) fn stop(self, _: &App) {
+        drop(self);
+    }
 
     /// Tells the code, once it runs.
     pub(super) fn send(&self, event: &str, data: &Value, _: &App) {

@@ -99,7 +99,8 @@ pub struct PanelCode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelCall {
-    /// Its [`PanelCode`], which no program is run for.
+    /// Its [`PanelCode`], which no program is run for, or why that can't be
+    /// used, as a `Result` of its own.
     View,
     /// Its data.
     Show,
