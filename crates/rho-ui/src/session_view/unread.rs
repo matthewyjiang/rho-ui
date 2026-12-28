@@ -64,6 +64,9 @@ enum Back {
     Held,
     Waiting,
     Queued(TurnId),
+    /// One in the queue that the person did not send: from the composer it
+    /// would go out as theirs.
+    Theirs(TurnId),
 }
 
 /// The messages, whoever wrote them, newest first, down to the one named
@@ -125,6 +128,7 @@ impl Back {
         match self {
             Self::No => &[],
             Self::Waiting => &[TakeBack::Edit],
+            Self::Theirs(_) => &[TakeBack::Remove],
             Self::Steer(_) | Self::Held | Self::Queued(_) => &[TakeBack::Edit, TakeBack::Remove],
         }
     }
@@ -443,10 +447,12 @@ impl SessionView {
             let mut unread = waits(&queued.prompt, why);
             unread.attached = queued.attached;
             unread.failed = problem.is_some();
-            let back = if takes_back && !message.delivered {
-                Back::Queued(message.turn.clone())
-            } else {
+            let back = if !takes_back || message.delivered {
                 Back::No
+            } else if message.from.is_some() {
+                Back::Theirs(message.turn.clone())
+            } else {
+                Back::Queued(message.turn.clone())
             };
             waiting.push((unread, back));
         }
@@ -521,7 +527,9 @@ impl SessionView {
             (Back::Queued(turn), TakeBack::Edit) => {
                 self.edit_queued(vec![turn.clone()], window, cx);
             }
-            (Back::Queued(turn), TakeBack::Remove) => self.remove_queued(turn.clone(), cx),
+            (Back::Queued(turn), TakeBack::Remove) | (Back::Theirs(turn), _) => {
+                self.remove_queued(turn.clone(), cx);
+            }
         }
     }
 }

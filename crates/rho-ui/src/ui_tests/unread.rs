@@ -189,11 +189,9 @@ fn a_steer_read_under_a_conversation_moves_nothing() {
     shots(&mut ui, "told");
 }
 
-/// Another session's queued message says who it is from, and shows once as
-/// its turn starts.
-#[test]
-fn a_queued_message_from_a_session_shows_once() {
-    let mut ui = Harness::start("unread-from", Script::default());
+/// A session whose turn runs while a message of another session's waits.
+fn waits_for_loaders(name: &'static str) -> Harness {
+    let mut ui = Harness::start(name, Script::default());
     open_session(&mut ui);
     ui.send("stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
@@ -205,6 +203,14 @@ fn a_queued_message_from_a_session_shows_once() {
         title: Some("Loader".to_owned()),
     };
     ui.fake().queued_by("s1", &origin);
+    ui
+}
+
+/// Another session's queued message says who it is from, and shows once as
+/// its turn starts.
+#[test]
+fn a_queued_message_from_a_session_shows_once() {
+    let mut ui = waits_for_loaders("unread-from");
     ui.wait_until("who it is from", |window, _, _| {
         label_of(window, "waits-for-0").as_deref() == Some("From Loader · Sends after this turn")
     });
@@ -219,6 +225,19 @@ fn a_queued_message_from_a_session_shows_once() {
         assert!(!is_visible(window, "going"), "it shows a second time");
         assert!(!is_visible(window, "unread-0"), "it still waits");
     });
+}
+
+/// In the composer, another session's message would go out as the person's.
+#[test]
+fn another_sessions_message_can_only_be_removed() {
+    let mut ui = waits_for_loaders("unread-theirs");
+    ui.wait_until("who it is from", |window, _, _| {
+        label_of(window, "waits-for-0").is_some_and(|label| label.starts_with("From Loader"))
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "edit-unread-0"), "it can be edited"));
+    ui.click("remove-unread-0");
+    ui.wait_for_session("it gone", |session| session.queue().messages.is_empty());
+    assert_eq!(ui.composer_text(), "");
 }
 
 /// Removed, a steer is gone rather than back in the box.
