@@ -394,6 +394,30 @@ def test_the_page_connects_once_while_it_starts(page, machine):
     assert machine.starts() == before + 1
 
 
+def test_a_page_starts_rho_only_where_none_runs(page, machine):
+    """The browser doesn't say why a socket failed, so one that nobody listens
+    on looks like a server that is away."""
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    answered = []
+    page.tab.on("websocket", lambda socket: "/socket?" in socket.url and socket.once(
+        "framereceived", lambda _: answered.append(socket.url)))
+    own = machine.home / ".rho/run/daemon.sock"
+    own.parent.mkdir(parents=True)
+    before = machine.starts()
+    with page.tab.expect_console_message(lambda said: "502" in said.text):
+        page.tab.reload()
+    page.problems.clear()
+    page.wait("Rho's answer", lambda: answered)
+    assert machine.starts() == before + 1
+
+    own.symlink_to(machine.daemon.socket)
+    answered.clear()
+    page.reload()
+    page.wait("Rho's answer again", lambda: answered)
+    assert str(own) in answered[0]
+    assert machine.starts() == before + 1
+
+
 def test_a_connection_lost_before_the_app_opens_is_made_again(network, page):
     page.open(network.url)
     answered, let_through = reload_without_fonts(page)

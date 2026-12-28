@@ -25,14 +25,13 @@ use std::{
 
 use base64::Engine as _;
 use futures::channel::oneshot;
-#[cfg(local)]
-use rho_protocol::ClientEnvironment;
 use rho_protocol::{
     methods::{self, Method},
-    Client, ClientError, DaemonFeature, FrameError, FsIsFileParams, FsLookParams, FsLookResponse,
-    FsMakeFolderParams, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, FsWrite,
-    FsWriteOver, FsWriteParams, HostInfo, HostInfoParams, HostPath, HostStreamCloseParams,
-    HostStreamEnd, HostStreamId, HostStreamReadParams, FS_READ_INLINE_MAX_BYTES,
+    Client, ClientEnvironment, ClientError, DaemonFeature, FrameError, FsIsFileParams,
+    FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead, FsReadContent, FsReadParams,
+    FsRemoveEmptyFolderParams, FsWrite, FsWriteOver, FsWriteParams, HostInfo, HostInfoParams,
+    HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
+    FS_READ_INLINE_MAX_BYTES,
 };
 
 use crate::{daemon::MACHINE_DEADLINE, exec, prompt::mebibytes, DaemonError};
@@ -310,6 +309,29 @@ pub(crate) fn local_environment(
         .filter(|(name, _)| name != "PATH")
         .chain([path])
         .collect()
+}
+
+/// The environment the sessions of a page's daemon run in: that of its
+/// `rho-ui serve`, `server`, and the variables only `login` has, whose shell
+/// started from almost nothing. PATH is the login folders the server's lacks,
+/// then the server's.
+pub(crate) fn served_environment(
+    server: ClientEnvironment,
+    login: ClientEnvironment,
+) -> ClientEnvironment {
+    let folders = |environment: &ClientEnvironment| -> Vec<String> {
+        let path = environment.iter().find(|(name, _)| *name == "PATH");
+        let folders = path.into_iter().flat_map(|(_, path)| path.split(':'));
+        folders
+            .filter(|folder| !folder.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (own, mut path) = (folders(&server), folders(&login));
+    path.retain(|folder| !own.contains(folder));
+    path.extend(own);
+    let path = ("PATH".to_owned(), path.join(":"));
+    login.into_iter().chain(server).chain([path]).collect()
 }
 
 impl Host {

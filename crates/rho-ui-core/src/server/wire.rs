@@ -53,6 +53,11 @@ pub const HOST_HEADER: &str = "rho-ui-host";
 /// which the server reaches as the desktop app on its machine would.
 pub const MACHINE: &str = "machine";
 
+/// What a page needs to say hello to the daemon of the server's own machine,
+/// without running a program there: the server answers any text with
+/// `Setup::here`'s, or `null`.
+pub const SETUP: &str = "/setup";
+
 /// Without `machine`, lists literal SSH aliases. With it, signs in before
 /// setup. The page sends an optional approved key as JSON; the server
 /// answers with the aliases (empty on sign-in), or why it couldn't sign in.

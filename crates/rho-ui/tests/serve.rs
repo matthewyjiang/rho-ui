@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{Shutdown, TcpListener, TcpStream},
-    os::unix::ffi::OsStrExt as _,
+    os::unix::{ffi::OsStrExt as _, net::UnixListener},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, Stdio},
     sync::{Arc, Condvar, Mutex},
@@ -21,9 +21,9 @@ use rho_ui_core::{
         wire::{self, Holds, RestartState, SettingsFile, StateWrite, UpdateAsk, UpdateStatus},
         NoUpdate, ServerUpdate, SharedNews, SharedState, NO_SERVER,
     },
-    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate, GuestPackError,
-    GuestPackSource, OfferState, OpenWith, Redial, RhoInstall, Runtime, ServerTarget,
-    UpdateProgress,
+    Checkout, Daemon, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate,
+    GuestPackError, GuestPackSource, OfferState, OpenWith, Redial, RestartCost, RhoInstall,
+    Runtime, ServerTarget, UpdateProgress,
 };
 
 fn page_protocols(token: &str, version: &str) -> String {
@@ -260,6 +260,147 @@ fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
     );
 }
 
+/// Where the daemon of the home `home` listens.
+fn endpoint(home: &Path) -> PathBuf {
+    home.join(".rho/run/daemon.sock")
+}
+
+/// As [`install_rho`], but `rho daemon start` makes the home's own endpoint
+/// lead to `fake`, and `status` finds nothing until something is there. It
+/// logs its runs in `~/runs`.
+fn install_starting_rho(home: &Path, fake: &FakeDaemon) {
+    std::fs::create_dir_all(home.join(".local/bin")).expect("home");
+    std::fs::create_dir_all(home.join(".rho/run")).expect("the rho home");
+    let program = format!(
+        r#"#!/bin/sh
+echo "$2" >>"$HOME/runs"
+case $2 in
+  start) mkdir -p "$HOME/.rho/run"; ln -sf '{}' '{socket}' ;;
+  status) [ -S '{socket}' ] || exit 1
+    printf '{{"pid": 7, "socket": "%s"}}\n' '{socket}' ;;
+esac
+"#,
+        fake.socket().display(),
+        socket = endpoint(home).display(),
+    );
+    write_program(&home.join(".local/bin/rho"), &program);
+}
+
+/// What the machine's `rho` ran since this was last asked.
+fn take_runs(home: &Path) -> String {
+    let runs = std::fs::read_to_string(home.join("runs")).unwrap_or_default();
+    let _ = std::fs::remove_file(home.join("runs"));
+    runs.replace('\n', " ").trim_end().to_owned()
+}
+
+/// Opens a session on `target`'s machine, whose home is `home`.
+fn open_session(target: &ServerTarget, home: &Path) {
+    block_on(async {
+        let (daemon, _events) = Daemon::connect(DaemonTarget::Server(target.clone()))
+            .await
+            .expect("the page connects");
+        assert_eq!(daemon.info().home(), Some(home), "the machine's home");
+        let opened = daemon.new_session(home, &[], Checkout::Local, OpenWith::on(Runtime::Rho));
+        opened.await.expect("a new session");
+    });
+}
+
+/// A page, here through a proxy, runs no program on the server's machine
+/// while Rho answers there. Its sessions have the server's variables and what
+/// only the login has, also when the script had to start the machine's first
+/// Rho.
+#[test]
+fn a_page_runs_the_script_only_if_rho_doesnt_answer() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_starting_rho(&home, &fake);
+    std::fs::remove_dir_all(home.join(".rho")).expect("no rho home yet");
+    let login = [
+        ("PATH", "/usr/bin:/login/bin"),
+        ("LANG", "from the login"),
+        ("SHELL", "/login/sh"),
+    ];
+    let login = login.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    fake.set_login_environment(login.into_iter().collect());
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let page = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
+    let path = format!("/login/bin:{}/bin:/usr/bin:/bin", home.display());
+
+    let reconnect = Daemon::connect_running(DaemonTarget::Server(page.clone()));
+    assert!(block_on(reconnect).is_err(), "no daemon runs");
+    assert_eq!(take_runs(&home), "status", "and none is started");
+    for runs in ["start status", ""] {
+        open_session(&page, &home);
+        assert_eq!(take_runs(&home), runs);
+        for (name, value) in [
+            ("PATH", path.as_str()),
+            ("LANG", "from the login"),
+            ("SHELL", "/bin/sh"),
+        ] {
+            assert_eq!(fake.new_session_var(name).as_deref(), Some(value), "{name}");
+        }
+    }
+    std::fs::remove_file(endpoint(&home)).expect("the daemon's socket");
+    open_session(&page, &home);
+    assert_eq!(take_runs(&home), "start status", "a daemon gone is started");
+}
+
+/// How long a page may take to give up a silent daemon and connect: less than
+/// the 30 s after which the handshake alone gives up.
+const SILENCE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A daemon that takes a connection and says nothing is left to the script,
+/// which here replaces it, well before the handshake gives up.
+#[test]
+fn a_silent_daemon_is_left_to_the_script() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_starting_rho(&home, &fake);
+    let server = Server::start(&home);
+    let _silent = UnixListener::bind(endpoint(&home)).expect("a silent daemon's");
+    let (page, machine) = (server.target(), home.clone());
+    let (connected, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        open_session(&page, &machine);
+        let _ = connected.send(());
+    });
+    // timing-ok: failure bound for the connect, not synchronization
+    let waited = told.recv_timeout(SILENCE_WAIT);
+    assert!(waited.is_ok(), "the page waits for the silent daemon");
+    assert_eq!(take_runs(&home), "start status");
+}
+
+/// After an update of rho, a daemon that refuses the page for its protocol is
+/// replaced by `rho daemon start` if nobody uses it. One in use stays, and
+/// the page hears what restarting it costs.
+#[test]
+fn a_daemon_that_refuses_the_page_is_left_to_the_script() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let [old, new] = [(); 2].map(|()| FakeDaemon::start(Script::default()));
+    let cost = RestartCost {
+        in_progress: 2,
+        clients: 1,
+    };
+    old.speak_older_protocol(cost, &home.join("never"));
+    install_starting_rho(&home, &old);
+    std::os::unix::fs::symlink(old.socket(), endpoint(&home)).expect("the old daemon's");
+    let server = Server::start(&home);
+    let refused = block_on(Daemon::connect(DaemonTarget::Server(server.target())));
+    let refused = refused.map(|_| ()).expect_err("an older protocol");
+    assert!(
+        matches!(&refused, DaemonError::Incompatible(why) if why.restart == Some(cost)),
+        "{refused:?}"
+    );
+
+    install_starting_rho(&home, &new);
+    open_session(&server.target(), &home);
+    assert_eq!(new.hellos(), 1, "the new daemon has the page");
+}
+
 /// Only a page that holds the token gets through: the page's files are
 /// served to anyone, and set no cookie that a browser would send to every
 /// other server on the host; a WebSocket must offer the token as its
@@ -283,6 +424,7 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     // What the page asks for makes no difference.
     for path in [
         wire::SSH,
+        wire::SETUP,
         wire::SCRIPT,
         wire::SOCKET,
         wire::LINKED,
@@ -934,7 +1076,8 @@ fn the_page_shares_the_desktop_apps_settings_and_state() {
 /// script and the daemon's socket share one ssh connection, as on the
 /// desktop: a sign-in is one a key agent such as 1Password's would ask the
 /// user to approve. `fake_sshd` plays the remote machine, and the
-/// server's ssh config, which its `ssh -G` reads, names it.
+/// server's ssh config, which its `ssh -G` reads, names it. The server's own
+/// daemon, which runs too, hears of none of it.
 #[test]
 fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -942,6 +1085,9 @@ fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
     let remote = dir.path().join("remote");
     let fake = FakeDaemon::start(Script::default());
     install_rho(&remote, &fake);
+    let own = FakeDaemon::start(Script::default());
+    install_starting_rho(&home, &own);
+    std::os::unix::fs::symlink(own.socket(), endpoint(&home)).expect("the server's own daemon");
     let sshd = FakeSshd::start(&remote);
     std::fs::create_dir_all(home.join(".ssh")).expect("an ssh folder");
     std::fs::create_dir_all(home.join("bin")).expect("a bin folder");
@@ -995,6 +1141,7 @@ fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
         1,
         "one connection for the daemon and scripts"
     );
+    assert_eq!(own.hellos(), 0, "the server's own daemon is left alone");
 }
 
 /// Updating rho through `rho-ui serve` has the daemon there do it, saying

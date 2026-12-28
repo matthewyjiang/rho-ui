@@ -28,10 +28,12 @@ pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER
 pub(crate) use self::stream::WsStream;
 pub use self::update::{NoUpdate, ServerUpdate};
 use self::ws::{Frame, Unopened};
+pub use crate::setup::Setup;
 use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
     exec::{on_io, within},
     heartbeat::{Monitored, Pulse},
+    host::served_environment,
     link::{Ending, Link, Output, ScriptError},
     setup,
 };
@@ -60,6 +62,11 @@ const CHANGED_HOST: &str = "A proxy in front of Rho UI changed the Host header. 
 pub fn refused_page(why: &str) -> bool {
     [OLD_LINK, NO_KEY, UPDATED, CHANGED_HOST].contains(&why)
 }
+
+/// How long a page tries the daemon before it runs the setup script. Several
+/// round trips of a slow link fit, so only a daemon that is stuck, restarts or
+/// still waits for its login shell takes longer.
+const DIRECT_LIMIT: Duration = Duration::from_secs(5);
 
 /// A machine reached through `rho-ui serve`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -455,15 +462,43 @@ pub(crate) async fn connect(
 ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
     let server = target.link().watched();
     let link = Link::Server(server.clone());
-    let reached = async {
-        let setup = setup::run(&link, target.rho(), start).await?;
-        let stream = server.socket(&setup.socket).await?;
-        let where_ = format!("at {} through {}", setup.socket, server.name());
-        let (client, notifications, hello) =
-            handshake(stream, hello, &where_, Reach::Remote).await?;
-        Ok((client, notifications, hello, setup))
+    let through = async |socket: String| {
+        let stream = server.socket(&socket).await?;
+        let where_ = format!("at {socket} through {}", server.name());
+        handshake(stream, hello.clone(), &where_, Reach::Remote).await
     };
-    let (client, notifications, hello, setup) = match reached.await {
+    // What the server knows itself, so nothing runs there.
+    let own = async || {
+        let asked = target.ask::<Option<Setup>>(wire::SETUP, &());
+        within(DIRECT_LIMIT, asked).await.ok()?.ok()?
+    };
+    let directly = async {
+        if !target.is_own() {
+            return None;
+        }
+        let own = own().await?;
+        let reached = through(own.socket.clone()).await.ok()?;
+        // Without it, sessions need the script's environment.
+        reached.0.host_info()?;
+        Some((reached, own))
+    };
+    let reached = async {
+        if let Ok(Some(reached)) = within(DIRECT_LIMIT, Box::pin(directly)).await {
+            return Ok(reached);
+        }
+        // Whatever failed: a browser can't tell a socket nobody listens on
+        // from a server that is away. The script starts or replaces the
+        // daemon, or says what is wrong.
+        let mut setup = setup::run(&link, target.rho(), start).await?;
+        let reached = through(setup.socket.clone()).await?;
+        if target.is_own() && reached.0.host_info().is_some() {
+            if let Some(own) = own().await {
+                setup.environment = own.environment;
+            }
+        }
+        Ok((reached, setup))
+    };
+    let ((client, notifications, hello), setup) = match Box::pin(reached).await {
         // The link failed under the script or the handshake.
         Err(DaemonError::Unreachable(why) | DaemonError::NotRunning(why))
             if server.is_lost() || server.is_away().await =>
@@ -472,8 +507,14 @@ pub(crate) async fn connect(
         }
         reached => reached?,
     };
+    let environment = match client.host_info() {
+        Some(info) if target.is_own() => {
+            served_environment(setup.environment, info.login_environment.clone())
+        }
+        _ => setup.environment,
+    };
     let machine = Machine {
-        environment: setup.environment,
+        environment,
         home: Some(setup.home),
         paths: client
             .host_info()
