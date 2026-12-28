@@ -300,7 +300,8 @@ impl Panel {
         self.data.as_ref()
     }
 
-    /// Why the last `show` failed, for people.
+    /// Why the code couldn't be read, or else the last `show` failed, for
+    /// people.
     pub(crate) fn trouble(&self) -> Option<&SharedString> {
         self.trouble.as_ref()
     }
@@ -360,32 +361,40 @@ impl Panel {
             return;
         }
         self.follow = cx.spawn(async move |this, cx| loop {
-            // Asked for after each `show` until it is there, or can't be used:
-            // the folder changes before it can.
+            // Asked for until it is there, or can't be used: the folder
+            // changes before it can.
             let lacks_code = |this: &Self, cx: &App| {
                 matches!(this.view, View::Loads).then(|| this.ask(PanelCall::View, cx))
             };
             let code = this.read_with(cx, lacks_code).ok().flatten();
-            // Without an answer, `show` says why.
-            if let Some(Ok(code)) = OptionFuture::from(code).await {
-                let code = serde_json::from_value(code)
-                    .unwrap_or_else(|why| Err(format!("The panel's code doesn't read: {why}.")));
-                let is_usable = code.is_ok();
-                let _ = this.update(cx, |this, cx| {
-                    this.view = match code {
-                        Ok(code) => View::Code(Rc::new(code)),
-                        Err(why) => View::Failed(String::into(why)),
+            let shown = match OptionFuture::from(code).await {
+                // No code draws the data yet. What an earlier view shows stays.
+                Some(Err(why)) => Err(why),
+                code => {
+                    if let Some(Ok(code)) = code {
+                        let code = serde_json::from_value(code).unwrap_or_else(|why| {
+                            Err(format!("The panel's code doesn't read: {why}."))
+                        });
+                        let is_usable = code.is_ok();
+                        let _ = this.update(cx, |this, cx| {
+                            this.trouble = None;
+                            this.view = match code {
+                                Ok(code) => View::Code(Rc::new(code)),
+                                Err(why) => View::Failed(String::into(why)),
+                            };
+                            cx.notify();
+                        });
+                        if !is_usable {
+                            return;
+                        }
+                    }
+                    let show = this.read_with(cx, |this, cx| this.ask(PanelCall::Show, cx));
+                    let Ok(show) = show else {
+                        return;
                     };
-                    cx.notify();
-                });
-                if !is_usable {
-                    return;
+                    show.await
                 }
-            }
-            let Ok(show) = this.read_with(cx, |this, cx| this.ask(PanelCall::Show, cx)) else {
-                return;
             };
-            let shown = show.await;
             let _ = this.update(cx, |this, cx| {
                 match shown {
                     Ok(data) => (this.data, this.trouble) = (Some(data), None),

@@ -100,7 +100,8 @@ pub struct PanelCode {
 #[serde(rename_all = "snake_case")]
 pub enum PanelCall {
     /// Its [`PanelCode`], which no program is run for, or why that can't be
-    /// used, as a `Result` of its own.
+    /// used, as a `Result` of its own. There is no answer while its file can't
+    /// be read.
     View,
     /// Its data.
     Show,
