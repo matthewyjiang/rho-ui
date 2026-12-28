@@ -139,7 +139,10 @@ runs:
           $zip = "$to.zip"
           # Windows' own curl, which asks again after a failure of any kind;
           # Invoke-WebRequest can only after an HTTP error.
-          & "$env:SystemRoot\System32\curl.exe" -fsSL --retry 5 --retry-all-errors -o $zip $url
+          # curl also fails when it can't reach a certificate authority's
+          # revocation server, unless told to go on: the hash below vouches
+          # for the file.
+          & "$env:SystemRoot\System32\curl.exe" -fsSL --ssl-revoke-best-effort --retry 5 --retry-all-errors -o $zip $url
           if ($LASTEXITCODE) { throw "couldn't download $url" }
           $got = (Get-FileHash -Algorithm SHA256 $zip).Hash
           if ($got -ne $sha) { throw "$url has SHA-256 $got, not the pinned $sha" }
