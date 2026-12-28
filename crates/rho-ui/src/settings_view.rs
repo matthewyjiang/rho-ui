@@ -1296,6 +1296,7 @@ impl Render for SettingsView {
             [configured, triggers, plugins, skills, prompts, agents];
         let first_extension = app.len() + by_machine.len();
         self.keep_hooks_revealed(first_extension, cx);
+        self.keep_box_in_view(window, cx);
         let panel = self.panel.read(cx);
         let (selected, query) = (panel.selected_index().page_ix, panel.query(cx));
         // `first` is where the first of `pages` is among all of them.

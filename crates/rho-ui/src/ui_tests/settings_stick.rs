@@ -1,4 +1,5 @@
-//! Settings that don't save say so, and Settings keeps one machine.
+//! Settings that don't save say so, nothing half typed is saved as the window
+//! changes, and Settings keeps one machine.
 
 use rho_ui_core::{
     fake_daemon::{Answers, Compaction, COMPACT_TARGET, COMPACT_THRESHOLD},
@@ -564,6 +565,102 @@ fn own_compaction_numbers_reset_beside_their_boxes() {
     ui.wait_for_daemon("both reset", |fake| {
         [COMPACT_THRESHOLD, COMPACT_TARGET].map(|key| fake.agent_setting(key)) == [None, None]
     });
+}
+
+/// Settings → Rho in a phone's window.
+fn open_rho_on_a_phone(name: &'static str) -> Harness {
+    let mut ui = Harness::start(name, Script::default());
+    // GPUI tells a field it lost the keyboard only in an active window.
+    ui.act(|window, _| window.activate_window());
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.wait_until("Rho's settings", |window, _, _| {
+        window.try_find_by_label("Shell").is_some()
+    });
+    scale_window(&mut ui, 100, narrow_window::PHONE);
+    ui
+}
+
+/// A phone's keyboard comes up over a setting low on its page, at once before
+/// anything is typed or by steps after: nothing half typed is saved, and the
+/// box stays to be typed in.
+#[test]
+fn a_keyboard_coming_up_saves_nothing_half_typed() {
+    let (width, height) = narrow_window::PHONE;
+    let covered = height - 336.;
+    let text = |text: &str| SettingValue::Text(text.to_owned());
+    for (name, label, key, [start, rest], steps, whole) in [
+        (
+            "settings-keyboard-at-once",
+            "Shell",
+            "tools.shell",
+            ["", "zsh"],
+            &[covered][..],
+            text("zsh"),
+        ),
+        (
+            "settings-keyboard-by-steps",
+            "Shell timeout",
+            "tools.shell_timeout",
+            ["9", "0"],
+            &[height - 100., height - 220., covered],
+            SettingValue::Integer(90),
+        ),
+    ] {
+        let mut ui = open_rho_on_a_phone(name);
+        click_label(&mut ui, label);
+        ui.act(|window, cx| window.press(self::key("ctrl-a", "cmd-a"), cx));
+        ui.act(|window, cx| window.input(start, cx));
+        for &height in steps {
+            scale_window(&mut ui, 100, (width, height));
+            let mut inside = false;
+            ui.act(|window, _| {
+                let page = window.find("settings-view").bounds();
+                inside = window
+                    .try_find_by_label(label)
+                    .is_some_and(|field| field.bounds().bottom() <= page.bottom());
+            });
+            assert!(inside, "{label} in a window {height} high");
+        }
+        ui.act(|window, cx| {
+            window.input(rest, cx);
+            window.press("enter", cx);
+        });
+        ui.wait_for_daemon("the whole text saved", |fake| {
+            fake.agent_setting(key) == Some(whole.clone())
+        });
+        assert_eq!(ui.fake().agent_settings_writes(), 1, "{label}, only whole");
+    }
+}
+
+/// A window whose height changes leaves the page where it is while the box
+/// in use stays in view, or while none is in use.
+#[test]
+fn a_page_of_settings_stays_put_as_the_window_changes() {
+    let (width, height) = narrow_window::PHONE;
+    let mut ui = open_rho_on_a_phone("settings-stay-put");
+    // From the page's top, as the dialog itself moves with the window.
+    let place = |ui: &mut Harness| {
+        let mut at = None;
+        ui.act(|window, _| {
+            let page = window.find("settings-view").bounds();
+            at = bounds(window, "setting-general.auto_compact")
+                .map(|row| row.origin.y - page.origin.y);
+        });
+        at.expect("the page's first setting is in view")
+    };
+    let before = place(&mut ui);
+    let all_out = [height - 336., height];
+    let still_in = [height - 60., height - 30., height];
+    for (used, heights) in [(None, &all_out[..]), (Some("Shell timeout"), &still_in)] {
+        if let Some(label) = used {
+            click_label(&mut ui, label);
+        }
+        for &height in heights {
+            scale_window(&mut ui, 100, (width, height));
+            assert_eq!(place(&mut ui), before, "{used:?} in use, {height} high");
+        }
+    }
 }
 
 const SHELL_PROBLEM: &str = "setting-tools.shell-problem";

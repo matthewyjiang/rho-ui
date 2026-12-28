@@ -14,7 +14,7 @@ use gpui_kit::{point, Bounds, ParentElement, Pixels, ScrollHandle};
     clippy::disallowed_methods,
     reason = "Kit draws the ring in pixels, whatever the UI scale"
 )]
-const RING_ROOM: Pixels = gpui_kit::px(4.);
+pub(crate) const RING_ROOM: Pixels = gpui_kit::px(4.);
 
 /// A scroll area, and where in its content each `K` was last drawn.
 pub(crate) struct InView<K> {
