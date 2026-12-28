@@ -1913,8 +1913,12 @@ impl RhoApp {
                     this.open_listed_subagent(id, parent, title.clone(), window, cx);
                 });
             }
-            SidebarEvent::OpenNamed { session, machine } => {
-                self.open_named(session, machine.as_deref(), window, cx);
+            SidebarEvent::OpenNamed {
+                session,
+                machine,
+                panel,
+            } => {
+                self.open_named(session, machine.as_deref(), panel.clone(), window, cx);
             }
             SidebarEvent::PanelUsed => self.drop_restore(),
             SidebarEvent::OpenBot(machine, seat) => {

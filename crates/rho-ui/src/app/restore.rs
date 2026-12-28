@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     MachineId, MachineStatus, Pane, RhoApp, SessionId, SessionKey, SessionLink, SessionsRead,
 };
-use crate::{failure, machines::KnownDaemons, store::Key};
+use crate::{failure, machines::KnownDaemons, store::Key, window_fit::Room};
 
 const NOT_OPENED: &str = "Couldn't open the session";
 
@@ -40,6 +40,8 @@ pub(super) struct Pending {
     /// Whether a press or a key drops it, so that it takes neither the page
     /// nor the keyboard from someone who went on meanwhile.
     yields: bool,
+    /// The custom panel that asked for it and is to show there too.
+    panel: Option<String>,
 }
 
 enum Source {
@@ -86,6 +88,7 @@ impl Pending {
             from: Source::LastRun(saved.daemon, epoch),
             cwd: saved.cwd,
             yields: true,
+            panel: None,
         })
     }
 }
@@ -132,6 +135,7 @@ impl RhoApp {
                         from: Source::Link(link),
                         cwd: None,
                         yields: false,
+                        panel: None,
                     });
                     self.refresh_sessions(&machine, cx);
                     return;
@@ -162,6 +166,7 @@ impl RhoApp {
         &mut self,
         session: &SessionId,
         machine: Option<&str>,
+        panel: Option<String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -196,10 +201,34 @@ impl RhoApp {
             machine: (!id.is_local()).then(|| id.to_string()),
         };
         self.open_link(Some(link), window, cx);
-        if let Some(waits) = self.restore.as_mut().filter(|it| it.is_link()) {
+        let waits = self.restore.as_mut();
+        if let Some(waits) = waits.filter(|it| it.is_link() && it.key == key) {
             waits.yields = true;
+            waits.panel = panel;
             cx.notify();
+        } else {
+            Self::bring_panel(key, panel, window, cx);
         }
+    }
+
+    /// Shows the custom `panel` beside session `key` once that is on screen,
+    /// where there is room for both.
+    fn bring_panel(
+        key: SessionKey,
+        panel: Option<String>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(panel) = panel.filter(|_| Room::of(window) == Room::Sides) else {
+            return;
+        };
+        // After the sidebar's event, which opens it.
+        cx.defer_in(window, move |this, window, cx| {
+            if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == key) {
+                this.panel
+                    .update(cx, |tabs, cx| tabs.pick_panel(&panel, window, cx));
+            }
+        });
     }
 
     /// Opens the session a link waits for if the first `page` of `machine`'s
@@ -525,6 +554,7 @@ impl RhoApp {
                 from: Source::LastRun(identity.id.clone(), attempt.epoch),
                 cwd: None,
                 yields: true,
+                panel: None,
             });
         }
         self.refresh_sessions(&machine, cx);
@@ -541,6 +571,7 @@ impl RhoApp {
             if Self::linked_session(link, cx) == pending.key {
                 self.go_to_session(Some(&pending.key), window, cx);
                 self.put_address_back(cx);
+                Self::bring_panel(pending.key, pending.panel, window, cx);
             } else {
                 self.open_link(Some(link.clone()), window, cx);
             }

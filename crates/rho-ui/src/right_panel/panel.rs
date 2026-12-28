@@ -287,8 +287,14 @@ impl PanelSurface {
             }
             Call::Session { id, machine } => {
                 let session = id.as_str().into();
+                let of = self.panel.read(cx);
+                let panel = of.goes_along().then(|| of.name().to_owned());
                 (self.sidebar).update(cx, |_, cx| {
-                    cx.emit(SidebarEvent::OpenNamed { session, machine });
+                    cx.emit(SidebarEvent::OpenNamed {
+                        session,
+                        machine,
+                        panel,
+                    });
                 });
                 Ok(Value::Null)
             }

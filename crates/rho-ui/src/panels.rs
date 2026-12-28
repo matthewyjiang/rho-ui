@@ -169,6 +169,12 @@ impl Panel {
         self.folder.config.as_ref().ok()?.icon.as_deref()
     }
 
+    /// Whether it also shows in a session that its view opens.
+    pub(crate) fn goes_along(&self) -> bool {
+        let config = self.folder.config.as_ref();
+        config.is_ok_and(|config| config.show_in_opened_session)
+    }
+
     pub(crate) fn view(&self) -> &View {
         &self.view
     }

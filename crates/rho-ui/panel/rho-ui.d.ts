@@ -73,6 +73,8 @@ export function openLink(url: string): void;
  * name Rho UI shows for it, or without one on the computer that runs the panel's program. It works only in
  * a {@link Press}, until what that returns settles, so also after an awaited `act`. At any
  * other time it only shows an error. Rho UI says so if the session or machine isn't there.
+ * The panel shows beside that session too where there is room, unless `panel.json` has
+ * `"showInOpenedSession": false`.
  */
 export function openSession(id: string, machine?: string): void;
 /** Puts text on the user's clipboard. */

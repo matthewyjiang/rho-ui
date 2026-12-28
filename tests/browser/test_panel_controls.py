@@ -1,6 +1,7 @@
 """The controls of a custom panel, most of it in the example that uses each of
 them (`examples/panels/gallery`) with its own program."""
 
+import json
 import re
 import shutil
 
@@ -558,7 +559,7 @@ export default () => (
   <Panel>
     <Button label="Now" onPress={() => openSession("tally")} />
     <Button label="Late" onPress={() => openSession("late")} />
-    <Field label="Note" value={note()} onChange={note.set} />
+    <Field label="Note" value={note()} onChange={note.set} onSubmit={() => openSession("late")} />
     <Menu label="Menu"><MenuItem label="Late too" onPress={() => openSession("late")} /></Menu>
   </Panel>
 );
@@ -595,8 +596,9 @@ def test_a_double_click_opens_a_session_still_to_come(page, machine, daemon):
 
 def test_a_session_that_opens_late_takes_no_typing(page, machine, daemon):
     """The panel is no part of the canvas, whose presses and keys Rho UI hears
-    itself."""
-    Folder(machine, SESSIONS)
+    itself. It comes along to that session, with what was typed, unless its
+    `panel.json` says no."""
+    config = Folder(machine, SESSIONS).at / "panel.json"
     open_session(page)
     page.click("toggle-right-panel")
     page.click("open-panel-rows")
@@ -611,5 +613,19 @@ def test_a_session_that_opens_late_takes_no_typing(page, machine, daemon):
     page.tab.keyboard.type("yet")
     expect(note).to_have_value("Not yet")
     assert page.find("panel-view"), "the session on screen has the panel's tab"
+    kept = json.loads(config.read_text())
+    config.write_text(json.dumps(kept | {"title": "Stays", "showInOpenedSession": False}))
+    page.wait("the edit", lambda: page.find("Stays"))
     panel.get_by_role("button", name="Late").click()
-    page.wait("the session", lambda: not page.find("panel-view"))
+    page.wait("the session alone", lambda: not page.find("panel-view"))
+    page.click("session-local-tally")
+    config.write_text(json.dumps(kept))
+    page.wait("the edit", lambda: page.find("Rows"))
+    note.click()
+    page.press("Enter")
+    page.wait("the session", lambda: page.tab.evaluate("location.href").count("late"))
+    page.wait("the panel beside it", lambda: page.find("panel-view"))
+    page.wait("the keyboard to leave the panel", lambda: page.tab.evaluate("document.activeElement.matches('body > textarea')"))
+    page.tab.keyboard.type("Hello")
+    page.wait("the message", lambda: page.value("composer") == "Hello")
+    expect(note).to_have_value("Not yet")

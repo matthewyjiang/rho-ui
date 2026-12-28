@@ -314,6 +314,8 @@ pub(crate) enum SidebarEvent {
     OpenNamed {
         session: SessionId,
         machine: Option<String>,
+        /// The panel, by name, if it is to show there too.
+        panel: Option<String>,
     },
     /// The user presses or types something in a custom panel.
     PanelUsed,

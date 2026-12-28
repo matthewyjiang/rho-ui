@@ -24,6 +24,14 @@ pub struct PanelConfig {
     pub command: Vec<String>,
     /// The name of its tab's icon.
     pub icon: Option<String>,
+    /// Whether it also shows in a session that its view opens, where there is
+    /// room beside that.
+    #[serde(rename = "showInOpenedSession", default = "yes")]
+    pub show_in_opened_session: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A panel's folder, as read.

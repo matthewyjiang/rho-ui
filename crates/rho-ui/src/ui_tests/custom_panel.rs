@@ -53,13 +53,14 @@ impl Program {
 }
 
 /// The panel's folder, as last written at `written`.
-fn folder(written: &str) -> PanelFolder {
+pub(super) fn folder(written: &str) -> PanelFolder {
     PanelFolder {
         name: "tickets".to_owned(),
         config: Ok(PanelConfig {
             title: "Tickets".to_owned(),
             command: vec!["true".to_owned()],
             icon: Some("inbox".to_owned()),
+            show_in_opened_session: true,
         }),
         view_written: written.to_owned(),
     }

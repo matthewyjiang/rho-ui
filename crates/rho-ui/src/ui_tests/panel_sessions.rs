@@ -3,9 +3,10 @@
 use serde_json::json;
 
 use super::{
-    custom_panel::{alone, drawn, open, show},
+    custom_panel::{alone, drawn, folder, open, show},
     *,
 };
+use crate::{panels::Panels, right_panel::Surface};
 
 /// Presses the `nth` button of the panel, from its top.
 fn press(ui: &mut Harness, nth: u8) {
@@ -17,7 +18,7 @@ fn press(ui: &mut Harness, nth: u8) {
 }
 
 /// A press opens a session here or on the machine it names, also once an act
-/// has answered. The tab stays where it was, and a phone shows the session.
+/// has answered. On a phone the panel gives way to it.
 #[test]
 fn a_press_opens_a_session() {
     let view = "import { act, Button, openSession, Panel } from \"rho-ui\";
@@ -83,6 +84,66 @@ fn a_press_opens_a_session() {
         opens(&mut ui, &SessionKey::local("s1"));
         ui.settle();
         ui.act(|window, _| assert!(!is_visible(window, "right-panel"), "the session shows"));
+    });
+}
+
+/// The panel shows in the session it opens, once and in front of that one's own
+/// tabs, and stays in the one it was in. Its author can have it stay there only.
+#[test]
+fn the_panel_comes_along_to_the_session_it_opens() {
+    let view = "import { Button, openSession, Panel } from \"rho-ui\";
+        export default () => <Panel>
+            <Button label=\"Open\" onPress={() => openSession(\"s1\")} />
+            <Button label=\"Gone\" onPress={() => openSession(\"gone\")} />
+        </Panel>;";
+    let tabs = |ui: &mut Harness, session: &str, tabs: &[Surface], in_front: bool| {
+        opens(ui, &SessionKey::local(session));
+        ui.settle();
+        let app = ui.app.clone();
+        ui.act(|window, cx| {
+            assert_eq!(app.read(cx).panel_tabs(cx), tabs, "{session}");
+            assert_eq!(is_visible(window, "panel-view"), in_front, "{session}");
+        });
+    };
+    alone(|| {
+        let daemon = FakeDaemon::start(Script {
+            replay_turns: 4,
+            ..Script::default()
+        });
+        keep(&daemon, &["s1", "old"]);
+        let target = daemon.target();
+        let mut ui = Harness::open(
+            "panel-goes-along",
+            target,
+            Some(daemon),
+            Projects::default(),
+        );
+        ui.open_old_session();
+        show(&mut ui, view, Ok(json!({})));
+        ui.click("session-local-s1");
+        opens(&mut ui, &SessionKey::local("s1"));
+        ui.click("open-surface-files");
+
+        let mut stays = folder("1");
+        let config = stays.config.as_mut().expect("it reads");
+        config.show_in_opened_session = false;
+        for (panel, after, in_front) in [
+            (stays, &[Surface::Files][..], false),
+            (folder("1"), &[Surface::Files, Surface::Custom], true),
+            // It has the panel now.
+            (folder("1"), &[Surface::Files, Surface::Custom], true),
+        ] {
+            ui.click("session-local-old");
+            tabs(&mut ui, "old", &[Surface::Custom], true);
+            ui.cx.update(|cx| Panels::take(vec![panel], cx));
+            press(&mut ui, 0);
+            tabs(&mut ui, "s1", after, in_front);
+        }
+        press(&mut ui, 1);
+        ui.wait_until("why it isn't there", |window, _, _| {
+            is_visible(window, "notice-words")
+        });
+        tabs(&mut ui, "s1", &[Surface::Files, Surface::Custom], true);
     });
 }
 

@@ -292,6 +292,10 @@ fn a_panel_for_newer_components_says_so() {
         "{newer}"
     );
     assert!(config("\"new\": 1").unwrap_err().contains("unknown field"));
+    let goes_along = |fields| config(fields).map(|config| config.show_in_opened_session);
+    assert_eq!(goes_along("\"icon\": \"inbox\""), Ok(true));
+    assert_eq!(goes_along("\"showInOpenedSession\": false"), Ok(false));
+    assert!(goes_along("\"showInOpenedSession\": 0").is_err());
 }
 
 /// The desktop app hears of an edit inside a panel's folder. A wrong
@@ -380,6 +384,7 @@ fn edit(program: &str, cx: &TestAppContext) {
         title: "T".to_owned(),
         command: vec![program.to_owned()],
         icon: None,
+        show_in_opened_session: true,
     };
     let folder = PanelFolder {
         name: "t".to_owned(),
