@@ -1583,10 +1583,20 @@ impl SidebarView {
                 input.select_all(window, cx);
                 input.focus(window, cx);
             });
-            // It may have moved out of view while its menu was open.
-            self.reveal(&RowId::Session(id.clone()));
         }
         cx.notify();
+    }
+
+    /// Keeps the row whose title is being typed in view as others move it in
+    /// the list or a phone's keyboard shortens that, and returns the height
+    /// the list needs for it. A row out of view isn't drawn, so its
+    /// box would lose the keyboard, which ends the rename.
+    fn reveal_rename(&self, sizes: &[gpui_kit::Size<Pixels>], window: &Window, cx: &App) -> Pixels {
+        let typed_in = |renaming: &&Renaming| renaming.input.focus_handle(cx).is_focused(window);
+        (self.renames.iter().find(typed_in))
+            .and_then(|renaming| self.reveal(&RowId::Session(renaming.id.clone())))
+            .and_then(|ix| sizes.get(ix))
+            .map_or(Pixels::ZERO, |size| size.height)
     }
 
     /// Opens the box on session `id` again with `title`, which failed to
@@ -2485,6 +2495,7 @@ impl SidebarView {
         let heights = self.heights(window, cx).into_iter();
         let sizes: Vec<_> = heights.map(|height| size(Pixels::ZERO, height)).collect();
         self.hold_view(&sizes);
+        let row_height = self.reveal_rename(&sizes, window, cx);
         let view = cx.entity().downgrade();
         // Kit's list doesn't report where it is, so a canvas behind it
         // measures it and redraws the sidebar when its height changes.
@@ -2512,7 +2523,7 @@ impl SidebarView {
             .aria_label("Sessions")
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_h(row_height)
             .child(measure)
             .child(
                 v_virtual_list(

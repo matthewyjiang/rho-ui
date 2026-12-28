@@ -5,7 +5,7 @@
 use gpui_kit::{point, InputEvent as _, MouseButton, Point, TouchEvent, TouchPhase};
 
 use super::*;
-use crate::keys::AsPage;
+use crate::{app::RELIST, keys::AsPage};
 
 pub(super) const PHONE: (f32, f32) = (390., 844.);
 const ROW: &str = "session-local-s1";
@@ -564,4 +564,67 @@ fn a_narrow_rows_buttons_wrap_under_their_field() {
     find_holds(&mut ui, "find");
     let (bar, panel) = (ui.bounds_of("find-bar"), ui.bounds_of("right-panel"));
     assert!(panel.contains(&bar.center()), "the side chat's: {bar:?}");
+}
+
+/// The title being typed for a row low in the list is saved whole, though
+/// others come above it, and a phone's keyboard then leaves the list too short
+/// for where it was, or for any row.
+#[test]
+fn a_row_being_renamed_stays_in_view() {
+    const BOX: &str = "session-local-at-04-rename";
+    let daemon = FakeDaemon::start(Script::default());
+    let save = |daemon: &FakeDaemon, id: &str| {
+        daemon.save_session(id, Path::new("/w/plain"), id);
+        keep(daemon, &[id]);
+    };
+    for n in 0..12 {
+        save(&daemon, &format!("at-{n:02}"));
+    }
+    let mut ui = Harness::open(
+        "rename-low",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    let (width, height) = PHONE;
+    scale_window(&mut ui, 100, PHONE);
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_until("the sessions", |window, _, _| {
+        is_visible(window, "session-local-at-04")
+    });
+    ui.act(|window, cx| window.right_click("session-local-at-04", cx));
+    click_label(&mut ui, "Rename…");
+    ui.act(|window, cx| window.input("Half ", cx));
+
+    let drawn = |ui: &mut Harness| {
+        let mut at = None;
+        ui.act(|window, _| at = bounds(window, BOX));
+        at
+    };
+    let in_view = |ui: &mut Harness, height: f32| {
+        ui.settle();
+        let at = drawn(ui).unwrap_or_else(|| panic!("no box in a window {height} high"));
+        assert!(at.bottom() <= px(height), "{at:?} in {height}");
+    };
+    let before = drawn(&mut ui).expect("a box to type in");
+    for n in 0..6 {
+        save(ui.fake(), &format!("new-{n}"));
+    }
+    ui.fake().say_sessions_changed();
+    advance_until(&mut ui, RELIST, "its row pushed down", |ui| {
+        drawn(ui) != Some(before)
+    });
+    in_view(&mut ui, height);
+    ui.act(|window, cx| window.input("of a ", cx));
+    scale_window(&mut ui, 100, (width, height - 336.));
+    in_view(&mut ui, height - 336.);
+    // As a phone on its side leaves it, with no room for the list.
+    scale_window(&mut ui, 100, (width, 100.));
+    ui.act(|window, cx| {
+        window.input("title", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_daemon("the whole title saved", |fake| {
+        fake.title("at-04").as_deref() == Some("Half of a title")
+    });
 }
