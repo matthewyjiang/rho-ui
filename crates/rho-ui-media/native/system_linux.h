@@ -18,7 +18,9 @@ public:
     bool open(const char *folder, const char *file) {
         char path[96];
         int n = snprintf(path, sizeof path, "%s/%s", folder, file);
-        if (n > 0 && size_t(n) < sizeof path) handle = dlopen(path, RTLD_LOCAL | RTLD_NOW);
+        // A worker can dlclose while exit() is about to call a library's destructor.
+        // Keep its code and dependencies mapped through process exit.
+        if (n > 0 && size_t(n) < sizeof path) handle = dlopen(path, RTLD_LOCAL | RTLD_NOW | RTLD_NODELETE);
         return handle;
     }
     Library() = default;
