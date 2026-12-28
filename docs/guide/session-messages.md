@@ -11,4 +11,4 @@ The exchange comes from the conversation you opened it in:
 - **Older messages come with older history.** In a long conversation, scroll up to load them.
 - **Messages a script sent are missing.** Rho doesn't report those an agent sends from inside its `codemode` tool.
 
-In a [bot's Rho chat](./bots), a line stands only above something the bot wrote. What reached it while it wrote nothing shows above its next message. What it posts in a Discord channel always has a line.
+In a [bot's Rho chat](./bots), a line stands only above something the bot wrote to you. What reached it in a turn that shows nothing has its line above its next message. What it posts in a Discord channel always has a line.
