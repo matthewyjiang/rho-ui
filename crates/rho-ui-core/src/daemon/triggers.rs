@@ -15,6 +15,12 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::Triggers)
     }
 
+    /// Whether it says how each saved turn ended (`past_turn_end`), which it
+    /// has done as long as it has kept triggers.
+    pub fn tells_past_ends(&self) -> bool {
+        self.keeps_triggers()
+    }
+
     /// Whether a trigger may run once ([`rho_protocol::TriggerTime::Once`],
     /// rho 3.36 on).
     pub fn takes_one_time_triggers(&self) -> bool {

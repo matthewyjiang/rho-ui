@@ -39,7 +39,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
     NotificationCard, NotificationId, NotificationInfo, NotificationItem, NotificationSubject,
-    NotificationTone, NotificationUrgency, Presentation, ToolFamily,
+    NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
@@ -72,7 +72,7 @@ pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use ending::{CutShort, Recovery};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
-pub use messages::{said_with, Said, Sent as SentMessage, Side};
+pub use messages::{said_about, said_with, speaks, Said, Sent as SentMessage, Side};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 pub use switch::{HandoffAsk, ModelChange, Switch};
 
@@ -622,6 +622,19 @@ impl ToolCall {
         self.post.as_deref()
     }
 
+    /// Where Discord has what it posted in another channel, which is what
+    /// the call then says.
+    pub fn post_url(&self) -> Option<&str> {
+        self.post.as_ref()?.destination.as_ref()?;
+        self.content.iter().find_map(|content| match content {
+            ToolContent::Text(url) => Some(url.trim()).filter(|url| {
+                url.starts_with("https://discord.com/channels/")
+                    && !url.contains(char::is_whitespace)
+            }),
+            _ => None,
+        })
+    }
+
     /// When the daemon last sent of it.
     pub fn updated(&self) -> Option<DateTime<Utc>> {
         self.updated
@@ -876,20 +889,6 @@ impl NoticeTone {
             _ => Self::Neutral,
         }
     }
-
-    /// What rho's typed notification tone says, as an item's is; unlike a
-    /// card's tone, none for a value this client doesn't know, or an item
-    /// that doesn't say, so it reads as its card.
-    fn from_notification(tone: NotificationTone) -> Option<Self> {
-        match tone {
-            NotificationTone::Neutral => Some(Self::Neutral),
-            NotificationTone::Success => Some(Self::Success),
-            NotificationTone::Warning => Some(Self::Warning),
-            NotificationTone::Error => Some(Self::Error),
-            NotificationTone::Accent => Some(Self::Accent),
-            _ => None,
-        }
-    }
 }
 
 /// What a [`Notice`] asks of the reader, least first.
@@ -1083,14 +1082,6 @@ impl Notice {
     /// protocol says.
     pub fn item_urgency(&self, item: &NotificationItem) -> Urgency {
         Urgency::from_wire(item.urgency).unwrap_or(self.urgency)
-    }
-
-    /// How `item`, one of [`Self::items`], reads: what rho says of it, so
-    /// a card toned for its failure doesn't color the news beside it. An
-    /// item from a rho that doesn't say, or that says a tone this client
-    /// doesn't know, reads as its card, as the protocol says.
-    pub fn item_tone(&self, item: &NotificationItem) -> NoticeTone {
-        NoticeTone::from_notification(item.tone).unwrap_or(self.tone)
     }
 
     /// When it happened, as the daemon says. From a daemon that says no

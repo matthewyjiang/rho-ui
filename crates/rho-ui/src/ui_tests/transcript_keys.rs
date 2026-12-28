@@ -98,40 +98,6 @@ fn the_highlight_goes_to_the_header_its_step_folds_behind() {
     assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-1"));
 }
 
-/// The row that folds cards opens to the first of them, and a card to its
-/// body.
-#[test]
-fn cards_open_from_the_keyboard() {
-    let script = Script {
-        old_cards: true,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("card-keys", script);
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
-    ui.click("session-local-old");
-    let fold = "rail-fold-card-n-pr-102";
-    ui.wait_until("the cards", |window, _, _| is_visible(window, fold));
-    tab_to(&mut ui, "transcript");
-    for _ in 0..12 {
-        if highlighted(&mut ui).as_deref() == Some(fold) {
-            break;
-        }
-        press(&mut ui, "up");
-    }
-    assert_eq!(highlighted(&mut ui).as_deref(), Some(fold));
-    press(&mut ui, "enter");
-    ui.frame();
-    let card = highlighted(&mut ui).expect("a card that was folded");
-    let key = card.strip_suffix("-line-0").expect("a card's first row");
-    let body = SharedString::from(format!("{key}-detail"));
-    press(&mut ui, "enter");
-    ui.frame();
-    ui.act(|window, _| assert!(is_visible(window, body), "{card} opens"));
-    shots(&mut ui, "open");
-}
-
 /// Page Up and Page Down in the composer scroll the transcript, over many
 /// short rows too, and back to its end; but in a text longer than the
 /// composer shows, they move through that. Enter opens no line they scrolled

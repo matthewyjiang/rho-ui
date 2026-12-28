@@ -41,8 +41,8 @@ use crate::{
     bot_face::{self, face},
     design::space,
     emoji,
+    link::{Link, OpenHandler},
     on_reach::{OnReach, Reach},
-    rail::{Link, OpenHandler},
     window_fit::Room,
     words::counted,
 };
@@ -123,6 +123,25 @@ pub(super) fn sent(entry: &Entry) -> Option<&Post> {
         Entry::Tool(tool) if tool.status() == ToolStatus::Done => tool.post(),
         _ => None,
     }
+}
+
+/// What `entry` posted in another channel, or failed to, once that is known:
+/// the transcript has only a line of it.
+pub(super) fn posted_to(entry: &Entry) -> Option<(&ToolCall, &Post, &str)> {
+    let Entry::Tool(tool) = entry else {
+        return None;
+    };
+    let is_over = !matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running);
+    let post = tool.post().filter(|_| is_over)?;
+    Some((tool, post, post.destination.as_deref()?))
+}
+
+/// Why `tool` failed, as it says.
+pub(crate) fn why_failed(tool: &ToolCall) -> Option<&str> {
+    tool.content().iter().find_map(|content| match content {
+        ToolContent::Text(why) => Some(why.as_str()),
+        _ => None,
+    })
 }
 
 fn reaction(entry: &Entry) -> Option<&str> {
@@ -213,6 +232,7 @@ impl Transcript {
             return;
         }
         self.chat = chat;
+        self.retell(0..self.timeline.rows().len(), entries, cx);
         self.remeasure(0..self.timeline.rows().len(), cx);
         self.find_changed(0..entries.len(), entries, cx);
     }
@@ -248,8 +268,17 @@ impl Transcript {
         format!("@{}", self.discord.get(who).map_or(who, String::as_str))
     }
 
+    /// What Discord calls channel `id`, as `#agents`.
+    pub(crate) fn channel(&self, id: &str) -> SharedString {
+        self.discord
+            .get(id)
+            .map_or("Discord", String::as_str)
+            .to_owned()
+            .into()
+    }
+
     /// The accounts `post` @s, `@john @sam`, by name where that is known.
-    pub(super) fn mentions(&self, post: &Post) -> String {
+    pub(crate) fn mentions(&self, post: &Post) -> String {
         let names: Vec<_> = post.mentions.iter().map(|who| self.at(who)).collect();
         names.join(" ")
     }
@@ -289,30 +318,41 @@ impl Transcript {
         (self.chat.as_ref()).is_some_and(|chat| chat.details == Details::Hidden)
     }
 
-    /// Whether `row` is there but doesn't show, as the details don't, nor a
-    /// message to another session that its turn's line has.
+    /// Whether `row` is there but doesn't show, as the details don't, nor
+    /// what a line above has.
     pub(super) fn is_hidden(&self, row: usize, entries: &[Entry]) -> bool {
-        self.is_in_line(row, entries)
-            || self.is_plain_chat()
-                && matches!(
-                    self.chat_row(row, entries),
-                    ChatRow::NotSent | ChatRow::Detail
-                )
+        if self.is_told(row, entries) {
+            self.is_in_block(row, entries)
+        } else {
+            self.is_chat_detail(row, entries)
+        }
+    }
+
+    /// Whether `row` is what a bot's chat leaves out.
+    pub(super) fn is_chat_detail(&self, row: usize, entries: &[Entry]) -> bool {
+        self.is_plain_chat()
+            && matches!(
+                self.chat_row(row, entries),
+                ChatRow::NotSent | ChatRow::Detail
+            )
     }
 
     /// Whether `row` stands under a chat's boxes ([`aside`]).
     pub(super) fn is_set_back(&self, row: usize, entries: &[Entry]) -> bool {
-        self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Detail
+        self.chat.is_some()
+            && self.chat_row(row, entries) == ChatRow::Detail
+            && !self.is_told(row, entries)
     }
 
     /// The turn whose working `row` folds with once that finished, if it
     /// does: what a chat says stays.
     pub(super) fn folds(&self, row: usize, entries: &[Entry]) -> Option<usize> {
         let turn = self.timeline.turn_of(row)?;
-        let folds = self.timeline.folds_in_working(turn, row, entries)
-            && !self.is_plain_chat()
-            && !(self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Unsent);
-        folds.then_some(turn)
+        let stays = self.is_plain_chat()
+            || !self.timeline.folds_in_working(turn, row, entries)
+            || self.stays_told(row, entries)
+            || (self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Unsent);
+        (!stays).then_some(turn)
     }
 
     /// How the daemon's turn that `turn` is of ended may read otherwise now:
@@ -324,6 +364,7 @@ impl Transcript {
         let joined = self.timeline.joined(turn, entries);
         let first = self.timeline.turn_rows(joined.start).start;
         let last = self.timeline.turn_rows(joined.end - 1).end;
+        self.retell(first..last, entries, cx);
         self.remeasure(first..last, cx);
         self.find_changed(self.timeline.entries_of(joined), entries, cx);
     }
@@ -342,7 +383,6 @@ impl Transcript {
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
-            entry if self.messaged(entry).is_some() => ChatRow::Said,
             Entry::Tool(tool) if tool.sent().is_some() => ChatRow::Said,
             Entry::Agent(_) => {
                 let turn = self.timeline.turn_of(row);
@@ -380,6 +420,7 @@ impl Transcript {
         if !is_whole || !self.timeline.is_answered(last, entries) {
             return None;
         }
+        let mut asked = joined.clone();
         let mut ran = self.timeline.entries_of(joined);
         let mut said = entries[ran.clone()].iter();
         // A card is for the person alone.
@@ -392,10 +433,21 @@ impl Transcript {
         let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
         let wrote = ran.rfind(wrote).filter(|_| chat.private);
         match wrote {
-            // A post elsewhere is no answer, but says enough alone.
-            None if said.any(|entry| sent(entry).is_some()) => None,
+            // A post elsewhere is no answer, but says enough alone. Nobody
+            // here waits for one of a turn that Rho or a session began.
+            None if !asked.any(|turn| self.asked_here(turn, entries))
+                || said.any(|entry| sent(entry).is_some()) =>
+            {
+                None
+            }
             wrote => Some(Ending::Silent(wrote)),
         }
+    }
+
+    /// Whether someone wrote what opens `turn` in this chat.
+    fn asked_here(&self, turn: usize, entries: &[Entry]) -> bool {
+        matches!(self.timeline.opener(turn, entries), Some(Entry::User(message))
+            if message.origin().is_none() || message.asked().is_some())
     }
 
     /// What the bot reacted with to entry `ix`, the message that began its
@@ -452,7 +504,7 @@ impl Transcript {
     }
 
     /// What was said beyond this session at `place`, if it is that: messages
-    /// from Discord, what a bot sent or didn't, and messages to other sessions.
+    /// from Discord, what a bot sent or didn't, and messages that didn't arrive.
     pub(super) fn render_said(
         &self,
         place: Place,
@@ -466,16 +518,15 @@ impl Transcript {
             return None;
         };
         match &entries[ix] {
+            entry if posted_to(entry).is_some() => None,
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            entry if self.messaged(entry).is_some() => {
-                Some(self.render_messaged(row, ix, entries, &handlers.open, cx))
-            }
-            Entry::Tool(tool) => Some(match tool.sent() {
-                Some(SentMessage::Failed(to)) => self.render_undelivered(ix, tool, to, cx),
-                _ => self.render_post(ix, tool, &handlers.copy_text, window, cx),
-            }),
+            Entry::Tool(tool) => match tool.sent() {
+                Some(SentMessage::To(_)) => None,
+                Some(SentMessage::Failed(to)) => Some(self.render_undelivered(ix, tool, to, cx)),
+                None => Some(self.render_post(ix, tool, &handlers.copy_text, window, cx)),
+            },
             Entry::Agent(message) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
                     self.render_unsent(ix, message.arrived(), &handlers.copy_text, window, cx)
@@ -684,20 +735,9 @@ impl Transcript {
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                let to = tool.post().and_then(|post| post.destination.as_ref());
-                let to = to.map(|to| {
-                    let name = self.discord.get(to).map_or("Discord", String::as_str);
-                    let (id, said) = (format!("{id}-to"), format!("Posted to {name}"));
-                    note(id.into(), Lucide::Send, said, theme.muted_foreground)
-                });
                 // The call's last news is that it was sent.
                 let (ix, sent) = (self.ix(ix), tool.updated());
-                let post = Self::bot_box("post", ix, (body, None), sent, copy_text, window, cx);
-                let bubble = v_flex()
-                    .gap(space::PART)
-                    .children(to)
-                    .child(post)
-                    .into_any_element();
+                let bubble = Self::bot_box("post", ix, (body, None), sent, copy_text, window, cx);
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };
@@ -726,10 +766,7 @@ impl Transcript {
                 ("Sending".to_owned(), theme.muted_foreground)
             }
             ToolStatus::Failed | ToolStatus::Cancelled => {
-                let why = tool.content().iter().find_map(|content| match content {
-                    ToolContent::Text(why) => Some(format!("Couldn't send: {why}")),
-                    _ => None,
-                });
+                let why = why_failed(tool).map(|why| format!("Couldn't send: {why}"));
                 (
                     why.unwrap_or_else(|| "Couldn't send".to_owned()),
                     theme.danger,
@@ -858,6 +895,29 @@ impl Transcript {
         )
     }
 
+    /// How `turn` ended, if [`Self::render_ending`] says so.
+    fn said_ending<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<Ending<'a>> {
+        // Under the last that joined it.
+        if self.timeline.joined(turn, entries).end != turn + 1 {
+            return None;
+        }
+        // What it wrote stands for an answer, unless a message came after.
+        self.ending(turn, entries).filter(|ending| {
+            !matches!(ending, Ending::Silent(Some(ix))
+                if self.timeline.entries_of(turn..turn + 1).contains(ix))
+        })
+    }
+
+    /// Whether a plain chat shows nothing of `row`, nor under it.
+    pub(super) fn is_left_out(&self, row: usize, entries: &[Entry]) -> bool {
+        let ends = |turn: usize| {
+            self.ending_row(turn, entries) == Some(row) && self.said_ending(turn, entries).is_some()
+        };
+        self.is_plain_chat()
+            && self.is_hidden(row, entries)
+            && !self.timeline.turn_of(row).is_some_and(ends)
+    }
+
     /// Under [`Self::ending_row`] of `turn`: that it failed, stopped or sent
     /// nothing.
     pub(super) fn render_ending(
@@ -866,18 +926,10 @@ impl Transcript {
         entries: &[Entry],
         cx: &App,
     ) -> Option<AnyElement> {
-        // Under the last that joined it.
-        if self.timeline.joined(turn, entries).end != turn + 1 {
-            return None;
-        }
         let theme = cx.theme();
         let id = SharedString::from(format!("ending-{}", self.turn_ix(turn)));
         let muted = theme.muted_foreground;
-        let (icon, said, color, whole) = match self.ending(turn, entries)? {
-            // What it wrote stands for an answer, unless a message came after.
-            Ending::Silent(Some(ix)) if self.timeline.entries_of(turn..turn + 1).contains(&ix) => {
-                return None
-            }
+        let (icon, said, color, whole) = match self.said_ending(turn, entries)? {
             Ending::Silent(_) => {
                 let said = "Ended without an answer.".to_owned();
                 (Lucide::CircleMinus, said, muted, None)

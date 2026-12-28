@@ -192,19 +192,13 @@ fn session_links_cross_machines() {
         s.id().as_str() == "worker" && !s.is_replaying()
     });
     let worker = ui.session();
-    let message = worker
-        .entries()
-        .iter()
-        .find_map(|entry| match entry {
-            Entry::User(m) if m.origin().is_some() => Some(m.id()),
-            _ => None,
-        })
+    let from = (worker.entries().iter())
+        .position(|entry| matches!(entry, Entry::User(m) if m.origin().is_some()))
         .expect("the starter's message");
-    ui.wait_for_label(
-        format!("message-{message}-line-0").leak(),
-        &format!("{title} · Build it"),
-    );
-    ui.click(format!("message-{message}-chip-0").leak());
+    let from = format!("from-{from}").leak();
+    ui.wait_for_label(from, &format!("Message from {title}"));
+    ui.click(from);
+    ui.click("messages-open-session");
     ui.wait_until("the starter on this machine", |_, cx, app| {
         app.active_session()
             .is_some_and(|v| v.read(cx).key() == SessionKey::local("s1"))

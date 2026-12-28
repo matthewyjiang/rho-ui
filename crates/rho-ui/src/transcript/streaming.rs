@@ -84,6 +84,8 @@ impl Transcript {
                 self.changed(entries, ix, cx);
             }
         }
+        // So can a call that settles.
+        self.retell(0..self.timeline.rows().len(), entries, cx);
     }
 
     pub(crate) fn received(

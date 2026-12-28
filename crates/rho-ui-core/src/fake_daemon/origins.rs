@@ -26,6 +26,10 @@ pub enum Delivered<'a> {
     /// A `sessions` call with this action and message, to the session named
     /// by its id and title: taken, or refused with why.
     Tell(&'a str, (&'a str, &'a str), &'a str, Result<(), &'a str>),
+    /// A command that ran.
+    Tool(&'a str),
+    /// A plain notice, not a card.
+    Notice(&'a str),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
     /// A user message with this text, which the person wrote.
@@ -34,8 +38,9 @@ pub enum Delivered<'a> {
     /// or refused with why.
     Post(&'a str, &'a str, Result<(), &'a str>),
     /// What the bot posts from its private chat: to a linked channel, @ing a
-    /// member there, both by id.
-    PostTo(&'a str, &'a str, &'a str),
+    /// member there, both by id. With where Discord has it, or why it
+    /// failed.
+    PostTo(&'a str, &'a str, &'a str, Result<&'a str, &'a str>),
     /// The emoji the bot reacts with: taken, or refused with why.
     React(&'a str, Result<(), &'a str>),
 }
@@ -180,18 +185,46 @@ impl FakeSession {
                     } else {
                         serde_json::json!({ "text": text, "mention": [to] })
                     };
-                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, *posted);
+                    self.bot_call(
+                        &format!("t-{id}-{n}"),
+                        "message_channel",
+                        input,
+                        posted.map(|()| "Done."),
+                    );
                 }
-                Delivered::PostTo(channel, member, text) => {
+                Delivered::PostTo(channel, member, text, posted) => {
                     let input = serde_json::json!({
                         "text": text, "destination": channel, "mentions": [member],
                     });
-                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, Ok(()));
+                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, *posted);
                 }
                 Delivered::React(emoji, taken) => {
                     let input = serde_json::json!({ "emoji": emoji });
-                    self.bot_call(&format!("t-{id}-{n}"), "react", input, *taken);
+                    self.bot_call(
+                        &format!("t-{id}-{n}"),
+                        "react",
+                        input,
+                        taken.map(|()| "Done."),
+                    );
                 }
+                Delivered::Tool(command) => {
+                    let card = super::card(
+                        ToolStatus::Completed,
+                        ToolFamily::Default,
+                        ToolHeader::call("bash", Some((*command).to_owned())),
+                    );
+                    self.tool(
+                        &ToolCallId::new(format!("t-{id}-{n}")),
+                        (command, ToolKind::Execute),
+                        ToolStatus::Completed,
+                        vec![super::text("ok")],
+                        card,
+                    );
+                    self.save_and_mark();
+                }
+                Delivered::Notice(text) => self.publish(SessionEvent::Notice {
+                    text: (*text).to_owned(),
+                }),
                 Delivered::Prompt(text) => {
                     let id = MessageId::new(format!("u-{id}-{n}"));
                     self.publish_as(typed(id, text), Stamp::Timed(None), None);
@@ -249,9 +282,15 @@ impl FakeSession {
     }
 
     /// Call `id` of a tool that only a bot has.
-    fn bot_call(&mut self, id: &str, tool: &str, input: serde_json::Value, done: Result<(), &str>) {
+    fn bot_call(
+        &mut self,
+        id: &str,
+        tool: &str,
+        input: serde_json::Value,
+        done: Result<&str, &str>,
+    ) {
         let (status, said) = match done {
-            Ok(()) => (ToolStatus::Completed, "Done."),
+            Ok(said) => (ToolStatus::Completed, said),
             Err(why) => (ToolStatus::Failed, why),
         };
         let card = super::card(status, ToolFamily::Default, ToolHeader::call(tool, None));

@@ -122,21 +122,16 @@ impl FakeProcesses {
     ) -> SessionProcessesResponse {
         let processes = work
             .iter()
+            // The agent got the result of each that ended.
+            .filter(|work| work.status.is_running())
             .filter_map(|work| match &work.item {
                 BackgroundItem::Process { id } => Some(self.0.get(id)?.wire(id)),
                 _ => None,
             })
             .collect();
-        let listed = |id: &str| {
-            work.iter().any(
-                |work| matches!(&work.item, BackgroundItem::Process { id: listed } if listed == id),
-            )
-        };
+        // Also of one that left the list.
         let output = params.output.as_ref().and_then(|asked| {
-            let record = self
-                .0
-                .get(&asked.process)
-                .filter(|_| listed(&asked.process))?;
+            let record = self.0.get(&asked.process)?;
             Some(ProcessOutput {
                 process: record.wire(&asked.process),
                 first_cursor: 0,

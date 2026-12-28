@@ -8,7 +8,6 @@ use gpui_kit::{Entity, Pixels};
 use rho_ui_core::{Entry, Row, ToolStatus};
 
 use super::{BodyView, Place, Step, Transcript};
-use crate::rail;
 
 impl Transcript {
     /// The texts item `item` shows, in order: none for one folded away. A
@@ -28,15 +27,10 @@ impl Transcript {
         let is_open = |ix: usize| self.details.get(ix).is_some_and(|shows| shows.is_open());
         match self.timeline.rows().get(row) {
             Some(&Row::Message(ix)) => {
-                let shows = if self.card_at(row, entries).is_some() {
-                    let run = self.placed(row, entries);
-                    is_open(ix) && matches!(run.places[row - run.start], rail::Place::Card(_))
-                } else {
-                    match entries.get(ix) {
-                        Some(Entry::User(_) | Entry::Agent(_) | Entry::Tool(_)) => true,
-                        Some(Entry::Handoff(_)) => is_open(ix),
-                        _ => false,
-                    }
+                let shows = match entries.get(ix) {
+                    Some(Entry::User(_) | Entry::Agent(_) | Entry::Tool(_)) => true,
+                    Some(Entry::Handoff(_)) => is_open(ix),
+                    _ => false,
                 };
                 shows
                     .then(|| self.text(ix, part))

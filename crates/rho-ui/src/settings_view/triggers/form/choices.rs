@@ -9,8 +9,9 @@ use gpui_kit::component::{
 use gpui_kit::{App, Context, SharedString, Window};
 use rho_ui_core::{session_list::Row, PermissionMode, SessionId};
 
+use super::super::short_id;
 use super::{Runs, Takes, TriggersFields};
-use crate::{machines::MachineId, rail::short_id, workspaces::tilde};
+use crate::{machines::MachineId, workspaces::tilde};
 
 /// One choice of a select.
 #[derive(Clone)]

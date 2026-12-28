@@ -165,11 +165,11 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         .entries()
         .iter()
         .position(|entry| matches!(entry, Entry::Wake(_)));
-    let wake = SharedString::from(format!("wake-{}", ix.expect("a wake")));
+    let wake = SharedString::from(format!("news-{}", ix.expect("a wake")));
     ui.wait_until("the wake's line", |window, _, _| {
         is_visible(window, wake.clone())
     });
-    assert_eq!(ui.label(wake).as_deref(), Some("Read the parser returned"));
+    assert_eq!(ui.label(wake).as_deref(), Some("Read the parser"));
     shoot_unhovered(&mut ui, "returned");
 
     let card = subagent(&mut ui, "");

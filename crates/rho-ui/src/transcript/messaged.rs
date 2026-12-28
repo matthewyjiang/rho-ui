@@ -1,8 +1,8 @@
-//! The line that stands for the messages a turn sent to other sessions, in
-//! place of their steps: it opens what was said with one, or lists them. One
-//! that didn't arrive has a line of its own.
+//! The line that stands for messages between this session and others
+//! ([`super::told`] says which): it opens what was said with one, or lists
+//! them. A message that didn't arrive has a line of its own.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -12,18 +12,23 @@ use gpui_kit::component::{
     menu::{PopupMenu, PopupMenuItem},
     ActiveTheme as _, Icon, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
-use rho_ui_core::{CallLink, Entry, Row as Drawn, SessionId, ToolCall, ToolFact};
+use rho_ui_core::{Entry, SessionId, ToolCall, ToolFact};
 
-use super::Transcript;
+use super::{
+    find::{CardPart, Field},
+    told::Contact,
+    Transcript,
+};
 use crate::{
     design::{self, space},
+    link::{Link, OpenHandler},
     menus::DropdownMenu as _,
     path_links::PathLinks,
-    rail::{Link, OpenHandler},
     session_list::{Row, Status},
 };
 
@@ -31,7 +36,7 @@ use crate::{
 const MARKS: usize = 3;
 
 /// A mark in the line, and in the list and the conversation.
-const SMALL: Rems = Rems(1.);
+pub(super) const SMALL: Rems = Rems(1.);
 pub(crate) const MARK: Rems = Rems(1.25);
 
 /// A session messages went to or came from, as the sidebar's row has it.
@@ -92,99 +97,78 @@ impl Transcript {
         named.unwrap_or_else(|| "Session".into())
     }
 
-    /// The session a message went to with `entry`, if the line of its turn's
-    /// messages counts it. Only a plain chat, which has no cards, counts one
-    /// that the message started.
-    pub(super) fn messaged<'a>(&self, entry: &'a Entry) -> Option<&'a SessionId> {
-        match entry {
-            Entry::Child(call) if self.is_plain_chat() => match call.link() {
-                CallLink::Started(session) => Some(session),
-                CallLink::Named(_) | CallLink::Subagent { .. } => None,
-            },
-            entry => entry.sent_to(),
-        }
+    /// Those of `whom`, as the sidebar has them.
+    pub(super) fn parties(&self, whom: &[Contact], entries: &[Entry], cx: &App) -> Vec<Party> {
+        let party = |of: &Contact| {
+            let called = || (of.name.clone()).unwrap_or_else(|| Self::called(&of.session, entries));
+            Party::of(&of.session, called, &self.links, cx)
+        };
+        whom.iter().map(party).collect()
     }
 
-    /// Whether `row` is a message to another session that the line of its
-    /// turn's messages has: any but the turn's first, which is that line.
-    pub(super) fn is_in_line(&self, row: usize, entries: &[Entry]) -> bool {
-        let rows = self.timeline.rows();
-        let messaged = |row: &Drawn| matches!(row, Drawn::Message(ix) if self.messaged(&entries[*ix]).is_some());
-        let turn = self.timeline.turn_of(row);
-        let first = turn.map_or(0, |turn| self.timeline.turns()[turn]);
-        rows.get(row).is_some_and(messaged) && rows[first..row].iter().any(messaged)
-    }
-
-    /// Entry `ix`, at `row`: the line of its turn's messages.
-    pub(super) fn render_messaged(
+    /// The line of messages to or from `whom`, the `n`th of those at entry
+    /// `ix`: `verb`, then their marks and name, or how many they are.
+    pub(super) fn exchange_line(
         &self,
-        row: usize,
-        ix: usize,
+        (ix, n): (usize, usize),
+        verb: SharedString,
+        whom: &[Contact],
         entries: &[Entry],
         open: &OpenHandler,
         cx: &App,
     ) -> AnyElement {
-        let id = SharedString::from(format!("messaged-{}", self.ix(ix)));
-        let party = |session: &SessionId| {
-            Party::of(session, || Self::called(session, entries), &self.links, cx)
-        };
-        let turn = match self.timeline.turn_of(row) {
-            Some(turn) => self.timeline.entries_of(turn..turn + 1),
-            // Its prompt is in older history.
-            None => 0..self.timeline.entries_of(0..0).start,
-        };
-        let mut named = BTreeSet::new();
-        let to: Vec<&SessionId> = (entries[turn].iter())
-            .filter_map(|entry| self.messaged(entry))
-            .filter(|to| named.insert(to.bare()))
-            .collect();
-        let bots = to.iter().filter(|to| party(to).is_bot).count();
-        let whom: SharedString = match to.as_slice() {
-            [one] => party(one).name,
-            many if bots == many.len() => format!("{bots} bots").into(),
-            many => format!("{} sessions", many.len()).into(),
-        };
+        let kind = if n == 0 { "messaged" } else { "from" };
+        let id = SharedString::from(format!("{kind}-{}", self.ix(ix)));
+        let parties = self.parties(whom, entries, cx);
+        let name = named(&parties);
+        let label = format!("{verb} {name}");
+        let field = Field::Card(n, CardPart::Text);
+        let name = self.find.marks(self.ix(ix), field, cx).label(name, cx);
         // One for all the sessions of a project, which show the same.
         let mut leads = Vec::new();
-        let marks = to.iter().filter(|to| {
-            let row = self.links.read(cx).session(to.bare(), cx);
+        let marks = whom.iter().map(|of| &of.session).filter(|of| {
+            let row = self.links.read(cx).session(of.bare(), cx);
             let lead = row.map(|(_, row)| (row.bot, row.own_project(), row.added.clone()));
             let is_new = !leads.contains(&lead);
             leads.push(lead);
             is_new
         });
         let marks: Vec<_> = (marks.take(MARKS).enumerate())
-            .map(|(n, to)| mark(format!("{id}-mark-{n}"), to, SMALL, &self.links, cx))
+            .map(|(n, of)| mark(format!("{id}-mark-{n}"), of, SMALL, &self.links, cx))
             .collect();
         let button = Button::new(id)
             .custom(design::quiet(cx))
             .small()
             .max_w_full()
-            .accessibility_label(format!("Messaged {whom}"))
+            .accessibility_label(label)
             .child(
                 h_flex()
                     .min_w_0()
                     .gap(space::SIBLING)
                     .text_xs()
-                    .child("Messaged")
+                    .when(whom.iter().any(|of| of.asks), |line| {
+                        line.text_color(cx.theme().danger)
+                    })
+                    .child(verb)
                     .child(h_flex().flex_shrink_0().gap(space::PART).children(marks))
-                    .child(div().min_w_0().truncate().child(whom)),
+                    .child(div().min_w_0().truncate().child(name)),
             );
-        let button = if let [one] = to.as_slice() {
-            let link = Link::Messages((*one).clone(), ix);
+        let button = if let [one] = whom {
+            let link = Link::Messages(one.session.clone(), one.entry);
             let open = Rc::clone(open);
             button
                 .on_click(move |_, window, cx| open(&link, window, cx))
                 .into_any_element()
         } else {
-            let parties: Rc<[_]> = to.iter().map(|to| ((*to).clone(), party(to))).collect();
+            let parties: Rc<[_]> = whom.iter().cloned().zip(parties).collect();
             let (open, links) = (Rc::clone(open), self.links.clone());
             let list = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
-                for (n, (session, party)) in parties.iter().cloned().enumerate() {
+                for (n, (of, party)) in parties.iter().cloned().enumerate() {
                     let (open, links) = (Rc::clone(&open), links.clone());
-                    let (name, link) = (party.name.clone(), Link::Messages(session.clone(), ix));
+                    let name = party.name.clone();
+                    let link = Link::Messages(of.session.clone(), of.entry);
                     let item = PopupMenuItem::element(move |_, cx| {
-                        recipient(n, &session, &party, &links, cx)
+                        recipient(n, &of.session, &party, &links, cx)
                     });
                     let item = item.accessibility_label(name);
                     menu = menu.item(item.on_click(move |_, window, cx| {
@@ -232,6 +216,16 @@ impl Transcript {
             .child(Icon::new(Lucide::CircleX).xsmall().flex_shrink_0())
             .child(div().min_w_0().child(said))
             .into_any_element()
+    }
+}
+
+/// `parties` in a word: one's name, or how many they are.
+pub(super) fn named(parties: &[Party]) -> SharedString {
+    let bots = parties.iter().filter(|party| party.is_bot).count();
+    match parties {
+        [one] => one.name.clone(),
+        many if bots == many.len() => format!("{bots} bots").into(),
+        many => format!("{} sessions", many.len()).into(),
     }
 }
 

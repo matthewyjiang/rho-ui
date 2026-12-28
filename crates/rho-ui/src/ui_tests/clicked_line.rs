@@ -1,12 +1,11 @@
 //! A line of the transcript's own that is clicked stays where it is as it
-//! opens and shuts: a turn's, a step's, a card's.
+//! opens and shuts: a turn's or a step's.
 
 use gpui_kit::{InputEvent as _, MouseDownEvent, MouseUpEvent};
 use rho_ui_core::fake_daemon::StreamPart::{Reply, Thought, Tool};
 
 use super::{
     agents_tab::tab_to,
-    history::tap,
     open_scroll::follows,
     sidebar_keys::{highlighted, press},
     *,
@@ -155,36 +154,4 @@ fn a_diffs_file_opens_under_its_still_header() {
     ui.settle();
     assert_stays(&mut ui, file, was, "the file's header");
     assert!(!follows(&mut ui), "open, it isn't");
-}
-
-/// On a phone, a finger on a card moves no title: not the one it is on, nor,
-/// as it goes to another card, that one's. What a card shows under it comes
-/// only as it opens.
-#[test]
-fn a_tap_on_a_phone_moves_no_cards_title() {
-    let script = Script {
-        old_cards: true,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("clicked-phone", script);
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
-    ui.click("session-local-old");
-    ui.wait_for_session("the replayed cards", |session| {
-        !session.is_replaying() && matches!(session.entries().last(), Some(Entry::Agent(_)))
-    });
-    for (percent, width) in [(100, 320.), (100, 360.), (100, 390.), (125, 390.)] {
-        scale_window(&mut ui, percent, (width, 1600.));
-        for card in ["card-n-test-line-0", "card-n-question-line-0"] {
-            let was = ui.bounds_of(card);
-            for does in ["opens", "shuts"] {
-                tap(&mut ui, &card.into());
-                ui.settle();
-                let now = ui.bounds_of(card);
-                assert_eq!(now.origin, was.origin, "{card} {does} at {width} px");
-                assert_eq!(now.size.height, was.size.height, "{card} {does}");
-            }
-        }
-    }
 }

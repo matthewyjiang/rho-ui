@@ -2431,6 +2431,68 @@ fn what_was_said_with_a_session_leaves_out_the_rest() {
     assert_eq!(said, want);
 }
 
+/// A card about one `subject` that says `body`.
+fn card_about(id: &str, subject: &serde_json::Value, body: &str) -> SessionUpdate {
+    let info = json!({"id": id, "urgency": "notable", "subject": subject,
+        "items": [{"outcome": "completed", "subject": subject, "text": "Done"}]});
+    SessionUpdate {
+        notification: Some(serde_json::from_value(info).expect("a valid notification")),
+        ..update(
+            json!({"type": "card", "title": "Done", "markdown": body, "plain": body,
+            "tone": "neutral"}),
+        )
+    }
+}
+
+/// Cards about the same job are one story, but not those that only say the
+/// same kind of thing, as answers to two questions.
+#[test]
+fn a_story_joins_only_what_is_about_one_thing() {
+    let job = json!({"kind": "process", "id": "p1"});
+    let answer = json!({"kind": "answer"});
+    let mut session = session();
+    for (id, subject, body) in [
+        ("n1", &job, "Started."),
+        ("n2", &answer, "Blue."),
+        ("n3", &job, "Ended."),
+        ("n4", &answer, "Tomorrow."),
+    ] {
+        session.apply(card_about(id, subject, body));
+    }
+    let story = |at| -> Vec<&str> {
+        let said = said_about(session.entries(), at, 0);
+        said.iter().map(|said| said.text).collect()
+    };
+    assert_eq!(story(0), ["Started.", "Ended."]);
+    assert_eq!(story(1), ["Blue."]);
+}
+
+/// What came of some news in a bot's chat is what the bot sent there, not what
+/// it wrote for itself after.
+#[test]
+fn a_bots_story_has_what_it_sent() {
+    let mut session = session();
+    let subject = json!({"kind": "process", "id": "p1"});
+    for event in [
+        card_about("n1", &subject, "All passed."),
+        turn_starts("t1"),
+        update(
+            json!({"type": "tool_call", "id": "c1", "title": "message_channel", "kind": "other",
+            "status": "completed", "raw_input": {"text": "The build is green."}}),
+        ),
+        update(json!({"type": "agent_message_chunk", "message": "m1", "text": "Done."})),
+    ] {
+        session.apply(event);
+    }
+    let said = said_about(session.entries(), 0, 0);
+    let said: Vec<_> = said.iter().map(|said| (said.side, said.text)).collect();
+    let want = [
+        (Side::Theirs, "All passed."),
+        (Side::Ours, "The build is green."),
+    ];
+    assert_eq!(said, want);
+}
+
 /// A card shows its body, without the line of IDs rho puts over it in the
 /// card's text. A subtitle of its own stays, and so does all the text of a rho
 /// that sends no typed card.
@@ -2577,51 +2639,26 @@ fn a_card_sent_again_stays_one_row() {
     );
 }
 
-/// Each item of a card is as urgent as rho says it is, and reads in the
-/// tone rho gives it, so routine news on a card with a failure stays
-/// routine and isn't colored as the failure; one from a rho that doesn't
-/// say, or that says a value this client doesn't know, is as urgent as its
-/// card and reads in its tone.
+/// Each item of a card is as urgent as rho says it is, so routine news on a
+/// card with a failure stays routine; one from a rho that doesn't say, or that
+/// says a value this client doesn't know, is as urgent as its card.
 #[test]
-fn a_cards_item_reads_as_rho_says_or_as_its_card() {
+fn a_cards_item_is_as_urgent_as_rho_says_or_as_its_card() {
     let subject = json!({"kind": "other"});
-    // What each item says, urgency then tone, and how it reads.
     let cases = [
-        (
-            Some("routine"),
-            Some("neutral"),
-            (Urgency::Routine, NoticeTone::Neutral),
-        ),
-        (
-            Some("notable"),
-            Some("success"),
-            (Urgency::Notable, NoticeTone::Success),
-        ),
-        (
-            Some("needs_you"),
-            Some("error"),
-            (Urgency::NeedsYou, NoticeTone::Error),
-        ),
-        (None, None, (Urgency::NeedsYou, NoticeTone::Error)),
-        (
-            Some("someday"),
-            Some("someday"),
-            (Urgency::NeedsYou, NoticeTone::Error),
-        ),
+        (Some("routine"), Urgency::Routine),
+        (Some("notable"), Urgency::Notable),
+        (Some("needs_you"), Urgency::NeedsYou),
+        (None, Urgency::NeedsYou),
+        (Some("someday"), Urgency::NeedsYou),
     ];
-    let items: Vec<_> = cases
-        .iter()
-        .map(|(urgency, tone, _)| {
-            let mut item = json!({"outcome": "new_commits", "subject": subject, "text": "New"});
-            if let Some(urgency) = urgency {
-                item["urgency"] = json!(urgency);
-            }
-            if let Some(tone) = tone {
-                item["tone"] = json!(tone);
-            }
-            item
-        })
-        .collect();
+    let items = cases.map(|(urgency, _)| {
+        let mut item = json!({"outcome": "new_commits", "subject": subject, "text": "New"});
+        if let Some(urgency) = urgency {
+            item["urgency"] = json!(urgency);
+        }
+        item
+    });
     let mut session = session();
     session.apply(SessionUpdate {
         notification: Some(
@@ -2637,13 +2674,9 @@ fn a_cards_item_reads_as_rho_says_or_as_its_card() {
     let [Entry::Notice(notice)] = session.entries() else {
         panic!("one card: {:?}", session.entries());
     };
-    let read: Vec<(Urgency, NoticeTone)> = notice
-        .items()
-        .iter()
-        .map(|item| (notice.item_urgency(item), notice.item_tone(item)))
-        .collect();
-    let want: Vec<_> = cases.iter().map(|&(_, _, want)| want).collect();
-    assert_eq!(read, want);
+    let read = notice.items().iter().map(|item| notice.item_urgency(item));
+    let want = cases.map(|(_, want)| want);
+    assert_eq!(read.collect::<Vec<_>>(), want);
 }
 
 /// A notice of several lines, as a provider's diagnostic is, reads its

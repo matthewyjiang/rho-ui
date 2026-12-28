@@ -1,8 +1,8 @@
 //! The transcript from the keyboard: what folds in it is one list, whose
 //! rows are the lines a click opens or folds, each known by the [`Action`]
-//! the click asks for. A finished turn's line, a run of work, its steps, a
-//! card on the rail and the row that folds cards are such lines; what else
-//! takes the keyboard, such as a reply's Copy, stays a Tab stop of its own.
+//! the click asks for. A finished turn's line, a run of work and its steps are
+//! such lines; what else takes the keyboard, such as a reply's Copy or a line
+//! that opens a conversation, stays a Tab stop of its own.
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +16,6 @@ use rho_ui_core::{Entry, Row};
 
 use super::{scroll::Scroll, Action, Transcript};
 use crate::{
-    rail,
     row_keys::{RowCursor, RowKey},
     work::{self, Fold, Step},
 };
@@ -93,12 +92,26 @@ impl Transcript {
         rows.flat_map(|row| self.lines_at(row, entries))
     }
 
+    /// Whether there are any of those lines. Each frame asks, and where there
+    /// are none that takes a look at all of a long session, so this looks only
+    /// where one can be.
+    fn has_lines(&self, entries: &[Entry]) -> bool {
+        let mut turns = 0..self.timeline.turns().len();
+        let mut rows = self.timeline.rows().iter().enumerate();
+        !self.is_plain_chat()
+            && (turns.any(|turn| self.has_line(turn, entries))
+                || rows.any(|(row, shown)| {
+                    matches!(shown, Row::Work(_)) && !self.lines_at(row, entries).is_empty()
+                }))
+    }
+
     /// Those lines of row `row`, and of the turn's line under it.
     fn lines_at(&self, row: usize, entries: &[Entry]) -> Vec<Action> {
-        let mut lines = if self.is_folded_away(row, entries) {
-            Vec::new()
-        } else {
-            self.lines_of(row, entries)
+        let mut lines = match self.timeline.rows().get(row) {
+            Some(Row::Work(run)) if !self.is_folded_away(row, entries) => {
+                self.lines_of(row, run.clone(), entries)
+            }
+            _ => Vec::new(),
         };
         let turn = self.timeline.turn_of(row);
         lines.extend(
@@ -110,15 +123,8 @@ impl Transcript {
         lines
     }
 
-    /// The lines row `row` draws that open or fold.
-    fn lines_of(&self, row: usize, entries: &[Entry]) -> Vec<Action> {
-        let run = match self.timeline.rows().get(row) {
-            Some(Row::Work(run)) => run.clone(),
-            Some(Row::Message(_)) => {
-                return self.card_line(row, entries).into_iter().collect();
-            }
-            None => return Vec::new(),
-        };
+    /// The lines row `row` of the steps `run` draws that open or fold.
+    fn lines_of(&self, row: usize, run: Range<usize>, entries: &[Entry]) -> Vec<Action> {
         let line = |fold| Action::Fold { row, fold };
         let details = run.clone().filter(|&ix| {
             Step::shown(&entries[ix], ix, self.release.as_ref()).is_some_and(|step| {
@@ -135,38 +141,18 @@ impl Transcript {
             .collect()
     }
 
-    /// What a click on the card row `row` shows does, if it shows one that
-    /// opens.
-    fn card_line(&self, row: usize, entries: &[Entry]) -> Option<Action> {
-        let (entry, _) = self.card_at(row, entries)?;
-        let placed = self.placed(row, entries);
-        match placed.places.get(row - placed.start)? {
-            rail::Place::Card(_) => self.text(entry, 0).map(|_| Action::Card { entry }),
-            rail::Place::Fold { .. } => self
-                .card_at(placed.start, entries)
-                .map(|(entry, _)| Action::Unfold { entry }),
-            rail::Place::Hidden => None,
-        }
-    }
-
     /// The row `line` is in.
     fn line_row(&self, line: Action) -> Option<usize> {
         match line {
             Action::Fold { row, .. } => Some(row),
             Action::Worked { turn } => self.timeline.turns().get(turn).copied(),
-            Action::Card { entry } | Action::Unfold { entry } => self.timeline.row_of(entry),
+            Action::Card { entry } => self.timeline.row_of(entry),
         }
     }
 
     /// The row that shows `line`, if it is still one of the lines.
     fn shown_row(&self, line: Action, entries: &[Entry]) -> Option<usize> {
-        let row = self.line_row(line)?;
-        let mut rows = match line {
-            // Named by its run's first card, it shows where that folds.
-            Action::Unfold { .. } => self.run_of(row, entries),
-            _ => row..row + 1,
-        };
-        rows.find(|&row| self.lines_at(row, entries).contains(&line))
+        (self.line_row(line)).filter(|&row| self.lines_at(row, entries).contains(&line))
     }
 
     /// The scroller's item `line` is in.
@@ -190,7 +176,7 @@ impl Transcript {
         window: &Window,
         cx: &Context<'_, V>,
     ) -> E {
-        if self.lines(entries).next().is_none() {
+        if !self.has_lines(entries) {
             return element;
         }
         self.keys.cursor.list(element, act, window, cx)
@@ -275,8 +261,7 @@ impl Transcript {
     }
 
     /// The keyboard goes on from `line`, which was at `was` and did what it
-    /// does: if it is gone, as the row that folded cards, from what is in
-    /// its place.
+    /// does: if it is gone, from what is in its place.
     pub(super) fn go_on_from(&mut self, line: Action, was: Option<usize>, entries: &[Entry]) {
         let lines: Vec<_> = self.lines(entries).collect();
         if let Some(ix) = lines.iter().position(|at| *at == line).or(was) {
@@ -321,9 +306,6 @@ impl Transcript {
             },
             Action::Worked { turn } => Action::Worked { turn: turn + turns },
             Action::Card { entry } => Action::Card {
-                entry: entry + added,
-            },
-            Action::Unfold { entry } => Action::Unfold {
                 entry: entry + added,
             },
         };

@@ -39,7 +39,7 @@ use web_time::Instant;
 
 use super::{chat, Ix, Transcript};
 use crate::{
-    rail::{self, Card},
+    link::Link,
     themes::MatchColors,
     work::{self, Disclosure},
 };
@@ -48,20 +48,21 @@ use crate::{
 /// draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum CardPart {
-    /// What it is about, as its chip names it ([`rail::Line::chip`]).
+    /// Who it is from, or whom it @s.
     Chip,
-    /// What happened, in words ([`rail::Line::text`]).
+    /// What it says.
     Text,
 }
 
 /// Where in an entry a match lies, in the order the transcript draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Field {
-    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words;
-    /// or message `n` from Discord, its writer or its text.
+    /// Name `n` in the lines of what the session was told, or message `n`
+    /// from Discord, its writer or its text.
     Card(usize, CardPart),
-    /// Part `n` of the entry's Markdown: a reply's part, a prompt's text,
-    /// or a notice's detail. Its ranges index the text Kit renders.
+    /// What a line of what the session was told opens: its source.
+    Story,
+    /// Part `n` of the entry's Markdown: a reply's part, or a prompt's text. Its ranges index the text Kit renders.
     Part(usize),
     /// A tool call's line.
     Line,
@@ -341,6 +342,11 @@ impl Find {
         *slot = step.and_then(work::rendered_body).map(shown::shown_text);
     }
 
+    /// Whether it looks for nothing.
+    pub(super) fn is_idle(&self) -> bool {
+        self.matcher.is_none()
+    }
+
     /// Forgets every match, to search with `matcher`, or for nothing.
     fn reset(&mut self, matcher: Option<Matcher>) {
         self.matcher = matcher;
@@ -496,6 +502,15 @@ impl Marks {
     /// Whether no match is here.
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+
+    /// `text` in a button, with the matches marked: it can be selected only
+    /// while it has one, as a drag is the button's.
+    pub(crate) fn label(self, text: SharedString, cx: &App) -> AnyElement {
+        if self.ranges.is_empty() {
+            return text.into_any_element();
+        }
+        self.text(text, cx)
     }
 
     /// `text`, with the matches marked.
@@ -816,22 +831,26 @@ impl Transcript {
         let (Some(matcher), Some(shown)) = (&self.find.matcher, entries.get(entry)) else {
             return (Vec::new(), false);
         };
-        let row = self.timeline.row_of(entry);
-        if row.is_none_or(|row| self.is_hidden(row, entries)) {
+        let Some(row) = self.timeline.row_of(entry) else {
             return (Vec::new(), false);
-        }
+        };
         let mut hits = Vec::new();
         let mut skipped = false;
         let mut found = |field, text: &str| {
             hits.extend(matcher.find(text).map(|range| Hit { field, range }));
         };
-        if let Some(railed) = self.railed(shown) {
-            for (n, line) in Card::of(self.ix(entry), &railed).lines.iter().enumerate() {
-                if let Some(chip) = line.chip() {
-                    found(Field::Card(n, CardPart::Chip), &chip);
-                }
-                found(Field::Card(n, CardPart::Text), &line.text);
-            }
+        // Its line may be on a row above, with its own hidden.
+        if let Some(said) = shown
+            .said()
+            .filter(|_| self.story(entry, entries).is_some())
+        {
+            found(Field::Story, said);
+        }
+        if self.is_hidden(row, entries) {
+            return (hits, false);
+        }
+        for (field, name) in self.told_names(row, entries, cx) {
+            found(field, &name);
         }
         if let Some(ended) = chat::work_ended(shown) {
             found(Field::Card(0, CardPart::Text), ended);
@@ -846,7 +865,7 @@ impl Transcript {
                 found(Field::Card(n, CardPart::Text), &message.text);
             }
         }
-        if let Some(post) = chat::post(shown) {
+        if let Some(post) = chat::post(shown).filter(|_| chat::posted_to(shown).is_none()) {
             found(Field::Card(0, CardPart::Chip), &self.mentions(post));
         }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
@@ -962,6 +981,31 @@ impl Transcript {
         }
     }
 
+    /// The row that shows the match `at`, or the line that opens it.
+    fn row_of(&self, at: At, entries: &[Entry]) -> Option<usize> {
+        match self.find.hits.hit(at)?.field {
+            Field::Story => Some(self.story(at.entry, entries)?.0),
+            _ => self.timeline.row_of(at.entry),
+        }
+    }
+
+    /// What opens the story the current match is in, if it is in one and no
+    /// text before it that is still parsing may have the match instead.
+    pub(crate) fn found_story(&self, entries: &[Entry]) -> Option<Link> {
+        let at = self.find.hits.current()?;
+        let from = self.find.from.unwrap_or(at.entry);
+        let settled = self
+            .find
+            .pending
+            .range(from..at.entry.max(from))
+            .next()
+            .is_none();
+        let is_story = self.find.hits.hit(at)?.field == Field::Story;
+        (settled && is_story)
+            .then(|| self.story(at.entry, entries))?
+            .map(|(_, link)| link)
+    }
+
     /// Opens what folds the current match away, and scrolls to it. The
     /// list scrolls to its item only when `was`, the match before, was in
     /// another: a match further down a tall item it is on shows by
@@ -974,7 +1018,7 @@ impl Transcript {
         let Some(field) = self.find.hits.hit(at).map(|hit| hit.field) else {
             return;
         };
-        let Some(row) = self.timeline.row_of(at.entry) else {
+        let Some(row) = self.row_of(at, entries) else {
             return;
         };
         self.let_scroll();
@@ -996,23 +1040,6 @@ impl Transcript {
                 if field.in_details() {
                     open(self.details.get_mut(at.entry));
                     self.open_views(at.entry, entries, cx);
-                }
-            }
-            // A card: its body opens for a match there, and its run unfolds
-            // if it folds the card away.
-            Some(Row::Message(_)) if self.card_at(row, entries).is_some() => {
-                if matches!(field, Field::Part(_)) {
-                    open(self.details.get_mut(at.entry));
-                }
-                let placed = self.placed(row, entries);
-                let shown = matches!(
-                    placed.places.get(row - placed.start),
-                    Some(rail::Place::Card(_))
-                );
-                let run = self.run_of(row, entries);
-                let first = self.card_at(run.start, entries).map(|(first, _)| first);
-                if !shown && first.is_some_and(|first| self.unfold_run(first)) {
-                    opened = opened.start.min(run.start)..opened.end.max(run.end);
                 }
             }
             // A handoff: its summary opens for a match there.
@@ -1039,7 +1066,7 @@ impl Transcript {
         }
         let item = self.items.borrow().of(row..row + 1).start + field.item();
         let item_of = |at: At| {
-            let row = self.timeline.row_of(at.entry)?;
+            let row = self.row_of(at, entries)?;
             let field = self.find.hits.hit(at)?.field;
             Some(self.items.borrow().of(row..row + 1).start + field.item())
         };
@@ -1084,9 +1111,12 @@ impl Transcript {
                 };
                 (body.state().clone(), range)
             }
-            Field::Card(..) | Field::Line | Field::Command | Field::Note(_) | Field::Output(_) => {
-                return
-            }
+            Field::Card(..)
+            | Field::Story
+            | Field::Line
+            | Field::Command
+            | Field::Note(_)
+            | Field::Output(_) => return,
         };
         let revealed = state.update(cx, |state, cx| state.reveal_range(range, cx));
         if revealed.is_ok() {
