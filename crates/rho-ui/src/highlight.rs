@@ -396,10 +396,11 @@ impl InputHighlighter for Highlighter {
     }
 }
 
-/// The one syntax two-face 0.5.3 still has with lines that never end, such as
-/// `class a@&`: its code stays plain. Of random texts in each of the 221, over
-/// 24 seconds a syntax, only Scala's never ended.
-const NEVER_ENDS: &str = "Scala";
+/// The syntaxes of two-face 0.5.3 whose lines may never end, so their code
+/// stays plain: Scala, as in `class a@&`, and the two that color Scala inside
+/// their own code. Of random texts in each of the 221, over 24 seconds a
+/// syntax, only Scala's never ended.
+const NEVER_END: [&str; 3] = ["Scala", "MediaWiki", "Typst"];
 
 /// The syntax for a file's extension or name, or for the name of a language.
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
@@ -414,7 +415,7 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     };
     SYNTAXES
         .find_syntax_by_token(token)
-        .filter(|syntax| !matches!(&*syntax.name, "Plain Text" | NEVER_ENDS))
+        .filter(|syntax| syntax.name != "Plain Text" && !NEVER_END.contains(&&*syntax.name))
 }
 
 /// The theme's highlight name for each kind of `TextMate` scope, the first
@@ -525,22 +526,35 @@ mod tests {
         parsed.lines.iter().map(|line| line.spans.clone()).collect()
     }
 
-    /// The parser went round and round in this line, with syntaxes from
-    /// before two-face 0.5, and so froze the window that showed it.
+    /// The parser goes round and round in such code, with syntaxes from
+    /// before two-face 0.5 or with Scala's, and so froze the window.
     #[test]
-    fn a_comment_after_an_operator_ends() {
+    fn code_the_parser_could_loop_in_ends() {
         let (tell, told) = mpsc::channel();
         std::thread::spawn(move || {
             let theme = HighlightTheme::default_light();
-            tell.send(color("js", "i++ /* next */", &*theme))
+            for (language, code) in [
+                ("js", "i++ /* next */"),
+                ("scala", "class a@&"),
+                ("typ", "```scala\nclass a@&\n```"),
+                ("wiki", "<source lang=\"scala\">\nclass a@&\n</source>"),
+            ] {
+                tell.send((language, color(language, code, &*theme)))
+                    .unwrap();
+            }
         });
-        let styles = told
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the line ends");
+        let next = || {
+            told.recv_timeout(Duration::from_secs(60))
+                .expect("the code ends")
+        };
         let theme = HighlightTheme::default_light();
         let comment = HighlightStyleResolver::style(&*theme, "comment");
-        assert_eq!(styles.last().map(|(_, style)| *style), comment);
-        assert!(find_syntax("scala").is_none(), "its lines may never end");
+        let (_, js) = next();
+        assert_eq!(js.last().map(|(_, style)| *style), comment);
+        for _ in 0..3 {
+            let (language, styles) = next();
+            assert!(styles.is_empty(), "{language} stays plain");
+        }
     }
 
     /// Edits anywhere, with parses cut short between them, leave the colors
