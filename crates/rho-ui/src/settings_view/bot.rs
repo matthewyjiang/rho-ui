@@ -20,7 +20,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -42,7 +42,6 @@ use crate::{
     bot_face::face,
     design::{space, TOOL},
     machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines, RemoteMachine},
-    menus::DropdownMenu as _,
     projects::Projects,
     pull_requests,
     settings::Settings,

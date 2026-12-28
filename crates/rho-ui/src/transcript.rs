@@ -77,7 +77,7 @@ use gpui_kit::component::{
     bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
@@ -104,9 +104,7 @@ use crate::{
     attachments::Preview,
     decoded, figures,
     fold::Folding,
-    lightbox, link, link_menu,
-    menus::DropdownMenu as _,
-    motion,
+    lightbox, link, link_menu, motion,
     on_reach::{OnReach, Reach},
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
@@ -229,7 +227,7 @@ const TABLE_CELL_PAD: Pixels = px(12.);
 /// The group a message's hover shows its time through.
 const MESSAGE_GROUP: &str = "message";
 
-/// A Markdown heading's size relative to the body text, by level. Kit 1.1.0
+/// A Markdown heading's size relative to the body text, by level. Kit 1.2.0
 /// steps down from 1.8 and sets `####` at body size, so the `##` and `###`
 /// headings replies use came out barely bigger than their text; these follow
 /// GitHub's 2 / 1.5 / 1.25, a step larger below `#`, and keep `####` above

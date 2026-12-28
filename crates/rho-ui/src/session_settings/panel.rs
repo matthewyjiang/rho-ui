@@ -29,7 +29,7 @@ use super::model_list::ModelList;
 use super::runtime_options::{self, OptionsView};
 use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
-use crate::design::{space, CHROME, DISABLED_OPACITY};
+use crate::design::{space, CHROME};
 use crate::segmented;
 use crate::view_focus::StartWord;
 use crate::window_fit::{popup_room, Room as Fits};
@@ -409,9 +409,6 @@ fn own_band(
             .tooltip("Fast mode")
             .checked(on)
             .disabled(fast_off)
-            // Kit's toggle doesn't dim when disabled (gpui-component
-            // 1.1.0's `button/toggle.rs`).
-            .when(fast_off, |toggle| toggle.opacity(DISABLED_OPACITY))
             .on_click(move |on: &bool, window, cx| {
                 let _ = settings.update(cx, |this, cx| {
                     this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);

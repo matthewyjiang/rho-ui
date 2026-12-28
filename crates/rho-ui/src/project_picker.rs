@@ -125,7 +125,7 @@ const SEARCH_BORDER: Pixels = px(1.);
 /// them.
 pub(crate) const ROW_REMS: f32 = 3.22;
 /// How long Kit's search field keeps its spinner after a search ends: its
-/// 100 ms against flicker (gpui-component 1.1.0 `list.rs`, `search`), and
+/// 100 ms against flicker (gpui-component 1.2.0 `list.rs`, `search`), and
 /// three 60 Hz frames more, as that timer starts a moment after this one.
 const SPINNER_LINGER: Duration = Duration::from_millis(150);
 /// How faint a row is that can't be picked as it is: a project on a

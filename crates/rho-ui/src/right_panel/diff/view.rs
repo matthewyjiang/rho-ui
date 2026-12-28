@@ -510,7 +510,7 @@ fn group_header(name: SharedString, group: &Group, header: &Header, cx: &App) ->
         .gap(space::SIBLING)
         .relative()
         // All of Kit's bar, which has the chevron before this and room
-        // around it (gpui-component 1.1.0 `diff/mod.rs`, `file_header_bar`).
+        // around it (gpui-component 1.2.0 `diff/mod.rs`, `file_header_bar`).
         // See-through, as it is drawn over the chevron.
         .child(
             div()

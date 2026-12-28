@@ -97,7 +97,7 @@ pub(crate) fn holding<E: IntoElement>(dialog: Dialog, draw: impl Fn() -> E + 'st
     dialog.content(move |content, _, _| content.min_h_0().child(draw()))
 }
 
-/// Has `dialog`, opened over another, dim that one. GPUI Kit 1.1.0 draws a
+/// Has `dialog`, opened over another, dim that one. GPUI Kit 1.2.0 draws a
 /// dialog's backdrop under every dialog, so that it fades in (its #4497),
 /// and one below a question would look as live as the question. Drop this
 /// once Kit's backdrop covers the dialogs below again.

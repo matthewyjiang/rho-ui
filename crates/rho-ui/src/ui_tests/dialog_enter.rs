@@ -86,7 +86,7 @@ fn enter_in_settings_submits_the_field_and_settings_stays() {
 }
 
 /// A question over another dialog dims that one with the page. GPUI Kit
-/// 1.1.0 dims only the page, so `confirm::dims_below` makes up for it.
+/// 1.2.0 dims only the page, so `confirm::dims_below` makes up for it.
 #[test]
 fn a_question_dims_the_dialog_below_it() {
     let mut ui = Harness::start("question-dims", Script::default());

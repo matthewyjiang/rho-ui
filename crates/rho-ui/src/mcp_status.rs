@@ -48,7 +48,7 @@ use crate::code_spans;
 use crate::design::{ghost_on_secondary, space, Touch as _, TOOL};
 use crate::machines::MachineId;
 use crate::mcp_sign_in;
-use crate::menus::fit_popover;
+use crate::popovers::fit_popover;
 use keys::KeyField;
 
 mod keys;

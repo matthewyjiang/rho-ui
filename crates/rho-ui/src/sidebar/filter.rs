@@ -27,7 +27,7 @@ use crate::{
     design::FIELD,
     machine_icon::MachineIcon,
     machines::{Connection, MachineId, MachineTag, Machines, Place},
-    menus::fit_popover,
+    popovers::fit_popover,
     repo,
     session_list::Filter,
     store::StateDb,

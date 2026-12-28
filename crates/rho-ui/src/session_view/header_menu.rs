@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -21,7 +21,6 @@ use crate::{
     added_dirs::AddedDirs,
     bot::{Bots, Details},
     design::{Touch as _, CHROME},
-    menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
     settings_view::rename_bot,
 };

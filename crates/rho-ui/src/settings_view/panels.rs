@@ -13,7 +13,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -35,7 +35,6 @@ use crate::{
     design::space,
     failure,
     machines::{place, MachineId},
-    menus::DropdownMenu as _,
     panels::{Panel, Panels},
 };
 

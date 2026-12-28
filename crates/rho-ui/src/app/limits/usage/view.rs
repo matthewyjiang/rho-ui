@@ -4,7 +4,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     separator::Separator,
     tab::{Tab, TabBar},
@@ -19,7 +19,6 @@ use rho_ui_core::usage::{Metric, Range, Report, Selection};
 
 use super::super::view::PAGE_WIDTH;
 use super::{chart, MachineId, RhoApp, Usage};
-use crate::menus::DropdownMenu as _;
 use crate::segmented;
 use crate::words::counted;
 

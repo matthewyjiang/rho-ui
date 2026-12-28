@@ -38,7 +38,7 @@ use crate::{
     design::{problem_line, space, TOOL},
     machine_icon::{MachineIcon, GROUPS},
     machines::{self, DaemonAction, KnownDaemons, MachineId, MachineStatus, Machines, Unreached},
-    menus::{fit_popover, scrolled},
+    popovers::{fit_popover, scrolled},
     rho_install::{render_install, Offer},
     settings::{update, Settings},
     updates::UpdateRho,

@@ -25,7 +25,7 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     list::{List, ListItem, ListState},
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     separator::Separator,
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
 };
@@ -51,7 +51,6 @@ use crate::{
     held_menu::HeldMenuExt as _,
     keys,
     machines::{self, MachineId, Presence},
-    menus::DropdownMenu as _,
     project_stack::{self, Naming},
     session_list::contains_ignore_case,
     view_focus::StartWord,

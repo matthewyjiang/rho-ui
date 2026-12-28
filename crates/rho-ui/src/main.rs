@@ -75,7 +75,6 @@ mod machines;
 mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
-mod menus;
 mod missing_hooks;
 mod model_refresh;
 mod motion;
@@ -89,6 +88,7 @@ mod pele;
 mod pictures;
 mod plain;
 mod plan;
+mod popovers;
 mod pr_mark;
 mod previews;
 mod project_icon;
@@ -475,7 +475,7 @@ gpui_kit::assets::icon_assets!(
 // GPUI Kit's default bundle, which its own components draw from too. Named
 // here because in a browser Kit's own bundle fetches each icon as it is first
 // drawn, and draws nothing in its place until something else redraws. In the
-// page they add 7 kB, gzipped. Still so in GPUI Kit 1.1.0.
+// page they add 7 kB, gzipped. Still so in GPUI Kit 1.2.0.
 gpui_kit::assets::icon_assets!(
     KitIcons,
     [
@@ -561,6 +561,8 @@ gpui_kit::assets::icon_assets!(
         Redo2,
         Redo,
         RefreshCw,
+        // In the bundle from GPUI Kit 1.2.0 on.
+        Regex,
         Replace,
         ResizeCorner,
         RotateCw,

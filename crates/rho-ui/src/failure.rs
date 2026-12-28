@@ -81,7 +81,7 @@ pub(crate) fn tell_done(title: impl Into<SharedString>, window: &mut Window, cx:
 /// a finger's tap anywhere on it. A button in `more` has to `occlude`, or a
 /// tap on it closes the notice too.
 ///
-/// Kit shows a notice's Close only under a mouse (gpui-component 1.1.0,
+/// Kit shows a notice's Close only under a mouse (gpui-component 1.2.0,
 /// `Notification::render`), so without this a finger can't close one. Kit's
 /// own `on_click` would close it on a mouse's click as well, which could lose
 /// an error unread. And Kit keeps what a notice is given clear of its icon

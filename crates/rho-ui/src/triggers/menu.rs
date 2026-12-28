@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -19,7 +19,6 @@ use crate::{
     confirm::{Confirmation, Stakes},
     design::{space, Touch as _, CHROME},
     machines::{MachineId, SessionKey},
-    menus::DropdownMenu as _,
     status_mark::{Mark, StatusMark},
     title_bar::Step,
 };

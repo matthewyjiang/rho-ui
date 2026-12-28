@@ -14,7 +14,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     switch::Switch,
     tag::Tag,
@@ -34,7 +34,6 @@ use crate::{
     bot::{ending, BotKey, Bots},
     design::{space, LIST_ROW, TOOL},
     machines::{MachineId, MachineTag, Machines},
-    menus::DropdownMenu as _,
     projects::Projects,
     sidebar::SidebarView,
     title_bar::whole_on_hover,

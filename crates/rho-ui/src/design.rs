@@ -452,7 +452,7 @@ pub(crate) fn whole_device_pixels(width: Pixels, window: &Window) -> Pixels {
 
 /// What a control that takes no change fades to, where Kit's disabled
 /// state only stops clicks: half, the alpha Kit gives a disabled outline
-/// button's, radio's or switch's colors (gpui-component 1.1.0's
+/// button's, radio's or switch's colors (gpui-component 1.2.0's
 /// `button/button.rs` `disabled`, `radio.rs`, `switch.rs`).
 pub(crate) const DISABLED_OPACITY: f32 = 0.5;
 

@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
@@ -33,7 +33,6 @@ use crate::design::{space, CONTENT_WIDTH};
 use crate::{
     design::{IconLine, OnIconLine, TOOL},
     machines::SessionKey,
-    menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
     pull_requests::{every_post, site_name, Reading, Seen, Which},
 };

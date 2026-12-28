@@ -15,7 +15,7 @@ use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -35,7 +35,6 @@ use super::{
 use crate::{
     design::space,
     machines::{MachineId, Place, SessionKey},
-    menus::DropdownMenu as _,
     projects::Projects,
     pull_requests,
     repo::folder_name,

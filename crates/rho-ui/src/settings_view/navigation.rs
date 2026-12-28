@@ -6,13 +6,13 @@ use super::{
     narrow::{self, Front},
     page_header, space, MIN_WIDTH_REMS,
 };
-use crate::{design::TOOL, menus::DropdownMenu as _};
+use crate::design::TOOL;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::Text;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingGroup, SettingItem, SettingPage, SettingsState},
     Icon, IconName, Sizable as _,
 };

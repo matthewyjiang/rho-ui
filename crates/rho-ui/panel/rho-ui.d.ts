@@ -275,7 +275,7 @@ export type Icon =
   | "palette" | "panel-bottom" | "panel-bottom-open" | "panel-left" | "panel-left-close" | "panel-left-open"
   | "panel-right" | "panel-right-close" | "panel-right-open" | "panels-top-left" | "paperclip" | "pause"
   | "pc-case" | "pencil" | "phone" | "pin" | "pin-off" | "play" | "plug" | "plus" | "printer" | "puzzle" | "redo" | "redo-2"
-  | "refresh-cw" | "replace" | "resize-corner" | "rewind" | "rotate-ccw" | "rotate-cw" | "rows-2" | "scan"
+  | "refresh-cw" | "regex" | "replace" | "resize-corner" | "rewind" | "rotate-ccw" | "rotate-cw" | "rows-2" | "scan"
   | "scroll-text" | "search" | "search-x" | "send" | "server" | "settings" | "settings-2" | "share-2" | "shield"
   | "shield-off" | "shopping-cart" | "skip-back" | "skip-forward" | "smartphone" | "sort-ascending"
   | "sort-descending" | "square" | "square-dashed" | "square-pen" | "square-terminal" | "star" | "star-fill"

@@ -7,7 +7,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -28,7 +28,6 @@ use crate::{
     configured::{ChangeState, Configured, Lacking, McpChange},
     design::space,
     machines::MachineId,
-    menus::DropdownMenu as _,
     settings_view::{detailed::DetailedRow, status_mark, CONTROL_REMS},
 };
 

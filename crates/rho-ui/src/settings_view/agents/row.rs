@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     select::Select,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
@@ -34,7 +34,6 @@ use crate::previews::Previews;
 use crate::{
     configured::{AgentChange, ChangeState, Configured, Outcome},
     design::space,
-    menus::DropdownMenu as _,
     settings_view::{
         configured::Shown, detailed::DetailedRow, model_picker::ModelSelect, narrow::menu_width,
         CONTROL_REMS,

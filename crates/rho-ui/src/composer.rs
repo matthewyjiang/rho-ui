@@ -1244,7 +1244,7 @@ impl ComposerMode {
 /// The footer's height, a [`CHROME`] button's.
 const FOOTER_HEIGHT: Rems = Rems(2.);
 
-/// How far Kit's focus ring reaches past a button (gpui-component 1.1.0's
+/// How far Kit's focus ring reaches past a button (gpui-component 1.2.0's
 /// `FOCUS_RING_WIDTH`), under the footer's closest gap.
 #[expect(
     clippy::disallowed_methods,

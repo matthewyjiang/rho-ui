@@ -41,7 +41,7 @@ use crate::{
     folders::Typed,
     hang_point::HangPoint,
     machines::{MachineId, Place},
-    menus,
+    popovers,
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
     projects::Projects,
@@ -623,14 +623,14 @@ impl Render for AddedDirs {
         let this = cx.entity().downgrade();
         let focus = self.form.as_ref().map(|form| form.input.focus_handle(cx));
         let asked = std::mem::take(&mut self.show_asked);
-        menus::fit_popover(Popover::new("added-dirs"), window)
+        popovers::fit_popover(Popover::new("added-dirs"), window)
             .anchor(Anchor::TopRight)
             .when(asked, |popover| popover.open(true))
             .when_some(focus, |popover, focus| popover.track_focus(&focus))
             // The ⋯ button's bottom right corner, where the title bar places
             // this view: its menu opens the list.
             .trigger(HangPoint)
-            .content(move |_, _, cx| menus::scrolled(Self::render_content(&this, cx)))
+            .content(move |_, _, cx| popovers::scrolled(Self::render_content(&this, cx)))
             .into_any_element()
     }
 }

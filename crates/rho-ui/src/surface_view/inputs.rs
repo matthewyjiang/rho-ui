@@ -270,7 +270,6 @@ impl SurfacePanel {
                     .id(self.id(Part::Control(&input.target)))
                     .test_support()
                     .w_full()
-                    .when(disabled, |track| track.opacity(design::DISABLED_OPACITY))
                     .when(!disabled, |track| track.key_context(SLIDER_CONTEXT))
                     .child(
                         KitSlider::new(&control.state)

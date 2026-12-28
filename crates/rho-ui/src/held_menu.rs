@@ -19,8 +19,6 @@ use gpui_kit::{
     Render, Styled, Subscription, Window,
 };
 
-use crate::menus;
-
 struct Open {
     menu: Entity<PopupMenu>,
     at: Point<Pixels>,
@@ -55,7 +53,7 @@ impl HeldMenu {
                 Some(before) => menu.action_context(before),
                 None => menu,
             };
-            build(menus::fit(menu, window), window, cx)
+            build(menu, window, cx)
         });
         if menu.read(cx).is_empty() {
             return;
@@ -118,7 +116,7 @@ impl Render for HeldMenu {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
-        // Drawn as Kit draws its own (gpui-component 1.1.0
+        // Drawn as Kit draws its own (gpui-component 1.2.0
         // `menu/context_menu.rs`): over everything else in its window or
         // dialog, with nothing scrolling behind it.
         #[expect(

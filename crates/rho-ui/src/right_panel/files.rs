@@ -811,6 +811,7 @@ impl FilesSurface {
             let editor = cx.new(|cx| {
                 let mut editor = EditorState::new(window, cx)
                     .folding(false)
+                    .match_brackets(false)
                     .auto_close(false);
                 editor.set_highlighter_factory(crate::highlight::editor(), cx);
                 editor
