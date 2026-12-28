@@ -64,6 +64,7 @@ pub(super) fn folder(written: &str) -> PanelFolder {
             windows: None,
             icon: Some("inbox".to_owned()),
             show_in_opened_session: true,
+            components: 1,
         }),
         view_written: written.to_owned(),
         origin: None,

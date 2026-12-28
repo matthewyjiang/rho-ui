@@ -123,7 +123,7 @@ pub(super) fn config(path: &Path) -> Result<PanelConfig, String> {
     let mut fields: Map<String, Value> = serde_json::from_slice(&text).map_err(unreadable)?;
     fields.remove("$schema");
     // First, as a newer one may have fields that this Rho UI doesn't know.
-    if let Some(made_for) = fields.remove("components") {
+    if let Some(made_for) = fields.get("components") {
         let made_for = made_for
             .as_u64()
             .ok_or("\"components\" in panel.json isn't a whole number.")?;

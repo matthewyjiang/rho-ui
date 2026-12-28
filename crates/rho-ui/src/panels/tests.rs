@@ -470,6 +470,7 @@ fn edit(program: &str, cx: &TestAppContext) {
         windows: None,
         icon: None,
         show_in_opened_session: true,
+        components: 1,
     };
     let folder = PanelFolder {
         name: "t".to_owned(),

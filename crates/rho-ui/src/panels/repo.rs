@@ -1,10 +1,13 @@
 //! Adds panels from git repositories, updates them and removes panels, for
 //! the app and for a page of `rho-ui serve`, with this machine's git.
 
-use std::{io, path::Path, time::Duration};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use async_io::Timer;
-use futures::lock::Mutex;
 use rho_ui_core::panel::{PanelChange, PanelsChanged};
 
 use super::{
@@ -33,6 +36,10 @@ fn unread(why: &io::Error) -> String {
     format!("The panels folder can't be read: {why}.")
 }
 
+/// How the name of a folder starts that a repository is cloned to. No panel is
+/// listed by a name with a dot.
+const ADDING: &str = ".adding-";
+
 /// Clones the repository at `url` beside the panels, and makes it one of
 /// them once it proved to be a panel.
 async fn add(here: &Here, url: &str) -> Result<(), String> {
@@ -54,9 +61,9 @@ async fn add(here: &Here, url: &str) -> Result<(), String> {
         })
     };
     is_new()?;
-    // No panel is listed by a name with a dot. It is deleted when dropped.
+    // It is deleted when dropped.
     let folder = tempfile::Builder::new()
-        .prefix(".adding-")
+        .prefix(ADDING)
         .tempdir_in(panels)
         .map_err(unwritten)?;
     let clone = [
@@ -75,24 +82,41 @@ async fn add(here: &Here, url: &str) -> Result<(), String> {
         return Err("This repository has no panel.json, so it isn't a panel.".to_owned());
     }
     folder::config(&config)?;
-    // Another clone of it may have come first.
-    let _one = ADDING.lock().await;
-    is_new()?;
     let name = name.to_string_lossy();
     let name = name.trim_start_matches('.');
     let names = (2..).map(|n| format!("{name}-{n}"));
-    let name = std::iter::once(name.to_owned())
-        .chain(names)
-        .find(|name| !panels.join(name).exists())
-        .expect("there are more numbers than folders");
-    rename(folder.path(), &panels.join(name))
-        .await
-        .map_err(unwritten)
+    for name in std::iter::once(name.to_owned()).chain(names) {
+        let to = panels.join(name);
+        if to.exists() {
+            continue;
+        }
+        // Another clone of it, by this Rho UI or one beside it, may have come
+        // first. One of the same name that comes from here on takes it, and
+        // this can't be renamed to it then.
+        is_new()?;
+        match rename(folder.path(), &to).await {
+            Err(_) if to.exists() => {}
+            done => return done.map_err(unwritten),
+        }
+    }
+    unreachable!("there are more numbers than folders")
 }
 
-/// Held while a clone is made a panel, so that of two at once the second
-/// finds the first.
-static ADDING: Mutex<()> = Mutex::new(());
+/// Deletes the clones in `panels` that were cut short, as by quitting Rho UI.
+/// One that isn't older `now` than git may take can still be under way.
+pub(crate) fn clear_unfinished(panels: &Path, now: SystemTime) {
+    let entries = std::fs::read_dir(panels).into_iter().flatten().flatten();
+    for entry in entries {
+        let written = entry.metadata().and_then(|folder| folder.modified());
+        let age = written.ok().and_then(|at| now.duration_since(at).ok());
+        if entry.file_name().to_string_lossy().starts_with(ADDING)
+            && age.is_some_and(|age| age > PanelChange::DEADLINE)
+        {
+            // What can't be deleted now is tried again at the next start.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
 
 /// What tells the repository at `url` from others, whichever way it is
 /// reached. A web address's case doesn't count, as on GitHub. A port of ssh's

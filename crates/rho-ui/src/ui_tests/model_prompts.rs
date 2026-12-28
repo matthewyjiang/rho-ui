@@ -313,12 +313,12 @@ fn a_broken_model_prompt_says_whose_sessions_it_stops() {
     reveal(&mut ui, "model-prompt/long.md/menu");
     shots(&mut ui, "phone-long");
     ui.act(|window, _| {
-        let height = |ix: usize| {
-            let id = format!("model-prompt/long.md/details-shown-{ix}");
+        let height = |file: &str| {
+            let id = format!("model-prompt/{file}/details-shown-1");
             window.find(id).bounds().size.height
         };
-        let (why, effect) = (height(0), height(1));
-        assert!(effect > why, "wraps: {effect} beside {why}");
+        let (one_line, effect) = (height("old.md"), height("long.md"));
+        assert!(effect > one_line, "wraps: {effect} beside {one_line}");
     });
     scale_window(&mut ui, 100, (1200., 800.));
     reveal(&mut ui, "model-prompt/google_gemini-3-pro.md/menu");
