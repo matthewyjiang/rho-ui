@@ -140,8 +140,8 @@ fn enter(mut keystroke: Keystroke, window: &Window, cx: &mut App) {
 
 /// Gives the app the shortcuts pressed while a word is composed, which GPUI
 /// takes for the input method's: those in its text box that the app hasn't
-/// `heard` once GPUI has had the key. A key elsewhere in the page, as in the
-/// box that says it stopped, isn't the app's.
+/// `heard` once GPUI has had the key. A key elsewhere in the page, as in a
+/// panel's field or the box that says it stopped, isn't the app's.
 fn give_shortcuts(heard: Rc<Cell<bool>>, cx: &App) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
@@ -150,7 +150,9 @@ fn give_shortcuts(heard: Rc<Cell<bool>>, cx: &App) {
     let on_key =
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
             let pressed_in = event.target().and_then(|on| on.dyn_into().ok());
-            if pressed_in.is_none_or(|on: web_sys::Element| on.tag_name() != "TEXTAREA") {
+            if !pressed_in.is_some_and(|on: web_sys::Element| {
+                on.matches("body > textarea").unwrap_or_default()
+            }) {
                 return;
             }
             let held = Modifiers {
