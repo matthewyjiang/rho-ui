@@ -32,7 +32,7 @@ impl RhoApp {
                     Ok(()) => {
                         let jobs = feed.jobs();
                         let set = this.update(cx, |this, cx| {
-                            let changed = this.set_jobs(&machine, &jobs, cx);
+                            let changed = this.set_jobs(&machine, jobs, cx);
                             this.prime_attention(&machine, cx);
                             changed
                         });

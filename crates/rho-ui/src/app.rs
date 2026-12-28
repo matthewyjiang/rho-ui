@@ -59,7 +59,7 @@ use gpui_kit::{
 use rho_ui_core::{
     server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
-    DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime,
+    DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark, PendingUpgrade, Prompt, Runs, Runtime,
     ServiceState, Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
     RESTART_DEADLINE,
 };
@@ -310,6 +310,9 @@ struct Connection {
     jobs: Option<Vec<Job>>,
     /// What its child sessions are to their parents, as last listed.
     children: HashMap<SessionId, Child>,
+    /// The runs each session started, as last listed, for a view that opens
+    /// before the next listing.
+    runs: Runs,
     /// Reads the saved sessions; see [`RhoApp::refresh_sessions`].
     sessions_task: Task<()>,
     /// Where that read stands.
@@ -504,6 +507,7 @@ impl Connection {
             links_task: Task::ready(()),
             jobs: None,
             children: HashMap::new(),
+            runs: Runs::default(),
             sessions_task: Task::ready(()),
             sessions_read: SessionsRead::Idle,
             sessions_asked: None,
@@ -1498,7 +1502,7 @@ impl RhoApp {
     /// session another client started appears, or one's turn ended. A
     /// listing also clears why the last one was refused, and says which
     /// sessions are Done or failed. Returns whether the sessions with work changed.
-    fn set_jobs(&mut self, machine: &MachineId, jobs: &Jobs, cx: &mut Context<'_, Self>) -> bool {
+    fn set_jobs(&mut self, machine: &MachineId, jobs: Jobs, cx: &mut Context<'_, Self>) -> bool {
         self.set_listing_error(machine, Listing::Jobs, None, cx);
         for open in self
             .sessions
@@ -1531,6 +1535,7 @@ impl RhoApp {
         let Some(connection) = self.connection_mut(machine) else {
             return false;
         };
+        connection.runs = jobs.runs;
         let same = connection.jobs.as_ref().is_some_and(|jobs| {
             jobs.len() == active.len()
                 && jobs
@@ -4854,7 +4859,12 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) -> &mut OpenSession {
         let owner = cx.weak_entity();
-        view.update(cx, |view, _| view.owner = Some(owner));
+        let runs =
+            (self.connection(&id.machine)).map_or_default(|connection| connection.runs.of(&id.id));
+        view.update(cx, |view, cx| {
+            view.owner = Some(owner);
+            view.set_runs(runs, cx);
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
