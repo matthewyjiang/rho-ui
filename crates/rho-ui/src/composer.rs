@@ -1250,7 +1250,7 @@ const FOOTER_HEIGHT: Rems = Rems(2.);
     clippy::disallowed_methods,
     reason = "Kit draws keyboard focus as a 3 px ring"
 )]
-const FOCUS_RING: Pixels = px(3.);
+pub(crate) const FOCUS_RING: Pixels = px(3.);
 
 /// The narrowest footer that names the mode: 403px at the default scale.
 /// Attach, "Supervised", Stop and the gaps take 227px of it, and leave

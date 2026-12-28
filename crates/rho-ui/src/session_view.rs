@@ -115,8 +115,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window,
+    Point, Rems, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
@@ -147,7 +147,7 @@ use crate::{
     bot::{BotSession, Bots, Seat},
     bot_face::face,
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
-    design::{self, space, Tone, CONTENT_WIDTH, TOOL},
+    design::{self, more_beyond, scrolls, space, Tone, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, Shape},
@@ -174,7 +174,7 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
-    title_bar::{TitleBar, TitleFit},
+    title_bar::{TitleBar, TitleFit, GIVES_WAY_FIRST},
     transcript::{
         find::Direction, latest_handoff, session_links::linked_id, tail::TakeBack, ActionHandler,
         Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels,
@@ -191,6 +191,10 @@ use crate::{
 
 /// How often what counts whole seconds redraws.
 const TICK: Duration = Duration::from_secs(1);
+
+/// The least that shows of what stands beside a request and the message: a row
+/// of running work, with its focus ring.
+const BESIDE_LEAST: Rems = Rems(2.125);
 
 const CHANNEL_NOT_SENT: &str = "Message not sent. Write in Discord instead.";
 
@@ -614,6 +618,8 @@ pub(crate) struct SessionView {
     signed_out_turn: Option<TurnId>,
     /// The last turn, if it failed for want of a sign-in.
     unauthenticated: Option<recovery::Unauthenticated>,
+    /// Where the running work and the plan are scrolled to.
+    beside: ScrollHandle,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -740,6 +746,7 @@ impl SessionView {
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
+            beside: ScrollHandle::new(),
             surfaces: Surfaces::new(cwd.clone(), workspace.table().clone()),
             daemon,
             session,
@@ -4409,20 +4416,7 @@ impl SessionView {
                             .child(card.clone()),
                     )
                 })
-                .children(self.work_beside_request(window, cx))
-                .children(
-                    PlanList::new(self.session.plan(), self.plan, {
-                        let view = cx.entity().downgrade();
-                        move |_, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.plan.toggle();
-                                cx.notify();
-                            });
-                        }
-                    })
-                    // A bot's is its own notes, not for who reads its chats.
-                    .filter(|_| self.bot_session().is_none() && !self.is_crowded(window)),
-                )
+                .children(self.render_beside(window, cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!alone || self.in_channel(), |this| {
@@ -4587,24 +4581,41 @@ impl SessionView {
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
     }
 
-    /// Whether a request is open on a phone's short page, which has no room for
-    /// all that stands between it and the message: what is there would lie over
-    /// the request, a Stop on what opens it.
-    fn is_crowded(&self, window: &Window) -> bool {
-        self.card.is_some() && window_fit::is_short(window)
-    }
-
-    /// [`Self::render_background`] in what room an open request leaves it.
-    fn work_beside_request(
+    /// The running work and the plan. Where the page is too low, they give way
+    /// before a request or the message does, down to one row, and scroll.
+    fn render_beside(
         &self,
         window: &Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<BackgroundList> {
-        let list = self.render_background(cx)?;
-        if !self.is_crowded(window) {
-            return Some(list);
+    ) -> Option<impl IntoElement> {
+        // Its one row would lie over the request, a Stop on what opens it.
+        if self.card.is_some() && window_fit::is_strip(window) {
+            return None;
         }
-        (!window_fit::is_strip(window)).then(|| list.one_row())
+        let view = cx.entity().downgrade();
+        let plan = PlanList::new(self.session.plan(), self.plan, move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.plan.toggle();
+                cx.notify();
+            });
+        })
+        // A bot's is its own notes, not for who reads its chats.
+        .filter(|_| self.bot_session().is_none());
+        let work = self.render_background(cx);
+        let is_any = work.is_some() || plan.is_some();
+        let rows = v_flex()
+            .gap(space::SIBLING)
+            // What scrolls cuts off a focus ring at its edge.
+            .p(composer::FOCUS_RING)
+            .children(work)
+            .children(plan);
+        is_any.then(|| {
+            scrolls("beside-message", &self.beside, rows)
+                .m(-composer::FOCUS_RING)
+                .flex_shrink(GIVES_WAY_FIRST)
+                .min_h(BESIDE_LEAST)
+                .child(more_beyond(&self.beside, cx))
+        })
     }
 
     /// What the rows of the session's background work read besides the

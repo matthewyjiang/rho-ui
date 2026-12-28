@@ -6,10 +6,10 @@
 //! there is more under what shows. On a short page the answers scroll after
 //! the box, so they cannot cover the words being approved.
 
-use gpui_kit::ScrollHandle;
 use rho_ui_core::SessionControl;
 
 use super::*;
+use crate::design::scrolls;
 
 /// The least of the agent's text that shows, with its heading: a line of it.
 const TEXT_LEAST_REMS: f32 = 3.5;
@@ -233,24 +233,6 @@ impl InputCard {
 
 /// Over what an agent wrote.
 const FROM_AGENT: &str = "From the agent";
-
-/// `content`, scrolling in the height its parent leaves it.
-fn scrolls(id: &'static str, scroll: &ScrollHandle, content: impl IntoElement) -> gpui_kit::Div {
-    let page = div()
-        .id(id)
-        .test_support()
-        .size_full()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .child(content);
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .min_h_0()
-        .child(page)
-        .vertical_scrollbar(scroll)
-}
 
 /// Says that there is more under what shows.
 fn more_below(id: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {

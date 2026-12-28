@@ -19,13 +19,16 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     clipboard::Clipboard,
-    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, StyledText, TextRun, Window,
+    canvas, div, fill, font, linear_color_stop, linear_gradient, point, size, AnyElement, App,
+    Bounds, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    StyledText, TextRun, Window,
 };
 
 mod touch;
@@ -46,6 +49,45 @@ pub(crate) mod space {
     pub(crate) const SIBLING: Rems = Rems(0.5);
     /// Between a row's text and its trailing actions: 12 px.
     pub(crate) const GROUP: Rems = Rems(0.75);
+}
+
+/// `content`, scrolling in the height its parent leaves it.
+pub(crate) fn scrolls(id: &'static str, scroll: &ScrollHandle, content: impl IntoElement) -> Div {
+    let page = div()
+        .id(id)
+        .test_support()
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .child(content);
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(page)
+        .vertical_scrollbar(scroll)
+}
+
+/// Shades an edge of what `scroll` moves, over it, while more is beyond that
+/// edge. A tint, as a fade to the background doesn't show between two rows.
+pub(crate) fn more_beyond(scroll: &ScrollHandle, cx: &App) -> impl IntoElement {
+    let (scroll, tint) = (scroll.clone(), cx.theme().foreground.opacity(0.2));
+    let paint = move |area: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let high = space::SIBLING.to_pixels(window.rem_size());
+        let above = -scroll.offset().y;
+        let below = scroll.max_offset().y - above;
+        // Less than a pixel is rounding.
+        for (hidden, top, angle) in [(above, area.top(), 0.), (below, area.bottom() - high, 180.)] {
+            if hidden.as_f32() > 1. {
+                let edge = Bounds::new(point(area.left(), top), size(area.size.width, high));
+                let from = linear_color_stop(tint.opacity(0.), 0.);
+                let shade = linear_gradient(angle, from, linear_color_stop(tint, 1.));
+                window.paint_quad(fill(edge, shade));
+            }
+        }
+    };
+    canvas(|_, _, _| (), paint).absolute().inset_0()
 }
 
 /// A pane's edge to its first control's frame: the sidebar, its rail and
