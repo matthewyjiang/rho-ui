@@ -1564,14 +1564,22 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
         assert_eq!(last_reply(&session), "Reading the parser.");
 
         // A steer the model has not read can be taken back.
-        let waiting = daemon.steer(session.id(), &"wait".into()).await.unwrap();
+        let waiting = daemon
+            .steer(session.id(), &"wait".into(), &PromptKey::generate(), None)
+            .await
+            .unwrap();
         session.steer_sent(waiting.clone(), "wait".into());
         let withdrawn = daemon.unsteer(session.id(), &waiting).await.unwrap();
         assert_eq!(withdrawn, Unsteered::Withdrawn);
         assert_eq!(session.withdraw_steer(&waiting), Some("wait".into()));
 
         let steer = daemon
-            .steer(session.id(), &"keep the old API".into())
+            .steer(
+                session.id(),
+                &"keep the old API".into(),
+                &PromptKey::generate(),
+                None,
+            )
             .await
             .unwrap();
         session.steer_sent(steer, "keep the old API".into());
@@ -1589,7 +1597,12 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
 
         // Between turns nothing takes a steer.
         let refused = daemon
-            .steer(session.id(), &"too late".into())
+            .steer(
+                session.id(),
+                &"too late".into(),
+                &PromptKey::generate(),
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(
@@ -1862,7 +1875,10 @@ fn background_work_is_listed_until_the_model_has_its_result() {
         let again = daemon.stop_background(session.id(), work.id()).await;
         assert!(matches!(again, Err(DaemonError::Refused(_))), "{again:?}");
 
-        daemon.steer(session.id(), &"thanks".into()).await.unwrap();
+        daemon
+            .steer(session.id(), &"thanks".into(), &PromptKey::generate(), None)
+            .await
+            .unwrap();
         until(&mut events, &mut session, |session| {
             session.state() == &RunState::Idle && session.background().is_empty()
         })

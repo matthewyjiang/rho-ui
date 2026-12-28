@@ -713,7 +713,14 @@ fn a_steer_carries_attachments_where_the_daemon_takes_them() {
                 mime_type: "image/png".to_owned(),
             }];
             let result = client
-                .steer("devbox", TUI_SESSION, "wait", attachments)
+                .steer(
+                    "devbox",
+                    TUI_SESSION,
+                    "wait",
+                    attachments,
+                    &PromptKey::new(),
+                    None,
+                )
                 .await;
             if text_alone {
                 assert!(
@@ -2102,6 +2109,95 @@ fn a_prompt_cut_mid_send_is_resent_once() {
     });
 }
 
+/// Losing the answer after staging must not queue a second steer.
+#[test]
+fn a_steer_cut_mid_send_is_staged_once() {
+    let machine = Machine1::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    machine.fake.enable_uploads();
+    let client = Arc::new(Client::new());
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        connected(&client).await;
+        client
+            .attach("devbox", TUI_SESSION)
+            .await
+            .expect("running session attaches");
+        let (_, timeline) = replaced(&client, TUI_SESSION).await;
+        let TurnState::Running { turn } = timeline.state else {
+            panic!("expected a running turn");
+        };
+
+        machine.fake.hold(Answers::Steers);
+        let sending = {
+            let client = Arc::clone(&client);
+            let original = turn.key.clone();
+            std::thread::spawn(move || {
+                block_on(client.steer(
+                    "devbox",
+                    TUI_SESSION,
+                    "wait",
+                    Vec::new(),
+                    &PromptKey::new(),
+                    original,
+                ))
+            })
+        };
+        until_fact("the steer is held", || {
+            machine.fake.waiting(Answers::Steers) == 1
+        })
+        .await;
+
+        client.suspend_now();
+        until(
+            &client,
+            "suspended without the answer",
+            |event| match event {
+                ClientEvent::Connection {
+                    state: ConnectionState::Suspended,
+                    ..
+                } => Some(()),
+                _ => None,
+            },
+        )
+        .await;
+        machine.fake.release(Answers::Steers);
+
+        client.resume_now();
+        connected(&client).await;
+        until_fact("the resend answers", || sending.is_finished()).await;
+        sending.join().unwrap().expect("the resent steer answers");
+        assert_eq!(machine.fake.steers(TUI_SESSION).len(), 2);
+        assert_eq!(machine.fake.unread_steers(TUI_SESSION), 1);
+
+        // A different steer delayed before staging must not reach the next turn.
+        client
+            .stop("devbox", TUI_SESSION, Some(turn.clone()))
+            .await
+            .expect("stop");
+        client
+            .prompt("devbox", TUI_SESSION, "flaky", vec![], &PromptKey::new())
+            .await
+            .expect("start another turn");
+        let delayed = client
+            .steer(
+                "devbox",
+                TUI_SESSION,
+                "wait",
+                vec![],
+                &PromptKey::new(),
+                turn.key,
+            )
+            .await;
+        assert!(matches!(delayed, Err(ClientError::Busy { .. })));
+        assert_eq!(machine.fake.unread_steers(TUI_SESSION), 0);
+    });
+}
+
 /// `suspend_now` closes without waiting for a prompt's answer, as when
 /// iOS ends the background time. The cut prompt goes again after resume.
 #[test]
@@ -2819,7 +2915,14 @@ fn a_session_started_from_another_machine_folds_under_its_starter() {
             .any(|row| row.id == "worker" && row.machine == "mac"));
 
         client
-            .steer("mac", "worker", "that's enough", Vec::new())
+            .steer(
+                "mac",
+                "worker",
+                "that's enough",
+                Vec::new(),
+                &PromptKey::new(),
+                None,
+            )
             .await
             .expect("the steer ends the worker's turn");
         let family_move = |list: &SessionListing| {
@@ -3818,7 +3921,9 @@ async fn start_subagent(client: &Client) -> String {
 /// it.
 async fn run_ended(client: &Client, sub: &str) {
     within("the observe's end", async {
-        while client.steer("devbox", sub, "wait", Vec::new()).await
+        while client
+            .steer("devbox", sub, "wait", Vec::new(), &PromptKey::new(), None)
+            .await
             != Err(ClientError::NotAttached {
                 session: sub.to_owned(),
             })
@@ -3896,7 +4001,9 @@ fn a_subagents_session_is_observed_while_its_run_writes_it() {
             message: "the subagent's run is writing this session".to_owned(),
         });
         assert_eq!(
-            client.steer("devbox", &sub, "wait", Vec::new()).await,
+            client
+                .steer("devbox", &sub, "wait", Vec::new(), &PromptKey::new(), None)
+                .await,
             run_writes
         );
         assert_eq!(

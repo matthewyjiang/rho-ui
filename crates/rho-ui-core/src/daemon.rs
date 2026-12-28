@@ -2412,18 +2412,32 @@ impl Daemon {
     /// as a user message when the model reads it, and a turn that ends
     /// first drops it. Send attachments only to a daemon that
     /// [`DaemonInfo::steers_with_attachments`]: an earlier one drops them.
+    /// Reuse `key` only for retries of this steer. Where supported, `turn`
+    /// stops a delayed request from steering the next turn.
     ///
     /// # Errors
     ///
     /// Fails with [`DaemonError::Busy`] if no model request is taking
     /// input, as between turns, and with [`DaemonError::Refused`] if the
     /// attachments don't fit in one message or the daemon refuses one.
-    pub async fn steer(&self, id: &SessionId, steer: &Prompt) -> Result<SteerId, DaemonError> {
+    pub async fn steer(
+        &self,
+        id: &SessionId,
+        steer: &Prompt,
+        key: &PromptKey,
+        turn: Option<&TurnId>,
+    ) -> Result<SteerId, DaemonError> {
         let params = SessionSteerParams {
             session: id.to_wire(),
             text: steer.text().to_owned(),
         };
-        let query = SessionSteerQuery::new(params, steer.attachments_to_wire());
+        let mut query = SessionSteerQuery::new(params, steer.attachments_to_wire());
+        if self.info.features.contains(&DaemonFeature::SteerRetries) {
+            query = query.with_idempotency_key(key.0.clone());
+        }
+        if let Some(turn) = turn.filter(|_| self.info.uploads_attachments()) {
+            query = query.with_expected_turn(turn.to_wire());
+        }
         let response = self
             .client
             .request::<methods::SessionSteerQueried>(&query)

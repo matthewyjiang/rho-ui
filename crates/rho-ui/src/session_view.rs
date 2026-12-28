@@ -3055,7 +3055,9 @@ impl SessionView {
         self.steers_early(&steer);
         self.in_flight.push(Rc::clone(&steer));
         cx.spawn_in(window, async move |this, cx| {
-            let result = daemon.steer(&id, &steer).await;
+            let result = daemon
+                .steer(&id, &steer, &rho_ui_core::PromptKey::generate(), None)
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.finish_message(&steer) {
                     return;

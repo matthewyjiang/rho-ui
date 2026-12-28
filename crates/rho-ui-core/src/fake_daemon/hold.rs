@@ -19,6 +19,8 @@ use crate::hold::{Hold, Wait, Wake};
 /// The answers a test can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Answers {
+    /// `rho/session/steer`, staged immediately but answered once released.
+    Steers,
     /// `rho/auth/list`, read as it is asked but answered once released, as
     /// an answer comes late over a stalled link.
     AuthLists,

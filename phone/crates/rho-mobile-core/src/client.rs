@@ -796,9 +796,9 @@ impl Client {
     /// Adds `text` and `attachments` to the running turn of `session`,
     /// which reads it at its next model request. One the connection cuts
     /// off goes again once the session is followed again, until the daemon
-    /// answers or the session is let go; one whose first answer was lost can
-    /// then steer twice, as a steer has no key. One to a session not followed
-    /// isn't retried.
+    /// answers or the session is let go. Reuse `key` and the original
+    /// turn for another try. Only daemons advertising `steer_retries`
+    /// recognize the retry. A session not followed gets one attempt.
     ///
     /// # Errors
     ///
@@ -816,13 +816,14 @@ impl Client {
         session: &str,
         text: &str,
         attachments: Vec<OutgoingAttachment>,
+        key: &PromptKey,
+        turn: Option<Arc<crate::TurnKey>>,
     ) -> Result<(), ClientError> {
         let link = self.inner.machine(machine)?;
         let with_attachments = !attachments.is_empty();
         let id = SessionId::from(session);
         let prompt = prompt_for(text, attachments)?;
-        // rho-ui-core: a steer idempotency key, as `PromptKey` is for a
-        // prompt. A resend whose first answer was lost can steer twice.
+        let turn = turn.as_ref().map(|key| &key.0);
         let followed = link.state().writable(session)?;
         let sent = link
             .send_with_retry(machine, session, followed, |daemon| {
@@ -838,7 +839,10 @@ impl Client {
                             }));
                         }
                     }
-                    daemon.steer(&id, &prompt).await.map(SendOutcome::Sent)
+                    daemon
+                        .steer(&id, &prompt, &key.0, turn)
+                        .await
+                        .map(SendOutcome::Sent)
                 }
             })
             .await?;
@@ -3533,7 +3537,9 @@ mod tests {
         );
         assert!(matches!(sent, Err(ClientError::NotAttached { .. })));
         assert!(matches!(
-            client.steer("devbox", "work", "stale", vec![]).await,
+            client
+                .steer("devbox", "work", "stale", vec![], &PromptKey::new(), None)
+                .await,
             Err(ClientError::NotAttached { .. })
         ));
         assert!(matches!(

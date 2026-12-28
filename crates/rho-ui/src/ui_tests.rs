@@ -1280,7 +1280,10 @@ impl Harness {
                         .prompt(&id, &text.into(), &PromptKey::generate())
                         .await
                         .map(drop),
-                    Send::Steer => daemon.steer(&id, &text.into()).await.map(drop),
+                    Send::Steer => daemon
+                        .steer(&id, &text.into(), &rho_ui_core::PromptKey::generate(), None)
+                        .await
+                        .map(drop),
                 }
                 .expect("the daemon takes the other client's message");
             })
