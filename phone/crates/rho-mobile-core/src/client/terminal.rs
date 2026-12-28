@@ -24,6 +24,8 @@ pub struct Terminal {
     control: Mutex<Option<ShellControl>>,
     screen: Mutex<Term<Replies>>,
     changed: watch::Sender<()>,
+    finished: watch::Sender<bool>,
+    failure: std::sync::OnceLock<String>,
 }
 
 impl fmt::Debug for Terminal {
@@ -126,6 +128,8 @@ impl Client {
             input: shell.input,
             control: Mutex::new(Some(shell.control)),
             changed: watch::channel(()).0,
+            finished: watch::channel(false).0,
+            failure: std::sync::OnceLock::new(),
         });
         terminals.push(Arc::clone(&terminal));
         let reader = Arc::clone(&terminal);
@@ -147,6 +151,9 @@ impl Client {
                     }
                 }
                 reader.changed.send_replace(());
+            }
+            if let Err(rho_ui_core::ShellError::NotStarted(reason)) = shell.ended.wait().await {
+                let _ = reader.failure.set(reason);
             }
             reader.end();
             drop(lease);
@@ -180,6 +187,7 @@ impl Terminal {
     }
     fn end(&self) {
         lock(&self.control).take();
+        self.finished.send_replace(true);
         self.changed.send_replace(());
     }
     /// Whether the shell has closed or lost its connection.
@@ -188,8 +196,14 @@ impl Terminal {
     }
     /// Wait until the last output has been read.
     pub async fn wait_ended(&self) {
-        let mut changes = self.changes();
-        while !self.ended() && changes.changed().await.is_ok() {}
+        let mut finished = self.finished.subscribe();
+        if !self.ended() {
+            let _ = finished.changed().await;
+        }
+    }
+    /// Why the machine refused to start the shell, if it never ran.
+    pub fn startup_error(&self) -> Option<&str> {
+        self.failure.get().map(String::as_str)
     }
     /// Coalesced updates; the app draws the latest screen once per frame.
     pub fn changes(&self) -> watch::Receiver<()> {
@@ -230,17 +244,11 @@ impl Terminal {
     /// Send a key to this shell, never a replacement.
     pub fn write(&self, bytes: &[u8]) {
         self.input.write(bytes);
-        self.screen(|s| s.scroll_display(Scroll::Bottom));
-        self.changed.send_replace(());
-    }
-    /// Paste text without letting clipboard data terminate a bracketed paste.
-    pub fn paste(&self, text: &str) {
-        if self.bracketed_paste() {
-            self.write(
-                format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes(),
-            );
-        } else {
-            self.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+        if let Ok(mut screen) = self.screen.try_lock() {
+            if screen.grid().display_offset() != 0 {
+                screen.scroll_display(Scroll::Bottom);
+                self.changed.send_replace(());
+            }
         }
     }
 }

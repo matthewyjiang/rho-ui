@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use nsh_base::{alert_dialog, button, theme};
 use nsh_core::element::input;
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use rho_mobile_core::Terminal;
 
@@ -128,7 +129,8 @@ impl Keys {
             return;
         }
         let shell = self.shell.get();
-        if text.contains(['\r', '\n']) && !shell.bracketed_paste() {
+        let bracketed = shell.bracketed_paste();
+        if text.contains(['\r', '\n']) && !bracketed {
             let answer = alert_dialog()
                 .title("Paste multiple lines?")
                 .description("This may run commands immediately.")
@@ -141,7 +143,13 @@ impl Keys {
             }
         }
         self.ctrl.set(false);
-        shell.paste(&text);
+        if bracketed {
+            shell.write(
+                format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes(),
+            );
+        } else {
+            shell.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+        }
     }
 
     fn arrow(self, code: u8, modifier: Option<u8>) {
@@ -178,9 +186,11 @@ impl Keys {
         }
         for byte in b'a'..=b'z' {
             let letter = char::from(byte);
-            on_key_with(&format!("ctrl+{letter}"), options, move |_| {
-                self.send(&[byte & 0x1f]);
-            });
+            if letter != 'q' || matches!(os(), Os::Ios | Os::MacOs) {
+                on_key_with(&format!("ctrl+{letter}"), options, move |_| {
+                    self.send(&[byte & 0x1f]);
+                });
+            }
             // Leave the US Option dead keys to UIKit: the first stroke
             // starts composition before there is marked text to guard it.
             if !matches!(letter, 'e' | 'i' | 'n' | 'u') {
@@ -211,6 +221,7 @@ impl Keys {
             let armed = move || label == "Ctrl" && self.ctrl.get();
             row = row.child(
                 button()
+                    .focusable(false)
                     .flex_1()
                     .h(px(44.0))
                     .items_center()
@@ -245,6 +256,7 @@ impl Keys {
         }
         row.child(
             button()
+                .focusable(false)
                 .flex_1()
                 .h(px(44.0))
                 .items_center()
@@ -264,6 +276,7 @@ impl Keys {
         let repeat = stored(None::<Spawned<()>>);
         let pressed = stored(false);
         button()
+            .focusable(false)
             .flex_1()
             .h(px(44.0))
             .items_center()

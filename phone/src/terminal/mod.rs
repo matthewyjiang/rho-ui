@@ -29,6 +29,13 @@ pub(crate) fn page(
             })
         })
         .unwrap_or_else(|| machine.clone());
+    let folder = folder
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&folder)
+        .to_owned();
     let subtitle = format!("{label} · {folder}");
     let folder = stored(folder);
     let client = stored(client);
@@ -265,6 +272,7 @@ fn terminal(
     let focused = signal(false);
     let preedit = signal(String::new());
     let ended = watch_end(shell.clone());
+    let status = shell.clone();
     view()
         .key(format!("terminal-{}", shell.number()))
         .flex_1()
@@ -283,7 +291,7 @@ fn terminal(
                         view()
                             .flex_1()
                             .child(
-                                text("Shell ended")
+                                text(status.startup_error().unwrap_or("Shell ended").to_owned())
                                     .test_id("shell-ended")
                                     .text_size(SMALL)
                                     .font_weight(FontWeight::SEMIBOLD)
