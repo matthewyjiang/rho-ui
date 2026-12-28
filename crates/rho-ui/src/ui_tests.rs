@@ -366,16 +366,13 @@ fn the_tests_draw_in_software() {
 /// windowed platform's DirectWrite one; making that platform opens no window.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
-    // On Linux, constructing a platform also starts a pool of worker threads
-    // that outlives the window. Share only the text system, not the app.
-    #[cfg(target_os = "linux")]
-    {
-        static TEXT: LazyLock<Arc<dyn gpui_kit::PlatformTextSystem>> =
-            LazyLock::new(|| gpui_kit::platform::current_platform(true).text_system());
-        Arc::clone(&TEXT)
-    }
-    #[cfg(not(target_os = "linux"))]
-    gpui_kit::platform::current_platform(!cfg!(windows)).text_system()
+    // Made once a process, and shared without the app. On Linux, constructing
+    // a platform also starts a pool of worker threads that outlives the
+    // window. On Windows it needs a thread that is no multithreaded COM one,
+    // and nsh makes a test's thread one when a panel draws text there.
+    static TEXT: LazyLock<Arc<dyn gpui_kit::PlatformTextSystem>> =
+        LazyLock::new(|| gpui_kit::platform::current_platform(!cfg!(windows)).text_system());
+    Arc::clone(&TEXT)
 }
 
 /// The text system GPUI's Mac platform makes, made alone: the platform
