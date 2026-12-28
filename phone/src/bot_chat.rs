@@ -1,6 +1,6 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
-use rho_mobile_core::{BotChatActivity, BotChatRow, BotReaction, TimelineRow, WorkStep};
+use rho_mobile_core::{BotChatActivity, BotChatRow, BotReaction, Messaging, TimelineRow, WorkStep};
 
 use crate::{
     design::{GROUP, Icon, SIBLING, SMALL, quiet},
@@ -65,6 +65,10 @@ pub(crate) fn draw(
             .children(reacted.map(reaction))
             .into_element(),
         BotChatRow::Post { text, mentions, .. } => body
+            .child(dynamic(move || match open.messaging.get() {
+                Messaging::Channel(Some(name)) => Some(line(Icon::Send, name)),
+                _ => None,
+            }))
             .children((!mentions.is_empty()).then(|| line(Icon::Send, mentions)))
             .child(reply(text))
             .into_element(),
@@ -174,6 +178,54 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
         app.wait_for("text:Ended without an answer.")?;
         app.wait_for("text:Failed · Connection closed")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_private_bot_chat_keeps_the_composer() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::two_bots();
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        app.wait_for("label:Settled")?;
+        app.press("label:Pine")?;
+        app.wait_for("id:chat-details")?;
+        app.wait_for("id:composer")
+    }
+
+    #[test]
+    fn a_channel_names_its_bot_and_takes_answers_but_not_prompts() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::two_bots();
+        desk.save_session("garden", "Garden");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        app.press("label:Search")?;
+        app.type_text("id:search-input", "garden")?;
+        app.wait_for("label:/[Gg]arden/")?;
+        app.press("label:/[Gg]arden/")?;
+        app.wait_for("id:chat-details")?;
+        assert!(!app.screen().matches("id:composer")?);
+        desk.post("garden", "The gate is open.");
+        app.wait_for("text:The gate is open.")?;
+        app.wait_for("text:Pine")?;
+        assert!(!app.screen().matches("id:settings-picker")?);
+        desk.ask("garden", "Configure the project");
+        app.wait_for("id:request")?;
+        app.wait(crate::composer::DOUBLE_TAP)?;
+        app.press("label:Rust")?;
+        app.press("id:request >> label:Send")?;
+        let timeout = std::time::Duration::from_secs(5);
+        app.wait_for_gone("id:request", timeout)?;
+        app.set_environment("background", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Background
+        })?;
+        app.wait_until("suspended", timeout, |_| desk.followers("garden") == 0)?;
+        app.set_environment("foreground", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Active
+        })?;
+        app.wait_until("reattached", timeout, |_| desk.followers("garden") == 1)?;
+        app.wait_for("id:chat-details")?;
+        app.wait_for("text:Pine")?;
+        assert!(!app.screen().matches("id:composer")?);
         Ok(())
     }
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use futures::FutureExt as _;
 
 use rho_ui_core::{
-    Capability, Choices, ModelChange, ModelRef, OptionChange, PermissionMode, ReasoningLevel,
-    RunState, SessionId, SessionOptions, Switch,
+    Capability, ModelChange, ModelRef, OptionChange, PermissionMode, ReasoningLevel, RunState,
+    SessionId, SessionOptions, Switch,
 };
 
 use super::{
@@ -37,7 +37,7 @@ pub enum ReasoningLevel {
 /// The current choices and what can replace them, within this runtime.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SessionSettings {
-    /// Absent on a bot's channel, even when it no longer answers there.
+    /// Absent if the runtime does not report a permission mode.
     pub mode: Option<PermissionMode>,
     /// In desktop menu order.
     pub modes: Vec<PermissionMode>,
@@ -101,13 +101,10 @@ impl Settings {
 }
 
 impl Open {
-    fn settings(
-        &self,
-        mode: Option<&Choices<PermissionMode>>,
-        runtimes: &[crate::RuntimeChoice],
-    ) -> Option<SessionSettings> {
+    fn settings(&self, runtimes: &[crate::RuntimeChoice]) -> Option<SessionSettings> {
         let engine = self.session.engine();
         let options = self.session.options()?;
+        let mode = options.permission_mode();
         let pending = &self.settings;
         let reasoning = options
             .reasoning()
@@ -302,7 +299,43 @@ impl Client {
     }
 }
 
+/// Where the person can write, and who speaks for a Discord channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Messaging {
+    /// Ordinary session or private bot chat.
+    Direct,
+    /// A Discord session, including one the bot no longer answers in.
+    Channel(Option<String>),
+    /// Still waiting for the machine's first list or bot roster.
+    Unknown,
+}
+
+impl super::Machines {
+    fn messaging(&self, machine: &str, session: &str) -> Messaging {
+        if let Some(crate::bot_chat::Seat::Channel(name)) = self.bots.seat(machine, session) {
+            Messaging::Channel(Some(name))
+        } else if self.sessions.in_channel(machine, session) {
+            Messaging::Channel(None)
+        } else if self.bots.roster_read(machine)
+            && self
+                .entries
+                .get(machine)
+                .is_some_and(|e| e.list_state.is_some())
+        {
+            Messaging::Direct
+        } else {
+            Messaging::Unknown
+        }
+    }
+}
+
 impl Client {
+    /// Read when the list or bot roster changes, including after reconnecting.
+    #[must_use]
+    pub fn messaging(&self, machine: &str, session: &str) -> Messaging {
+        lock(&self.inner.machines).messaging(machine, session)
+    }
+
     fn with_settings<T>(
         &self,
         machine: &str,
@@ -318,12 +351,9 @@ impl Client {
     ) -> Result<T, ClientError> {
         let link = self.inner.machine(machine)?;
         let machines = lock(&self.inner.machines);
-        let may_set_mode = machines.bots.permits_mode(machine, session)
-            && machines
-                .entries
-                .get(machine)
-                .is_some_and(|e| e.list_state == Some(super::ListState::Current))
-            && !machines.sessions.in_channel(machine, session);
+        if machines.messaging(machine, session) != Messaging::Direct {
+            return Err(unavailable());
+        }
         let mut state = link.state();
         if state.gone || state.suspend_close_sent || state.detached.contains(session) {
             return Err(unavailable());
@@ -339,13 +369,8 @@ impl Client {
         {
             return Err(unavailable());
         }
-        let mode = open
-            .session
-            .options()
-            .and_then(SessionOptions::permission_mode)
-            .filter(|_| may_set_mode);
         let settings = open
-            .settings(mode, listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()))
+            .settings(listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()))
             .ok_or_else(unavailable)?;
         f(&link, events, open, generation, daemon, settings)
     }

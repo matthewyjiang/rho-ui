@@ -1,6 +1,6 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, PromptKey,
+    Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging, PromptKey,
     SessionTimeline, SessionWriter, TimelinePage, TurnState,
 };
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
     pub draft: Signal<String>,
+    pub messaging: Signal<Messaging>,
     pub settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     pub replay: Signal<u64>,
     pub surfaces: Signal<std::collections::HashMap<String, String>>,
@@ -31,6 +32,7 @@ impl Open {
             target: signal((machine, id)),
             timeline: signal(None),
             draft: signal(String::new()),
+            messaging: signal(Messaging::Unknown),
             settings: signal(None),
             replay: signal(0),
             surfaces: signal(Default::default()),
@@ -57,6 +59,7 @@ impl Open {
         let (m, id) = self.target.get();
         self.client.get().end_follow(&m, &id).await;
         self.settings.set(None);
+        self.messaging.set(Messaging::Unknown);
         self.timeline.set(None);
         self.inputs.set(Vec::new());
     }
@@ -84,9 +87,17 @@ impl Open {
         self.client.get().answer(&m, &id, input, reply).await
     }
     pub(crate) fn refresh_settings(self) {
-        let next = self
-            .target
-            .with(|(m, id)| self.client.get().session_settings(m, id));
+        let client = self.client.get();
+        let next = self.target.with(|(m, id)| {
+            // A reconnect is not a change of session. Keep its draft or channel label.
+            let messaging = client.messaging(m, id);
+            let missing_name = messaging == Messaging::Channel(None)
+                && matches!(self.messaging.get_untracked(), Messaging::Channel(Some(_)));
+            if messaging != Messaging::Unknown && !missing_name {
+                self.messaging.set(messaging);
+            }
+            client.session_settings(m, id)
+        });
         if self.settings.with(|shown| *shown != next) {
             self.settings.set(next);
         }
@@ -106,7 +117,8 @@ impl Open {
         }
     }
     pub(crate) fn writable(self) -> bool {
-        !self.detached.get()
+        self.messaging.get() == Messaging::Direct
+            && !self.detached.get()
             && self.timeline.with(|t| {
                 t.as_ref().is_some_and(|t| {
                     !matches!(t.state, TurnState::NotRestored { .. })
@@ -352,8 +364,8 @@ mod tests {
             client.connect(&machine.machine("desk".into())).unwrap();
             loop {
                 match client.next_event().await {
-                    ClientEvent::Connection {
-                        state: rho_mobile_core::ConnectionState::Connected,
+                    ClientEvent::SessionListState {
+                        state: rho_mobile_core::ListState::Current,
                         ..
                     } => open.attach().await,
                     replay @ ClientEvent::TimelineReplaced { .. } => {

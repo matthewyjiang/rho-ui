@@ -27,8 +27,8 @@ const REACTION: usize = 12;
 pub(crate) enum Seat {
     /// To its person alone.
     Private(std::collections::HashMap<String, String>),
-    /// In a Discord channel.
-    Channel,
+    /// The bot answering in this Discord channel.
+    Channel(String),
 }
 
 /// Whether older history is still unloaded.

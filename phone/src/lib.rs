@@ -464,10 +464,18 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn unreadable_roster_names_its_machine() -> Result<(), String> {
+    fn unreadable_roster_names_its_machine_and_still_allows_sending() -> Result<(), String> {
         let desk = FakeMachine::unreadable_bots();
+        desk.save_session("atlas", "Chart routes");
         let mut app = phone(&desk, None);
         app.wait_for("text:Can't read bots on Desk.")?;
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        assert_eq!(desk.prompts("atlas"), 1);
         Ok(())
     }
 

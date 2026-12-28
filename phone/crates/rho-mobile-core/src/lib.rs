@@ -42,7 +42,7 @@ pub use bot::{
     BotFace, BotFolderSummary, BotLevel, BotListing, BotPartKind, BotRemovalSummary, BotSummary,
     BotVisibleChannelSummary, MachineBotEntry,
 };
-pub use client::settings::{SessionSettings, Setting};
+pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
 pub use devices::{PairedDevice, PairedDevices, PairingCode};
 pub use event::{ClientError, ClientEvent, ConnectionState, DetachReason, ListState, Resume};

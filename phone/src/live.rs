@@ -144,7 +144,10 @@ impl Live {
         use ClientEvent::*;
         if matches!(
             event,
-            Connection { .. } | BotsChanged { .. } | SessionsChanged { .. }
+            Connection { .. }
+                | BotsChanged { .. }
+                | SessionsChanged { .. }
+                | SessionListState { .. }
         ) && let Some(open) = self.open.get()
         {
             open.refresh_settings();

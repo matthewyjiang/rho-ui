@@ -42,7 +42,11 @@ fn read(client: &Client) -> SessionSettings {
         .expect("editable session")
 }
 async fn until(client: &Client, done: impl Fn(&SessionSettings) -> bool) {
-    while !done(&read(client)) {
+    while !client
+        .session_settings("desk", "old")
+        .as_ref()
+        .is_some_and(&done)
+    {
         client.next_event().await;
     }
 }
@@ -159,16 +163,40 @@ fn suspend_does_not_wait_for_a_setting() {
 }
 
 #[test]
-fn channel_sessions_have_model_controls_but_no_permission_control() {
+fn an_older_machine_allows_messages_as_soon_as_the_list_arrives() {
+    run(async {
+        let fake = FakeMachine::start();
+        fake.hold_session_lists();
+        let client = Client::new();
+        client
+            .connect(&fake.machine("desk".into()))
+            .expect("connect");
+        while !fake.session_lists_waiting() {
+            smol::future::yield_now().await;
+        }
+        assert_eq!(client.messaging("desk", "old"), crate::Messaging::Unknown);
+        fake.release_session_lists();
+        while client.messaging("desk", "old") == crate::Messaging::Unknown {
+            client.next_event().await;
+        }
+        assert_eq!(client.messaging("desk", "old"), crate::Messaging::Direct);
+    });
+}
+
+#[test]
+fn the_channel_names_its_bot_and_offers_no_composer_settings() {
     run(async {
         let fake = FakeMachine::two_bots();
         fake.save_session("garden", "Garden");
         let client = open(&fake, "garden").await;
-        let choices = client.session_settings("desk", "garden").expect("settings");
-        assert_eq!(choices.mode, None);
-        assert!(choices.modes.is_empty(), "no permission modes");
-        assert!(!choices.models.is_empty(), "models offered");
-        assert!(!choices.levels.is_empty(), "reasoning offered");
+        while client.bots().len() < 2 {
+            client.next_event().await;
+        }
+        assert_eq!(
+            client.messaging("desk", "garden"),
+            crate::Messaging::Channel(Some("Pine".into()))
+        );
+        assert_eq!(client.session_settings("desk", "garden"), None);
         assert!(
             client
                 .change_setting("desk", "garden", Setting::Mode(PermissionMode::Plan))

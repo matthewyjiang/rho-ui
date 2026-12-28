@@ -552,14 +552,10 @@ impl Bots {
         self.machines.remove(machine).is_some()
     }
 
-    pub(crate) fn permits_mode(&self, machine: &str, session: &str) -> bool {
+    pub(crate) fn roster_read(&self, machine: &str) -> bool {
         self.machines
             .get(machine)
-            .is_some_and(|m| matches!(m.roster, Roster::Known(_) | Roster::TooOld))
-            && !matches!(
-                self.seat(machine, session),
-                Some(crate::bot_chat::Seat::Channel)
-            )
+            .is_some_and(|m| !matches!(m.roster, Roster::Reading))
     }
 
     /// Where the bot speaks, and the channels it can post to.
@@ -589,7 +585,7 @@ impl Bots {
                         .as_ref()
                         .is_some_and(|id| id.as_str() == session)
                 })
-                .then_some(Seat::Channel)
+                .then(|| Seat::Channel(bot.name.clone()))
         })
     }
 

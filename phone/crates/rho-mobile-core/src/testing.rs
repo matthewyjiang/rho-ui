@@ -438,6 +438,19 @@ impl FakeMachine {
         machine
     }
 
+    /// Has the bot post `text` to an idle channel session.
+    ///
+    /// # Panics
+    ///
+    /// If `session` does not exist or has a turn in progress.
+    pub fn post(&self, session: &str, text: &str) {
+        self.daemon.deliver_messages(
+            &SessionId::from(session),
+            &[Delivered::Post("", text, Ok(()))],
+            "",
+        );
+    }
+
     /// Holds prompts so a test can cut the connection before the reply.
     pub fn hold_prompts(&self) {
         self.daemon.hold(Answers::Prompts);
