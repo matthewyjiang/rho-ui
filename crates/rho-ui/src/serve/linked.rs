@@ -132,6 +132,7 @@ pub(super) fn open(
             }
         };
         tell(&mut socket, &answer).await;
+        socket::close(socket).await;
     })
 }
 
@@ -231,7 +232,7 @@ impl Linked {
             return;
         }
         let Ok((stream, over)) = opened else {
-            return;
+            return socket::close(socket).await;
         };
         tokio::select! {
             () = socket::relay(socket, stream) => {}

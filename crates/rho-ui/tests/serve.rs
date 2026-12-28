@@ -463,6 +463,41 @@ fn pulse_tells_whoever_lacks_the_key_nothing_more() {
     assert_eq!(answers.len(), 1, "{answers:#?}");
 }
 
+/// A WebSocket that answers once stays open until the page has closed it too:
+/// a reset in answer to the page's close is an error in a browser's console.
+#[test]
+fn a_page_closes_an_answered_socket_without_a_reset() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(&dir.path().join("home"));
+    let pair = r#"{"type":"add","pairing":"none","trust":null}"#;
+    for (path, text, asked) in [
+        (wire::SCRIPT, false, "exit 0"),
+        (wire::SSH, true, "null"),
+        (wire::LINKED, true, pair),
+        (wire::LINKED, true, r#"{"type":"open","id":"unlisted"}"#),
+    ] {
+        let mut page = server.silent(path);
+        // A client masks its frames, here with zeros.
+        let length = u8::try_from(asked.len()).expect("a short frame");
+        let mut frame = vec![if text { 0x81 } else { 0x82 }, 0x80 | length, 0, 0, 0, 0];
+        frame.extend(asked.as_bytes());
+        page.write_all(&frame).expect("the page asks");
+        let mut heard = Vec::new();
+        let mut byte = [0];
+        while !heard.ends_with(&[0x88, 0]) {
+            let read = page.read(&mut byte).expect("an answer");
+            assert_eq!(read, 1, "{path} ends without a close: {heard:?}");
+            heard.push(byte[0]);
+        }
+        page.write_all(&[0x88, 0x80, 0, 0, 0, 0])
+            .expect("the page closes it");
+        let ended = page.read(&mut byte).map_err(|error| error.kind());
+        assert_eq!(ended, Ok(0), "{path}");
+        let reset = page.take_error().expect("the socket's state");
+        assert!(reset.is_none(), "{path}: {reset:?}");
+    }
+}
+
 /// How long a download may take to begin or end before a test fails: a
 /// tripwire, as either takes milliseconds.
 const DOWNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
