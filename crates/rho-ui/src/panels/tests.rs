@@ -8,25 +8,30 @@ use std::{
     time::Duration,
 };
 
+use futures::{channel::oneshot, executor::block_on, FutureExt as _};
+#[cfg(unix)]
 use futures::{
-    channel::oneshot,
-    executor::block_on,
     future::{select, Either},
-    FutureExt as _, StreamExt as _,
+    StreamExt as _,
 };
 use gpui_kit::{Entity, TestAppContext};
-use rho_ui_core::{
-    panel::{PanelCall, PanelCode, PanelConfig, PanelFolder},
-    server::SharedNews,
-};
+use rho_ui_core::panel::{PanelCall, PanelCode, PanelConfig, PanelFolder};
+#[cfg(unix)]
+use rho_ui_core::{panel::PanelChange, server::SharedNews};
 use serde_json::{json, Value};
 
+#[cfg(unix)]
+use super::repo_tests::Rig;
 use super::{compile, folder, program, Answer, Host, Panel, Panels, View, POLL};
-use crate::{right_panel::Visibility, serve::in_process::InProcess, themes::folder::Watch};
+#[cfg(unix)]
+use crate::serve::in_process::InProcess;
+use crate::{right_panel::Visibility, themes::folder::Watch};
 
 /// Long enough for what is under way to happen on a busy machine, but less
 /// than the time limit that ends a `show` too.
 const WAIT: Duration = Duration::from_secs(15);
+
+const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
 
 fn act(name: &str, args: Value) -> PanelCall {
     let name = name.to_owned();
@@ -42,20 +47,36 @@ fn write_panel(panels: &Path, name: &str, command: &[&str]) {
     std::fs::write(folder.join("view.tsx"), "export default 1;").expect("written");
 }
 
-/// A server with a panel `it` in Python, whose program is `lines`, and that
-/// panel's folder. It ends by itself after a minute, should Rho UI not end
-/// it. `say` tells the test something, by a file in the folder.
-fn python(lines: &str) -> (InProcess, PathBuf) {
-    let server = InProcess::start();
-    let panels = server.settings.with_file_name(folder::NAME);
-    let start = "import os, signal, subprocess, sys, time\nsignal.alarm(60)\n\
+/// Writes the panel `it` in `panels`, whose program is `lines` in Python, and
+/// answers its folder. The program ends by itself after a minute, should Rho
+/// UI not end it. `say` tells the test something, by a file in the folder.
+fn write_python(panels: &Path, lines: &str) -> PathBuf {
+    let start = "import os, signal, sys, threading, time\n\
+                 late = threading.Timer(60, os._exit, [1])\nlate.daemon = True\nlate.start()\n\
                  def say(name, what):\n    open(name + '.new', 'w').write(str(what))\n    \
-                 os.rename(name + '.new', name)\n\
+                 os.replace(name + '.new', name)\n\
                  def wait(name):\n    for _ in range(6000):\n        \
                  if os.path.exists(name): return\n        time.sleep(0.01)\n    os._exit(1)\n";
     let program = format!("{start}{lines}");
-    write_panel(&panels, "it", &["python3", "-c", &program]);
-    (server, panels.join("it"))
+    write_panel(panels, "it", &[PYTHON, "-c", &program]);
+    panels.join("it")
+}
+
+/// A server with the panel [`write_python`] writes, and that one's folder.
+#[cfg(unix)]
+fn python(lines: &str) -> (InProcess, PathBuf) {
+    let server = InProcess::start();
+    let dir = write_python(&server.settings.with_file_name(folder::NAME), lines);
+    (server, dir)
+}
+
+/// What the panel `name` in `panels` answers the app.
+fn ask(panels: &Path, name: &str, call: PanelCall) -> Result<Value, String> {
+    let here = folder::Here {
+        panels: panels.to_owned(),
+        path: None,
+    };
+    block_on(program::run(here, name.to_owned(), call))
 }
 
 /// The code of a view, as a panel answers it.
@@ -79,12 +100,14 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The process that wrote its ID to `file`, once it did.
+#[cfg(unix)]
 fn process(file: &Path) -> libc::pid_t {
     until("the process says who it is", || file.exists());
     let text = std::fs::read_to_string(file).expect("it wrote whole");
     text.parse().expect("an ID")
 }
 
+#[cfg(unix)]
 fn runs(process: libc::pid_t) -> bool {
     // SAFETY: it takes no pointer, and signal 0 does nothing.
     unsafe { libc::kill(process, 0) == 0 }
@@ -92,6 +115,7 @@ fn runs(process: libc::pid_t) -> bool {
 
 /// Has `server` start `call`, and leaves as a closed page does once the
 /// program said who it is, in `file`.
+#[cfg(unix)]
 fn leave(server: &InProcess, call: PanelCall, file: PathBuf) -> libc::pid_t {
     let (began, begins) = oneshot::channel();
     std::thread::spawn(move || began.send(process(&file)));
@@ -107,19 +131,23 @@ fn leave(server: &InProcess, call: PanelCall, file: PathBuf) -> libc::pid_t {
 /// a shell's is a program that isn't there.
 #[test]
 fn a_panel_runs_in_its_folder_and_no_shell() {
-    let server = InProcess::start();
-    let panels = server.settings.with_file_name(folder::NAME);
+    let dir = tempfile::tempdir().unwrap();
+    let panels = dir.path();
     let tickets = panels.join("tickets");
     std::fs::create_dir_all(&tickets).unwrap();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/panels/tickets");
     for file in ["panel.json", "tickets.py"] {
         std::fs::copy(example.join(file), tickets.join(file)).unwrap();
     }
-    write_panel(&panels, "shell", &["exit", "0"]);
-    write_panel(&panels, "path", &["./bin/it"]);
+    write_panel(panels, "shell", &["exit", "0"]);
+    write_panel(panels, "path", &["./bin/it.cmd"]);
     std::fs::create_dir(panels.join("path/bin")).unwrap();
-    std::os::unix::fs::symlink("/bin/echo", panels.join("path/bin/it")).unwrap();
-    let ask = |panel: &str, call| block_on(server.target.panel(panel.to_owned(), call));
+    let program = panels.join("path/bin/it.cmd");
+    #[cfg(windows)]
+    std::fs::write(program, "@echo %1").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/bin/echo", program).unwrap();
+    let ask = |panel, call| ask(panels, panel, call);
     let odd = "$(touch hacked) `it` '; \" \\\n";
     let reply = |text: &str| act("reply", json!({ "id": "T-1", "text": text }));
     ask("tickets", reply(odd)).unwrap();
@@ -138,6 +166,7 @@ fn a_panel_runs_in_its_folder_and_no_shell() {
 
 /// A program that exits leaves running what it started, as a browser, and
 /// that one's hold on the output keeps no one waiting.
+#[cfg(unix)]
 #[test]
 fn a_program_may_leave_something_running() {
     let (server, dir) = python(
@@ -151,6 +180,7 @@ fn a_program_may_leave_something_running() {
 }
 
 /// A program that prints without end is ended with what it started.
+#[cfg(unix)]
 #[test]
 fn a_program_that_prints_too_much_ends() {
     let (server, dir) = python(
@@ -168,6 +198,7 @@ fn a_program_that_prints_too_much_ends() {
 /// A closed page ends a `show` and what its program started, though that
 /// takes no hint to stop. An act goes on, as half of it done is worse than
 /// its end unseen, and a restart waits for it.
+#[cfg(unix)]
 #[test]
 fn a_page_that_goes_ends_all_but_an_act() {
     let (server, dir) = python(
@@ -185,25 +216,30 @@ fn a_page_that_goes_ends_all_but_an_act() {
 }
 
 /// What people read is the program's own last words, or that nobody knows
-/// what became of an act.
+/// what became of an act. None of these reads what it is asked, which is more
+/// than a pipe holds.
 #[test]
 fn a_failure_says_what_is_known_of_it() {
-    let it = act("it", Value::Null);
+    let it = act("it", json!("x".repeat(1 << 20)));
     let answer = |lines: &str, deadline| {
-        let command = ["python3", "-c", lines].map(str::to_owned);
-        block_on(program::answer(Path::new("/"), &command, &it, deadline)).unwrap_err()
+        let mut command = std::process::Command::new(PYTHON);
+        command.args(["-c", lines]);
+        block_on(program::answer(command, &it, deadline)).unwrap_err()
     };
     let words = "import sys\nprint('no\\nlogin\\n \\n', file=sys.stderr)\nsys.exit(-1)";
     assert_eq!(answer(words, WAIT), "login");
     let unknown = "It isn't known whether this was done.";
-    let killed = "import os\nos.kill(os.getpid(), 9)";
-    assert!(answer(killed, WAIT).ends_with(unknown));
+    if cfg!(unix) {
+        let killed = "import os\nos.kill(os.getpid(), 9)";
+        assert!(answer(killed, WAIT).ends_with(unknown));
+    }
     let late = answer("import time\ntime.sleep(60)", Duration::from_millis(1));
     assert!(late.ends_with(unknown));
 }
 
 /// A guest's key, the daemon's, opens nothing of the server's: no list of
-/// panels, no code and no program.
+/// panels, no code, no program and no way to add one.
+#[cfg(unix)]
 #[test]
 fn a_guest_gets_no_panel_and_runs_nothing() {
     let (server, dir) = python("say('ran', 1)\nprint('{\"data\": 1}')\n");
@@ -212,11 +248,18 @@ fn a_guest_gets_no_panel_and_runs_nothing() {
     for call in [PanelCall::View, PanelCall::Show] {
         assert!(block_on(guest.panel("it".to_owned(), call)).is_err());
     }
+    let url = Rig::new().url();
+    assert!(block_on(guest.change_panels(PanelChange::Add { url })).is_err());
+    let name = "it".to_owned();
+    assert!(block_on(guest.change_panels(PanelChange::Remove { name })).is_err());
     assert!(!dir.join("ran").exists());
+    let listed = folder::read(dir.parent().unwrap()).unwrap();
+    assert_eq!(listed.len(), 1, "it is as it was: {listed:?}");
 }
 
 /// A page hears of the panels as it opens, of an edit, and of one removed
 /// while its connection was away.
+#[cfg(unix)]
 #[test]
 fn a_page_follows_the_folder() {
     let server = InProcess::start();
@@ -247,12 +290,12 @@ fn a_page_follows_the_folder() {
 /// page or the app.
 #[test]
 fn a_program_may_write_into_its_folder() {
-    let (server, dir) = python("say('cache', 1)\nprint('{\"data\": 1}')\n");
-    let panels = dir.parent().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let panels = dir.path();
+    let it = write_python(panels, "say('cache', 1)\nprint('{\"data\": 1}')\n");
     let before = folder::read(panels).unwrap();
-    let shown = block_on(server.target.panel("it".to_owned(), PanelCall::Show));
-    assert_eq!(shown, Ok(json!(1)));
-    assert!(dir.join("cache").exists());
+    assert_eq!(ask(panels, "it", PanelCall::Show), Ok(json!(1)));
+    assert!(it.join("cache").exists());
     assert_eq!(folder::read(panels).unwrap(), before);
 }
 
@@ -383,6 +426,7 @@ fn edit(program: &str, cx: &TestAppContext) {
     let config = PanelConfig {
         title: "T".to_owned(),
         command: vec![program.to_owned()],
+        windows: None,
         icon: None,
         show_in_opened_session: true,
     };
@@ -390,6 +434,7 @@ fn edit(program: &str, cx: &TestAppContext) {
         name: "t".to_owned(),
         config: Ok(config),
         view_written: String::new(),
+        origin: None,
     };
     cx.update(|cx| Panels::take(vec![folder], cx));
     cx.run_until_parked();

@@ -39,6 +39,7 @@
 /rho-ui/install-guest.sh
 /rho-ui/install.ps1
 /rho-ui/install.sh
+/rho-ui/schemas/panel.json
 /rho-ui/shots/machines-listed.webp
 /rho-ui/shots/pull-request-pr.webp
 /rho-ui/shots/work-steps.webp

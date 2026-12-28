@@ -4,8 +4,8 @@
 //! applies at once and is saved. rho-ui's own settings come first, kept in
 //! its settings file: Appearance, whose themes are in [`appearance`] and
 //! [`theme_picker`], Notifications, the Machines page in [`machines`],
-//! which also syncs settings between machines, and the forges of each
-//! machine in [`source_control`].
+//! which also syncs settings between machines, the user's own panels, in
+//! [`panels`], and the forges of each machine in [`source_control`].
 //! Then come rho's own: each machine's sign-ins to providers, in
 //! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
 //! page per category its daemon describes, saved in that machine's
@@ -35,6 +35,7 @@ mod model_picker;
 mod narrow;
 mod navigation;
 use navigation::{Destination, Section};
+mod panels;
 mod plugins;
 mod prompts;
 mod providers;
@@ -110,6 +111,7 @@ pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
 pub(crate) use machines::{MachinesView, Places};
 use narrow::{Front, Narrow};
+use panels::PanelsFields;
 #[cfg(test)]
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
@@ -359,6 +361,7 @@ struct SettingsView {
     /// The machine every one of those pages shows.
     picked: PickedMachine,
     machines: MachineFields,
+    panels: PanelsFields,
     rho: RhoFields,
     source_control: SourceControlFields,
     providers: ProvidersFields,
@@ -426,6 +429,7 @@ impl SettingsView {
             code_font,
             agents,
             skills: SkillsFields::default(),
+            panels: PanelsFields::new(cx),
             machines: MachineFields::new(
                 &rho_settings,
                 &machines,
@@ -1244,7 +1248,7 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
 }
 
 /// How many pages the App group has, before those of By machine.
-const APP_PAGES: usize = 5;
+const APP_PAGES: usize = 6;
 const MACHINE_PAGES: usize = 4;
 /// Without Bot's.
 const EXTENSION_PAGES: usize = 6;
@@ -1265,6 +1269,7 @@ impl Render for SettingsView {
         let appearance = front.page(self.appearance_page(front, cx));
         let notifications = front.page(notifications_page(front, cx));
         let machines = front.page(Self::machines_page(front, cx));
+        let panels = self.panels_page(cx);
         let source_control = self.source_control_page(cx);
         let providers = self.providers_page(window, cx);
         let worktrees = self.worktrees_page(cx);
@@ -1282,6 +1287,7 @@ impl Render for SettingsView {
             appearance,
             notifications,
             machines,
+            panels.finish(front, &self.panel, None),
             about.finish(front, &self.panel, None),
             experimental,
         ];

@@ -231,6 +231,12 @@ pub struct PanelAsk {
     pub call: PanelCall,
 }
 
+/// Adds, updates or removes one of the user's panels: a
+/// [`PanelChange`](crate::panel::PanelChange), answered with a
+/// `Result<PanelsChanged, String>`, both as JSON in a text message. It goes
+/// on when the WebSocket closes.
+pub const PANELS: &str = "/panels";
+
 /// Relays the Unix socket at the query's `path` (`/socket?path=...`):
 /// binary messages each way carry its bytes, and either side closing
 /// closes both. It is how the client reaches the daemon's socket, as ssh's

@@ -46,6 +46,8 @@
   "settings": { "from": "start", "open": ["open-settings"], "shows": "setting-ui-font" },
   "settings-notifications": { "from": "settings", "open": ["Notifications"], "shows": "needs_you" },
   "settings-machines": { "from": "settings-notifications", "open": ["Machines"], "shows": "machine-graph" },
+  "settings-panels": { "from": "settings", "open": ["Panels"], "shows": "panels-add" },
+  "settings-panel-add": { "from": "settings-panels", "open": ["panels-add"], "shows": "panel-add-cancel" },
   "settings-machines-advanced": { "from": "settings-machines", "open": ["machines-advanced"], "shows": "popup-menu" },
   "settings-add-machine": { "from": "settings-machines", "open": ["machines-add"], "shows": "new-machine-host" },
   "settings-add-machine-code": { "from": "settings-add-machine", "open": ["add-machine-bridge"], "shows": "new-machine-paste" },

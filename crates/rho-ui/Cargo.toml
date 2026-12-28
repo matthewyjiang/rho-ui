@@ -135,6 +135,11 @@ getrandom = "0.3"
 [target.'cfg(not(any(target_family = "wasm", target_os = "macos")))'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
 
+# Ends a panel's program with the ones it started (`panels/tree.rs`). The
+# version rho-ui-core uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects"] }
+
 # The Dock icon's badge, which GPUI doesn't offer (src/attention.rs). The
 # versions GPUI's Mac platform builds, so no new crates.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1313,6 +1313,10 @@ impl RhoApp {
         connection.restarted_older = false;
         connection.awaited = None;
         let epoch = connection.epoch;
+        #[cfg(not(target_family = "wasm"))]
+        if machine.is_local() {
+            crate::panels::set_path(daemon.session_path(), cx);
+        }
         let identity = info.identity().map(|daemon| &daemon.id);
         self.bring_unsent_back(machine, identity, window, cx);
         self.reattach_all(machine, window, cx);

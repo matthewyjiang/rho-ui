@@ -30,7 +30,7 @@ fn comment(ui: &mut Harness) -> Option<String> {
         .expect("window is open")
 }
 
-fn notices(ui: &mut Harness) -> usize {
+pub(super) fn notices(ui: &mut Harness) -> usize {
     ui.frame();
     ui.cx
         .update_window(ui.window, |_, window, cx| window.notifications(cx).len())
