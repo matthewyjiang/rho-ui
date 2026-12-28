@@ -25,7 +25,7 @@ tar xzf starter.tgz --strip-components=4 rho-ui-main/examples/panels/starter
 del starter.tgz
 ```
 
-The starter's program needs Python. Open the right panel and pick **To do** from its list, or from **+** if it shows something else. Now change a word in `view.tsx` and save. The panel changes with it.
+The starter's program needs Python. Open **To do** in the right panel. Now change a word in `view.tsx` and save. The panel changes with it.
 
 ![The starter beside a session](/shots/panel-starter.webp)
 
@@ -55,7 +55,7 @@ The folder's name is the panel's. `panel.json` says what to show and what to run
 ```tsx
 import { act, Button, data, Field, List, Panel, Row, signal } from "rho-ui";
 
-type Todo = { id: string; title: string };
+type Todo = { id: number; title: string };
 
 const todos = data<Todo[]>();
 const title = signal("");
@@ -81,7 +81,7 @@ export default () => (
 );
 ```
 
-`todo.py` keeps the list in a file and prints it as JSON. `tsconfig.json` lets your editor complete and check the view.
+`todo.py` keeps the list in a small database, as calls may run at the same time, and prints it as JSON. `tsconfig.json` lets your editor complete and check the view.
 
 ## Go on
 
