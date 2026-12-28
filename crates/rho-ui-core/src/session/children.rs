@@ -100,12 +100,6 @@ pub struct Wake {
 }
 
 impl Wake {
-    /// How many subagents' results opened the turn; none for a turn that
-    /// something else began, such as background work's end.
-    pub fn returned(&self) -> usize {
-        self.returned.len()
-    }
-
     /// The cards, among `entries`, of the subagents whose results opened
     /// the turn, in the order the results came.
     pub fn children<'a>(&'a self, entries: &'a [Entry]) -> impl Iterator<Item = &'a ChildCall> {

@@ -1065,48 +1065,68 @@ fn the_private_chat_shows_only_what_was_said() {
     });
 }
 
-/// What the bot posts on Discord from its private chat names the channel, and
-/// is no answer to its person: what it wrote last still shows. Nothing says
+/// What the bot posts on Discord from its private chat is a line there, one
+/// for those in a row, that says if it failed and opens the whole of it. It is
+/// no answer to its person: what the bot wrote last still shows. Nothing says
 /// that a turn that only posted ended without one.
 #[test]
-fn a_post_to_a_channel_is_no_private_answer() {
+fn a_post_to_a_channel_is_a_line_that_opens_it() {
+    const FIXED: &str = "The fix is out in **0.34.1**.";
+    const WHY: &str = "Not confirmed. Nothing sent.";
     let mut ui = open_bot("bot-post-to", &["c-agents"]);
     ui.click("bot-open");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
+    let url = "https://discord.com/channels/s-lab/c-agents/1";
     ui.fake().deliver_messages(
         &id,
         &[
             Delivered::Prompt("Tell #agents that the fix is out."),
-            Delivered::PostTo("c-agents", "u-matt", "The fix is out in **0.34.1**."),
+            Delivered::PostTo("c-agents", "u-matt", FIXED, Ok(url)),
+            Delivered::PostTo("c-agents", "u-matt", "Update when you can.", Ok(url)),
         ],
         "I posted it. John also asked for a changelog, so tell me if you want one.",
     );
     ui.wait_until("what it wrote", |window, _, _| {
-        is_visible(window, "unsent-2")
+        is_visible(window, "unsent-3")
     });
-    ui.settle();
-    ui.shot("wide");
-    scale_window(&mut ui, 100, (390., 700.));
-    ui.shot("phone");
-    assert_eq!(ui.label("post-1-to").as_deref(), Some("Posted to #agents"));
-    assert_eq!(ui.label("post-1-mentions").as_deref(), Some("@matt"));
-
     ui.fake().deliver_messages(
         &id,
         &[
             Delivered::Prompt("Thank them too."),
-            Delivered::PostTo("c-agents", "u-matt", "Thanks!"),
+            Delivered::PostTo("c-agents", "u-matt", "Thanks!", Err(WHY)),
+            Delivered::PostTo("c-agents", "u-matt", "Thank you.", Ok(url)),
         ],
         "",
     );
-    ui.wait_until("the second post", |window, _, _| {
-        is_visible(window, "post-4")
-    });
+    ui.wait_for_label("posted-5", "Couldn't post to #agents");
     ui.wait_for_session("its end", |session| !session.state().is_busy());
     ui.settle();
+    ui.shot("wide");
+    assert_eq!(ui.label("posted-1").as_deref(), Some("2 posts to #agents"));
+    assert_eq!(ui.label("posted-6").as_deref(), Some("Posted to #agents"));
     ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
+
+    let open = |ui: &mut Harness, line| {
+        ui.click(line);
+        ui.wait_until("the post", |window, _, _| {
+            is_usable(window, "messages-close")
+        });
+        ui.settle();
+    };
+    open(&mut ui, "posted-1");
+    ui.shot("open");
+    assert_eq!(ui.label("said-0").as_deref(), Some(FIXED));
+    assert_eq!(ui.label("said-0-mentions").as_deref(), Some("@matt"));
+    ui.act(|window, _| assert!(is_visible(window, "said-1-discord")));
+    ui.click("messages-close");
+    scale_window(&mut ui, 100, (390., 700.));
+    ui.settle();
+    ui.shot("phone");
+    open(&mut ui, "posted-5");
+    ui.shot("failed-phone");
+    assert_eq!(ui.label("said-0-failed").as_deref(), Some(WHY));
 }
 
 /// The text on the clipboard.
@@ -1141,7 +1161,7 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
     let id = ui.session().id().clone();
     let told = [
         Delivered::Prompt(TOLD),
-        Delivered::PostTo("c-agents", "u-matt", POSTED),
+        Delivered::Post("matt", POSTED, Ok(())),
         // It has John in its text, so not above it again.
         Delivered::Post("john", "@john it is out.", Ok(())),
     ];
@@ -1360,6 +1380,27 @@ fn reconnect_chat(ui: &mut Harness, id: &SessionId) {
     ui.fake().fall_behind(id);
     ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
     ui.wait_for_session("caught up", |session| !session.is_replaying());
+}
+
+/// What the bot wrote while the chat followed nothing shows once it is back.
+#[test]
+fn an_answer_that_came_while_away_shows() {
+    let (mut ui, id) = open_chat("bot-away");
+    let answered = [
+        Delivered::Prompt("How?"),
+        Delivered::Post("", "Like this.", Ok(())),
+    ];
+    ui.fake().deliver_messages(&id, &answered, "Done");
+    ui.wait_until("an answer", |w, _, _| is_visible(w, "post-1"));
+    ui.settle();
+    let entries = ui.session().entries().len();
+    let attached = ui.fake().attaches(id.as_str());
+    ui.fake().fall_behind(&id);
+    let asked = [Delivered::Prompt("And now?")];
+    ui.fake().deliver_messages(&id, &asked, "I wrote this.");
+    ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
+    let wrote = SharedString::from(format!("unsent-{}", entries + 1));
+    ui.wait_until("what it wrote", |w, _, _| is_visible(w, wrote.clone()));
 }
 
 /// Dots end with the post, not the turn. Only a new live delivery moves,

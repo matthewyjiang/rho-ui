@@ -16,12 +16,6 @@ pub(crate) struct Ix {
 }
 
 impl Ix {
-    /// The one at `now` before any older history came.
-    #[cfg(test)]
-    pub(crate) fn first(now: usize) -> Self {
-        Self { now, paged: 0 }
-    }
-
     /// The one `n` after it.
     pub(crate) fn plus(self, n: usize) -> Self {
         Self {

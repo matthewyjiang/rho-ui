@@ -1080,7 +1080,7 @@ impl PullRequests {
         self.unlisted(tree, &link::id_at(page)?, page, part, cx)
     }
 
-    /// Rail cards identify the PR even when its address differs from the
+    /// The transcript's news identifies the PR even when its address differs from the
     /// one the forge lists. The same parts can open here as for a web link.
     pub(crate) fn at_card(
         &self,

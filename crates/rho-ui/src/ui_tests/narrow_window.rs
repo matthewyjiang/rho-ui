@@ -2,7 +2,7 @@
 //! sidebar and the right panel lie over the page, and Settings shows its
 //! list, then a page.
 
-use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
+use gpui_kit::{point, InputEvent as _, MouseButton, Point, TouchEvent, TouchPhase};
 
 use super::*;
 use crate::keys::AsPage;
@@ -11,7 +11,7 @@ pub(super) const PHONE: (f32, f32) = (390., 844.);
 const ROW: &str = "session-local-s1";
 const BESIDE: &str = "beside-side";
 /// How long a finger's tap is.
-const TAP: Duration = Duration::from_millis(50);
+pub(super) const TAP: Duration = Duration::from_millis(50);
 
 /// A phone's window, with a session listed.
 fn start(name: &'static str) -> Harness {
@@ -35,6 +35,11 @@ fn open_sidebar_from(ui: &mut Harness, first: &'static str) {
 /// on, a long press.
 pub(super) fn finger(ui: &mut Harness, id: &'static str, held: Duration) {
     let position = ui.bounds_of(id).center();
+    finger_at(ui, position, held);
+}
+
+/// [`finger`], at `position`.
+pub(super) fn finger_at(ui: &mut Harness, position: Point<Pixels>, held: Duration) {
     let touch = |ui: &mut Harness, phase| {
         ui.act(|window, cx| {
             let touch = TouchEvent {

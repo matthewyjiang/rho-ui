@@ -1,16 +1,14 @@
 //! The transcript: a session's entries as rows in a scroller. Messages are
-//! drawn here; runs of tool calls and thoughts by [`crate::work`]; and on a
-//! rail by [`crate::rail`], the cards rho sends between replies, with the
-//! user messages the person didn't write. When a turn finishes, its working
-//! folds behind a line under its prompt that sums it up ([`finished`]);
+//! drawn here; runs of tool calls and thoughts by [`crate::work`]; and what
+//! Rho and other sessions told this one by [`told`]. When a turn finishes,
+//! its working folds behind a line under its prompt that sums it up ([`finished`]);
 //! what a running one does stands at the end ([`crate::live`]). This owns
 //! what the user opened and folded, the turns' lengths, and the user
 //! messages' attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
-//! in the rail's faint small style: a reply in its top right corner, in
-//! the column the rail's times make, and a user message or a bot's beside
-//! its bubble. Its ⋯ menu shows with it ([`more`]). On a
+//! faint and small: a reply in its top right corner, and a user message or
+//! a bot's beside its bubble. Its ⋯ menu shows with it ([`more`]). On a
 //! phone's page ([`Room::Page`]) that column would take a fifth of the
 //! text's width for what a finger can't hover, so what a message shows when
 //! reached for is on a line under it ([`reach_line`]).
@@ -25,7 +23,7 @@
 //! parts near the window.
 
 mod ahead;
-mod chat;
+pub(crate) mod chat;
 mod child_card;
 pub(crate) mod find;
 mod finished;
@@ -44,6 +42,7 @@ pub(crate) mod session_links;
 pub(crate) mod streaming;
 pub(crate) mod tail;
 mod texts;
+mod told;
 pub(crate) mod turn_rail;
 mod video;
 mod video_block;
@@ -83,6 +82,7 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
     separator::Separator,
     text::{MarkdownExtensions, TextView, TextViewMotion, TextViewState, TextViewStyle},
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -104,18 +104,16 @@ use crate::{
     attachments::Preview,
     decoded, figures,
     fold::Folding,
-    lightbox, link_menu,
+    lightbox, link, link_menu,
     menus::DropdownMenu as _,
     motion,
     on_reach::{OnReach, Reach},
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
-    plain,
-    rail::{self, Card, Railed},
     settings::Settings,
     surface_view::Surfaces,
-    usage,
+    time, usage,
     window_fit::Room,
     words::counted,
     work::{
@@ -129,7 +127,7 @@ pub(crate) use ahead::BuildItem;
 pub(crate) use child_card::{Linked, LinkedPr};
 pub(crate) use scroll::{pad_row, WheelTurn};
 
-use find::{CardPart, Field, Find};
+use find::Find;
 pub(crate) use ix::Ix;
 use ix::Names;
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
@@ -297,12 +295,6 @@ pub(crate) fn small_text(cx: &App) -> Pixels {
     cx.theme().font_size * 0.875
 }
 
-/// The body size of a card's body: `text_xs`, 0.75 rem, which the rail's
-/// detail panel sets for the rest of it.
-fn xsmall_text(cx: &App) -> Pixels {
-    cx.theme().font_size * 0.75
-}
-
 /// How long a copy button shows a check after it copies, as Kit's own
 /// `Clipboard` does.
 pub(crate) const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -402,9 +394,25 @@ fn more(
                 None => menu,
             }
         });
-    let time = arrived.map(|at| rail::time_label(format!("{kind}-{ix}-time"), Some(at), cx));
+    let time = arrived.map(|at| time_label(format!("{kind}-{ix}-time"), at, cx));
     let shown = h_flex().gap(space::SIBLING).child(button).children(time);
     OnReach::new(format!("{kind}-{ix}-more"), reach, shown)
+}
+
+/// A time as the messages show it, small and faint; it says it in full on its
+/// own hover, and to a screen reader. `id` is the element's, which its tooltip
+/// needs.
+fn time_label(id: String, at: chrono::DateTime<chrono::Utc>, cx: &App) -> impl IntoElement {
+    let stamp = SharedString::from(time::stamp(at));
+    div()
+        .id(SharedString::from(id))
+        .test_support()
+        .flex_none()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(time::clock(at))
+        .aria_label(stamp.clone())
+        .tooltip(move |window, cx| Tooltip::new(stamp.clone()).build(window, cx))
 }
 
 /// What a click in the transcript asks for.
@@ -414,11 +422,9 @@ pub(crate) enum Action {
     Fold { row: usize, fold: Fold },
     /// Open or fold a finished turn's working.
     Worked { turn: usize },
-    /// Open or close card `entry`'s body under its row on the rail, or
-    /// handoff `entry`'s summary under its notice.
+    /// Open or close handoff `entry`'s summary under its notice, or the
+    /// earlier messages from Discord that entry `entry` has.
     Card { entry: usize },
-    /// Unfold the folded cards of the run that card `entry` opens.
-    Unfold { entry: usize },
 }
 
 /// Carries out an [`Action`]; the session view owns the transcript.
@@ -428,12 +434,12 @@ pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 pub(crate) type CopyText = Rc<dyn Fn(Ix, &App) -> SharedString>;
 
 /// What a click in the transcript calls: `act` for what changes the
-/// transcript, `open` for what a card on the rail is about, which the
+/// transcript, `open` for what a line, a card or a step links, which the
 /// session view opens, and `moves` for a message's moves along the
 /// session's tree.
 pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
-    pub(crate) open: rail::OpenHandler,
+    pub(crate) open: link::OpenHandler,
     pub(crate) copy_text: CopyText,
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
@@ -506,23 +512,17 @@ pub(crate) struct Transcript {
     items: Rc<RefCell<Items>>,
     /// Per row: whether a work row lists its steps.
     steps: Vec<Disclosure>,
-    /// Per entry: whether a step shows its details, a card its body, or
-    /// a handoff its summary.
+    /// Per entry: whether a step shows its details, or a handoff its
+    /// summary.
     details: Vec<Disclosure>,
-    /// The runs of cards the user unfolded, by their first card's entry:
-    /// one opened stays open.
-    unfolded: HashSet<usize>,
-    /// Per card row drawn since its run last changed: its run's first row
-    /// and where the run's cards go ([`rail::places`]). A folded card is
-    /// an empty row, so every one in view draws each frame: placing its
-    /// run each time would cost the run's length per row.
-    placed: RefCell<HashMap<usize, PlacedRun>>,
+    /// The lines of what the session was told, by the rows they depend on.
+    scopes: RefCell<told::Scopes>,
+    /// Whether each turn says how it ended, once it did: a Rho from before
+    /// 3.33 says so only of those that end while this is open.
+    pub(crate) tells_ends: bool,
     /// Per child's card drawn since its result came: the result's gist,
     /// read once rather than each frame.
     excerpts: RefCell<HashMap<usize, Option<SharedString>>>,
-    /// Per message on the rail, by its ID: its first words, read once
-    /// rather than each frame and each search.
-    leads: RefCell<HashMap<String, SharedString>>,
     /// Per turn: how its working shows once it finished.
     worked: Vec<Working>,
     /// How the turn was cut short that the box over the composer is about.
@@ -560,8 +560,8 @@ pub(crate) struct Transcript {
     linked_titles: HashMap<String, Arc<str>>,
     /// Titles for messages sent without one from a linked machine, by message id.
     senders: HashMap<String, SharedString>,
-    /// Per entry: a message's text, or a card's body, with one for each
-    /// part of a reply; none for anything else.
+    /// Per entry: a message's text, with one for each part of a reply; none
+    /// for anything else.
     markdown: Vec<Vec<Markdown>>,
     /// What the session's tree lets each prompt's message do, by the
     /// message's ID ([`Self::set_marks`]).
@@ -647,11 +647,10 @@ impl Transcript {
             items: Rc::default(),
             steps: Vec::new(),
             details: Vec::new(),
-            unfolded: HashSet::new(),
             names: Names::default(),
-            placed: RefCell::default(),
+            scopes: RefCell::default(),
+            tells_ends: true,
             excerpts: RefCell::default(),
-            leads: RefCell::default(),
             worked: Vec::new(),
             boxed: None,
             clock: TurnClock::default(),
@@ -928,6 +927,7 @@ impl Transcript {
         }
         self.sessions = sessions;
         self.senders = senders;
+        self.scopes.get_mut().clear();
         self.remeasure_children(entries, cx);
         true
     }
@@ -1041,23 +1041,6 @@ impl Transcript {
         }
     }
 
-    /// Unfolds the run of cards whose first is entry `first`; whether it
-    /// was folded.
-    fn unfold_run(&mut self, first: usize) -> bool {
-        let folded = self.unfolded.insert(first);
-        if folded {
-            self.placed.get_mut().clear();
-        }
-        folded
-    }
-
-    fn is_wake_row(&self, row: usize, entries: &[Entry]) -> bool {
-        matches!(
-            self.timeline.rows().get(row),
-            Some(Row::Message(entry)) if matches!(entries.get(*entry), Some(Entry::Wake(_)))
-        )
-    }
-
     /// The surface row `row` is for, if it is a surface's row.
     fn surface_row<'a>(&self, row: usize, entries: &'a [Entry]) -> Option<&'a SurfaceRef> {
         let Row::Message(entry) = self.timeline.rows().get(row)? else {
@@ -1119,7 +1102,7 @@ impl Transcript {
         }
         let rows = self.timeline.rows().len();
         let counts: Vec<usize> = (rows - synced.added..rows)
-            .map(|row| self.item_count(row))
+            .map(|row| self.item_count(row, entries))
             .collect();
         let added = self.items.borrow_mut().extend(counts);
         self.splice(added, cx);
@@ -1148,18 +1131,6 @@ impl Transcript {
                 self.remeasure(self.timeline.turn_rows(newest), cx);
             }
         }
-        // A row added after a card changes its run: a card that joins it
-        // moves the run's end and may fold some of it, so the run's rows
-        // are placed and draw anew; a wake the run explains takes the
-        // run's gap ([`Self::keeps_gap_below`]).
-        if synced.added > 0 {
-            self.placed.get_mut().clear();
-        }
-        if let Some(before) = (rows - synced.added).checked_sub(1) {
-            if synced.added > 0 && self.card_at(before, entries).is_some() {
-                self.remeasure(self.run_of(before, entries), cx);
-            }
-        }
         // A child's card added under another joins its box: the box's
         // first card counts it, and the one above loses its gap.
         let first_new = rows - synced.added;
@@ -1169,76 +1140,18 @@ impl Transcript {
             }
         }
         self.find_changed(seen_entries..entries.len(), entries, cx);
-    }
-
-    /// The rail row `row` shows, if it shows one, with its entry: a card,
-    /// or a plain notice, which sits on the rail too ([`Notice::is_card`]).
-    fn card_at<'a>(&self, row: usize, entries: &'a [Entry]) -> Option<(usize, Railed<'a>)> {
-        let Row::Message(entry) = self.timeline.rows().get(row)? else {
-            return None;
-        };
-        self.railed(entries.get(*entry)?)
-            .map(|railed| (*entry, railed))
-    }
-
-    /// `entry` on the rail, if it sits there ([`Railed::of`]).
-    fn railed<'a>(&self, entry: &'a Entry) -> Option<Railed<'a>> {
-        Railed::of(
-            entry,
-            |message| self.senders.get(message.id()).cloned(),
-            |message| {
-                self.leads
-                    .borrow_mut()
-                    .entry(message.id().to_owned())
-                    .or_insert_with(|| {
-                        plain::lead(message.text(), plain::Lead::Words).unwrap_or_default()
-                    })
-                    .clone()
-            },
-        )
-    }
-
-    /// The rows of the run of cards around `row`: the cards between two
-    /// other rows, such as replies. It costs the run's length, not the
-    /// transcript's.
-    fn run_of(&self, row: usize, entries: &[Entry]) -> Range<usize> {
-        let is_card = |row: usize| self.card_at(row, entries).is_some();
-        let mut start = row;
-        while start > 0 && is_card(start - 1) {
-            start -= 1;
+        if !live && feed == Feed::Live {
+            // Turns that ended as history replayed were never told so here.
+            self.retell(0..rows, entries, cx);
+        } else if synced.added > 0 {
+            self.retell(first_new..rows, entries, cx);
         }
-        let mut end = row + 1;
-        while is_card(end) {
-            end += 1;
-        }
-        start..end
     }
 
-    /// Whether `row` keeps a gap below it. Rows do, but a rail row only at
-    /// the end of its run, and not above a wake it explains, whose own
-    /// row, which draws nothing else, is the gap. A child's card keeps none
-    /// above another in its box.
+    /// Whether `row` keeps a gap below it: every row but a child's card above
+    /// another in its box.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
-        if self.child_at(row, entries).is_some() {
-            return self.box_below(row, entries).is_none();
-        }
-        let gap_goes_on =
-            self.card_at(row + 1, entries).is_some() || self.is_explained_wake(row + 1, entries);
-        self.card_at(row, entries).is_none() || !gap_goes_on
-    }
-
-    /// Whether `row` is a wake under a card: the run of rail rows right
-    /// above it holds one. The card says why rho continued, so the wake
-    /// draws no line of its own: only its turn's, once it finished. A plain
-    /// notice, the daemon's or rho-ui's own, sits on the rail too, but says
-    /// nothing of why rho went on, so a wake with no card above it keeps its
-    /// line, and no turn starts unexplained. It costs the run's length.
-    fn is_explained_wake(&self, row: usize, entries: &[Entry]) -> bool {
-        self.is_wake_row(row, entries)
-            && (0..row)
-                .rev()
-                .map_while(|above| self.card_at(above, entries))
-                .any(|(_, railed)| railed.explains_wake())
+        self.child_at(row, entries).is_none() || self.box_below(row, entries).is_none()
     }
 
     /// Drops the rows from entry `from` on, for a replay to build them again.
@@ -1261,9 +1174,7 @@ impl Transcript {
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
         self.details.truncate(from);
-        self.unfolded.retain(|&first| first < from);
         self.names.truncate(from);
-        self.placed.get_mut().clear();
         self.excerpts.get_mut().retain(|&entry, _| entry < from);
         self.attachments.truncate(from);
         self.markdown.truncate(from);
@@ -1278,14 +1189,10 @@ impl Transcript {
         self.clock.truncate(turns);
         let gone = self.items.borrow_mut().truncate(rows);
         self.splice(gone, cx);
-        // A run of work may have lost steps, and a run of cards the cards
-        // that folded.
+        self.retell(rows.saturating_sub(1)..rows, entries, cx);
+        // A run of work may have lost steps.
         if let Some(last) = rows.checked_sub(1) {
-            let run = match self.card_at(last, entries) {
-                Some(_) => self.run_of(last, entries),
-                None => last..rows,
-            };
-            self.remeasure(run, cx);
+            self.remeasure(last..rows, cx);
             // A box of children's cards may have lost its last ones.
             if let Some(child) = self.shown_above(rows, entries) {
                 if self.child_at(child, entries).is_some() {
@@ -1332,6 +1239,10 @@ impl Transcript {
         }
         if let Some(row) = self.timeline.row_of(ix) {
             self.remeasure(row..row + 1, cx);
+            // One that grows moves no line.
+            if !matches!(entries[ix], Entry::Agent(_) | Entry::Thought(_)) {
+                self.retell(row..row + 1, entries, cx);
+            }
         }
     }
 
@@ -1414,7 +1325,9 @@ impl Transcript {
         }
         let relayout = cx.observe(&text, move |text, cx| {
             let row = at.get();
-            let item = items.borrow().of(row..row + 1).start + part;
+            let Some(item) = items.borrow().of(row..row + 1).nth(part) else {
+                return;
+            };
             if empty && !text.read(cx).is_parsing() {
                 empty = false;
                 scroll.filled(item, cx);
@@ -1459,9 +1372,11 @@ impl Transcript {
         }
         self.markdown[ix].truncate(count);
 
-        let count = self.item_count(row);
-        let resized = self.items.borrow_mut().resize(row, count);
-        self.splice(resized, cx);
+        // One that a chat leaves out stays so ([`Self::retell`]).
+        if !self.items.borrow().of(row..row + 1).is_empty() {
+            let resized = self.items.borrow_mut().resize(row, count.max(1));
+            self.splice(resized, cx);
+        }
     }
 
     /// Changes the scroller's items as [`Items`] changed.
@@ -1481,8 +1396,13 @@ impl Transcript {
     }
 
     /// How many of the scroller's items `row` takes: one, but one for each
-    /// part of a reply.
-    fn item_count(&self, row: usize) -> usize {
+    /// part of a reply, and none if a chat leaves it out. The scroller lays
+    /// out all it has in view at each frame, and any number of rows of no
+    /// height are in view.
+    fn item_count(&self, row: usize, entries: &[Entry]) -> usize {
+        if self.is_left_out(row, entries) {
+            return 0;
+        }
         match self.timeline.rows().get(row) {
             Some(Row::Message(entry)) => self.markdown.get(*entry).map_or(1, Vec::len).max(1),
             Some(Row::Work(_)) | None => 1,
@@ -1732,11 +1652,6 @@ impl Transcript {
                 let row = self.timeline.row_of(entry)?;
                 row..row + 1
             }
-            Action::Unfold { entry } => {
-                let row = self.timeline.row_of(entry)?;
-                self.unfold_run(entry);
-                self.run_of(row, entries)
-            }
         })
     }
 
@@ -1850,7 +1765,7 @@ impl Transcript {
         // is known as that only once the page with its prompt lands, and what
         // its rows hold is kept under the fold ([`Ix`]).
         let set_back = self.is_set_back(row, entries);
-        let row_content = (!hidden && !self.is_explained_wake(row, entries)).then(|| {
+        let row_content = (!hidden).then(|| {
             let content = Rc::clone(content);
             let fold = Folding::new(self.item_id(drawn, part), shows, move |window, cx| {
                 let content = content(place, window, cx);
@@ -1997,6 +1912,11 @@ impl Transcript {
         if let Some(said) = self.render_said(place, entries, handlers, window, cx) {
             return said;
         }
+        if let Row::Message(ix) = drawn {
+            if let Some(told) = self.render_told(row, *ix, entries, &handlers.open, cx) {
+                return told;
+            }
+        }
         let room = Room::of(window);
         let phase = if ends_row {
             self.phase(row)
@@ -2005,15 +1925,6 @@ impl Transcript {
         };
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
-                railed if self.railed(railed).is_some() => {
-                    self.render_card(row, *entry, entries, handlers, room, cx)
-                }
-                Entry::Wake(wake) => {
-                    let titles: Vec<_> = (wake.children(entries))
-                        .map(|call| child_card::title(call, self.linked(call)))
-                        .collect();
-                    wake_line(self.ix(*entry), wake.returned(), &titles, cx)
-                }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
                 Entry::Agent(message)
@@ -2147,154 +2058,6 @@ impl Transcript {
         }
         .render(cx)
     }
-
-    /// The run of cards at `row`, placed once, then looked up until the
-    /// run changes.
-    fn placed(&self, row: usize, entries: &[Entry]) -> PlacedRun {
-        if let Some(run) = self.placed.borrow().get(&row) {
-            return run.clone();
-        }
-        let run = self.run_of(row, entries);
-        let sizes: Vec<_> = run
-            .clone()
-            .filter_map(|row| self.card_at(row, entries))
-            .map(|(_, railed)| rail::RunCard::of(&railed))
-            .collect();
-        let first = self.card_at(run.start, entries).map(|(entry, _)| entry);
-        let shown = if first.is_some_and(|first| self.unfolded.contains(&first)) {
-            Disclosure::Open
-        } else {
-            Disclosure::Folded
-        };
-        let placed = PlacedRun {
-            start: run.start,
-            places: rail::places(&sizes, shown).into(),
-        };
-        let mut cache = self.placed.borrow_mut();
-        for row in run {
-            cache.insert(row, placed.clone());
-        }
-        placed
-    }
-
-    /// Card `ix`, at `row`, on the rail with the rest of its run: its row,
-    /// the row that folds it with the run's other cards that may fold, or nothing
-    /// while it is folded. An open card shows its body under its row.
-    fn render_card(
-        &self,
-        row: usize,
-        ix: usize,
-        entries: &[Entry],
-        handlers: &Handlers,
-        room: Room,
-        cx: &App,
-    ) -> AnyElement {
-        let Handlers { act, open, .. } = handlers;
-        let PlacedRun { start, places } = self.placed(row, entries);
-        // A run spans only card rows.
-        let railed = |at: usize| self.card_at(start + at, entries).map(|(_, railed)| railed);
-        let first = self.card_at(start, entries).map_or(ix, |(entry, _)| entry);
-        match &places[row - start] {
-            // An empty row. When it ends the run, it carries the gap below
-            // the run (see `keeps_gap_below`).
-            rail::Place::Hidden => div().into_any_element(),
-            rail::Place::Fold { ends, folded } => {
-                let folded: Vec<Card<'_>> = folded
-                    .iter()
-                    .filter_map(|&at| self.card_at(start + at, entries))
-                    .map(|(entry, railed)| Card::of(self.ix(entry), &railed))
-                    .collect();
-                let act = Rc::clone(act);
-                let action = Action::Unfold { entry: first };
-                let unfold = move |window: &mut Window, cx: &mut App| act(action, window, cx);
-                rail::fold_row(
-                    &folded,
-                    *ends,
-                    unfold,
-                    |row| self.keys.mark(row, action, cx),
-                    cx,
-                )
-            }
-            rail::Place::Card(ends) => {
-                let Some(railed) = railed(row - start) else {
-                    return div().into_any_element();
-                };
-                let name = self.ix(ix);
-                let card = Card::of(name, &railed);
-                let shows = self.details.get(ix).is_some_and(|shows| shows.is_open());
-                let body = match self.text(ix, 0) {
-                    None => rail::Body::None,
-                    Some(text) => {
-                        let act = Rc::clone(act);
-                        let on_toggle: rail::ToggleHandler = Rc::new(move |window, cx| {
-                            act(Action::Card { entry: ix }, window, cx);
-                        });
-                        if shows {
-                            let detail = decoded::text_view(text)
-                                .style(message_style(xsmall_text(cx), cx))
-                                .code_block_actions(code_actions)
-                                .on_link_click(link_menu::on_url_click(&self.links))
-                                .selectable(true)
-                                // A message's paths link as its bubble's would.
-                                .when(matches!(railed, Railed::Message { .. }), |text| {
-                                    text.markdown_extensions(message_extensions(
-                                        &self.pictures,
-                                        &self.links,
-                                        ix,
-                                        &self.find,
-                                    ))
-                                });
-                            let detail = div()
-                                .when_some(self.find.text_color(ix, cx), Styled::text_color)
-                                .child(detail)
-                                .into_any_element();
-                            rail::Body::Open(on_toggle, detail)
-                        } else {
-                            rail::Body::Shut(on_toggle)
-                        }
-                    }
-                };
-                let marks = |n| rail::LineMarks {
-                    chip: self.find.marks(name, Field::Card(n, CardPart::Chip), cx),
-                    text: self.find.marks(name, Field::Card(n, CardPart::Text), cx),
-                };
-                let offer = match railed {
-                    Railed::Message { .. } => self.offer(ix, entries, &handlers.moves),
-                    Railed::Card(_) => None,
-                };
-                // A message the person didn't write can't be asked again:
-                // it offers a rewind to before it, and its versions.
-                let moves = offer.as_ref().and_then(|offer| moves::rewind(name, offer));
-                let versions = offer.as_ref().and_then(|offer| {
-                    offer
-                        .marks
-                        .version
-                        .map(|version| moves::switcher(name, version, offer, cx))
-                });
-                rail::CardRows {
-                    card: &card,
-                    keys: &self.keys,
-                    action: Action::Card { entry: ix },
-                    marks: &marks,
-                    ends: *ends,
-                    body,
-                    on_open: Rc::clone(open),
-                    moves,
-                    versions,
-                    room,
-                }
-                .render(cx)
-            }
-        }
-    }
-}
-
-/// A run of cards, placed: its first row, and where each of its cards
-/// goes.
-#[derive(Clone, Debug)]
-struct PlacedRun {
-    start: usize,
-    places: Rc<[rail::Place]>,
 }
 
 /// Whether a row is still being written.
@@ -2399,7 +2162,8 @@ struct Shown<'a> {
 
 /// The Markdown `entry` shows, each part to draw as an item of its own: a
 /// reply's text in the parts [`parts::split`] gives, a user message's text
-/// or a notice's detail whole, in its bubble or card.
+/// whole, in its bubble; none for what another session or Rho wrote, which
+/// has a line ([`told`]).
 fn markdown_parts<'a>(
     entry: &'a Entry,
     ix: usize,
@@ -2423,11 +2187,14 @@ fn markdown_parts<'a>(
         Entry::User(message) if message.asked().is_some() => {
             chat::task(entry).filter(|text| !text.is_empty())
         }
-        Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
+        Entry::User(message) => {
+            Some(message.text()).filter(|text| message.origin().is_none() && !text.is_empty())
+        }
+        // A line, which opens it.
+        Entry::Tool(_) if chat::posted_to(entry).is_some() => None,
         Entry::Tool(tool) => {
             (tool.post().map(|post| post.text.as_str())).filter(|text| !text.is_empty())
         }
-        Entry::Notice(notice) => notice.description(),
         // Only a handoff that completed shows its summary.
         Entry::Handoff(Handoff {
             moves,
@@ -2439,6 +2206,7 @@ fn markdown_parts<'a>(
         | Entry::Compaction(_)
         | Entry::Surface(_)
         | Entry::Child(_)
+        | Entry::Notice(_)
         | Entry::Wake(_) => None,
     };
     whole.into_iter().collect()
@@ -2525,7 +2293,7 @@ const TIME_LANE_REMS: f32 = 4.25;
 
 /// Part `shown.part` of reply `ix`, which arrived at `arrived`: its text,
 /// and a lane at its end holding its ⋯ button and the time on the first part,
-/// centered on the first line and ending on the rail's column of times. Every
+/// centered on the first line and ending on one column of times. Every
 /// part keeps the lane, time or not, so a reply's text and code blocks end on
 /// one edge while the time fits it, and the time never covers them. On a
 /// phone's page there is no lane: the last part has a [`reach_line`].
@@ -2627,33 +2395,6 @@ const REACH_LINE_IN_GAP: Rems = space::GROUP;
 /// moves nothing.
 fn reach_line(more: OnReach) -> gpui_kit::Div {
     h_flex().min_h(REACH_LINE).child(more)
-}
-
-/// A wake no card above explains ([`Transcript::is_explained_wake`]),
-/// entry `ix`: named by the `returned` agents whose results opened its
-/// turn, as their cards title them, `titles`, or else a turn rho began of
-/// its own.
-fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyElement {
-    let (icon, text): (_, SharedString) = match (returned, titles) {
-        (0, _) => (Lucide::Bell, "Rho continued on its own".into()),
-        (1, [title]) => (Lucide::CornerDownLeft, format!("{title} returned").into()),
-        (1, _) => (Lucide::CornerDownLeft, "An agent returned".into()),
-        (several, _) => (
-            Lucide::CornerDownLeft,
-            format!("{several} agents returned").into(),
-        ),
-    };
-    h_flex()
-        .id(SharedString::from(format!("wake-{ix}")))
-        .test_support()
-        .aria_label(text.clone())
-        .min_w_0()
-        .gap_2()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(icon).xsmall().flex_shrink_0())
-        .child(div().min_w_0().truncate().child(text))
-        .into_any_element()
 }
 
 /// User message `ix`'s `bubble`, with what shows once it is reached for: its

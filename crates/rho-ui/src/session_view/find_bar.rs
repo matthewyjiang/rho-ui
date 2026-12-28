@@ -46,10 +46,10 @@ impl FindBar {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.find_query(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => {
-                        this.find_step(Direction::Next, cx);
+                        this.find_step(Direction::Next, window, cx);
                     }
                     InputEvent::PressEnter { shift: true, .. } => {
-                        this.find_step(Direction::Previous, cx);
+                        this.find_step(Direction::Previous, window, cx);
                     }
                     InputEvent::Focus | InputEvent::Blur => {}
                 },
@@ -122,7 +122,9 @@ impl FindBar {
                 .accessibility_label(tooltip)
                 .tooltip(tooltip)
                 .disabled(none)
-                .on_click(cx.listener(move |this, _, _, cx| this.find_step(direction, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.find_step(direction, window, cx);
+                }))
         };
         let previous = step(
             "find-previous",
@@ -139,9 +141,13 @@ impl FindBar {
         div()
             .id("find-bar")
             .test_support()
-            // The field lets Escape go up to here, which closes the bar
-            // rather than stopping the turn.
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
+            // The field lets Escape go up to here, which closes what a match
+            // opened, then the bar, rather than stopping the turn.
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if !this.close_messages(window, cx) {
+                    this.close_find(window, cx);
+                }
+            }))
             .w_full()
             .px_4()
             .py_2()

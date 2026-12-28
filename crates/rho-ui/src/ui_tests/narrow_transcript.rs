@@ -1,7 +1,7 @@
 //! The transcript on a phone's page, where text has the width to itself.
 
 use gpui_kit::point;
-use rho_ui_core::fake_daemon::{tree_start, tree_turn, FakeCard, FakeSubject, StreamPart, CARDS};
+use rho_ui_core::fake_daemon::{tree_start, tree_turn, StreamPart};
 
 use super::{
     history::{hover, message_menu, offers_moves, tap},
@@ -33,8 +33,7 @@ fn words_in_view(ui: &mut Harness, id: &SharedString) -> String {
     words
 }
 
-/// A finger can't hover, so what a message or a card shows on hover shows on
-/// a tap: under its text, which has the whole width, and moving none of it.
+/// A finger can't hover, so what a message shows on hover shows on a tap: under its text, which has the whole width, and moving none of it.
 #[test]
 fn a_tap_on_a_phones_page_shows_what_hovering_would() {
     let script = Script {
@@ -78,17 +77,6 @@ fn a_tap_on_a_phones_page_shows_what_hovering_would() {
         unreachable!("it is a reply");
     };
     assert_eq!(copied.as_deref(), Some(reply.text()));
-
-    let opens = "card-n-question-open-0";
-    ui.act(|window, _| assert!(!is_visible(window, opens)));
-    tap(&mut ui, &"card-n-question-line-0".into());
-    ui.settle();
-    shots(&mut ui, "card");
-    ui.act(|window, _| assert!(is_visible(window, opens), "a tap shows Open session"));
-    tap(&mut ui, &opens.into());
-    ui.wait_for_session("the session the question is from", |session| {
-        session.id().as_str() == "s1"
-    });
 }
 
 /// Code and tables have the whole width too, and wrap in it. A table has room
@@ -179,12 +167,6 @@ fn a_phones_reply_stays_as_its_turn_ends() {
 /// all that hovering shows in a wider window is within its reach too.
 #[test]
 fn a_mouse_reaches_in_a_narrow_window_what_it_does_in_a_wide_one() {
-    // The last of them is a subagent's that stopped, with no session.
-    let stopped = FakeCard {
-        id: "n-stopped",
-        subject: FakeSubject::Session("s1"),
-        ..CARDS[CARDS.len() - 1]
-    };
     let mut ui = Harness::start("narrow-mouse", Script::default());
     new_session_with(&mut ui, "cards");
     ui.wait_for_session("the cards", |session| {
@@ -192,11 +174,6 @@ fn a_mouse_reaches_in_a_narrow_window_what_it_does_in_a_wide_one() {
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
     let reply = ui.session().entries().len() - 1;
-    let id = ui.session().id().clone();
-    ui.fake().send_card(&id, &stopped);
-    ui.wait_for_session("the stopped session's card", |session| {
-        matches!(session.entries().last(), Some(Entry::Notice(_)))
-    });
     scale_window(&mut ui, 100, (700., 900.));
 
     let shows = |ui: &mut Harness, on: String, shown: &[String]| {
@@ -219,20 +196,6 @@ fn a_mouse_reaches_in_a_narrow_window_what_it_does_in_a_wide_one() {
     let more = [format!("reply-{reply}-more")];
     shows(&mut ui, format!("reply-{reply}-text"), &more);
     shows(&mut ui, "user-0".into(), &["user-0-more".into()]);
-    let fold = "rail-fold-card-n-pr-102";
-    shows(&mut ui, fold.into(), &[format!("{fold}-time")]);
-    ui.click(fold);
-    ui.settle();
-    // Nothing to open, neither a body nor a session.
-    let time = ["card-n-sweep-time-reach".into()];
-    shows(&mut ui, "card-n-sweep-line-0".into(), &time);
-    shots(&mut ui, "cards");
-
-    ui.act(|window, _| assert!(is_visible(window, "card-n-stopped-time")));
-    ui.click("card-n-stopped-open-0");
-    ui.wait_for_session("the session that stopped", |session| {
-        session.id().as_str() == "s1"
-    });
 }
 
 /// A prompt an earlier Rho saved has no time, and gets its moves only once the

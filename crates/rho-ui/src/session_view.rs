@@ -151,7 +151,7 @@ use crate::{
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, Shape},
-    keys,
+    keys, link,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
@@ -163,7 +163,6 @@ use crate::{
     pr_mark::{pr_pill, Watched},
     projects::Projects,
     pull_requests::{PrLink, PullRequests},
-    rail,
     rho_settings::RhoSettings,
     right_panel::{Owner, PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
@@ -1132,7 +1131,7 @@ impl SessionView {
                 }
             }),
             cx.observe_global::<Theme>(|this, cx| this.transcript.find_recolored(cx)),
-            cx.observe(transcript.scroller(), Self::scroller_changed),
+            cx.observe_in(transcript.scroller(), window, Self::scroller_changed),
             cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
                 this.transcript.picture_read(read, cx);
                 cx.notify();
@@ -1152,6 +1151,8 @@ impl SessionView {
         let sync = cx.observe_in(&sidebar, window, |this, _, window, cx| {
             this.sync_sessions(cx);
             this.transcript.sync_session_links(cx);
+            let entries = this.loading.drawn(&this.session).unwrap_or_default();
+            this.transcript.renamed(entries, cx);
             this.sync_runtime(cx);
             this.sync_listed(cx);
             this.sync_bot(window, cx);
@@ -2466,7 +2467,11 @@ impl SessionView {
             );
             let cut = self.session.cut_short().filter(|_| failed);
             self.transcript.set_boxed(cut);
+            self.transcript.tells_ends = self.daemon.info().tells_past_ends();
             self.transcript.sync(self.session.entries(), feed, cx);
+            if replaced {
+                self.close_story(window, cx);
+            }
             self.sync_messages(cx);
             self.sync_older(cx);
             if replaced {
@@ -4684,7 +4689,7 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.act(action, cx));
             })
         };
-        let open: rail::OpenHandler = {
+        let open: link::OpenHandler = {
             let view = view.clone();
             Rc::new(move |link, window, cx| {
                 let _ = view.update(cx, |this, cx| this.open_link(link.clone(), window, cx));
@@ -4755,17 +4760,17 @@ impl SessionView {
         }
     }
 
-    /// Opens what a card on the rail or a transcript step links: a session,
-    /// what was said with one, a tab of the session's browser in the right
+    /// Opens what a line, a card or a step of the transcript links: a session,
+    /// what was said with one, what some news says, a tab of the session's browser in the right
     /// panel, or a pull request there if it shows it, else in the browser.
     pub(crate) fn open_link(
         &mut self,
-        link: rail::Link,
+        link: link::Link,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let event = match link {
-            rail::Link::PullRequest { id, url } => {
+            link::Link::PullRequest { id, url } => {
                 let Some(link) = self
                     .panel_pull_requests(cx)
                     .and_then(|(prs, tree)| prs.at_card(&tree, &id, &url, cx))
@@ -4775,11 +4780,13 @@ impl SessionView {
                 };
                 SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
-            rail::Link::Messages(other, at) => return self.open_messages(other, at, window, cx),
-            rail::Link::Session(id) => SessionEvent::GoToSession(id),
-            rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
-            rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
-            rail::Link::Subagent { session, title } => {
+            link::Link::Messages(other, at) => return self.open_messages(other, at, window, cx),
+            link::Link::News(at, item) => return self.open_news(at, item, window, cx),
+            link::Link::Posts(at) => return self.open_posts(at, window, cx),
+            link::Link::Session(id) => SessionEvent::GoToSession(id),
+            link::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
+            link::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
+            link::Link::Subagent { session, title } => {
                 SessionEvent::OpenSubagent { session, title }
             }
         };
@@ -4989,10 +4996,20 @@ impl SessionView {
 impl SessionView {
     /// The transcript scrolled, or remeasured an item, as a text view does
     /// when its parse lands: find may have been waiting for that parse.
-    fn scroller_changed(&mut self, _: Entity<MessageScrollerState>, cx: &mut Context<'_, Self>) {
+    fn scroller_changed(
+        &mut self,
+        _: Entity<MessageScrollerState>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        let story = self.transcript.found_story(drawn);
         if self.transcript.find_reparsed(drawn, cx) {
+            let moved = self.transcript.found_story(drawn) != story;
             self.fetch_outputs(cx);
+            if moved {
+                self.show_found_story(window, cx);
+            }
         }
         self.older_scrolled(cx);
         if !self.transcript.scroller().read(cx).is_scrolled_up() {
@@ -5053,6 +5070,7 @@ impl SessionView {
         self.transcript
             .find_from(&query, self.session.entries(), from, cx);
         self.fetch_outputs(cx);
+        self.show_found_story(window, cx);
         cx.notify();
     }
 
@@ -5068,15 +5086,17 @@ impl SessionView {
         self.transcript.find(&query, drawn, cx);
         // A match may open its step.
         self.fetch_outputs(cx);
+        self.show_found_story(window, cx);
         self.seek_find(window, cx);
         cx.notify();
     }
 
     /// Moves to the next or previous match.
-    fn find_step(&mut self, direction: Direction, cx: &mut Context<'_, Self>) {
+    fn find_step(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_step(direction, drawn, cx);
         self.fetch_outputs(cx);
+        self.show_found_story(window, cx);
         cx.notify();
     }
 

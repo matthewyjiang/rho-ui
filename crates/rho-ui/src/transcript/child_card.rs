@@ -28,10 +28,10 @@ use rho_ui_core::{
 
 use super::{Ix, Transcript};
 use crate::design::{self, space};
+use crate::link::{Link, OpenHandler};
 use crate::plain;
 use crate::pr_mark::{mark_label, pr_mark};
 use crate::pull_requests::Mark;
-use crate::rail::{Link, OpenHandler};
 use crate::session_list::{plain_title, Status};
 use crate::sidebar::{self, child_marks, ends_mark, tally_words};
 

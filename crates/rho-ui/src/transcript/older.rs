@@ -99,7 +99,7 @@ impl Transcript {
             .splice(0..0, std::iter::repeat_n(Working::Folded, new_turns));
         self.clock.prepend(new_turns);
         self.line_moved(added, front - replaced, new_turns);
-        self.placed.get_mut().clear();
+        self.scopes.get_mut().clear();
         self.excerpts.get_mut().clear();
         // The latest handoff stays the latest; with none before, the page
         // may hold one.
@@ -154,7 +154,9 @@ impl Transcript {
         if let (Some(turn), Some((_, _, true))) = (joined_turn, read) {
             self.worked[turn] = Working::Kept;
         }
-        let counts: Vec<usize> = (0..front).map(|row| self.item_count(row)).collect();
+        let counts: Vec<usize> = (0..front)
+            .map(|row| self.item_count(row, entries))
+            .collect();
         let edit = self.items.borrow_mut().prepend(replaced, &counts);
         let read = read.and_then(|(item, down, _)| Some((edit.moved(item)?, down)));
         self.splice(edit, cx);
@@ -175,6 +177,8 @@ impl Transcript {
         self.scroll.remeasure(0..lead, cx);
         self.find_prepended(added, entries, cx);
         self.ending_changed(new_turns, entries, cx);
+        let seam = front - replaced;
+        self.retell(seam..seam + 1, entries, cx);
     }
 
     /// Takes `timeline`, built with older history; how many turns that added.
@@ -203,7 +207,6 @@ impl Transcript {
         if let Some(hold) = &mut self.release {
             hold.entry += added;
         }
-        self.unfolded = self.unfolded.iter().map(|card| card + added).collect();
         for diff in &mut self.diffs {
             diff.entry += added;
         }

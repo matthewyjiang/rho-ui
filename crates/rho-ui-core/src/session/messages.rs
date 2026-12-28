@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 use serde::Deserialize;
 
-use super::{Entry, Origin, ToolCall, ToolStatus};
+use super::{Entry, Notice, Origin, ToolCall, ToolStatus};
 use crate::SessionId;
 
 /// The input of a `sessions` call that says something to another session. Its
@@ -98,6 +98,19 @@ impl ToolCall {
 }
 
 impl Entry {
+    /// What it told this session, or this one sent with it, in Markdown.
+    pub fn said(&self) -> Option<&str> {
+        match self {
+            Self::Tool(tool) => match tool.post() {
+                Some(post) => Some(&post.text),
+                None => Some(&tool.sending.as_ref()?.text),
+            },
+            Self::User(message) => Some(message.text()),
+            Self::Notice(notice) => Some(notice.description().unwrap_or_else(|| notice.title())),
+            _ => None,
+        }
+    }
+
     /// The session a message went to with this entry, if one did.
     pub fn sent_to(&self) -> Option<&SessionId> {
         match self {
@@ -137,7 +150,7 @@ pub struct Said<'a> {
 
 /// Whether a card of a session that came to `outcome` has that session's own
 /// words, rather than rho's about it.
-fn speaks(outcome: NotificationOutcome) -> bool {
+pub fn speaks(outcome: NotificationOutcome) -> bool {
     use NotificationOutcome as Outcome;
     matches!(
         outcome,
@@ -174,11 +187,15 @@ pub fn said_with<'a>(entries: &'a [Entry], other: &SessionId) -> Vec<Said<'a>> {
                 (message.arrived(), Side::Ours, message.text())
             }
             Entry::Notice(notice) => {
-                match notice.subject()? {
-                    NotificationSubject::Session { id } if is_other(&id.clone().into()) => {}
-                    _ => return None,
+                let is_about = |subject: &NotificationSubject| {
+                    matches!(subject,
+                    NotificationSubject::Session { id } if is_other(&id.clone().into()))
+                };
+                let mut items = (notice.items().iter()).filter(|item| is_about(&item.subject));
+                let own = items.clone().any(|item| speaks(item.outcome));
+                if items.next().is_none() && !notice.subject().is_some_and(is_about) {
+                    return None;
                 }
-                let own = notice.items().iter().any(|item| speaks(item.outcome));
                 let (side, text) = match notice.description() {
                     Some(text) if own => (Side::Theirs, text),
                     text => (Side::Rho, text.unwrap_or_else(|| notice.title())),
@@ -195,6 +212,98 @@ pub fn said_with<'a>(entries: &'a [Entry], other: &SessionId) -> Vec<Said<'a>> {
         })
     };
     entries.iter().enumerate().filter_map(said).collect()
+}
+
+/// Whether `subject` is one thing, which other cards may be about too.
+fn is_known(subject: &NotificationSubject) -> bool {
+    use NotificationSubject as Subject;
+    matches!(
+        subject,
+        Subject::PullRequest { .. }
+            | Subject::Session { .. }
+            | Subject::Subagent { .. }
+            | Subject::Workflow { .. }
+            | Subject::Process { .. }
+            | Subject::Trigger { .. }
+    )
+}
+
+/// What `entry` tells of, one for each item of a card.
+fn subjects(entry: &Entry) -> impl Iterator<Item = &NotificationSubject> {
+    let notice = match entry {
+        Entry::Notice(notice) => Some(notice),
+        _ => None,
+    };
+    let items = notice.into_iter().flat_map(Notice::items);
+    items.map(|item| &item.subject)
+}
+
+/// What came of what entry `at` tells of, by item `item` of a card, or as a
+/// message no session it can name wrote, oldest first: each time Rho told of
+/// it, and what this session last wrote in the turn that read it.
+pub fn said_about(entries: &[Entry], at: usize, item: usize) -> Vec<Said<'_>> {
+    let about = entries.get(at).and_then(|entry| subjects(entry).nth(item));
+    let about = about.filter(|about| is_known(about));
+    let mut said = BTreeMap::new();
+    for (ix, entry) in entries.iter().enumerate() {
+        if ix != at && (about.is_none() || !subjects(entry).any(|told| Some(told) == about)) {
+            continue;
+        }
+        let at = match entry {
+            Entry::Notice(notice) => notice.arrived(),
+            Entry::User(message) => message.arrived(),
+            _ => continue,
+        };
+        let theirs = Said {
+            entry: ix,
+            at,
+            side: Side::Theirs,
+            text: entry.said().unwrap_or_default(),
+        };
+        said.insert(ix, theirs);
+        // The turn it began, or came in.
+        let before = |entry: &Entry| {
+            matches!(
+                entry,
+                Entry::Notice(_) | Entry::Compaction(_) | Entry::Handoff(_)
+            )
+        };
+        let mut read = ix + 1;
+        read += entries[read..]
+            .iter()
+            .take_while(|entry| before(entry))
+            .count();
+        if entries.get(read).is_some_and(Entry::opens_turn) {
+            read += 1;
+        } else {
+            read = ix + 1;
+        }
+        let turn = entries[read..].iter().enumerate();
+        let turn = turn.take_while(|(_, entry)| !entry.opens_turn());
+        // Where a bot's chat has what it sent, that shows there, not what it
+        // wrote for itself.
+        let answer = turn.filter_map(|(n, entry)| {
+            let (is_sent, at, text) = match entry {
+                Entry::Agent(message) => (false, message.arrived(), message.text()),
+                Entry::Tool(tool) if tool.status() == ToolStatus::Done => {
+                    let post = tool.post().filter(|post| post.destination.is_none())?;
+                    (true, tool.updated(), &*post.text)
+                }
+                _ => return None,
+            };
+            let ours = Said {
+                entry: read + n,
+                at,
+                side: Side::Ours,
+                text,
+            };
+            (!text.trim().is_empty()).then_some((is_sent, ours))
+        });
+        if let Some((_, ours)) = answer.max_by_key(|(is_sent, ours)| (*is_sent, ours.entry)) {
+            said.insert(ours.entry, ours);
+        }
+    }
+    said.into_values().collect()
 }
 
 /// The answers, by index, of the turns that hold an entry of `asks`: rho
