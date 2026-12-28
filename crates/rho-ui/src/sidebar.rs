@@ -595,8 +595,8 @@ pub(crate) struct SidebarView {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Extent {
     Whole,
-    /// The newest, and more follow.
-    FirstPage,
+    /// One page of several. Only the first has the sessions started elsewhere.
+    Page,
 }
 
 /// The app's models the sidebar reads.
@@ -748,7 +748,7 @@ impl SidebarView {
     /// outside agents started on other machines, with a fresh
     /// `list_sessions` result, which may be from before the user renamed or
     /// marked those in `changed` and deleted those in `deleted`. Of a list's
-    /// first page, it only adds the sessions.
+    /// page, it only adds the sessions.
     pub(crate) fn set_saved(
         &mut self,
         machine: &MachineId,
@@ -763,6 +763,14 @@ impl SidebarView {
             Some((id, session.bot_channel()?.to_owned()))
         });
         self.list.note_bot_channels(bots);
+        if self.list.is_new(machine) {
+            let turns = listing.sessions.iter().map(|session| {
+                let id = SessionKey::new(machine.clone(), session.id().clone());
+                (id, session.last_turn())
+            });
+            self.list.add_last_turns(turns);
+            self.mark_active_seen(Look::Same, cx);
+        }
         let list = &self.list;
         let (mut saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
             let saved: Vec<SavedSession> = listing
@@ -793,6 +801,7 @@ impl SidebarView {
                 .collect();
             workspaces.set_history(
                 machine,
+                extent,
                 saved
                     .iter()
                     .map(|session| (session.workspace, session.updated)),
@@ -837,9 +846,11 @@ impl SidebarView {
         self.list.keep_changed(changed, deleted, &mut saved);
         match extent {
             Extent::Whole => self.list.set_saved(machine, saved),
-            Extent::FirstPage => self.list.add_saved(saved),
+            Extent::Page => self.list.add_saved(saved),
         }
-        self.list.set_remote(machine, remote);
+        if matches!(extent, Extent::Whole) || !remote.is_empty() {
+            self.list.set_remote(machine, remote);
+        }
         self.rebuild(cx);
     }
 

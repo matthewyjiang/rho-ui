@@ -2594,7 +2594,7 @@ impl RhoApp {
             let mut began = cx.background_executor().now();
             let mut result = daemon
                 .list_sessions_by_page(|page| {
-                    let _ = this.update(cx, |this, cx| this.show_first_page(&id, page, cx));
+                    let _ = this.update(cx, |this, cx| this.show_page(&id, page, cx));
                 })
                 .await;
             if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
@@ -2605,7 +2605,7 @@ impl RhoApp {
                 began = cx.background_executor().now();
                 result = daemon
                     .list_sessions_by_page(|page| {
-                        let _ = this.update(cx, |this, cx| this.show_first_page(&id, page, cx));
+                        let _ = this.update(cx, |this, cx| this.show_page(&id, page, cx));
                     })
                     .await;
             }
@@ -2656,18 +2656,18 @@ impl RhoApp {
         }
     }
 
-    /// Shows the first page of `machine`'s list while the rest is read,
-    /// unless it has sessions from a list already: those the page lacks
-    /// would stay as they were beside it, and the whole list says it all at
-    /// once. Nothing else learns of it, as a session it lacks isn't gone.
-    fn show_first_page(
+    /// Shows a page of `machine`'s list while the rest is read, unless it had
+    /// a whole list already: sessions the pages so far lack would stay as they
+    /// were beside them, and the whole list says it all at once. Nothing else
+    /// learns of it, as a session they lack isn't gone.
+    fn show_page(
         &mut self,
         machine: &MachineId,
         page: &SessionListing,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.sidebar.read(cx).list().has_saved(machine) {
-            self.set_saved(machine, page.clone(), Extent::FirstPage, cx);
+        if !self.sidebar.read(cx).list().has_whole_list(machine) {
+            self.set_saved(machine, page.clone(), Extent::Page, cx);
             self.open_link_on(machine, page, cx);
         }
     }

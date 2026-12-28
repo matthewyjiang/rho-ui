@@ -345,7 +345,8 @@ pub(super) fn detailed(
     .with_parent_address(session.parent_address.clone())
     .with_started_by_machine(session.started_by_machine.clone())
     .with_place(session.place.clone())
-    .with_bot_channel(session.bot_channel.clone());
+    .with_bot_channel(session.bot_channel.clone())
+    .with_seen(session.seen);
     match runtimes {
         RuntimeMethods::Absent => row,
         RuntimeMethods::Listed | RuntimeMethods::ClaudeDelegates | RuntimeMethods::BeforeSwitch => {

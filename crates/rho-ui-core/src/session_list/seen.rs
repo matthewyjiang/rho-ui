@@ -11,7 +11,8 @@ use crate::{LastTurn, MachineId, SessionKey};
 /// end this client told the daemon the user saw, for each session it did.
 #[derive(Debug, Default)]
 pub(super) struct Seen {
-    /// The daemons' word, as their jobs last said it, never edited here.
+    /// The daemons' word, as their jobs last said it, or before those their
+    /// first list, never edited here.
     daemon: HashMap<SessionKey, LastTurn>,
     /// Each session the client told its daemon was seen, by the turn end it
     /// saw. It holds while the daemon still says that turn's end unseen,
@@ -64,6 +65,11 @@ impl Seen {
             })
         });
         true
+    }
+
+    /// Adds what a list says to the daemons' word.
+    pub(super) fn add(&mut self, turns: impl IntoIterator<Item = (SessionKey, LastTurn)>) {
+        self.daemon.extend(turns);
     }
 
     /// Notes that the client tells session `id`'s daemon the user saw it,

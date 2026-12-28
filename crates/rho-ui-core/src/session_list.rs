@@ -1081,8 +1081,8 @@ impl SessionList {
     /// lacks, so it drops none, and those waiting for their starters
     /// ([`Self::waiting_for_starters`]) go on waiting.
     pub fn add_saved(&mut self, saved: Vec<SavedSession>) {
-        self.rows
-            .retain(|row| !saved.iter().any(|session| session.id == row.id));
+        let listed: HashSet<_> = saved.iter().map(|session| &session.id).collect();
+        self.rows.retain(|row| !listed.contains(&row.id));
         // Keep the unsaved rows on top.
         self.rows.sort_by_key(|row| row.saved);
         let unsaved = self.rows.iter().take_while(|row| !row.saved).count();
@@ -1129,9 +1129,9 @@ impl SessionList {
         });
     }
 
-    /// Whether it has any session `machine`'s daemon listed.
-    pub fn has_saved(&self, machine: &MachineId) -> bool {
-        (self.rows.iter()).any(|row| row.saved && row.id.machine == *machine)
+    /// Whether `machine`'s daemon ever listed all its sessions.
+    pub fn has_whole_list(&self, machine: &MachineId) -> bool {
+        self.listed.get(machine) == Some(&Listed::Whole)
     }
 
     /// The sessions `machine`'s saved list lacks that are at work, or were:
@@ -1358,6 +1358,18 @@ impl SessionList {
         self.seen.set(machine, turns)
     }
 
+    /// Adds what a list says of last turns, while its machine
+    /// [`Self::is_new`]. The list needs a rebuild after it.
+    pub fn add_last_turns(&mut self, turns: impl IntoIterator<Item = (SessionKey, LastTurn)>) {
+        self.seen.add(turns);
+    }
+
+    /// Whether neither the jobs nor a whole list of `machine` came yet. Only
+    /// then does a list say how last turns stand: the jobs say more.
+    pub fn is_new(&self, machine: &MachineId) -> bool {
+        !self.heard.contains(machine) && !self.has_whole_list(machine)
+    }
+
     /// Whether `turns`, before [`Self::set_last_turns`] takes them, name a
     /// session begun on `machine` since the last ones, which no list has. It
     /// may be at rest already, so that no job at work tells of it.
@@ -1497,7 +1509,7 @@ impl SessionList {
                 || row.is_listable(&self.children)
         });
         // The list says whether one at rest still exists.
-        if self.listed.get(machine) != Some(&Listed::Whole) {
+        if !self.has_whole_list(machine) {
             self.show_jobs(resting, &before);
         }
         ended
@@ -2861,6 +2873,59 @@ mod tests {
             let then = lacked.0.filter(|_| ever_listed);
             assert_eq!(lands(&mut list, next.into_iter().collect()), (then, false));
         }
+    }
+
+    /// Pages add to what a list says of last turns until the jobs, or a whole
+    /// list, came: the jobs' last word stands, also as they connect anew.
+    #[test]
+    fn a_list_says_how_turns_ended_until_the_jobs_do() {
+        let mut list = SessionList::default();
+        list.add_last_turns(ended(&["done"]));
+        list.add_last_turns(ended(&["later"]));
+        list.add_saved(
+            ["rests", "done", "later"]
+                .map(|it| saved(it, None, 9))
+                .into(),
+        );
+        rebuild(&mut list, 10);
+        assert!(list.is_new(&here()), "it has pages alone");
+        let is_done = |list: &SessionList, text| list.row(&id(text)).unwrap().ended == Ended::Done;
+        assert!(is_done(&list, "done") && is_done(&list, "later"));
+        assert!(!is_done(&list, "rests"));
+
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 10);
+        assert!(!list.is_new(&here()), "the jobs say more");
+        list.set_saved(&here(), vec![saved("rests", None, 9)]);
+        list.jobs_unheard(&here());
+        assert!(!list.is_new(&here()), "their last word stands");
+    }
+
+    /// A lead the list called Done, which its jobs say waits on work of its
+    /// own, rises as a worker under it asks.
+    #[test]
+    fn a_waiting_lead_the_list_called_done_rises_as_its_worker_asks() {
+        let mut list = SessionList::default();
+        let lead = |text, updated| SavedSession {
+            kind: Kind::Lead,
+            ..saved(text, Some(text), updated)
+        };
+        let worker = SavedSession {
+            parent: Some(id("waits")),
+            ..saved("worker", None, 1)
+        };
+        list.add_last_turns(ended(&["done", "waits"]));
+        list.set_saved(&here(), vec![lead("done", 8), lead("waits", 7), worker]);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["[Leads]", "done", "waits"]);
+
+        let waits = JobSession {
+            title: None,
+            ..job("waits", JobActivity::Background, None)
+        };
+        let asks = job("worker", JobActivity::Waiting, None);
+        list.set_jobs(&here(), vec![waits, asks], TurnInstant::now(), 10);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["[Leads]", "waits", "done"]);
     }
 
     /// A session only its job names, whose starter no row holds, waits
