@@ -1677,6 +1677,7 @@ impl SessionView {
             title: self.name().map(Arc::from),
             placeholder: self.placeholder(),
             activity: self.activity(),
+            typing: self.is_typing(),
             kind: self.agent_kind(),
             // Empty until the session's options arrive, which isn't none.
             added_dirs: self

@@ -9,3 +9,5 @@ When someone asks in a channel, the bot can look things up in its whole Rho chat
 You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
 One machine can keep several bots. Each has its own Rho chat and memory. Discord is optional. Even when two bots answer in the same channel, each has its own conversation there, account permissions and folders it can read. Deleting one bot leaves the others alone.
+
+The blue dot on a bot's row in the sidebar isn't only for unread messages: the bot may need you, or its last turn may have failed. The row shows that the bot is writing only if you had its chat open at some point in that turn.

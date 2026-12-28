@@ -19,7 +19,6 @@ use super::{
     bot_mark, keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
     GUTTER_REMS, LINE_REMS, TITLE_REMS,
 };
-use crate::bot_face::face;
 use crate::design::space;
 use crate::pr_mark::{dot, mark_label, state_icon};
 use crate::project_stack::{self, Naming, ProjectStack};
@@ -225,11 +224,13 @@ impl SidebarView {
         let machine_words = machine.as_ref().and_then(|_| self.machine_words(row, cx));
         let pr = self.failing_pr(row, cx);
         let lead = self.list.lead_left_out(&row.id);
+        let [says, does] = self.row_says(row, clock);
         let words = spoken([
             Some(row.title().into()),
             Some(place_words),
             machine_words.map(|(_, words)| words).or(asleep),
-            state_words(self.list.headline(row), row, clock),
+            says,
+            does,
             pr.as_ref().map(|mark| mark_label(mark).into()),
             lead.map(|lead| format!("from {}", lead.display_title()).into()),
             row.pinned.is_some().then(|| "pinned".into()),
@@ -271,11 +272,24 @@ impl SidebarView {
         let inner = h_flex()
             .id(SharedString::from(&row.element_id))
             .test_support()
-            .when_some(row.bot, |line, of| {
-                line.gap(space::SIBLING).child(face(of, rems(3.)))
+            .when(row.bot.is_some(), |line| {
+                line.gap(space::SIBLING)
+                    .children(self.faces.of(&row.element_id))
             })
             .child(inner);
         self.row_frame(row, lines.height(), state, words, inner, cx)
+    }
+
+    /// What `row` says of its state, and for a bot's what it does.
+    fn row_says(&self, row: &Row, clock: Clock) -> [Option<SharedString>; 2] {
+        if row.bot.is_none() {
+            return [state_words(self.list.headline(row), row, clock), None];
+        }
+        let does = self.list.bot_does(row).word();
+        [
+            self.list.bot_calls(row).map(Into::into),
+            does.map(Into::into),
+        ]
     }
 
     /// The client that started `row`, where a search found the row by it.
@@ -311,11 +325,12 @@ impl SidebarView {
     /// What `row` says of its state, and of those under it as one: a word
     /// with its icon and color, else its age. No clock: only the age of a
     /// row at rest counts on. Where others under it wait for the user, it
-    /// opens the one that does, or the Agents tab.
+    /// opens the one that does, or the Agents tab. A bot's is a dot, if
+    /// anything: its mascot shows what it does.
     pub(super) fn state_mark(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let headline = self.list.headline(row);
-        let words = state_words(headline, row, clock);
+        let [words, _] = self.row_says(row, clock);
         let (Some(status), Some(words)) = (headline.status(), &words) else {
             return div()
                 .flex_shrink_0()
@@ -324,7 +339,11 @@ impl SidebarView {
                 .into_any_element();
         };
         let id = SharedString::from(format!("{}-status", row.element_id));
-        let mark = says_mark(status, words.clone(), theme);
+        let mark = if row.bot.is_some() {
+            div().size_2().rounded_full().bg(theme.blue)
+        } else {
+            says_mark(status, words.clone(), theme)
+        };
         if !matches!(headline, Headline::Asks(_)) {
             return mark
                 .id(id)

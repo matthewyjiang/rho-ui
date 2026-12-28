@@ -137,6 +137,7 @@ mod children;
 mod clones;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
+mod faces;
 pub(crate) use elsewhere::origin_tag;
 mod filter;
 mod inbox;
@@ -151,6 +152,7 @@ pub(crate) use lead_card::says_shown;
 pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
 
+use faces::Faces;
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
 use keys::{KeyCard, RowId};
@@ -538,6 +540,7 @@ pub(crate) struct SidebarView {
     cursor: RowCursor<RowId>,
     /// The menu open on a row, which stays put as the rows move.
     menu: Entity<HeldMenu>,
+    faces: Faces,
     /// The row it was last opened on: see [`Self::menu_row`].
     menu_on: Option<RowId>,
     key_card: KeyCard,
@@ -699,6 +702,7 @@ impl SidebarView {
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
+            faces: Faces::default(),
             menu_on: None,
             key_card: KeyCard::default(),
             clicked: None,
@@ -1337,6 +1341,7 @@ impl SidebarView {
             })
         });
         self.follow_rows();
+        self.faces.follow(&self.list, cx);
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
         let panel = self
@@ -3733,6 +3738,7 @@ mod tests {
                 title: None,
                 placeholder: "",
                 activity,
+                typing: false,
                 kind: Some(Kind::Session),
                 added_dirs: None,
                 runtime: None,

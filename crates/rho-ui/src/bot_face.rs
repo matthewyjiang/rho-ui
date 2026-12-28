@@ -2,13 +2,22 @@
 //! `e10afe4`, <https://github.com/DominikScholz/open-bot-avatar>; its notice is
 //! beside them in `assets/faces`), in its own colour on light and dark.
 
-use crate::live::BotActivity;
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+    time::Duration,
+};
+
 use bot_mascot_core::{
     Animator, AnimatorInput, AvatarState, PreparedAvatar, RenderOptions, StateInput,
 };
-use gpui_kit::{img, App, IntoElement, Pixels, Rems, RenderImage, Styled as _, Window};
-use rho_ui_core::BotFace;
-use std::{sync::Arc, time::Duration};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, img, App, Global, IntoElement, ParentElement as _, Pixels, Rems, RenderImage, Rgba,
+    Styled as _, Window,
+};
+use rho_ui_core::{session_list::BotDoes, BotFace};
+use web_time::Instant;
 
 /// The activity mascot above the composer.
 pub(crate) const BESIDE: Rems = Rems(1.75);
@@ -51,8 +60,6 @@ pub(crate) fn face(face: BotFace, size: Rems) -> impl IntoElement {
     img(path(face)).size(size).flex_shrink_0()
 }
 
-pub(crate) const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
-
 /// The SVGs include the extrusion and a fixed pose. Their companion files
 /// contain just the original outlines and eye positions, before projection.
 fn drawing(face: BotFace) -> (PreparedAvatar, &'static str) {
@@ -71,71 +78,289 @@ fn drawing(face: BotFace) -> (PreparedAvatar, &'static str) {
     )
 }
 
-#[derive(PartialEq, Eq)]
-struct Pose {
-    bot: BotActivity,
-    tick: Option<u128>,
-    side: u32,
+/// How often a mascot is drawn anew as it fades or its dots hop.
+pub(crate) const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
+/// And how often its working face, whose motion is slow: that takes 1 to 3 ms
+/// to paint, by the face, which three at 30 a second make a third of a core.
+const FACE_TICK: Duration = Duration::from_nanos(1_000_000_000 / 15);
+/// From one look of a mascot to the next.
+const FADE: Duration = Duration::from_millis(180);
+/// How long the dots stay at least, from when they start to come: until each
+/// has hopped once. Fewer hops read as a flicker, and a reply that arrives
+/// sooner is there to read all the same.
+const DOTS_STAY: Duration = Duration::from_millis(720);
+
+/// The dots hop one after another, then all rest.
+const ROUND: Duration = Duration::from_millis(1100);
+/// How long after the last dot the next one hops.
+const APART: f32 = 0.12;
+const RISES: f32 = 0.17;
+const FALLS: f32 = 0.21;
+/// How long a dot that landed is squashed.
+const GIVES: f32 = 0.14;
+
+/// How high a dot is over where it rests, from `0.` to `1.`, and how squashed,
+/// `at` seconds after its round began.
+fn hop(at: f32) -> (f32, f32) {
+    let at = at.rem_euclid(ROUND.as_secs_f32());
+    if at < RISES {
+        (1. - (1. - at / RISES).powi(3), 0.)
+    } else if at < RISES + FALLS {
+        // Slower at the top, as anything thrown.
+        (1. - ((at - RISES) / FALLS).powi(2), 0.)
+    } else {
+        let landed = (at - RISES - FALLS) / GIVES;
+        (0., (landed.min(1.) * PI).sin())
+    }
 }
 
-pub(crate) struct Picture {
-    pose: Pose,
-    drawing: (PreparedAvatar, &'static str),
-    image: Arc<RenderImage>,
+/// `since` in whole `tick`s.
+fn whole(tick: Duration, since: Duration) -> Duration {
+    let ticks = since.as_nanos() / tick.as_nanos();
+    tick * u32::try_from(ticks).unwrap_or(u32::MAX)
 }
 
-impl Picture {
-    // Kit has no animated avatar. Keep only the raster currently on screen,
-    // including through the fade. A transcript refresh needn't advance the pose.
-    pub(crate) fn sample(
-        last: Option<Self>,
-        animator: &mut Animator,
-        elapsed: Duration,
-        bot: BotActivity,
-        window: &mut Window,
-        cx: &App,
-    ) -> Self {
-        let side = u32::from(
-            BESIDE
-                .to_pixels(window.rem_size())
-                .scale(window.scale_factor()),
-        )
-        .max(1);
-        let tick = (!cx.reduce_motion()).then(|| elapsed.as_nanos() / TICK.as_nanos());
-        let pose = Pose { bot, tick, side };
-        let drawing = if let Some(old) = last {
-            if old.pose == pose {
-                return old;
-            }
-            let _ = window.drop_image(old.image);
-            if old.pose.bot.face == bot.face {
-                old.drawing
-            } else {
-                drawing(bot.face)
-            }
+/// How a mascot may move where it is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Moves,
+    /// It keeps its pose, in a window in the background.
+    Holds,
+    /// Reduced motion.
+    Still,
+}
+
+impl Motion {
+    fn of(window: &Window, cx: &App) -> Self {
+        if cx.reduce_motion() {
+            Self::Still
+        } else if window.is_window_active() {
+            Self::Moves
         } else {
-            drawing(bot.face)
-        };
-        let image = pose.paint(animator, elapsed, &drawing);
+            Self::Holds
+        }
+    }
+}
+
+/// When the ticks of all mascots began. All are at once, however many move
+/// and in whichever view, so they share a frame.
+fn epoch(cx: &mut App) -> Instant {
+    struct Epoch(Instant);
+    impl Global for Epoch {}
+    if !cx.has_global::<Epoch>() {
+        cx.set_global(Epoch(cx.background_executor().now()));
+    }
+    cx.global::<Epoch>().0
+}
+
+/// The last tick, which is when a mascot is drawn as of: a frame comes some
+/// time after its tick, and a pose by that would stutter.
+pub(crate) fn last_tick(cx: &mut App) -> Instant {
+    let (now, epoch) = (cx.background_executor().now(), epoch(cx));
+    epoch + whole(TICK, now.saturating_duration_since(epoch))
+}
+
+/// How long until what is drawn `every` so often is next.
+pub(crate) fn next_tick(every: Duration, cx: &mut App) -> Duration {
+    let (now, epoch) = (cx.background_executor().now(), epoch(cx));
+    let since = now.saturating_duration_since(epoch);
+    (whole(every, since) + every).saturating_sub(since)
+}
+
+/// A bot's face that shows what the bot does: still at rest, moving at work,
+/// and turned into three dots of its colour as it writes. The chat's live
+/// line and the sidebar's row both draw this one.
+pub(crate) struct Mascot {
+    face: BotFace,
+    drawing: (PreparedAvatar, &'static str),
+    animator: Animator,
+    began: Instant,
+    /// What it fades from, and to since `turned`.
+    from: BotDoes,
+    does: BotDoes,
+    turned: Instant,
+    /// What the bot does, which it shows once the last look has stayed.
+    next: BotDoes,
+    /// Kit has no animated avatar. Only the raster on screen is kept; a view
+    /// drawn again within a tick needn't make another.
+    raster: Option<(Pose, Arc<RenderImage>)>,
+}
+
+/// All a raster shows.
+#[derive(Clone, Copy, PartialEq)]
+struct Pose {
+    of: BotFace,
+    side: u32,
+    /// Since the mascot began, in whole [`FACE_TICK`]s; at rest under reduced motion.
+    time: Option<Duration>,
+    /// How much of the face shows, from `0.` to `1.`.
+    face: f32,
+    /// How much of the dots.
+    dots: f32,
+    /// Since the dots came, while they show.
+    hopped: Duration,
+}
+
+impl Mascot {
+    pub(crate) fn new(face: BotFace, does: BotDoes, now: Instant) -> Self {
         Self {
-            pose,
-            drawing,
-            image,
+            face,
+            drawing: drawing(face),
+            animator: Animator::new(),
+            began: now,
+            from: does,
+            does,
+            turned: now,
+            next: does,
+            raster: None,
         }
     }
 
-    pub(crate) fn element(&self) -> impl IntoElement {
-        let margin = BESIDE.0 * (Pixels::from(self.pose.margin()) / Pixels::from(self.pose.side));
-        img(Arc::clone(&self.image))
-            .h(BESIDE)
-            .w(Rems(BESIDE.0 + 2. * margin))
-            .mx(Rems(-margin))
-            .flex_shrink_0()
+    /// Shows `face` doing `does`.
+    pub(crate) fn set(&mut self, face: BotFace, does: BotDoes) {
+        if self.face != face {
+            (self.face, self.drawing) = (face, drawing(face));
+        }
+        self.next = does;
     }
 
-    pub(crate) fn release(self, cx: &mut App) {
-        cx.drop_image(self.image, None);
+    /// How long it has turned to what it does.
+    fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.turned)
     }
+
+    /// How far the last fade is, from `0.` to `1.`.
+    fn shown(&self, now: Instant) -> f32 {
+        let since = self.age(now);
+        let through = (since.as_secs_f32() / FADE.as_secs_f32()).min(1.);
+        through * through * (3. - 2. * through)
+    }
+
+    /// Whether its dots came too lately to go.
+    pub(crate) fn dots_stay(&self, now: Instant) -> bool {
+        self.does == BotDoes::Types && self.age(now) < DOTS_STAY
+    }
+
+    fn follow(&mut self, motion: Motion, now: Instant) {
+        if motion != Motion::Moves {
+            (self.from, self.does) = (self.next, self.next);
+            return;
+        }
+        let fades = self.age(now) < FADE;
+        if self.next != self.does && !fades && !self.dots_stay(now) {
+            (self.from, self.does, self.turned) = (self.does, self.next, now);
+        }
+    }
+
+    /// How often it is to be drawn anew, while it moves.
+    pub(crate) fn every(&self, window: &Window, cx: &mut App) -> Option<Duration> {
+        if Motion::of(window, cx) != Motion::Moves {
+            return None;
+        }
+        let fades = self.age(last_tick(cx)) < FADE;
+        match self.does {
+            _ if fades || self.next != self.does => Some(TICK),
+            BotDoes::Types => Some(TICK),
+            BotDoes::Works => Some(FACE_TICK),
+            BotDoes::Rests => None,
+        }
+    }
+
+    /// How much of what it shows as it does `does`, from `0.` to `1.`.
+    fn much(&self, does: BotDoes, now: Instant) -> f32 {
+        match (self.does == does, self.from == does) {
+            (true, true) => 1.,
+            (true, false) => self.shown(now),
+            (false, true) => 1. - self.shown(now),
+            (false, false) => 0.,
+        }
+    }
+
+    fn pose(&self, side: u32, motion: Motion, now: Instant) -> Pose {
+        let time = match (motion, &self.raster) {
+            (Motion::Still, _) => None,
+            (Motion::Holds, Some((pose, _))) => pose.time,
+            _ => {
+                let since = now.saturating_duration_since(self.began);
+                Some(whole(FACE_TICK, since))
+            }
+        };
+        let dots = self.much(BotDoes::Types, now);
+        Pose {
+            of: self.face,
+            side,
+            time,
+            face: self.much(BotDoes::Works, now),
+            dots,
+            hopped: if dots > 0. && motion == Motion::Moves {
+                self.age(now)
+            } else {
+                ROUND
+            },
+        }
+    }
+
+    /// The mascot, `size` tall and wide; the working one's ribbon hangs out.
+    pub(crate) fn element(
+        &mut self,
+        size: Rems,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let (now, motion) = (last_tick(cx), Motion::of(window, cx));
+        self.follow(motion, now);
+        let drawn = size.to_pixels(window.rem_size());
+        let drawn = u32::from(drawn.scale(window.scale_factor())).max(1);
+        let pose = self.pose(drawn, motion, now);
+        let rests = self.much(BotDoes::Rests, now);
+        let margin = size.0 * (real(pose.margin()) / real(pose.side));
+        let raster = (pose.face + pose.dots > 0.).then(|| self.paint(pose, window));
+        let bob = match pose.time {
+            Some(time) => (1. - (time.as_secs_f32() / 1.2 * TAU).cos()) / 2.,
+            None => 0.,
+        };
+        div()
+            .relative()
+            .size(size)
+            .flex_shrink_0()
+            .when(rests > 0., |all| {
+                all.child(img(path(self.face)).absolute().size_full().opacity(rests))
+            })
+            .children(raster.map(|raster| {
+                img(raster)
+                    .absolute()
+                    .top(Rems(size.0 * -0.107 * bob * pose.face))
+                    .left(Rems(-margin))
+                    .h(size)
+                    .w(Rems(size.0 + 2. * margin))
+            }))
+    }
+
+    fn paint(&mut self, pose: Pose, window: &mut Window) -> Arc<RenderImage> {
+        if let Some((_, raster)) = self.raster.as_ref().filter(|(last, _)| *last == pose) {
+            return Arc::clone(raster);
+        }
+        let raster = pose.paint(&mut self.animator, &self.drawing);
+        if let Some((_, last)) = self.raster.replace((pose, Arc::clone(&raster))) {
+            let _ = window.drop_image(last);
+        }
+        raster
+    }
+
+    pub(crate) fn release(&mut self, cx: &mut App) {
+        if let Some((_, raster)) = self.raster.take() {
+            cx.drop_image(raster, None);
+        }
+    }
+}
+
+fn real(pixels: u32) -> f32 {
+    Pixels::from(pixels).into()
+}
+
+/// `color`'s red, green, blue and alpha.
+fn bytes(color: Rgba) -> [u8; 4] {
+    u32::from(color).to_be_bytes()
 }
 
 impl Pose {
@@ -147,23 +372,36 @@ impl Pose {
     fn paint(
         &self,
         animator: &mut Animator,
-        elapsed: Duration,
         (avatar, color): &(PreparedAvatar, &'static str),
     ) -> Arc<RenderImage> {
-        let Self { bot, tick, side } = *self;
-        let time = elapsed.as_secs_f64();
-        let still = tick.is_none();
-        let state = Some(StateInput::BuiltIn(if bot.typing {
-            AvatarState::Idle
-        } else {
-            AvatarState::Working
-        }));
+        let (width, side) = (self.side + 2 * self.margin(), self.side);
+        let mut pixels = image::RgbaImage::new(width, side);
+        if self.face > 0. {
+            self.paint_face(&mut pixels, animator, avatar, color);
+        }
+        if self.dots > 0. {
+            self.paint_dots(&mut pixels, color);
+        }
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    }
+
+    fn paint_face(
+        &self,
+        pixels: &mut image::RgbaImage,
+        animator: &mut Animator,
+        avatar: &PreparedAvatar,
+        color: &str,
+    ) {
+        let side = self.side;
+        let time = self.time.unwrap_or_default().as_secs_f64();
+        let still = self.time.is_none();
+        let state = Some(StateInput::BuiltIn(AvatarState::Working));
         let step = animator.step(&AnimatorInput {
             now: 1000. * time,
             state: state.clone(),
             mood: None,
             motion: None,
-            target: bot.typing.then_some([1., 0.1]),
+            target: None,
             hold: false,
             reduced_motion: still,
         });
@@ -174,9 +412,9 @@ impl Pose {
             gaze: step.gaze,
             reduced_motion: still,
             motion_blend: step.motion_blend,
-            color: Some((*color).into()),
+            color: Some(color.into()),
             eye_color: Some(
-                if bot.face == BotFace::Cat {
+                if self.of == BotFace::Cat {
                     "#1c1d21"
                 } else {
                     "#ffffff"
@@ -185,7 +423,7 @@ impl Pose {
             ),
             ..RenderOptions::default()
         });
-        let width = side + 2 * self.margin();
+        let width = pixels.width();
         let unit = 100. / f64::from(side);
         let left = -f64::from(self.margin()) * unit;
         let pixmap = bot_mascot_render::paint_flat_frame(
@@ -197,12 +435,64 @@ impl Pose {
             f64::from(width) * unit,
         );
         // tiny-skia paints premultiplied RGBA; GPUI takes straight BGRA.
-        let mut pixels = image::RgbaImage::new(width, side);
         for (dest, src) in pixels.pixels_mut().zip(pixmap.pixels()) {
             let c = src.demultiply();
-            *dest = image::Rgba([c.blue(), c.green(), c.red(), c.alpha()]);
+            let [_, _, _, alpha] = bytes(Rgba {
+                a: f32::from(c.alpha()) / 255. * self.face,
+                ..Rgba::default()
+            });
+            *dest = image::Rgba([c.blue(), c.green(), c.red(), alpha]);
         }
-        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    }
+
+    /// Over the face that fades. In the raster, as GPUI snaps the shapes it
+    /// draws itself to whole pixels, and a hop is only a few high.
+    fn paint_dots(&self, pixels: &mut image::RgbaImage, color: &str) {
+        let color = Rgba::try_from(color).expect("a bundled face's color");
+        let side = real(self.side);
+        let radius = side * 0.1 * (0.6 + 0.4 * self.dots);
+        for (dot, at) in [-0.3, 0., 0.3].into_iter().zip([0., 1., 2.]) {
+            let at = self.hopped.as_secs_f32() - at * APART;
+            let (high, squash) = if at < 0. { (0., 0.) } else { hop(at) };
+            let (wide, tall) = (radius * (1. + 0.12 * squash), radius * (1. - 0.18 * squash));
+            let x = real(pixels.width()) / 2. + dot * side;
+            // It gives from the top: its foot stays where it lands.
+            let y = side * (0.7 - 0.28 * high) - tall;
+            for (px, py, dest) in pixels.enumerate_pixels_mut() {
+                let (dx, dy) = (real(px) + 0.5 - x, real(py) + 0.5 - y);
+                if dx.abs() > wide + 1. || dy.abs() > tall + 1. {
+                    continue;
+                }
+                let edge = (1. - (dx / wide).hypot(dy / tall)) * wide.min(tall) + 0.5;
+                let over = edge.clamp(0., 1.) * self.dots;
+                if over <= 0. {
+                    continue;
+                }
+                let [blue, green, red, alpha] = dest.0.map(|part| f32::from(part) / 255.);
+                let under = alpha * (1. - over);
+                let mix = |new, old| (new * over + old * under) / (over + under);
+                let [red, green, blue, alpha] = bytes(Rgba {
+                    r: mix(color.r, red),
+                    g: mix(color.g, green),
+                    b: mix(color.b, blue),
+                    a: over + under,
+                });
+                *dest = image::Rgba([blue, green, red, alpha]);
+            }
+        }
+    }
+}
+
+/// `face` at work, `ticks` after it began.
+#[cfg(test)]
+fn working(of: BotFace, ticks: u32, side: u32) -> Pose {
+    Pose {
+        of,
+        side,
+        time: Some(TICK * ticks),
+        face: 1.,
+        dots: 0.,
+        hopped: ROUND,
     }
 }
 
@@ -211,15 +501,7 @@ impl Pose {
 #[test]
 fn every_bot_face_can_work() {
     for (face, name) in FACES {
-        let pose = Pose {
-            bot: BotActivity {
-                face,
-                typing: false,
-            },
-            tick: Some(0),
-            side: 28,
-        };
-        let image = pose.paint(&mut Animator::new(), Duration::ZERO, &drawing(face));
+        let image = working(face, 0, 28).paint(&mut Animator::new(), &drawing(face));
         let pixels = image.as_bytes(0).expect("first frame");
         assert!(
             pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
@@ -231,23 +513,47 @@ fn every_bot_face_can_work() {
 /// Chat's first turn used to cut the ribbon off at both sides of the face.
 #[test]
 fn working_ribbon_extends_past_the_face() {
-    let pose = Pose {
-        bot: BotActivity {
-            face: BotFace::Chat,
-            typing: false,
-        },
-        tick: Some(82),
-        side: 56,
-    };
     let mut animator = Animator::new();
-    let chat = drawing(pose.bot.face);
-    pose.paint(&mut animator, Duration::ZERO, &chat);
-    let image = pose.paint(&mut animator, TICK * 82, &chat);
+    let chat = drawing(BotFace::Chat);
+    working(BotFace::Chat, 0, 56).paint(&mut animator, &chat);
+    let image = working(BotFace::Chat, 82, 56).paint(&mut animator, &chat);
     let width = usize::from(image.size(0).width);
-    let margin = (width - usize::try_from(pose.side).unwrap()) / 2;
+    let margin = (width - 56) / 2;
     let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
     let painted = |x| pixels.iter().skip(x).step_by(width).any(|p| p[3] != 0);
     assert!((0..margin).any(painted));
     assert!((width - margin..width).any(painted));
     assert!(!painted(0) && !painted(width - 1));
+}
+
+/// A reply that takes only a moment doesn't make the mascot flicker, and one
+/// that ends while the window is away has no dots left to show.
+#[test]
+fn the_dots_stay_until_each_has_hopped() {
+    use BotDoes::{Types, Works};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut mascot = Mascot::new(BotFace::Cat, BotDoes::Works, start);
+    let mut shows = |does, motion, ms| {
+        mascot.set(BotFace::Cat, does);
+        mascot.follow(motion, at(ms));
+        mascot.does
+    };
+    assert_eq!(shows(Types, Motion::Moves, 1000), Types);
+    assert_eq!(shows(Works, Motion::Moves, 1050), Types);
+    assert_eq!(shows(Works, Motion::Moves, 1700), Types);
+    assert_eq!(shows(Works, Motion::Moves, 1720), Works);
+    assert_eq!(shows(Types, Motion::Moves, 3000), Types);
+    assert_eq!(shows(Works, Motion::Holds, 3010), Works);
+}
+
+/// Whatever else is drawn between, as a reply that streams: painting a face
+/// takes most of a mascot's time.
+#[test]
+fn a_face_is_painted_once_a_tick() {
+    let start = Instant::now();
+    let mascot = Mascot::new(BotFace::Cat, BotDoes::Works, start);
+    let pose = |ticks| mascot.pose(48, Motion::Moves, start + TICK * ticks);
+    assert!(pose(20) == pose(21));
+    assert!(pose(21) != pose(22));
 }

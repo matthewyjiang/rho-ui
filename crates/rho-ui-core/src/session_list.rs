@@ -36,7 +36,7 @@ use crate::{
 };
 
 mod bot;
-pub use bot::{is_in_bot_folder, BotSeat};
+pub use bot::{is_in_bot_folder, BotDoes, BotSeat, UNREAD};
 mod family;
 mod headline;
 mod lead_tree;
@@ -164,6 +164,8 @@ pub struct LiveSession {
     pub placeholder: &'static str,
     /// What it is doing, as its view says.
     pub activity: Activity,
+    /// Whether it is a bot's that writes its person a reply.
+    pub typing: bool,
     /// By the agent it runs as, which a new lead knows before the saved
     /// list has it; `None` until the view hears it, which leaves the
     /// saved list's word.
@@ -2449,6 +2451,7 @@ mod tests {
             title: title.map(Arc::from),
             placeholder: NEW_SESSION,
             activity,
+            typing: false,
             kind: Some(Kind::Session),
             added_dirs: None,
             runtime: None,

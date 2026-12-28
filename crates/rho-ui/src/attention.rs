@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{App, SharedString, SystemNotification};
-use rho_ui_core::LastTurn;
+use rho_ui_core::{session_list::UNREAD, LastTurn};
 
 use crate::{
     machines::{MachineId, SessionKey},
@@ -332,6 +332,8 @@ pub(crate) struct Called {
     pub(crate) row: SharedString,
     pub(crate) title: SharedString,
     pub(crate) call: Call,
+    /// Whether it is a bot's private chat.
+    pub(crate) is_bot: bool,
 }
 
 /// One notification for `called`, the sessions that started to want the
@@ -343,6 +345,7 @@ pub(crate) fn notification(mut called: Vec<Called>) -> Option<SystemNotification
     called.sort_by_key(|called| called.call);
     let first = called.first()?;
     let (title, body) = match called.as_slice() {
+        [one] if one.is_bot && one.call == Call::Done => (one.title.clone(), UNREAD.into()),
         [one] => (one.title.clone(), one.call.word().into()),
         many => {
             let count = |call| many.iter().filter(|c| c.call == call).count();
@@ -716,6 +719,7 @@ mod tests {
             row: row.to_owned().into(),
             title: row.to_owned().into(),
             call,
+            is_bot: false,
         };
         let one = notification(vec![called("session-local-a", Call::Done)]).expect("one");
         assert_eq!(one.tag, "session-local-a");

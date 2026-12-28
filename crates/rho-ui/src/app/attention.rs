@@ -158,6 +158,7 @@ impl RhoApp {
                     row: row.element_id.as_ref().into(),
                     title: called_as.title().into(),
                     call: news.call,
+                    is_bot: called_as.bot.is_some(),
                 });
             }
         }

@@ -164,6 +164,7 @@ fn family(statuses: &[(&str, Status)]) -> SessionList {
             title: None,
             placeholder: "",
             activity,
+            typing: false,
             kind: Some(Kind::Session),
             added_dirs: None,
             runtime: None,
