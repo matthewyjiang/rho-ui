@@ -4,7 +4,7 @@
 use gpui_kit::{App, Context, SharedString, Window};
 use rho_ui_core::Prompt;
 
-use super::{subagent::Writer, Link, Outgoing, SessionView};
+use super::{Link, Outgoing, SessionView};
 use crate::composer::ComposerState;
 
 /// What a message waits for that may have gone before its connection was
@@ -73,8 +73,7 @@ impl SessionView {
                     "Sends once the session loads"
                 };
                 // A follow-up whose attach is on its way goes with it.
-                let withdrawable =
-                    self.holds() || self.writer == (Writer::Joining { requested: false });
+                let withdrawable = self.holds() || self.joins_unasked();
                 (&message.prompt, why.into(), withdrawable)
             }
             Outgoing::Sent(prompt) if connecting => (&**prompt, CONFIRMS.into(), false),

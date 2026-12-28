@@ -17,7 +17,7 @@ rho-ui [DIR] [--rho PROGRAM]
 - `DIR` is where new sessions start until you pick a project; with no project yet, it becomes your first. Without `DIR`, they start in the current directory, or your home folder when that is the filesystem's root or Rho UI's own folder, as when you open it from the Finder, the Dock or Explorer. With no project yet, though, they start in [No project](./no-project), and that folder never becomes a project.
 - `PROGRAM` is the `rho` that starts the daemon if none is running. It defaults to `rho` on `PATH`, then `~/.local/bin/rho`, where Rho's install script puts it. When Rho UI installs Rho, it puts it in `PROGRAM`'s folder if `PROGRAM` is a path.
 
-With neither argument, Rho UI reopens your last session without restarting work. Select its row to join a running turn, or send a message when idle.
+With neither argument, Rho UI reopens your last session without restarting work. You can stop or answer a turn still running there at once.
 
 If the machine changes, Rho UI keeps pending input in a local draft. Check the original conversation before resending: the message may have arrived.
 

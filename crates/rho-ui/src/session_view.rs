@@ -134,7 +134,7 @@ use self::find_bar::FindBar;
 use self::held_rows::{HeldRows, Holder};
 use self::quote::QuoteOffer;
 use self::side_chat::{side_question, Discarding};
-use self::subagent::{Subagent, Writer};
+use self::subagent::{OwnJoin, Subagent, Writer};
 use self::waiting::SendRefusal;
 use crate::configured::Configured;
 use crate::{
@@ -245,8 +245,9 @@ pub(crate) enum SessionEvent {
     /// offers.
     StartFresh(Runtime),
     /// Follow this session again, as it now does: attached, as the user
-    /// follows up a subagent whose run ended ([`SessionView::follow_up`]),
-    /// or observed, as the daemon refused that.
+    /// follows up a subagent whose run ended ([`SessionView::follow_up`]) or
+    /// a turn runs in a restored one ([`SessionView::join_running`]), or
+    /// observed, as the daemon refused that.
     FollowAgain,
     /// Open this saved session again, as its attach failed.
     OpenAgain,
@@ -508,6 +509,7 @@ pub(crate) struct SessionView {
     workspace: WorkspaceRef,
     role: Role,
     writer: Writer,
+    own_join: OwnJoin,
     /// How far a side chat whose tab closed is from being deleted.
     discarding: Discarding,
     /// The daemon stopped sending an observed session's events, as when a
@@ -754,6 +756,7 @@ impl SessionView {
             workspace,
             role: Role::Main,
             writer: initial.writer(),
+            own_join: OwnJoin::default(),
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
@@ -1456,10 +1459,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let own = self.leave_own_join();
         self.command_refresh.cancel_send();
         self.give_back_waiting(window, cx);
-        self.unjoin();
-        self.error = Some(error.to_string());
+        if !own {
+            self.unjoin();
+            self.error = Some(error.to_string());
+        }
         cx.notify();
     }
 
@@ -1590,7 +1596,7 @@ impl SessionView {
         matches!(self.role, Role::Main)
     }
 
-    /// A restored conversation has no session controls until an explicit attach.
+    /// A restored conversation has no session controls until it is attached.
     fn awaiting_join(&self) -> bool {
         self.is_listed() && !self.holds()
     }
@@ -2161,6 +2167,7 @@ impl SessionView {
             self.check_receipt(window, cx);
             self.send_waiting(window, cx);
             self.send_held(window, cx);
+            self.catch_up_joins(cx);
         }
     }
 
@@ -2207,7 +2214,13 @@ impl SessionView {
                 // if this link recovers. It no longer has a message to send.
                 if !(self.is_listed()
                     && matches!(self.link, Link::Waiting(_))
-                    && matches!(self.writer, Writer::Joining { requested: true }))
+                    && matches!(
+                        self.writer,
+                        Writer::Joining {
+                            requested: true,
+                            ..
+                        }
+                    ))
                 {
                     self.unjoin();
                 }
@@ -2546,6 +2559,7 @@ impl SessionView {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
         }
+        self.join_running(cx);
     }
 
     /// The session is caught up at `now`, in `state`: does what follows from a

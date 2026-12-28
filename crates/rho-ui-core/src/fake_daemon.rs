@@ -3592,7 +3592,10 @@ impl FakeSession {
             .enumerate()
             .filter(|(ix, sent)| match self.replayed(sent) {
                 Replayed::Always => true,
-                Replayed::Unsaved => *ix >= self.saved_events,
+                // Lost with the daemon that ran the turn.
+                Replayed::Unsaved => {
+                    *ix >= self.saved_events && self.at_restart == TurnAtRestart::Kept
+                }
                 Replayed::Never => false,
             })
             .map(|(ix, sent)| {

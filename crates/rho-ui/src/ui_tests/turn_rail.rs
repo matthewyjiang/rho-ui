@@ -521,7 +521,7 @@ fn start_again(ui: Harness, name: &'static str, reads: TreeReads) -> Harness {
         settings.smooth_scroll = SmoothScroll::Off;
     });
     ui.wait_for_daemon("the tree asked for", |fake| {
-        fake.waiting(Answers::Trees) == 1
+        fake.waiting(Answers::Trees) != 0
     });
     scale_window(&mut ui, 100, (1280., 860.));
     play(&mut ui);
@@ -635,8 +635,8 @@ fn the_rail_keeps_its_turns_until_a_newer_tree_is_there() {
     });
 }
 
-/// A turn that runs as the app starts is only watched. An older rho is busy
-/// until it ends, and is then asked again.
+/// A turn that runs as the app starts is only watched if rho refuses the
+/// app's join. An older rho is busy until it ends, and is then asked again.
 #[test]
 fn a_watched_turn_that_ends_has_the_tree_read_again() {
     let mut ui = start("rail-watched-first");
@@ -645,7 +645,9 @@ fn a_watched_turn_that_ends_has_the_tree_read_again() {
     ui.wait_until("the turn's approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    ui.fake().refuse_attaches(&SessionId::from("old"));
     let mut ui = start_again(ui, "rail-watched", TreeReads::BetweenTurns);
+    ui.wait_for_daemon("the refused join", |fake| fake.refused_attaches("old") == 1);
     let few = loaded(&mut ui);
     let attaches = ui.fake().attaches("old");
     ui.fake().release(Answers::Trees);
