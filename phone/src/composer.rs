@@ -1,0 +1,185 @@
+use std::time::Duration;
+
+use nsh_base::{button, input, theme};
+use nsh_core::{prelude::*, time};
+
+use crate::design::{BODY, Icon, SIBLING, icon, ink, quiet};
+use crate::session::Open;
+
+// NSH's editor uses 300 ms for a double tap. Don't let the second tap cancel the send.
+pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
+
+pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
+    let draft = open.draft;
+    let editor = element_ref();
+    let composer_card = element_ref();
+    let height = signal(px(24.0));
+    let focused = signal(false);
+    let focus = move |next| {
+        if !reduce_motion() && focused.get_untracked() != next {
+            composer_card.animate_layout(crate::design::COMPOSER_FOCUS);
+        }
+        focused.set(next);
+    };
+    let eligible = move || {
+        open.timeline.with(|t| {
+            t.as_ref()
+                .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
+        })
+    };
+    let expanded = move || focused.get() && eligible();
+    let sent = signal(None::<time::Instant>);
+    let empty = move || draft.with(|text| text.trim().is_empty());
+    let stop = move || open.running() && empty();
+    let label = move || {
+        if stop() {
+            "Stop"
+        } else if open.running() {
+            "Steer"
+        } else {
+            "Send"
+        }
+    };
+    let submit = move || {
+        if stop() {
+            if sent
+                .get()
+                .is_none_or(|last| time::now().duration_since(last) >= DOUBLE_TAP)
+            {
+                sessions.run(|| open.submit());
+            }
+        } else if !empty() {
+            sessions.run(|| open.submit());
+            sent.set(Some(time::now()));
+            editor.commit_composition();
+            list.scroll_to_end(false);
+        }
+    };
+    let card = view()
+        .element_ref(&composer_card)
+        .style_when(move || !expanded(), |s| s.flex_row().items_end())
+        .p(px(4.0))
+        .rounded(px(20.0))
+        .border_1()
+        .border_color(move || theme().input)
+        .bg(move || theme().secondary)
+        .child(
+            input()
+                .element_ref(&editor)
+                .multiline(true)
+                .on_focus(move || focus(true))
+                .on_blur(move || focus(false))
+                .on_content_size_change(move |size: &Size<Points>| height.set(size.height))
+                .value(draft)
+                .on_change(move |text: &str| draft.set(text.to_owned()))
+                .placeholder("Message")
+                .placeholder_color(|| color(quiet()))
+                .caret_color(|| color(ink()))
+                .test_id("composer")
+                .style_when(move || !expanded(), |s| s.flex_1())
+                .h(move || height.get().max(px(24.0)).min(px(120.0)) + px(24.0))
+                .px(px(12.0))
+                .py(px(12.0))
+                .text_size(BODY)
+                .text_color(ink),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(when(eligible, move || {
+                    crate::settings::picker(open.settings, focused, editor, move |choice| {
+                        open.choose(choice)
+                    })
+                }))
+                .child(
+                    button()
+                        .test_id("send")
+                        .accessibility_label(move || Some(SharedString::from(label())))
+                        .disabled(move || open.busy.get() || (empty() && !open.running()))
+                        .active(|s| s.opacity(0.8))
+                        .size(px(48.0))
+                        .items_center()
+                        .justify_center()
+                        .on_press(submit)
+                        .child(
+                            view()
+                                .size(px(40.0))
+                                .rounded(px(14.0))
+                                .items_center()
+                                .justify_center()
+                                .bg(move || {
+                                    if stop() {
+                                        theme().destructive
+                                    } else if empty() {
+                                        theme().border
+                                    } else {
+                                        theme().primary
+                                    }
+                                })
+                                .when(!reduce_motion(), |v| {
+                                    v.transition_colors().duration(crate::design::SWAP_MS)
+                                })
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .size(px(14.0))
+                                        .rounded(px(3.0))
+                                        .bg(move || theme().background)
+                                        .opacity(move || if stop() { 1.0 } else { 0.0_f32 })
+                                        .when(!reduce_motion(), |v| {
+                                            v.transition_opacity().duration(crate::design::SWAP_MS)
+                                        }),
+                                )
+                                .child(
+                                    view()
+                                        .opacity(move || if stop() { 0.0_f32 } else { 1.0 })
+                                        .when(!reduce_motion(), |v| {
+                                            v.transition_opacity().duration(crate::design::SWAP_MS)
+                                        })
+                                        .child(icon(Icon::Send, 22.0, move || {
+                                            if empty() && !stop() {
+                                                quiet()
+                                            } else {
+                                                theme().primary_foreground
+                                            }
+                                        })),
+                                ),
+                        ),
+                ),
+        );
+    view()
+        .px_4()
+        .pt(SIBLING)
+        .pb(move || {
+            SIBLING
+                + if keyboard_height() > px(0.0) {
+                    px(0.0)
+                } else {
+                    safe_area().bottom
+                }
+        })
+        .child(dynamic(move || {
+            let status = open.settings.with(|s| {
+                let s = s.as_ref()?;
+                s.error.clone().or_else(|| {
+                    s.switching.as_ref().map(|target| {
+                        let when = if s.waiting {
+                            "After this turn"
+                        } else {
+                            "Switching"
+                        };
+                        format!("{when} · {}", target.label)
+                    })
+                })
+            });
+            status.map(|message| {
+                text(message)
+                    .text_size(crate::design::SMALL)
+                    .text_color(quiet)
+                    .number_of_lines(1)
+                    .pb(SIBLING)
+            })
+        }))
+        .child(card)
+}

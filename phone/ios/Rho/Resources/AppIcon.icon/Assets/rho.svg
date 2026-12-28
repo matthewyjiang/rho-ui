@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- rho-ui's favicon rho in its 512 units (bowl r 118, stem 64 wide, round-capped), slanted 12 deg:
+       the bowl an area-preserving ellipse (0.97r by r/0.97) rotated 12 deg about its centre, the stem
+       leaning 12 deg and tangent to it. The outer transform centres it optically on the 1024 canvas. -->
+  <g fill="#6b8fe0" transform="translate(62.05 68.48) scale(1.8249)">
+    <ellipse cx="256" cy="214" rx="114.46" ry="121.65" transform="rotate(12 256 214)"/>
+    <path d="M175.34 196.86L137.5 374.88" fill="none" stroke="#6b8fe0" stroke-width="64" stroke-linecap="round"/>
+  </g>
+</svg>

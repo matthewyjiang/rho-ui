@@ -1,0 +1,39 @@
+name: Phone compatibility
+on:
+  pull_request:
+    paths: &shared
+      - Cargo.toml
+      - crates/rho-ui-core/**
+      - vendor/bot-mascot-core/**
+      - vendor/bot-mascot-render/**
+      - .github/workflows/phone-check.yml
+  push:
+    branches: [main]
+    paths: *shared
+
+permissions:
+  contents: read
+concurrency:
+  group: phone-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          working_directory: phone
+          install_args: rust
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      - name: Check the phone against the shared crates
+        working-directory: phone
+        run: |
+          cargo check --locked || {
+            echo '::error::On Linux with libgtk-4-dev, run cargo check from phone/. Commit phone/Cargo.lock if it changed and fix any compile errors in phone/.'
+            exit 1
+          }

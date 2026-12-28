@@ -1,0 +1,141 @@
+//! rho-ui's design tokens (its `design.rs`), in points, and its icons.
+
+use nsh_core::prelude::*;
+
+pub(crate) const SWAP_MS: f32 = 160.0;
+pub(crate) const SEND_RISE: f32 = 36.0;
+pub(crate) const REPLY_RISE: f32 = 8.0;
+pub(crate) const SETTLE: Spring = Spring {
+    stiffness: 560.0,
+    damping: 34.0,
+    mass: 1.0,
+    velocity: None,
+    frame_rate: None,
+};
+
+/// Between the parts of one thing, rho-ui's `space::PART`.
+pub(crate) const PART: Points = px(4.0);
+/// Between separate controls side by side, rho-ui's `space::SIBLING`.
+pub(crate) const SIBLING: Points = px(8.0);
+/// Between a row's text and its trailing actions, rho-ui's `space::GROUP`.
+pub(crate) const GROUP: Points = px(12.0);
+/// A work line's icon column and least height, rho-ui's `ICON_REMS`.
+pub(crate) const ICON_COLUMN: Points = px(24.0);
+/// The session column's greatest width, rho-ui's `CONTENT_WIDTH`.
+pub(crate) const CONTENT_WIDTH: Points = px(768.0);
+/// Reply text, rho-ui's 1 rem, and its line, GPUI's φ.
+pub(crate) const BODY: Points = px(16.0);
+pub(crate) const BODY_LINE: Points = px(26.0);
+/// Bubbles and work lines, rho-ui's `text_sm`.
+pub(crate) const SMALL: Points = px(14.0);
+pub(crate) const SMALL_LINE: Points = px(22.5);
+/// Commands and facts, rho-ui's `text_xs`.
+pub(crate) const XSMALL: Points = px(12.0);
+
+/// Text at full strength.
+pub(crate) fn ink() -> AdaptiveColor {
+    nsh_base::theme().foreground
+}
+
+/// Secondary text and icons.
+pub(crate) fn quiet() -> AdaptiveColor {
+    nsh_base::theme().muted_foreground
+}
+
+/// One of rho's own colors in `theme.json`: the destructive color, which
+/// looks wrong in review, if the theme names no `name`.
+fn token(name: &str) -> AdaptiveColor {
+    let theme = nsh_base::theme();
+    theme.color(name).unwrap_or(theme.destructive)
+}
+
+/// The bands of controls around the content, rho-ui's title bar.
+pub(crate) fn chrome() -> AdaptiveColor {
+    token("chrome")
+}
+
+/// Links.
+pub(crate) fn link() -> AdaptiveColor {
+    token("link")
+}
+
+/// A thought's icon.
+pub(crate) fn thought() -> AdaptiveColor {
+    token("thought")
+}
+
+/// Lines a change added.
+pub(crate) fn added() -> AdaptiveColor {
+    token("added")
+}
+
+/// Lines a change removed.
+pub(crate) fn removed() -> AdaptiveColor {
+    token("removed")
+}
+
+/// The icons rho-ui draws, Lucide's, from the same files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Shield,
+    ShieldOff,
+    Check,
+    Send,
+    Open,
+    Folded,
+    Failed,
+    Stopped,
+    Back,
+    Sessions,
+    Settings,
+    Mark,
+    Read,
+    Edit,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    Other,
+}
+
+impl Icon {
+    fn asset(self) -> ImageAsset {
+        match self {
+            Self::Shield => asset!("icons/shield.svg"),
+            Self::ShieldOff => asset!("icons/shield-off.svg"),
+            Self::Check => asset!("icons/check.svg"),
+            Self::Send => asset!("icons/arrow-up.svg"),
+            Self::Open => asset!("icons/chevron-down.svg"),
+            Self::Folded => asset!("icons/chevron-right.svg"),
+            Self::Failed => asset!("icons/circle-x.svg"),
+            Self::Stopped => asset!("icons/circle-slash.svg"),
+            Self::Back => asset!("icons/chevron-left.svg"),
+            Self::Sessions => asset!("icons/messages-square.svg"),
+            Self::Settings => asset!("icons/settings.svg"),
+            Self::Mark => asset!("icons/icon-mark.svg"),
+            Self::Read => asset!("icons/eye.svg"),
+            Self::Edit => asset!("icons/square-pen.svg"),
+            Self::Search => asset!("icons/search.svg"),
+            Self::Execute => asset!("icons/terminal.svg"),
+            Self::Think => asset!("icons/brain.svg"),
+            Self::Fetch => asset!("icons/globe.svg"),
+            Self::Other => asset!("icons/wrench.svg"),
+        }
+    }
+}
+
+/// `which` at `size` points, in `color`.
+pub(crate) fn icon(
+    which: Icon,
+    size: f32,
+    color: impl Fn() -> AdaptiveColor + 'static,
+) -> impl IntoElement {
+    image(which.asset())
+        .size(px(size))
+        .flex_shrink_0()
+        .tint_color(color)
+}
+
+/// One focus change, not a transition on every edit or transcript update.
+pub(crate) const COMPOSER_FOCUS: nsh_core::LayoutTransition =
+    nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, SWAP_MS);

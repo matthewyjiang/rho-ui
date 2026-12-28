@@ -8,7 +8,8 @@ name: CI
 # leaves a required check pending.
 on:
   pull_request:
-    paths-ignore: &docs
+    paths-ignore: &non-desktop
+      - "phone/**"
       - "docs/**"
       - "README.md"
       - "AGENTS.md"
@@ -19,7 +20,7 @@ on:
       - "package-lock.json"
   push:
     branches: [main]
-    paths-ignore: *docs
+    paths-ignore: *non-desktop
   # Runs every check on a branch, and is the only event that runs macOS's:
   # `gh workflow run ci.yml --ref <branch>`, as for a fix of what broke on
   # macOS alone, or before a release (docs/architecture.md, "Releases").
