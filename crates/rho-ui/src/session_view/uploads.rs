@@ -111,7 +111,7 @@ impl SessionView {
             return Err(RemoteSendError::Unsupported);
         }
         match action {
-            UploadAction::Prompt if !self.turn_runs() || self.queues(cx) => Ok(()),
+            UploadAction::Prompt(_) if !self.turn_runs() || self.queues(cx) => Ok(()),
             UploadAction::Steer(turn)
                 if self.can_steer(prompt) && self.session.running_turn() == Some(turn) =>
             {
@@ -231,7 +231,7 @@ impl SessionView {
             after,
             listed: false,
         };
-        let prompt = upload.action == UploadAction::Prompt;
+        let prompt = matches!(upload.action, UploadAction::Prompt(_));
         cx.notify();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
@@ -358,7 +358,7 @@ impl SessionView {
         {
             let ran =
                 self.session.state().is_busy() || previous.as_ref() != self.session.ended_turn();
-            if upload.action == UploadAction::Prompt && ran {
+            if matches!(upload.action, UploadAction::Prompt(_)) && ran {
                 self.session.prompt_returned();
             }
         }
@@ -375,15 +375,18 @@ impl SessionView {
         match result {
             Ok(UploadReceipt::Prompt(prompted)) => {
                 // A historical receipt proves delivery, not which turn is live.
-                if let Phase::Sending {
-                    previous, after, ..
-                } = &upload.phase
+                if let (
+                    Phase::Sending {
+                        previous, after, ..
+                    },
+                    UploadAction::Prompt(during),
+                ) = (&upload.phase, &upload.action)
                 {
                     let (Prompted::Began(turn) | Prompted::Queued(turn)) = &prompted;
                     if matches!(prompted, Prompted::Began(_)) {
                         self.session.turn_began(turn, previous.as_ref());
                     }
-                    self.uploaded_early(&upload.original, turn, after.clone());
+                    self.uploaded_early(&upload.original, *during, turn, after.clone());
                 }
                 self.mark_saved(cx);
             }
@@ -419,7 +422,7 @@ impl SessionView {
     ) -> Option<Prompt> {
         let Some(Outgoing::Upload(Upload {
             original,
-            action: UploadAction::Prompt,
+            action: UploadAction::Prompt(_),
             phase: Phase::Sending { listed, .. },
             ..
         })) = outgoing

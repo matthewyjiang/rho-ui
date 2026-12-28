@@ -2,12 +2,14 @@ use std::{fs, future::pending, path::Path};
 
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script, TuiJob, TUI_SESSION},
-    AttachedFile, Attachment, Entry, Prompt, Prompted, RemoteSendError, SelectedFile, Session,
-    SessionId, UploadAction, UploadReceipt, MAX_PROMPT_ATTACHMENT_BYTES,
+    AttachedFile, Attachment, During, Entry, Prompt, Prompted, RemoteSendError, SelectedFile,
+    Session, SessionId, UploadAction, UploadReceipt, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
 use super::{connect, new_session, until};
+
+const PROMPT: UploadAction = UploadAction::Prompt(During::Wait);
 
 fn picked(path: &Path) -> Attachment {
     Attachment::File(SelectedFile::read(path).expect("fixture file").linked())
@@ -37,7 +39,7 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         let id = session.id().clone();
         let mut acks = Vec::new();
         let prepared = daemon
-            .prepare_remote(&id, &original, UploadAction::Prompt, pending(), |p| {
+            .prepare_remote(&id, &original, PROMPT, pending(), |p| {
                 acks.push((p.file, p.acknowledged));
             })
             .await
@@ -83,7 +85,7 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         let replay = Prompt::new(String::new(), user.attachments().to_vec());
         assert!(matches!(
             daemon
-                .prepare_remote(&id, &replay, UploadAction::Prompt, pending(), |_| panic!())
+                .prepare_remote(&id, &replay, PROMPT, pending(), |_| panic!())
                 .await,
             Err(RemoteSendError::Source { .. })
         ));
@@ -93,7 +95,7 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         let again = Prompt::new(String::new(), attachments);
         let mut files = Vec::new();
         daemon
-            .prepare_remote(&id, &again, UploadAction::Prompt, pending(), |p| {
+            .prepare_remote(&id, &again, PROMPT, pending(), |p| {
                 files.push((p.file, p.acknowledged));
             })
             .await
@@ -183,7 +185,7 @@ fn a_failed_upload_names_every_file_that_failed() {
         let (d, _events) = connect(&fake).await;
         let s = new_session(&d).await;
         assert!(matches!(
-            d.prepare_remote(s.id(), &original, UploadAction::Prompt, pending(), |_| {})
+            d.prepare_remote(s.id(), &original, PROMPT, pending(), |_| {})
                 .await,
             Err(RemoteSendError::Source { files }) if files == [0, 2]
         ));
@@ -212,13 +214,13 @@ fn upload_fails_closed_after_selection_and_through_eof() {
         let s = new_session(&d).await;
         let id = s.id();
         assert!(matches!(
-            old.prepare_remote(id, &original, UploadAction::Prompt, pending(), |_| panic!())
+            old.prepare_remote(id, &original, PROMPT, pending(), |_| panic!())
                 .await,
             Err(RemoteSendError::Unsupported)
         ));
         let mut first = 0;
         assert!(matches!(
-            d.prepare_remote(id, &original, UploadAction::Prompt, pending(), |p| first =
+            d.prepare_remote(id, &original, PROMPT, pending(), |p| first =
                 p.acknowledged)
                 .await,
             Err(RemoteSendError::Source { files }) if files == [1]
@@ -230,7 +232,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             d.prepare_remote(
                 id,
                 &original,
-                UploadAction::Prompt,
+                PROMPT,
                 async { cancel.await.unwrap() },
                 |p| if p.acknowledged > 0 {
                     send.take().unwrap().send(()).unwrap();
@@ -248,7 +250,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             let growing = Prompt::new(String::new(), vec![picked(&big)]);
             let mut first_ack = None;
             let result = d
-                .prepare_remote(id, &growing, UploadAction::Prompt, pending(), |p| {
+                .prepare_remote(id, &growing, PROMPT, pending(), |p| {
                     if p.acknowledged > 0 {
                         assert!(
                             first_ack.replace(p.acknowledged).is_none(),
@@ -263,7 +265,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             for replacement in [false, true] {
                 let changed = Prompt::new(String::new(), vec![picked(&path)]);
                 let result = d
-                    .prepare_remote(id, &changed, UploadAction::Prompt, pending(), |p| {
+                    .prepare_remote(id, &changed, PROMPT, pending(), |p| {
                         if p.acknowledged == 0 {
                             return;
                         }
@@ -282,7 +284,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
         }
         let large = Prompt::new("x".repeat(MAX_PROMPT_ATTACHMENT_BYTES), vec![picked(&path)]);
         let prepared = d
-            .prepare_remote(id, &large, UploadAction::Prompt, pending(), |_| {})
+            .prepare_remote(id, &large, PROMPT, pending(), |_| {})
             .await
             .unwrap();
         assert!(

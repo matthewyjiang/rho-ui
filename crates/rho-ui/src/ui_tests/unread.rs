@@ -75,11 +75,21 @@ fn user_texts(session: &Session) -> Vec<String> {
 
 /// A message shows before Rho answers, and stays where it is as it joins the
 /// conversation: a prompt, a steer the agent reads after some work, whose
-/// steps stay open, and on a phone too. A queued one shows all along.
+/// steps stay open, and on a phone too, whether Rho keeps the steer or the
+/// app does. A queued one shows all along.
 #[test]
 fn a_message_joins_the_conversation_where_it_showed() {
-    for (name, size) in [("unread", (1200., 800.)), ("unread-phone", (390., 844.))] {
-        let mut ui = Harness::start(name, Script::default());
+    type Start = fn(&'static str, Script, &[&str]) -> Harness;
+    let runs: [(&str, (f32, f32), Start); 2] = [
+        ("unread", (1200., 800.), Harness::start_with),
+        (
+            "unread-phone",
+            (390., 844.),
+            Harness::start_before_kept_steers,
+        ),
+    ];
+    for (name, size, start) in runs {
+        let mut ui = start(name, Script::default(), &["s1", "old"]);
         open_session(&mut ui);
         scale_window(&mut ui, 100, size);
         ui.settle();
@@ -223,9 +233,7 @@ fn a_removed_steer_is_gone() {
         is_visible(window, "remove-unread-0")
     });
     ui.click("remove-unread-0");
-    ui.wait_for_session("it gone", |session| {
-        session.pending_steers().next().is_none()
-    });
+    ui.wait_for_session("it gone", |session| session.queue().messages.is_empty());
     assert_eq!(ui.composer_text(), "");
     assert!(ui.label("unread-0").is_none());
 }

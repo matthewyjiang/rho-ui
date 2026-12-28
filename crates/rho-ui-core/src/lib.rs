@@ -98,7 +98,7 @@ pub use daemon::{
     is_aws_login, link_machines, AgentError, Answered, BedrockEntry, BedrockSetup,
     BotChannelChange, BotClient, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
     BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
+    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, During, Enablement, Excerpt,
     ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
     GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
     KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,

@@ -104,15 +104,59 @@ fn a_stop_gives_back_the_first_message_and_holds_the_rest() {
     assert_eq!(sent[sent.len() - 3..], ["list files", "one", "three"]);
 }
 
-/// A steer the turn completed without reading is still sent.
+/// Messages the turn has yet to read outlast the app too. A stop then gives
+/// them all back, over what was typed since, and holds the rest.
+#[test]
+fn unread_steers_come_back_after_a_reopen_and_a_stop() {
+    let mut ui = Harness::start("queue-steers", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.send("Wait for the tests");
+    ui.wait_until("the first", |window, _, _| {
+        is_visible(window, "edit-unread-0")
+    });
+    queue(&mut ui, "then sort them", "edit-unread-1");
+    ui.send("Wait for the review");
+    ui.wait_until("all three", |window, _, _| {
+        is_visible(window, "edit-unread-2")
+    });
+
+    let mut ui = ui.reopen("queue-steers-reopened");
+    open_session(&mut ui, "session-local-s1");
+    ui.wait_until("all three still there", |window, _, _| {
+        is_visible(window, "edit-unread-2")
+    });
+    shots(&mut ui, "waiting");
+    ui.type_in("typed since");
+    ui.click("composer-stop");
+    ui.wait_until("both in the box", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            view.read(cx).composer_text(cx)
+                == "Wait for the tests\nWait for the review\n\ntyped since"
+        })
+    });
+    ui.wait_for_session("the other held", |session| {
+        let queue = session.queue();
+        let texts: Vec<_> = (queue.messages.iter())
+            .map(|message| message.text.as_str())
+            .collect();
+        queue.held && texts == ["then sort them"]
+    });
+    shots(&mut ui, "stopped");
+}
+
+/// A steer the turn completed without reading is still sent, by a Rho that
+/// keeps none.
 #[test]
 fn a_steer_a_completed_turn_never_read_runs_after_it() {
-    let mut ui = Harness::start(
+    let mut ui = Harness::start_before_kept_steers(
         "queue-steer",
         Script {
             tui_job: TuiJob::Running,
             ..Script::default()
         },
+        &[],
     );
     open_session(&mut ui, "session-local-tui-1");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
@@ -155,4 +199,36 @@ fn a_message_behind_a_switch_joins_the_queue_at_the_turns_end() {
         session.state().is_busy() && waiting == ["two"]
     });
     ui.fake().release(Answers::Configures);
+}
+
+/// Rho would run a steer the turn never read next, before a model switch that
+/// still waits here for the turn's end. So the app keeps that one, and sends
+/// it once the switch is made.
+#[test]
+fn an_unread_steer_does_not_overtake_a_switch() {
+    let mut ui = Harness::start("queue-steer-switch", Script::default());
+    ui.fake().add_models("fake", &[FIVE_LEVELS]);
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.click("config-panel");
+    ui.wait_until("the model", |window, _, _| {
+        is_usable(window, "model-fake/five-levels")
+    });
+    ui.click("model-fake/five-levels");
+    confirm_switch(&mut ui);
+    ui.wait_until("the switch waiting", |window, _, _| {
+        is_usable(window, "config-queued")
+    });
+    ui.send("Wait for the tests");
+    ui.wait_until("the steer", |window, _, _| {
+        is_visible(window, "edit-unread-0")
+    });
+    ui.fake().hold(Answers::Configures);
+    let done = rho_ui_core::fake_daemon::StreamPart::Done("Sorted.");
+    ui.fake().stream(&SessionId::from("s1"), done);
+    ui.wait_for_daemon("the switch", |fake| fake.waiting(Answers::Configures) == 1);
+    assert_eq!(ui.fake().prompts("s1"), 1, "the steer waits for it");
+    ui.fake().release(Answers::Configures);
+    ui.wait_for_daemon("the steer's turn", |fake| fake.prompts("s1") == 2);
 }

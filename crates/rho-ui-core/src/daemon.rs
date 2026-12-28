@@ -172,7 +172,7 @@ pub use mesh::{
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use push::PushError;
-pub use queue::{Prompted, Unqueued};
+pub use queue::{During, Prompted, Unqueued};
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use shared_setup::{Refusal, Stopped};
@@ -633,6 +633,14 @@ impl DaemonInfo {
     /// refuses them ([`DaemonError::Busy`]).
     pub fn keeps_queue(&self) -> bool {
         self.features.contains(&DaemonFeature::PromptQueue)
+    }
+
+    /// Whether it keeps a message for the turn under way in the session's
+    /// queue until that turn reads it (`prompt_steers`): send one with
+    /// [`Daemon::prompt_during`] and [`During::Steer`]. With an earlier one,
+    /// [`Daemon::steer`] sends it, and the client must keep it.
+    pub fn keeps_steers(&self) -> bool {
+        self.features.contains(&DaemonFeature::PromptSteers)
     }
 
     /// Whether it chooses the forge that serves a pull request's host
@@ -2336,12 +2344,13 @@ impl Daemon {
     }
 
     /// A prompt that waits in a busy session's queue, if the daemon keeps
-    /// one.
+    /// one, and there does as `during` says.
     fn prompt_query(
         &self,
         id: &SessionId,
         content: Vec<rho_protocol::ContentBlock>,
         key: &PromptKey,
+        during: During,
     ) -> SessionPromptQuery {
         let query = SessionPromptQuery::new(SessionPromptParams {
             session: id.to_wire(),
@@ -2352,10 +2361,10 @@ impl Daemon {
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
         });
-        if self.info.keeps_queue() {
-            query.queued()
-        } else {
-            query
+        match during {
+            During::Steer if self.info.keeps_steers() => query.steering(),
+            _ if self.info.keeps_queue() => query.queued(),
+            _ => query,
         }
     }
 
@@ -2385,7 +2394,24 @@ impl Daemon {
         prompt: &Prompt,
         key: &PromptKey,
     ) -> Result<Prompted, DaemonError> {
-        let query = self.prompt_query(id, prompt.to_wire(), key);
+        self.prompt_during(id, prompt, key, During::Wait).await
+    }
+
+    /// [`Self::prompt`], but a session with a turn under way does with it as
+    /// `during` says: a daemon that [`DaemonInfo::keeps_steers`] keeps one
+    /// with [`During::Steer`] until that turn reads it, or else ends.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::prompt`].
+    pub async fn prompt_during(
+        &self,
+        id: &SessionId,
+        prompt: &Prompt,
+        key: &PromptKey,
+        during: During,
+    ) -> Result<Prompted, DaemonError> {
+        let query = self.prompt_query(id, prompt.to_wire(), key, during);
         let answer = self
             .client
             .request::<methods::SessionPromptQueried>(&query)
