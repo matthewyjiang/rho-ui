@@ -29,6 +29,10 @@ A whole program, in a shell script:
 printf '{"data": {"free": "%s"}}\n' "$(df -h / | awk 'NR == 2 { print $4 }')"
 ```
 
+## Start a session
+
+Run `rho run --detach "…"` with an empty stdin, such as `stdin=subprocess.DEVNULL` in Python or `< /dev/null` in a shell. With the call's own it refuses to start. It prints the session's id, which the view can give to [`openSession`](./panel-view#links-sessions-and-the-clipboard).
+
 ## When a call ends
 
 - **The program exits.** What it started goes on, such as a service it keeps. Give that an output of its own, or the call takes a second longer.

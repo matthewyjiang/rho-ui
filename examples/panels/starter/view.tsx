@@ -6,8 +6,15 @@ const todos = data<Todo[]>();
 const title = signal("");
 
 async function add() {
-  await act("add", { title: title() });
+  // Empty at once: Enter and Add are two controls, and the next to-do can be typed meanwhile.
+  const adding = title();
   title.set("");
+  try {
+    await act("add", { title: adding });
+  } catch (error) {
+    title.set(title() || adding);
+    throw error;
+  }
 }
 
 export default () => (

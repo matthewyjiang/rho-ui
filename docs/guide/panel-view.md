@@ -94,7 +94,7 @@ After `||` or `??`, in a function of your own such as `{form()}`, or stored in a
 ```
 
 - **`openLink(url)`** opens an `https:`, `http:` or `mailto:` address in the browser of whoever looks at the panel. A program must not open one itself: with [`rho-ui serve`](./browser), it would open on the server's computer.
-- **`openSession(id, machine?)`** opens a session, only from an `onPress` or `onSubmit`, also after an awaited `act`. `machine` is its name in Rho UI, or else the program's computer. Where there is room, the panel shows beside that session too, unless `panel.json` has `"showInOpenedSession": false`.
+- **`openSession(id, machine?)`** opens a session, only from an `onPress` or `onSubmit`, also after an awaited `act`. `machine` is its name in Rho UI, or else the program's computer. The panel shows beside it, except on phones, in narrow windows or with `"showInOpenedSession": false` in `panel.json`.
 - **`copy(text)`** puts text on their clipboard. A panel can't read the clipboard.
 
 ## In your editor

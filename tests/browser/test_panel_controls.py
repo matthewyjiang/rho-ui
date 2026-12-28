@@ -1,9 +1,11 @@
 """The controls of a custom panel, most of it in the example that uses each of
 them (`examples/panels/gallery`) with its own program."""
 
+import contextlib
 import json
 import re
 import shutil
+import sqlite3
 
 import pytest
 from playwright.sync_api import expect
@@ -16,9 +18,9 @@ from test_panels import Folder, kept
 expect.set_options(timeout=LIMIT * 1000)
 
 
-def install(machine):
+def install(machine, example="gallery"):
     """Gives `machine`'s user the example."""
-    shutil.copytree(ROOT / "examples/panels/gallery", machine.home / ".config/rho-ui/panels/gallery")
+    return shutil.copytree(ROOT / "examples/panels" / example, machine.home / ".config/rho-ui/panels" / example)
 
 
 def test_a_panels_actions_say_how_they_went(page, machine):
@@ -61,6 +63,66 @@ def test_a_panels_actions_say_how_they_went(page, machine):
     expect(dialog).to_have_count(0)
     expect(builds).to_have_count(before + 1)
     expect(panel.get_by_role("alert")).not_to_contain_text("already")
+
+
+def test_the_starter_adds_what_was_typed_once(page, machine):
+    """Authors copy it. Enter and Add are two controls, so neither waits for
+    the other's action, and typing goes on during Add's. What the program
+    refuses is back in the field."""
+    folder = install(machine, "starter")
+    config = json.loads((folder / "panel.json").read_text())
+    act = '[ "$1" = show ] || { echo >> asked; while [ -e hold ]; do sleep 0.05; done; [ ! -e refuse ] || exit 1; }'
+    config["command"] = ["sh", "-c", f'{act}; exec python3 todo.py "$1"', "todo"]
+    (folder / "panel.json").write_text(json.dumps(config))
+    hold, asked = folder / "hold", folder / "asked"
+
+    def adds():
+        return len(asked.read_text().splitlines()) if asked.exists() else 0
+
+    hold.touch()
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-starter")
+    panel = page.tab.locator(".rho-panel")
+    title, add = panel.get_by_role("textbox", name="New"), panel.get_by_role("button", name="Add")
+    title.fill("Water the plants")
+    page.press("Enter")
+    page.wait("the first to-do to be asked for", adds)
+    add.click(force=True)
+    hold.unlink()
+    expect(panel.get_by_text("Water the plants")).to_have_count(1)
+    expect(title).to_have_value("")
+
+    hold.touch()
+    title.fill("Call José back")
+    before = adds()
+    add.click()
+    page.wait("the second to be asked for", lambda: adds() > before)
+    title.fill("Buy milk")
+    hold.unlink()
+    expect(panel.get_by_text("Call José back")).to_be_visible()
+    expect(title).to_have_value("Buy milk")
+
+    (folder / "refuse").touch()
+    page.press("Enter")
+    expect(panel.get_by_role("alert")).to_be_visible()
+    expect(title).to_have_value("Buy milk")
+    with contextlib.closing(sqlite3.connect(folder / "todos.db")) as db:
+        assert db.execute("SELECT title FROM todos").fetchall() == [("Water the plants",), ("Call José back",)]
+
+
+def test_the_gallerys_settings_stay_as_typed_on_another_tab(page, machine):
+    """The tab's part is made anew each time it shows."""
+    install(machine)
+    open_session(page)
+    page.click("toggle-right-panel")
+    page.click("open-panel-gallery")
+    panel = page.tab.locator(".rho-panel")
+    panel.get_by_role("tab", name="Settings").click()
+    panel.get_by_role("textbox", name="Notes").fill("Ask Ada first")
+    panel.get_by_role("tab", name="Builds").click()
+    panel.get_by_role("tab", name="Settings").click()
+    expect(panel.get_by_role("textbox", name="Notes")).to_have_value("Ask Ada first")
 
 
 EVERYWHERE = """
