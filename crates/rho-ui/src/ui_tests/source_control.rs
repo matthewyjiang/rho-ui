@@ -44,7 +44,7 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
 }
 
 /// What a forge leaves out of a PR is not shown, rather than as zeros or a
-/// bare "@", nor offered to copy. Its size opens its changes
+/// nameless author, nor offered to copy. Its size opens its changes
 /// on GitHub, with a modifier held.
 #[test]
 fn a_pr_shows_only_what_its_forge_told() {
