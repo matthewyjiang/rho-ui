@@ -17,6 +17,7 @@ pub struct Open {
     pub error: Signal<String>,
     pub busy: Signal<bool>,
     detached: Signal<bool>,
+    pub arrivals: Signal<crate::transcript::Arrivals>,
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
@@ -40,6 +41,7 @@ impl Open {
             error: signal(String::new()),
             busy: signal(false),
             detached: signal(false),
+            arrivals: signal_with(Default::default(), SignalEquals::Never),
             first: signal(0),
             chat_first: signal(0),
             details: signal(false),
@@ -199,6 +201,7 @@ impl Open {
                 self.error.set(String::new());
                 self.first.set(0);
                 self.chat_first.set(0);
+                self.arrivals.update(|a| a.pending.clear());
                 // The daemon can reuse input IDs after a restart.
                 self.replay.update(|n| *n += 1);
                 self.inputs.set(timeline.inputs.clone());
@@ -228,6 +231,7 @@ impl Open {
                 let Some(t) = t else { return };
                 match event {
                     TimelineChanged { change, .. } => {
+                        self.arrivals.update(|a| a.changed(t, &change));
                         t.rows.truncate(change.rows_from as usize);
                         t.rows.extend(change.rows);
                         t.turns.truncate(change.turns_from as usize);

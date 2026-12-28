@@ -4,8 +4,8 @@
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    HandoffStage, ImageRef, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact,
-    ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
+    BotChatRow, HandoffStage, ImageRef, Lead, Origin, SessionTimeline, TimelineRow, ToolBody,
+    ToolFact, ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
 };
 
 use crate::design::{
@@ -13,10 +13,76 @@ use crate::design::{
     SMALL_LINE, XSMALL, icon, ink, link, quiet, thought,
 };
 
+const FOLLOW: Points = px(40.0);
+
+#[derive(Clone, Default)]
+pub(crate) struct Arrivals {
+    away: bool,
+    pub pending: Vec<u32>,
+}
+
+impl Arrivals {
+    pub fn changed(&mut self, before: &SessionTimeline, change: &rho_mobile_core::TimelineChange) {
+        if self.away {
+            return;
+        }
+        if let Some(from) = change.truncated_entry {
+            self.pending.retain(|entry| *entry < from);
+            return;
+        }
+        if let Some(chat) = &change.bot_chat {
+            // A post can finish in an existing slot. Only the projection knows
+            // which deliveries are live; raw assistant entries can be private notes.
+            let Some(old) = &before.bot_chat else { return };
+            let arrived = |row: &BotChatRow| match row {
+                BotChatRow::Post {
+                    entry,
+                    arrived: true,
+                    ..
+                } => Some(*entry),
+                _ => None,
+            };
+            let previous: std::collections::HashSet<_> =
+                old.rows.iter().filter_map(arrived).collect();
+            let last_person = old.rows.iter().rev().find_map(|row| match row {
+                BotChatRow::Person { entry, .. } => Some(*entry),
+                _ => None,
+            });
+            self.pending
+                .extend(chat.rows.iter().filter_map(|row| match row {
+                    BotChatRow::Person { entry, .. } if Some(*entry) > last_person => Some(*entry),
+                    _ => arrived(row).filter(|entry| !previous.contains(entry)),
+                }));
+        } else {
+            let added = before.rows.len().saturating_sub(change.rows_from as usize);
+            self.pending.extend(
+                change
+                    .rows
+                    .iter()
+                    .skip(added)
+                    .filter_map(message)
+                    .map(|(entry, _)| entry),
+            );
+        }
+    }
+}
+
+fn message(row: &TimelineRow) -> Option<(u32, bool)> {
+    match row {
+        TimelineRow::User {
+            entry,
+            origin: None,
+            ..
+        } => Some((*entry, true)),
+        TimelineRow::Agent { entry, .. } => Some((*entry, false)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Item {
     Row(TimelineRow, Option<String>),
-    Chat(rho_mobile_core::BotChatRow),
+    Chat(BotChatRow),
     Activity(rho_mobile_core::BotChatActivity),
     Failed(String),
     Stopped,
@@ -91,31 +157,70 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                 }
             })
         });
-        view().px_4().items_center().child(dynamic(move || {
-            let body = match item.get()? {
-                Item::Row(
-                    TimelineRow::Wake {
-                        explained: true, ..
-                    },
-                    _,
-                ) => return None,
-                Item::Row(TimelineRow::Surface { surface, call, .. }, _)
-                    if !open
-                        .surfaces
-                        .with(|calls| calls.get(&surface) == Some(&call)) =>
-                {
-                    return None;
-                }
-                Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
-                Item::Activity(activity) => crate::bot_chat::activity(activity),
-                Item::Row(row, took) => draw(row, took, showing, steps),
-                Item::Failed(message) => {
-                    line(Icon::Failed, format!("Failed · {message}")).into_element()
-                }
-                Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
-            };
-            Some(view().w_full().max_w(CONTENT_WIDTH).pb(GROUP).child(body))
-        }))
+        // Keep the entrance mounted while the inner text streams. A recycled
+        // cell can claim an event only once, even if it returns to this entry.
+        let identity = computed(move || {
+            if details {
+                return None;
+            }
+            item.with(|item| match item {
+                Some(Item::Row(row, _)) => message(row),
+                Some(Item::Chat(BotChatRow::Person { entry, .. })) => Some((*entry, true)),
+                Some(Item::Chat(BotChatRow::Post { entry, .. })) => Some((*entry, false)),
+                _ => None,
+            })
+        });
+        dynamic(move || {
+            open.replay.get();
+            let mut entrance = None;
+            if let Some((entry, sent)) = identity.get() {
+                open.arrivals.update(|a| {
+                    if let Some(index) = a.pending.iter().position(|id| *id == entry) {
+                        a.pending.swap_remove(index);
+                        entrance = Some(sent);
+                    }
+                });
+            }
+            let mut cell = view().px_4().items_center();
+            if let Some(sent) = entrance
+                && !reduce_motion()
+            {
+                let spec = MotionSpec::new(KeyframeTiming::new(design::SWAP_MS));
+                let spec = if sent {
+                    spec.values(MotionChannel::TranslateY, [design::SEND_RISE, 0.0])
+                        .spring(design::SETTLE)
+                } else {
+                    spec.values(MotionChannel::TranslateY, [design::REPLY_RISE, 0.0])
+                        .values(MotionChannel::Opacity, [0.0, 1.0])
+                };
+                cell = cell.bind_motion(&motion().entering(spec));
+            }
+            cell.child(dynamic(move || {
+                let body = match item.get()? {
+                    Item::Row(
+                        TimelineRow::Wake {
+                            explained: true, ..
+                        },
+                        _,
+                    ) => return None,
+                    Item::Row(TimelineRow::Surface { surface, call, .. }, _)
+                        if !open
+                            .surfaces
+                            .with(|calls| calls.get(&surface) == Some(&call)) =>
+                    {
+                        return None;
+                    }
+                    Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
+                    Item::Activity(activity) => crate::bot_chat::activity(activity),
+                    Item::Row(row, took) => draw(row, took, showing, steps),
+                    Item::Failed(message) => {
+                        line(Icon::Failed, format!("Failed · {message}")).into_element()
+                    }
+                    Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
+                };
+                Some(view().w_full().max_w(CONTENT_WIDTH).pb(GROUP).child(body))
+            }))
+        })
     })
     .element_ref(&handle)
     .keys(move || {
@@ -129,7 +234,18 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     })
     .on_load_more_at_start(move || open.earlier())
     .initial_scroll_at_end()
-    .follow_end(px(40.0))
+    .follow_end(FOLLOW)
+    .on_scroll(move |e: &ScrollEvent| {
+        if details {
+            return;
+        }
+        open.arrivals.update(|a| {
+            a.away = e.content_size.height - e.offset.y - e.size.height > FOLLOW;
+            if a.away {
+                a.pending.clear();
+            }
+        })
+    })
     .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
     .estimated_item_size(px(120.0))
     .content_padding_top(px(16.0))
@@ -510,4 +626,278 @@ fn markdown_parts() -> TextViewParts {
                 .text_size(px(13.0))
                 .line_height(px(22.0))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Open;
+    use nsh_core::{MountItem, animation::AnimationOp};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use rho_mobile_core::{
+        BotChat, Client, ClientEvent, Composing, Resume, SessionWriter, TimelineChange,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[component]
+    fn Messages() -> impl IntoElement {
+        message_fixture(false)
+    }
+
+    #[component]
+    fn BotMessages() -> impl IntoElement {
+        message_fixture(true)
+    }
+
+    fn message_fixture(bot: bool) -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "work".into(),
+        );
+        let reply = |entry, text: &str| TimelineRow::Agent {
+            entry,
+            text: text.into(),
+        };
+        let post = |entry, text: &str, arrived| BotChatRow::Post {
+            entry,
+            text: text.into(),
+            mentions: String::new(),
+            arrived,
+        };
+        let chat = move |sent, delivered| {
+            bot.then(|| {
+                let mut rows = vec![post(1, "Earlier post", false)];
+                if sent {
+                    rows.push(BotChatRow::Person {
+                        entry: 80,
+                        text: "Question".into(),
+                        images: vec![],
+                        reaction: None,
+                    });
+                }
+                if delivered {
+                    rows.push(post(82, "Answer", true));
+                }
+                BotChat {
+                    rows,
+                    activity: None,
+                }
+            })
+        };
+        let history = move || {
+            open.apply(ClientEvent::TimelineReplaced {
+                machine: "desk".into(),
+                session: "work".into(),
+                resume: Resume::Reset,
+                timeline: SessionTimeline {
+                    rows: (0..80).map(|i| reply(i, "Earlier")).collect(),
+                    turns: vec![],
+                    state: TurnState::Idle,
+                    earlier: None,
+                    bot_chat: chat(false, false),
+                    inputs: vec![],
+                    composing: Composing {
+                        queued: None,
+                        writer: SessionWriter::Person,
+                        agent: None,
+                        model: None,
+                        reasoning: None,
+                        context: None,
+                    },
+                },
+            })
+        };
+        history();
+        let change = move |rows_from, row, bot_chat| {
+            open.apply(ClientEvent::TimelineChanged {
+                machine: "desk".into(),
+                session: "work".into(),
+                change: TimelineChange {
+                    rows_from,
+                    rows: vec![row],
+                    truncated_entry: None,
+                    turns_from: 0,
+                    turns: vec![],
+                    bot_chat,
+                },
+            })
+        };
+        let mounted = signal(true);
+        view()
+            .flex_1()
+            .child(when(mounted, move || transcript(open, element_ref())))
+            .child(
+                button()
+                    .test_id("toggle")
+                    .on_press(move || mounted.update(|m| *m = !*m))
+                    .child(text("Toggle")),
+            )
+            .child(
+                button()
+                    .test_id("reset")
+                    .on_press(history)
+                    .child(text("Reset")),
+            )
+            .child(
+                button()
+                    .test_id("sent")
+                    .on_press(move || {
+                        change(
+                            80,
+                            TimelineRow::User {
+                                entry: 80,
+                                text: "Question".into(),
+                                images: vec![],
+                                origin: None,
+                            },
+                            chat(true, false),
+                        )
+                    })
+                    .child(text("Send")),
+            )
+            .child(
+                button()
+                    .test_id("reply")
+                    .on_press(move || change(81, reply(81, "Start"), chat(true, false)))
+                    .child(text("Reply")),
+            )
+            .child(
+                button()
+                    .test_id("chunk")
+                    .on_press(move || change(81, reply(81, "Start here"), chat(true, true)))
+                    .child(text("Chunk")),
+            )
+            .child(
+                button()
+                    .test_id("post")
+                    .on_press(move || change(81, reply(81, "Note to self"), chat(true, true)))
+                    .child(text("Post")),
+            )
+    }
+
+    fn entrances(app: &mut Headless) -> impl Fn() -> usize + use<> {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let seen = starts.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if matches!(
+                    item,
+                    MountItem::Animation(AnimationOp::StartComposite { .. })
+                ) {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        move || starts.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn only_live_chat_messages_enter_not_notes_or_replay() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<BotMessages>())).unwrap();
+        let count = entrances(&mut app);
+        app.wait_for("text:Earlier post")?;
+        assert_eq!(count(), 0);
+        app.press("id:sent")?;
+        app.wait_for("text:Question")?;
+        assert_eq!(count(), 1);
+        app.press("id:reply")?;
+        assert!(!app.screen().matches("text:Start")?);
+        assert_eq!(count(), 1);
+        app.press("id:post")?;
+        app.wait_for("text:Answer")?;
+        assert_eq!(count(), 2);
+        app.press("id:toggle")?;
+        assert!(!app.screen().matches("text:Answer")?);
+        app.press("id:chunk")?;
+        app.press("id:toggle")?;
+        app.wait_for("text:Answer")?;
+        assert_eq!(count(), 2);
+        app.press("id:reset")?;
+        app.wait_for("text:Earlier post")?;
+        assert_eq!(count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn focusing_the_composer_does_not_animate_message_layout() -> Result<(), String> {
+        use nsh_core::{EventKind, EventPayload};
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("trails", "Plot a route");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Plot a route")?;
+        app.press("label:Plot a route")?;
+        app.wait_for("text:Small · Medium")?;
+        let editor = app.screen().id("id:composer")?;
+        let list = app.screen().id("id:transcript")?;
+        let animated = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let frames = animated.clone();
+        app.observe(move |_, batch| {
+            let mut animating = false;
+            for item in &batch.items {
+                match item {
+                    MountItem::LayoutAnimation(layout) => animating = layout.update.is_some(),
+                    MountItem::Frame { id, .. } if animating => {
+                        frames.lock().unwrap().insert(*id);
+                    }
+                    _ => (),
+                }
+            }
+        });
+        app.type_text("id:composer", "cards")?;
+        app.wait_for("id:settings-label")?;
+        app.press("id:send")?;
+        app.engine()
+            .control()
+            .dispatch_event(editor, EventKind::Blur, EventPayload::None);
+        app.wait_for("text:/One test fails/")?;
+        assert_eq!(desk.prompts("trails"), 1);
+        let animated = animated.lock().unwrap();
+        assert!(animated.contains(&editor));
+        let mut transcript = std::collections::HashSet::from([list]);
+        for node in app.screen().layout_nodes() {
+            if transcript.contains(&node.parent) {
+                assert!(
+                    !animated.contains(&node.id),
+                    "animated transcript node {node:?}"
+                );
+                transcript.insert(node.id);
+            }
+        }
+        assert!(transcript.len() > 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_live_messages_at_the_end_enter_once() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        let count = entrances(&mut app);
+        app.wait_for("id:sent")?;
+        assert_eq!(count(), 0);
+        app.press("id:sent")?;
+        app.wait_for("text:Question")?;
+        assert_eq!(count(), 1);
+        app.press("id:reply")?;
+        app.wait_for("text:Start")?;
+        assert_eq!(count(), 2);
+        app.press("id:chunk")?;
+        app.wait_for("text:Start here")?;
+        app.scroll("id:transcript", px(-10000.))?;
+        app.scroll("id:transcript", px(10000.))?;
+        app.press("id:reset")?;
+        app.scroll("id:transcript", px(-10000.))?;
+        app.press("id:sent")?;
+        app.scroll("id:transcript", px(10000.))?;
+        app.wait_for("text:Question")?;
+        assert_eq!(count(), 2);
+        app.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+        app.press("id:reply")?;
+        app.wait_for("text:Start")?;
+        assert_eq!(count(), 2);
+        Ok(())
+    }
 }
