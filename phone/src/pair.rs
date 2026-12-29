@@ -177,6 +177,9 @@ impl Pair {
         effect(move || {
             if lifecycle() == Lifecycle::Background {
                 self.cancel_scan();
+                if self.step.get_untracked() == Step::Denied {
+                    self.step.set(Step::Ready);
+                }
             }
         });
         let back = move || self.close();
@@ -602,6 +605,11 @@ mod tests {
             .try_recv()
             .unwrap()
             .reply(Ok(desk.pairing_code("desk").into()));
+        scan(&mut app, Scan::Denied)?;
+        app.wait_for("label:Open Settings")?;
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.set_environment("active", |e| e.lifecycle = Lifecycle::Active)?;
+        app.wait_for("label:Scan code")?;
         scan(&mut app, Scan::Denied)?;
         app.wait_for("label:Open Settings")?;
         app.press("label:Enter code")?;
