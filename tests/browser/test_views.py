@@ -84,7 +84,10 @@ def test_views_open(page, machine, end):
     def write_down(name):
         controls = [dict(zip(("id", "label", "disabled"), c)) for c in page.wait_still(name, drawn)]
         OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / f"{name}.json").write_text(json.dumps(controls))
+        # Two walks can reach the same view at once. Publish a complete file.
+        snapshot = OUT / f"{end}.tmp"
+        snapshot.write_text(json.dumps(controls))
+        snapshot.replace(OUT / f"{name}.json")
 
     walk(page, machine, end, write_down)
 
