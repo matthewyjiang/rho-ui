@@ -1111,15 +1111,20 @@ fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
         ..Script::default()
     });
     let client = Client::new();
-    client.connect(&machine.machine(TOKEN)).unwrap();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("valid machine");
     block_on(async {
         until_fact("first roster and list", || {
             client.messaging("devbox", "old") == rho_mobile_core::Messaging::Direct
         })
         .await;
-        client.attach("devbox", "old").await.unwrap();
+        client.attach("devbox", "old").await.expect("old attaches");
         let (_, opened) = replaced(&client, "old").await;
-        assert!(!opened.rows.is_empty() && opened.bot_chat.is_none());
+        assert!(
+            !opened.rows.is_empty() && opened.bot_chat.is_none(),
+            "ordinary rows before suspension"
+        );
         client.begin_suspend();
         client.suspend().await;
         machine.fake.hold(Answers::BotCalls);
@@ -1134,7 +1139,7 @@ fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
                     id: refreshing.into(),
                     ..other.machine(TOKEN)
                 })
-                .unwrap();
+                .expect("second machine");
         }
         client.resume_now();
         until(&client, "the fresh list", |event| match event {
@@ -1147,8 +1152,11 @@ fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
                 None
             }
             ClientEvent::TimelineReplaced { timeline, .. } => {
-                assert_eq!(timeline.rows, opened.rows);
-                assert!(timeline.bot_chat.is_none());
+                assert_eq!(timeline.rows, opened.rows, "reattaching keeps the rows");
+                assert!(
+                    timeline.bot_chat.is_none(),
+                    "reattaching keeps the ordinary transcript"
+                );
                 None
             }
             ClientEvent::SessionListState {
@@ -1158,8 +1166,10 @@ fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
             _ => None,
         })
         .await;
-        let now = client.timeline("devbox", "old").unwrap();
-        assert_eq!(now.rows, opened.rows);
+        let now = client
+            .timeline("devbox", "old")
+            .expect("session still followed");
+        assert_eq!(now.rows, opened.rows, "refreshing the list keeps the rows");
         assert!(now.bot_chat.is_none(), "{:?}", now.bot_chat);
         machine.fake.release(Answers::BotCalls);
     });
