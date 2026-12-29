@@ -29,6 +29,12 @@ impl Item {
             Self::File(_) => None,
         }
     }
+    fn retained(&self) -> u64 {
+        match self {
+            Self::File(f) => f.data.len() as u64,
+            Self::Inline { .. } => 0,
+        }
+    }
     fn size(&self) -> u64 {
         match self.inline().map(AsRef::as_ref) {
             Some(OutgoingAttachment::Resource { text, .. }) => text.len() as u64,
@@ -171,6 +177,10 @@ impl Attachments {
         self.loading.set(true);
         self.errors.set(Vec::new());
         let mut total = self.items.with(|i| i.iter().map(Item::size).sum::<u64>());
+        // NSH delivers a whole batch in memory. Repeated picks share that same budget.
+        let mut retained = self
+            .items
+            .with(|items| items.iter().map(Item::retained).sum::<u64>());
         let limit = attachment_limits().prompt_bytes;
         for mut file in files {
             file.name = file
@@ -188,7 +198,13 @@ impl Attachments {
                 .await
                 .unwrap_or_else(|_| Err("couldn’t read file".into()));
             match result {
+                Ok(item) if retained + item.retained() > pick::BUDGET => {
+                    self.errors.update(|errors| {
+                        errors.push((name, over(retained + item.retained(), pick::BUDGET)))
+                    })
+                }
                 Ok(item) if total + item.size() < limit => {
+                    retained += item.retained();
                     total += item.size();
                     self.items.update(|i| i.push(item));
                 }

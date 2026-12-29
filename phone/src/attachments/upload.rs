@@ -20,6 +20,7 @@ pub(super) enum State {
         cancel: Stored<Option<oneshot::Sender<()>>>,
     },
     Checking(Arc<UploadTicket>),
+    Dispatched,
 }
 
 fn root() -> io::Result<PathBuf> {
@@ -46,14 +47,22 @@ fn clear_staging(root: &Path) {
         if entry.file_name().to_string_lossy().starts_with("batch-")
             && entry.file_type().is_ok_and(|ty| ty.is_dir())
         {
-            let _ = fs::remove_dir_all(entry.path());
+            let dir = entry.path();
+            if let Ok(lock) = fs::File::open(dir.join("active"))
+                && lock.try_lock().is_err()
+            {
+                continue;
+            }
+            let _ = fs::remove_dir_all(dir);
         }
     }
 }
 
-fn stage(root: &Path, items: Vec<Item>) -> io::Result<(TempDir, Vec<UploadPart>)> {
+fn stage(root: &Path, items: Vec<Item>) -> io::Result<(TempDir, fs::File, Vec<UploadPart>)> {
     fs::create_dir_all(root)?;
     let dir = tempfile::Builder::new().prefix("batch-").tempdir_in(root)?;
+    let lock = fs::File::create(dir.path().join("active"))?;
+    lock.try_lock().map_err(io::Error::from)?;
     let mut parts = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
         parts.push(match item {
@@ -68,7 +77,7 @@ fn stage(root: &Path, items: Vec<Item>) -> io::Result<(TempDir, Vec<UploadPart>)
             }
         });
     }
-    Ok((dir, parts))
+    Ok((dir, lock, parts))
 }
 
 impl Attachments {
@@ -96,7 +105,7 @@ impl Attachments {
         turn: Option<RunningTurn>,
     ) -> bool {
         if let State::Checking(ticket) = self.transfer.get() {
-            return client.upload_known(machine, session, &ticket).await;
+            return ticket.queryable() && client.upload_known(machine, session, &ticket).await;
         }
         self.errors.set(Vec::new());
         let items = self.items.get();
@@ -114,7 +123,7 @@ impl Attachments {
         });
         let staged = tokio::task::spawn_blocking(move || stage(&root()?, items)).await;
         let result = match staged {
-            Ok(Ok((_dir, parts))) => {
+            Ok(Ok((_dir, _lock, parts))) => {
                 client
                     .upload(
                         machine,
@@ -125,7 +134,11 @@ impl Attachments {
                         async {
                             let _ = stop.await;
                         },
-                        |index, bytes| {
+                        |progress| {
+                            let Some((index, bytes)) = progress else {
+                                self.transfer.set(State::Dispatched);
+                                return;
+                            };
                             self.transfer.set(State::Sending {
                                 file: files[index as usize],
                                 bytes,
@@ -144,36 +157,59 @@ impl Attachments {
             Err(UploadError::Refused(reason)) => reason,
             Err(UploadError::Uncertain(ticket)) => {
                 self.transfer.set(State::Checking(Arc::new(ticket)));
-                "delivery unknown · check again".into()
+                return false;
             }
         };
         self.errors.set(vec![("Files".into(), message)]);
         false
     }
-    pub fn cancel_button(self) -> impl IntoElement {
-        when(
-            move || self.transfer.with(|s| matches!(s, State::Sending { .. })),
-            move || {
+    pub fn cancel(self) {
+        if let State::Sending { cancel, .. } = self.transfer.get()
+            && let Some(send) = cancel.with(Option::take)
+        {
+            let _ = send.send(());
+        }
+    }
+    pub fn controls(
+        self,
+        busy: impl Fn() -> bool + Copy + 'static,
+        edit: impl Fn() + Copy + 'static,
+    ) -> impl IntoElement {
+        dynamic(move || match self.transfer.get() {
+            State::Sending { .. } => Some(
                 button()
                     .focusable(false)
                     .accessibility_label("Cancel upload")
                     .h(px(44.))
                     .px(SIBLING)
                     .justify_center()
-                    .on_press(move || {
-                        if let State::Sending { cancel, .. } = self.transfer.get()
-                            && let Some(send) = cancel.with(Option::take)
-                        {
-                            let _ = send.send(());
-                        }
-                    })
+                    .on_press(move || self.cancel())
                     .child(text("Cancel").text_size(SMALL).text_color(ink))
-            },
-        )
+                    .into_element(),
+            ),
+            State::Checking(_) => Some(
+                button()
+                    .disabled(busy)
+                    .h(px(44.))
+                    .px(SIBLING)
+                    .justify_center()
+                    .on_press(move || {
+                        self.transfer.set(State::Idle);
+                        edit();
+                    })
+                    .child(text("Edit draft").text_size(SMALL).text_color(ink))
+                    .into_element(),
+            ),
+            _ => None,
+        })
+    }
+    pub fn uncheckable(self) -> bool {
+        self.transfer
+            .with(|s| matches!(s,State::Checking(t) if !t.queryable()))
     }
     pub(super) fn chip(self, i: usize, name: &str, len: u64) -> AnyElement {
         view()
-            .w(px(124.))
+            .w(px(140.))
             .h(px(56.))
             .justify_center()
             .px(SIBLING)
@@ -213,11 +249,13 @@ mod tests {
             "application/octet-stream",
             vec![0, 1, 2].into(),
         ));
-        let (batch, parts) = stage(root, vec![file.clone()]).unwrap();
+        let (batch, lock, parts) = stage(root, vec![file.clone()]).unwrap();
         let [UploadPart::File(path)] = parts.as_slice() else {
             panic!("not staged")
         };
+        clear_staging(root);
         assert!(path.exists());
+        drop(lock);
         drop(batch);
         assert!(!path.exists());
         let abandoned = stage(root, vec![file]).unwrap().0.keep();

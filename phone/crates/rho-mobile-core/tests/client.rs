@@ -2324,7 +2324,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 vec![UploadPart::File(file.to_path_buf())],
                 Some(turn),
                 std::future::pending(),
-                |_, _| {},
+                |_| {},
             );
             let cut = async {
                 until_fact("the reply is held", || machine.fake.waiting(answers) == 1).await;
@@ -2342,6 +2342,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 panic!("the reply was lost after acceptance");
             };
 
+            assert_eq!(ticket.queryable(), kept);
             client.resume_now();
             connected(&client).await;
             assert!(!client.upload_known("devbox", "wrong", &ticket).await);
@@ -2377,7 +2378,7 @@ fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
                 vec![UploadPart::File(file.to_path_buf())],
                 None,
                 std::future::pending(),
-                |_, _| {},
+                |_| {},
             )
             .await;
         assert!(matches!(result, Err(UploadError::Refused(_))));

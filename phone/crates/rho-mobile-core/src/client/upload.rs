@@ -29,6 +29,14 @@ pub struct UploadTicket {
     pairing: Weak<MachineLink>,
     session: SessionId,
     prepared: Box<PreparedUpload>,
+    queryable: bool,
+}
+
+impl UploadTicket {
+    /// Only prompts and kept steers offer receipt lookup.
+    pub fn queryable(&self) -> bool {
+        self.queryable
+    }
 }
 
 /// How an upload stopped.
@@ -72,7 +80,8 @@ impl Client {
     }
 
     /// Send a message containing at least one staged file. Progress counts
-    /// only uploaded files, reporting each file's index and acknowledged bytes.
+    /// only uploaded files. `Some` gives the index and acknowledged bytes;
+    /// `None` ends the cancellable transfer just before dispatch.
     /// Keep polling after cancellation: once dispatched, the reply decides.
     ///
     /// # Errors
@@ -89,7 +98,7 @@ impl Client {
         parts: Vec<UploadPart>,
         turn: Option<RunningTurn>,
         cancel: impl Future<Output = ()>,
-        mut progress: impl FnMut(u32, u64),
+        mut progress: impl FnMut(Option<(u32, u64)>),
     ) -> Result<(), UploadError> {
         let changed = || refused(&RemoteSendError::TargetChanged);
         let link = self.inner.machine(machine).map_err(|_| changed())?;
@@ -146,9 +155,10 @@ impl Client {
         };
         check()?;
         let id = SessionId::from(session);
+        let queryable = matches!(action, UploadAction::Prompt(_));
         let prepared = daemon
             .prepare_remote(&id, &prompt, action, &mut cancel, |p| {
-                progress(p.file, p.acknowledged);
+                progress(Some((p.file, p.acknowledged)));
             })
             .await
             .map_err(|error| match error {
@@ -159,12 +169,14 @@ impl Client {
         if cancel.now_or_never().is_some() {
             return Err(UploadError::Cancelled);
         }
+        progress(None);
         match daemon.dispatch_upload(&id, &prepared).await {
             Ok(_) => Ok(()),
             Err(RemoteSendError::Uncertain) => Err(UploadError::Uncertain(UploadTicket {
                 pairing: std::sync::Arc::downgrade(&link),
                 session: id,
                 prepared: Box::new(prepared),
+                queryable,
             })),
             Err(error) => Err(refused(&error)),
         }

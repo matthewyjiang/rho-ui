@@ -65,6 +65,7 @@ impl Draft {
 
     pub fn leave(self) {
         self.abandoned.set(true);
+        self.attachments.cancel();
         self.live.open.set(None);
         if !self.locked()
             && self.text.with(String::is_empty)
@@ -203,6 +204,20 @@ impl Draft {
                 })
             });
         };
+        // While the draft is on screen, a reconnect only looks up its receipt.
+        effect(move || {
+            let connected = self.live.machines().with(|rows| {
+                rows.iter().any(|row| {
+                    row.state == ConnectionState::Connected
+                        && self
+                            .destination
+                            .with(|d| d.as_ref().is_some_and(|d| d.machine == row.saved.id))
+                })
+            });
+            if connected && self.attachments.uncertain() && !self.attachments.uncheckable() {
+                untracked(send);
+            }
+        });
         view()
             .flex_1()
             .child(self.header(back))
@@ -214,6 +229,7 @@ impl Draft {
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),
+                move || self.pending.set(None),
                 move |choice| self.choose(choice),
                 send,
             ))

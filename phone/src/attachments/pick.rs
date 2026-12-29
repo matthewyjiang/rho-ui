@@ -16,8 +16,9 @@ pub(super) enum Source {
 
 // NSH returns the whole batch at once. Keep it within the same 80 MiB
 // encoded input budget as the picture viewer; more can be added in another pick.
+pub(super) const BUDGET: u64 = 80 << 20;
 fn batch_limit() -> u32 {
-    ((80 << 20) / attachment_limits().image_bytes) as u32
+    (BUDGET / attachment_limits().image_bytes) as u32
 }
 impl Source {
     pub(super) async fn pick(self) -> Result<Vec<PickedFile>, String> {
