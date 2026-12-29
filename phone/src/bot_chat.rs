@@ -360,6 +360,9 @@ fn discord(m: &DiscordChatLine, reaction: Option<&BotReaction>) -> AnyElement {
         .gap(SIBLING)
         .child(
             avatar()
+                .rounded(px(14.))
+                .overflow_hidden()
+                .fallback_class("items-center justify-center bg-muted text-foreground text-xs")
                 .name(m.name.clone())
                 .src(move || {
                     if failed.get() {
