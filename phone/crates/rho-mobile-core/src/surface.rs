@@ -1153,8 +1153,6 @@ impl Reader<'_> {
             };
         }
         let web = media.url.starts_with("https://") || media.url.starts_with("http://");
-        // A `data:` URL's last part is its bytes.
-        let file = (media.url.rsplit('/').next()).filter(|file| web && !file.is_empty());
         let what = match media.kind {
             MediaKind::Image => "Image",
             MediaKind::Video => "Video",
@@ -1162,7 +1160,6 @@ impl Reader<'_> {
         };
         let name = Some(media.description.as_str())
             .filter(|description| !description.is_empty())
-            .or(file)
             .unwrap_or(what);
         SurfaceNode::Media {
             kind: media.kind,

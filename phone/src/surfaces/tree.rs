@@ -1,5 +1,6 @@
 //! Result cards in the conversation. Forms have their own page.
 
+use super::Activation;
 use crate::{
     design::{
         BODY, BODY_LINE, GROUP, Icon, PART, SIBLING, SMALL, SMALL_LINE, added, icon, ink, link,
@@ -19,7 +20,7 @@ use url::Url;
 pub(super) fn draw(
     open: Open,
     node: SurfaceNode,
-    press: impl Fn(SurfaceTarget) + Clone + 'static,
+    press: impl Fn(Activation) + Clone + 'static,
     busy: Option<&SurfaceTarget>,
 ) -> AnyElement {
     let child = |node| draw(open, node, press.clone(), busy);
@@ -31,9 +32,9 @@ pub(super) fn draw(
                 html: false,
                 ..Default::default()
             })
-            .on_link_press(|event: &TextViewLinkPressEvent| {
+            .on_link_press(move |event: &TextViewLinkPressEvent| {
                 if let Some(url) = web(&event.url) {
-                    drop(open_url(url));
+                    press(Activation::Link(url));
                 }
             })
             .selectable(true)
@@ -67,7 +68,7 @@ pub(super) fn draw(
             };
             button()
                 .accessibility_label(name.clone())
-                .on_press(move || drop(open_url(url.clone())))
+                .on_press(move || press(Activation::Link(url.clone())))
                 .min_h(px(44.0))
                 .justify_center()
                 .active(|s| s.opacity(0.65))
@@ -187,7 +188,7 @@ fn glyph(name: Option<&str>) -> Icon {
 
 fn action_button(
     action: SurfaceButton,
-    press: impl Fn(SurfaceTarget) + 'static,
+    press: impl Fn(Activation) + 'static,
     busy: Option<&SurfaceTarget>,
 ) -> AnyElement {
     let disabled = !action.enabled || busy.is_some();
@@ -203,7 +204,7 @@ fn action_button(
     let mut control = button()
         .accessibility_label(action.accessible_name)
         .disabled(disabled)
-        .on_press(move || press(action.target.clone()))
+        .on_press(move || press(Activation::Press(action.target.clone())))
         .flex_row()
         .gap(SIBLING)
         .items_center()

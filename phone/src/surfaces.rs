@@ -18,8 +18,13 @@ use std::{collections::HashMap, rc::Rc};
 pub(crate) struct Cards {
     shown: Signal<HashMap<String, Rc<Surface>>>,
     pub(crate) visible: Signal<Option<(usize, usize)>>,
-    sending: Signal<Option<(String, SurfaceTarget)>>,
+    sending: Signal<HashMap<String, SurfaceTarget>>,
     last: Signal<Option<time::Instant>>,
+}
+
+enum Activation {
+    Press(SurfaceTarget),
+    Link(String),
 }
 
 impl Cards {
@@ -27,7 +32,7 @@ impl Cards {
         Self {
             shown: signal(HashMap::new()),
             visible: signal(None),
-            sending: signal(None),
+            sending: signal(HashMap::new()),
             last: signal(None),
         }
     }
@@ -47,7 +52,9 @@ impl Cards {
     }
 
     pub(crate) fn row(self, open: Open, id: &str, call: &str) -> Option<AnyElement> {
-        let card = self.shown.with(|all| all.get(id).cloned())?;
+        let key = id.to_owned();
+        let current = computed(move || self.shown.with(|all| all.get(&key).cloned()));
+        let card = current.get()?;
         if card.call.as_deref() != Some(call) {
             return None;
         }
@@ -70,18 +77,22 @@ impl Cards {
                 line(Icon::Edit, title.unwrap_or_else(|| "Form".to_owned())).into_element(),
             );
         };
-        let busy = self.sending.with(|pending| {
-            pending
-                .as_ref()
-                .filter(|(of, _)| of == id)
-                .map(|(_, target)| target.clone())
-        });
+        let key = id.to_owned();
+        let pending = computed(move || self.sending.with(|all| all.get(&key).cloned()));
+        let busy = pending.get();
         let revision = card.revision;
         let id = id.to_owned();
-        let press = move |target| {
-            if !self.begin(&id, revision, &target) {
+        let press = move |action| {
+            if !self.begin(&id, revision, &action) {
                 return;
             }
+            let target = match action {
+                Activation::Press(target) => target,
+                Activation::Link(url) => {
+                    drop(open_url(url));
+                    return;
+                }
+            };
             let id = id.clone();
             spawn(async move {
                 let (machine, session) = open.target.get();
@@ -90,7 +101,9 @@ impl Cards {
                     .get()
                     .press_surface(&machine, &session, &id, &target, revision)
                     .await;
-                self.sending.set(None);
+                self.sending.update(|pending| {
+                    pending.remove(&id);
+                });
                 match result {
                     Ok(links) => {
                         for link in links {
@@ -104,9 +117,11 @@ impl Cards {
         Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
     }
 
-    fn begin(self, id: &str, revision: u64, target: &SurfaceTarget) -> bool {
+    fn begin(self, id: &str, revision: u64, action: &Activation) -> bool {
         let now = time::now();
-        if self.sending.get_untracked().is_some()
+        if self
+            .sending
+            .with_untracked(|pending| pending.contains_key(id))
             || self
                 .last
                 .get_untracked()
@@ -118,7 +133,11 @@ impl Cards {
             return false;
         }
         self.last.set(Some(now));
-        self.sending.set(Some((id.to_owned(), target.clone())));
+        if let Activation::Press(target) = action {
+            self.sending.update(|pending| {
+                pending.insert(id.to_owned(), target.clone());
+            });
+        }
         true
     }
 
@@ -296,7 +315,7 @@ mod tests {
             .child(
                 button()
                     .test_id("finish")
-                    .on_press(move || cards.sending.set(None))
+                    .on_press(move || cards.sending.set(HashMap::new()))
                     .child(text("Finish")),
             )
             .child(text(move || format!("Sent {}", sent.get())))
