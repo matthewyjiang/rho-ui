@@ -205,49 +205,94 @@ fn a_request_can_be_answered_over_a_phones_keyboard() {
 
 /// Above a small phone's keyboard, a request shows the command it asks to run,
 /// and nothing lies over its answers: once opened where the page is too low for
-/// it and the message, and at once where it isn't.
+/// it and the message, and at once where it isn't. A folder with a long path
+/// takes several lines, under the command, and stays there once the keyboard is
+/// gone. A long command shows from its start.
 #[test]
 fn a_request_shows_its_command_on_a_small_phone() {
-    let mut ui = start("phone-small-request");
+    let long = "/home/me/projects/manipulation-experiments/.worktrees/fix-gripper-calibration";
+    let command = "cargo test --workspace -- --nocapture && git push origin HEAD && gh pr create";
+    for (name, path, command) in [
+        ("long", long, "cargo test"),
+        ("short", "/w/a", "cargo test"),
+        ("command", long, command),
+    ] {
+        shows_its_command(name, path, command);
+    }
+}
+
+fn shows_its_command(name: &str, path: &str, command: &str) {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("asks", Path::new(path), "Fix the gripper");
+    keep(&daemon, &["asks"]);
+    let (target, projects) = (daemon.target(), Projects::default());
+    let mut ui = Harness::open("phone-small-request", target, Some(daemon), projects);
+    ui.wait_until("the session's row", |window, _, _| {
+        is_visible(window, "session-local-asks")
+    });
+    ui.click("session-local-asks");
+    ui.wait_for_session("its history", |session| !session.is_replaying());
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    ui.act(|window, _| window.activate_window());
     let _phone = OnPhone::new();
     run_in_background(&mut ui, 0..1);
     ui.type_in("half a message");
-    let id = active_key(&mut ui).id;
-    ui.fake().pose(id.as_str(), Pose::Approval("cargo test"));
+    ui.fake().pose("asks", Pose::Approval(command));
     ui.wait_until("the request", |window, _, _| {
         is_visible(window, "input-header")
     });
+    let is_first = |ui: &mut Harness| {
+        ui.bounds_of("approval-subject").top() < ui.bounds_of("approval-folder").top()
+    };
+    assert!(!is_first(&mut ui), "a tall page has the folder first");
     for height in [290., 340., 383., 384.] {
         scale_window(&mut ui, 100, (375., height));
-        ui.shot(&format!("{height}-writing"));
+        ui.shot(&format!("{name}-{height}-writing"));
         assert_whole(&mut ui, &["input-header", "composer", "composer-send"]);
         let (mut folded, mut shows) = (false, false);
         ui.act(|window, _| folded = is_visible(window, "questions-toggle"));
         if folded {
             tap(&mut ui, &"questions-toggle".into());
             ui.settle();
-            ui.shot(&format!("{height}-opened"));
+            ui.shot(&format!("{name}-{height}-opened"));
         }
         ui.act(|window, _| shows = is_visible(window, "approval-subject"));
-        assert!(shows, "the command isn't in view at {height}");
+        assert!(shows, "the command isn't in view at {height} in {path}");
         let (words, middle) = (
             ui.bounds_of("approval-subject"),
             ui.bounds_of("input-card-body"),
         );
+        let seen = middle.intersect(&words).size.height;
+        let most = if name == "command" {
+            words.size.height.min(px(40.)) // Two lines of it.
+        } else {
+            words.size.height
+        };
         assert!(
-            words.top() >= middle.top() && words.bottom() <= middle.bottom() + px(1.),
-            "{words:?} is cut by {middle:?} at {height}"
+            words.top() >= middle.top() && seen >= most - px(1.),
+            "{words:?} is cut by {middle:?} at {height} in {path}"
         );
         let (deny, row) = (ui.bounds_of("approval-deny"), ui.bounds_of("background-0"));
+        // An opened request's answers scroll with its middle.
+        let scrolled = if folded {
+            middle.bottom()
+        } else {
+            deny.bottom()
+        };
         assert!(
-            deny.bottom() <= row.top(),
+            deny.bottom().min(scrolled) <= row.top(),
             "{row:?} lies over {deny:?} at {height}"
         );
+        assert_reached_in_card(&mut ui, "approval-folder");
+        scroll_card(&mut ui, px(1000.));
         if folded {
             tap(&mut ui, &"questions-toggle".into());
             ui.settle();
         }
     }
+    scale_window(&mut ui, 100, PAGE);
+    ui.shot(&format!("{name}-tall"));
+    assert!(is_first(&mut ui), "the folder moves as the keyboard goes");
 }
 
 /// Running work leaves an open request its room on a phone's short page: it
