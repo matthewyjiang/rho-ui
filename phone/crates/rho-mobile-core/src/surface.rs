@@ -579,6 +579,7 @@ pub enum ChoiceStyle {
 #[derive(Default)]
 pub(crate) struct Surfaces {
     store: SurfaceStore,
+    revisions: HashMap<String, u64>,
     forms: HashMap<String, Form>,
     /// What the number fields hold that isn't a number, kept out of the
     /// data model, by surface and control.
@@ -710,8 +711,10 @@ impl Surfaces {
     }
 
     /// `surface` as it stands.
-    fn read(&self, surface: &str) -> Surface {
+    fn read(&mut self, surface: &str) -> Surface {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let revision = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.revisions.insert(surface.to_owned(), revision);
         let tree = self.store.tree(surface);
         let parts = self.parts(surface, tree.as_ref());
         let state = if parts.is_empty() {
@@ -725,7 +728,7 @@ impl Surfaces {
             id: surface.to_owned(),
             state,
             parts,
-            revision: NEXT.fetch_add(1, Ordering::Relaxed),
+            revision,
             call: self.store.drawn_under(surface).map(str::to_owned),
             root: tree.as_ref().map(|SurfaceTree { root }| {
                 Reader {
@@ -869,9 +872,13 @@ impl Surfaces {
         &mut self,
         surface: &str,
         target: &SurfaceTarget,
+        revision: u64,
         session: &Session,
     ) -> Result<Pressed, ClientError> {
         let refused = |message: String| ClientError::SurfaceRefused { message };
+        if self.revisions.get(surface) != Some(&revision) {
+            return Err(refused("the form changed; try again".to_owned()));
+        }
         let tree = self.store.tree(surface);
         let pressed = tree.as_ref().and_then(|tree| {
             let Node::Button(button) = find(&tree.root, target)? else {

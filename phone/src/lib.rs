@@ -4,6 +4,7 @@ mod bot_chat;
 mod cards;
 mod composer;
 mod design;
+mod surfaces;
 
 mod live;
 mod machines;

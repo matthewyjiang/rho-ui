@@ -76,14 +76,10 @@ pub(crate) fn draw(
             .children((!mentions.is_empty()).then(|| line(Icon::Send, mentions)))
             .child(reply(text))
             .into_element(),
-        BotChatRow::Detail { row } => {
-            if let TimelineRow::Surface { surface, call, .. } = &row
-                && !open.surfaces.with(|calls| calls.get(surface) == Some(call))
-            {
-                return None;
-            }
-            plain(row)
-        }
+        BotChatRow::Detail {
+            row: TimelineRow::Surface { surface, call, .. },
+        } => open.surfaces.row(open, &surface, &call)?,
+        BotChatRow::Detail { row } => plain(row),
         BotChatRow::Ending { text, failed, .. } => {
             line(if failed { Icon::Failed } else { Icon::Stopped }, text).into_element()
         }
