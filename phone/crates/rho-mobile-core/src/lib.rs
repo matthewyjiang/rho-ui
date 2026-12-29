@@ -77,7 +77,7 @@ pub use snapshot::{
 };
 pub use start::{
     prompt_hint, start_title, Folders, ModelPick, NewSession, Opened, Project, RuntimeChoice,
-    StartChoices, Subfolder,
+    StartChoices, StartSettings, Subfolder,
 };
 pub use surface::{
     Surface, SurfaceButton, SurfaceChild, SurfaceEdit, SurfaceFailure, SurfaceField,

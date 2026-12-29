@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rho_ui_core::{Daemon, Host, Kind, ModelChoice, Runtime, RuntimeModels, SessionSummary};
+use rho_ui_core::{
+    Daemon, Host, Kind, ModelChoice, PermissionMode, ReasoningLevel, Runtime, RuntimeModels,
+    SessionSummary,
+};
 
 use super::{host_error, path_text, subfolders};
 use crate::event::ClientError;
@@ -23,6 +26,8 @@ pub struct StartChoices {
     pub projects: Vec<Project>,
     /// What may run a new session, rho's own loop first.
     pub runtimes: Vec<RuntimeChoice>,
+    /// The mode new sessions inherit when supported by their runtime.
+    pub mode: Option<PermissionMode>,
     /// The machine's home folder, which `~` names and browsing its folders
     /// starts from; `None` from a rho before 3.11, which reads no folders
     /// for the app and makes no lead's.
@@ -59,9 +64,9 @@ pub struct RuntimeChoice {
     /// as far as the daemon knows them; a session on it opens on its
     /// default without one.
     pub models: Vec<ModelPick>,
-    /// The label of the model a session on it opens on, when the daemon
-    /// says; for rho's own loop, the model its config names, which it
-    /// doesn't.
+    /// The modes the daemon offers, in picker order. Empty on older daemons.
+    pub modes: Vec<PermissionMode>,
+    /// The label of the default when it is among the offered models.
     pub default_model: Option<String>,
 }
 
@@ -74,21 +79,37 @@ pub struct ModelPick {
     pub model: String,
     /// What a picker shows, unique among its runtime's.
     pub label: String,
+    /// The levels this model takes, when the daemon lists them.
+    pub levels: Vec<ReasoningLevel>,
 }
 
 /// Reads what `daemon`'s machine offers.
 pub(super) async fn read(daemon: &Daemon) -> Result<StartChoices, ClientError> {
     let saved = async { Ok::<_, ClientError>(daemon.list_sessions().await?.sessions) };
     let runtimes = async {
-        // A list that fails leaves rho's own loop with its default alone.
-        let models = daemon.list_models().await.unwrap_or_default();
-        runtimes(daemon, &models).await
+        let (models, default, mode) = match daemon.agent_settings().await {
+            Ok(settings) => (
+                settings.model_choices(),
+                settings.conversation_model(),
+                settings.permission_mode(),
+            ),
+            Err(_) => (daemon.list_models().await.unwrap_or_default(), None, None),
+        };
+        let mut choices = runtimes(daemon, &models).await?;
+        if let Some(rho) = choices.iter_mut().find(|r| r.runtime == Runtime::Rho) {
+            rho.default_model = models
+                .iter()
+                .find(|m| Some(m.model()) == default.as_ref())
+                .map(|m| m.label().to_owned());
+        }
+        Ok::<_, ClientError>((choices, mode))
     };
-    let (saved, runtimes) = futures::future::try_join(saved, runtimes).await?;
+    let (saved, (runtimes, mode)) = futures::future::try_join(saved, runtimes).await?;
     let Some(host) = daemon.host() else {
         return Ok(StartChoices {
             projects: folders_of(&saved, None),
             runtimes,
+            mode,
             home: None,
         });
     };
@@ -103,6 +124,7 @@ pub(super) async fn read(daemon: &Daemon) -> Result<StartChoices, ClientError> {
     Ok(StartChoices {
         projects,
         runtimes,
+        mode,
         home: Some(info.home.as_str().to_owned()),
     })
 }
@@ -126,16 +148,22 @@ pub(crate) async fn runtimes(
             runtime.name().to_owned()
         };
         let unavailable = info.unavailable().map(str::to_owned);
+        let modes = PermissionMode::ALL
+            .into_iter()
+            .filter(|m| info.permission_modes().is_some_and(|list| list.contains(m)))
+            .collect();
         let choice = match info.models() {
             RuntimeModels::Session => RuntimeChoice {
                 label,
                 unavailable,
+                modes,
                 ..rho(models)
             },
             RuntimeModels::Listed { models, default } => RuntimeChoice {
                 runtime,
                 label,
                 unavailable,
+                modes,
                 default_model: models
                     .iter()
                     .find(|choice| choice.model() == default)
@@ -146,6 +174,7 @@ pub(crate) async fn runtimes(
                 runtime,
                 label,
                 unavailable,
+                modes,
                 models: Vec::new(),
                 default_model: None,
             },
@@ -157,15 +186,12 @@ pub(crate) async fn runtimes(
 
 /// rho's own loop, with the models a session on it may switch to, the
 /// person's favorites first.
-// rho-ui-core: rho-ui's draft opens its session at once and offers what
-// its options list, the model rho's config names checked; the phone opens
-// none before its first prompt, so it lists `rho/model/list` and names the
-// config's model "Default".
 fn rho(models: &[ModelChoice]) -> RuntimeChoice {
     RuntimeChoice {
         runtime: Runtime::Rho,
         label: Runtime::Rho.name().to_owned(),
         unavailable: None,
+        modes: Vec::new(),
         models: models.iter().map(pick).collect(),
         default_model: None,
     }
@@ -176,6 +202,7 @@ pub(crate) fn pick(choice: &ModelChoice) -> ModelPick {
         provider: choice.model().provider().to_owned(),
         model: choice.model().model().to_owned(),
         label: choice.label().to_owned(),
+        levels: choice.reasoning().unwrap_or_default().to_vec(),
     }
 }
 

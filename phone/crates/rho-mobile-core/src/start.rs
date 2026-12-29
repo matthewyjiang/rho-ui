@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 
 use rho_ui_core::{
     session_list::{NEW_LEAD, NEW_SESSION},
-    Checkout, FsListing, FsLookResponse, FsSubfolder, HostError, Kind, ModelRef, OptionChange,
-    Runtime, Session,
+    Checkout, Daemon, FsListing, FsLookResponse, FsSubfolder, HostError, Kind, ModelRef, OpenWith,
+    OptionChange, PermissionMode, ReasoningLevel, Runtime, Session, SessionSetup,
 };
 
 use crate::{client::Client, event::ClientError};
@@ -78,11 +78,65 @@ pub struct NewSession {
     pub folder: String,
     /// In the folder itself, or in a new worktree of its repository.
     pub checkout: Checkout,
-    /// What runs its turns, one of [`StartChoices::runtimes`].
+    /// What the session runs on.
+    pub settings: StartSettings,
+}
+
+/// Settings chosen before opening a session or a lead. An unset choice
+/// leaves the daemon's default alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct StartSettings {
+    /// One of the runtime choices the machine offers.
     pub runtime: Runtime,
-    /// The model it runs on, one of its runtime's
-    /// [`RuntimeChoice::models`]; `None` for the one it opens on.
+    /// A model on this runtime.
     pub model: Option<ModelPick>,
+    /// The permission mode to open in.
+    pub mode: Option<PermissionMode>,
+    /// A level the chosen model supports.
+    pub reasoning: Option<ReasoningLevel>,
+}
+
+impl StartSettings {
+    fn open_with(&self) -> OpenWith {
+        OpenWith {
+            mode: self.mode,
+            model: self
+                .model
+                .as_ref()
+                .map(|m| ModelRef::new(&m.provider, &m.model)),
+            ..OpenWith::on(self.runtime)
+        }
+    }
+
+    async fn finish(self, daemon: &Daemon, setup: SessionSetup) -> Result<String, ClientError> {
+        let session = Session::from_setup(setup);
+        let id = session.id();
+        // Older daemons ignore settings at open. Set the model first:
+        // switching can change the available reasoning levels.
+        let options = session.options();
+        let changes = [
+            self.model
+                .map(ModelPick::into_ref)
+                .filter(|model| Some(model) != options.map(|o| o.model().current()))
+                .map(OptionChange::Model),
+            self.mode
+                .filter(|mode| {
+                    Some(*mode)
+                        != options
+                            .and_then(|o| o.permission_mode())
+                            .map(|m| m.current())
+                })
+                .map(OptionChange::PermissionMode),
+            self.reasoning.map(OptionChange::Reasoning),
+        ];
+        for change in changes.into_iter().flatten() {
+            if let Err(error) = daemon.set_option(id, change).await {
+                let _ = daemon.detach(id).await;
+                return Err(error.into());
+            }
+        }
+        Ok(id.as_str().to_owned())
+    }
 }
 
 /// A folder of a machine and its subfolders, as [`Client::folders`] reads
@@ -212,28 +266,11 @@ impl Client {
                 Path::new(&new.folder),
                 &[],
                 new.checkout,
-                rho_ui_core::OpenWith::on(new.runtime),
+                new.settings.open_with(),
             )
             .await?;
-        let session = Session::from_setup(setup);
-        let id = session.id().clone();
-        let current = session.options().map(|options| options.model().current());
-        let change = new
-            .model
-            .map(ModelPick::into_ref)
-            .filter(|model| Some(model) != current);
-        if let Some(model) = change {
-            // Before anything follows it, as rho-ui's desktop sets up a
-            // session started from its draft: the answer carries it.
-            if let Err(error) = daemon.set_option(&id, OptionChange::Model(model)).await {
-                // Unfollowed and unsaved, the daemon discards it, as
-                // rho-ui's desktop lets go of a start it couldn't set up.
-                let _ = daemon.detach(&id).await;
-                return Err(error.into());
-            }
-        }
         Ok(Opened {
-            session: id.as_str().to_owned(),
+            session: new.settings.finish(&daemon, setup).await?,
             folder: None,
         })
     }
@@ -253,6 +290,7 @@ impl Client {
         machine: &str,
         projects: Vec<String>,
         first_prompt: &str,
+        settings: StartSettings,
     ) -> Result<Opened, ClientError> {
         let (daemon, _write) = self.daemon_for_write(machine)?;
         let host = daemon.host().ok_or_else(too_old)?;
@@ -264,18 +302,19 @@ impl Client {
             .await
             .map_err(host_error)?;
         let projects: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
-        match daemon
-            .new_lead(&dir, &projects, rho_ui_core::OpenWith::default())
-            .await
-        {
-            Ok(setup) => Ok(Opened {
-                session: setup.id().as_str().to_owned(),
+        let opened = match daemon.new_lead(&dir, &projects, settings.open_with()).await {
+            Ok(setup) => settings.finish(&daemon, setup).await,
+            Err(error) => Err(error.into()),
+        };
+        match opened {
+            Ok(session) => Ok(Opened {
+                session,
                 folder: Some(path_text(&dir)),
             }),
             Err(error) => {
                 // So a try again takes its name; best effort, as rho-ui's.
                 let _ = host.remove_empty_folder(&dir).await;
-                Err(error.into())
+                Err(error)
             }
         }
     }
