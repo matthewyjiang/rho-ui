@@ -286,7 +286,7 @@ fn picture(
         }
     });
     frame
-        .accessibility_label(description.clone())
+        .label(description.clone())
         .justify_center()
         .child(dynamic(move || match source.get() {
             Some(src) => image(src)
