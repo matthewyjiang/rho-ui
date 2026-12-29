@@ -509,7 +509,9 @@ pub use auth::{
 };
 pub use bot::{BotMethods, REFUSED_BOT_TOKEN};
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
-pub use cards::{FakeCard, FakeSubject, ANSWERED, CARDS, HOOKS_OFF, REPORTED, WORK_STARTED};
+pub use cards::{
+    FakeCard, FakeSubject, ANSWERED, CARDS, HOOKS_OFF, REMINDED, REPORTED, WORK_STARTED,
+};
 use config::FakeConfig;
 pub use config::{AgentCap, Compaction, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
