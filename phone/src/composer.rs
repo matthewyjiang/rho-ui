@@ -15,7 +15,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         open.draft,
         open.settings,
         element_ref(),
-        move || open.busy.get(),
+        move || (open.busy.get(), false),
         move |choice| open.choose(choice),
         move || {
             let stop = open.running() && open.draft.with(|t| t.trim().is_empty());
@@ -32,11 +32,11 @@ pub(crate) fn compose(
     draft: Signal<String>,
     settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     editor: ElementRef,
-    busy: impl Fn() -> bool + Copy + 'static,
+    busy: impl Fn() -> (bool, bool) + Copy + 'static,
     choose: impl Fn(rho_mobile_core::Setting) -> Option<rho_mobile_core::ModelPick> + Copy + 'static,
     send: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let starting = move || open.is_none() && busy();
+    let starting = move || open.is_none() && busy().0;
     let running = move || open.is_some_and(Open::running);
     let composer_card = element_ref();
     let height = signal(px(24.0));
@@ -95,7 +95,7 @@ pub(crate) fn compose(
             input()
                 .element_ref(&editor)
                 .auto_focus(open.is_none())
-                .readonly(starting)
+                .readonly(move || busy().1)
                 .multiline(true)
                 .on_focus(move || focus(true))
                 .on_blur(move || focus(false))
@@ -126,7 +126,7 @@ pub(crate) fn compose(
                         // Blurring on press-down can wrap the draft and move Send before release.
                         .focusable(false)
                         .accessibility_label(move || Some(SharedString::from(label())))
-                        .disabled(move || busy() || (empty() && !running()))
+                        .disabled(move || busy().0 || (empty() && !running()))
                         .active(|s| s.opacity(0.8))
                         .size(px(48.0))
                         .items_center()

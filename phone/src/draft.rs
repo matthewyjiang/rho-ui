@@ -18,6 +18,7 @@ mod projects;
 struct Destination {
     machine: String,
     projects: Vec<Project>,
+    supports_lead: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -30,7 +31,8 @@ pub(crate) struct Draft {
     settings: Signal<Option<SessionSettings>>,
     busy: Signal<bool>,
     error: Signal<String>,
-    visible: Signal<bool>,
+    abandoned: Signal<bool>,
+    pending: Signal<Option<(rho_mobile_core::Opened, PromptKey)>>,
     filter: Signal<Option<Filter>>,
 }
 
@@ -45,18 +47,18 @@ impl Draft {
             settings: signal(None),
             busy: signal(false),
             error: signal(String::new()),
-            visible: signal(false),
+            abandoned: signal(false),
+            pending: signal(None),
             filter: signal(None),
         }
     }
 
     pub fn show(self, filter: Option<Filter>) {
         self.filter.set(filter);
-        self.visible.set(true);
     }
 
     pub fn leave(self) {
-        self.visible.set(false);
+        self.abandoned.set(true);
         self.live.open.set(None);
         if !self.busy.get() && self.text.with(String::is_empty) {
             self.reset();
@@ -71,8 +73,12 @@ impl Draft {
         self.error.set(String::new());
     }
 
+    fn locked(self) -> bool {
+        self.busy.get() || self.pending.with(Option::is_some)
+    }
+
     fn select(self, destination: Destination, choices: &StartChoices) {
-        if self.busy.get() {
+        if self.locked() {
             return;
         }
         if self.destination.with(|old| {
@@ -87,7 +93,7 @@ impl Draft {
     }
 
     fn choose(self, change: Setting) -> Option<ModelPick> {
-        if self.busy.get() {
+        if self.locked() {
             return None;
         }
         self.error.set(String::new());
@@ -137,6 +143,7 @@ impl Draft {
                 self.live.retry();
                 return;
             }
+            self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());
             owner.run(|| {
@@ -148,8 +155,7 @@ impl Draft {
                             let title = self.text.get();
                             self.text.set(String::new());
                             self.reset();
-                            if self.visible.get() {
-                                self.visible.set(false);
+                            if !self.abandoned.get() {
                                 started(open, title);
                             } else {
                                 open.close().await;
@@ -171,7 +177,7 @@ impl Draft {
                 self.text,
                 self.settings,
                 editor,
-                move || self.busy.get(),
+                move || (self.busy.get(), self.locked()),
                 move |choice| self.choose(choice),
                 send,
             ))
@@ -193,7 +199,10 @@ impl Draft {
                 })
                 .unwrap_or_default()
         });
-        let opened = if self.lead.get() {
+        let retry = self.pending.get();
+        let opened = if let Some((opened, _)) = &retry {
+            opened.clone()
+        } else if self.lead.get() {
             client
                 .open_lead(
                     machine,
@@ -219,7 +228,7 @@ impl Draft {
                 )
                 .await?
         };
-        if !self.visible.get() {
+        if self.abandoned.get() && retry.is_none() {
             client.let_go(machine, opened).await;
             return Ok(None);
         }
@@ -227,12 +236,19 @@ impl Draft {
         self.live.open.set(Some(open));
         let result = async {
             client.attach(machine, &opened.session).await?;
-            if !self.visible.get() {
+            if self.abandoned.get() {
                 return Ok(None);
             }
-            client
-                .prompt(machine, &opened.session, &text, vec![], &PromptKey::new())
-                .await?;
+            let key = retry.map_or_else(PromptKey::new, |(_, key)| key);
+            let sent = client
+                .prompt(machine, &opened.session, &text, vec![], &key)
+                .await;
+            if matches!(sent, Err(ClientError::Closed)) {
+                self.pending.set(Some((opened.clone(), key)));
+            } else {
+                self.pending.set(None);
+            }
+            sent?;
             Ok(Some(open))
         }
         .await;
@@ -240,7 +256,11 @@ impl Draft {
             if self.live.open.get() == Some(open) {
                 self.live.open.set(None);
             }
-            client.let_go(machine, opened).await;
+            if self.pending.with(Option::is_some) {
+                client.end_follow(machine, &opened.session).await;
+            } else {
+                client.let_go(machine, opened).await;
+            }
         }
         result
     }
@@ -289,7 +309,12 @@ impl Draft {
                     .min_h(px(44.))
                     .min_w(px(44.))
                     .justify_center()
-                    .disabled(self.busy)
+                    .disabled(move || {
+                        self.locked()
+                            || !self
+                                .destination
+                                .with(|d| d.as_ref().is_some_and(|d| d.supports_lead))
+                    })
                     .active(|s| s.opacity(0.65))
                     .accessibility_label(move || Some(SharedString::from(switch())))
                     .on_press(move || {

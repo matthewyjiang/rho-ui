@@ -27,7 +27,7 @@ impl Draft {
         effect(move || {
             let rows = machines.get();
             let map = offers.get();
-            if self.destination.get().is_some() || !self.visible.get() {
+            if self.destination.get().is_some() || self.locked() {
                 return;
             }
             let filter = self.filter.get();
@@ -49,6 +49,7 @@ impl Draft {
                 self.select(
                     Destination {
                         machine: machine.clone(),
+                        supports_lead: choices.home.is_some(),
                         projects: project.cloned().into_iter().collect(),
                     },
                     choices,
@@ -88,7 +89,7 @@ impl Draft {
                     .items_center()
                     .gap(SIBLING)
                     .active(|s| s.opacity(0.65))
-                    .disabled(self.busy)
+                    .disabled(move || self.locked())
                     .on_press(open);
                 if !error.is_empty() {
                     return row.child(
@@ -114,9 +115,15 @@ impl Draft {
                         .join(", ")
                 };
                 let label = machine.map(|r| r.saved.label.clone()).unwrap_or_default();
+                let compact = rows.len() > 1 && window().width < px(320.) * font_scale();
                 let mut pick = pick
                     .accessibility_label(format!("{names} · {label}"))
-                    .children(projects.first().map(|p| crate::rows::project_mark(&p.name)))
+                    .children(
+                        projects
+                            .first()
+                            .filter(|_| !compact)
+                            .map(|p| crate::rows::project_mark(&p.name)),
+                    )
                     .child(short(names));
                 if rows.len() > 1 && machine.is_some() {
                     pick = pick
@@ -142,7 +149,7 @@ impl Draft {
                             .items_center()
                             .gap(PART)
                             .active(|s| s.opacity(0.65))
-                            .disabled(move || self.busy.get() || !project_git)
+                            .disabled(move || self.locked() || !project_git)
                             .accessibility_label(title)
                             .on_press(move || self.worktree.set(!worktree))
                             .child(icon(
@@ -150,7 +157,11 @@ impl Draft {
                                 18.,
                                 color,
                             ))
-                            .child(text(title).text_size(SMALL).text_color(color)),
+                            .children(
+                                (!compact).then(|| text(title).text_size(SMALL).text_color(color)),
+                            )
+                            .min_w(px(44.))
+                            .justify_center(),
                     );
                 }
                 row
@@ -203,7 +214,14 @@ impl Draft {
             } else {
                 projects.push(project);
             }
-            self.select(Destination { machine, projects }, &choices);
+            self.select(
+                Destination {
+                    machine,
+                    projects,
+                    supports_lead: choices.home.is_some(),
+                },
+                &choices,
+            );
             folder.set(None);
             if !self.lead.get() {
                 showing.set(false);
@@ -328,6 +346,9 @@ impl Draft {
                     let Some(Ok(choices)) = map.get(&id) else {
                         continue;
                     };
+                    if self.lead.get() && choices.home.is_none() {
+                        continue;
+                    }
                     if choices.home.is_some() && row.state == ConnectionState::Connected {
                         let action = if rows.len() == 1 {
                             "Browse".into()
@@ -350,7 +371,12 @@ impl Draft {
                             list = list.child(button);
                         }
                     }
-                    for project in &choices.projects {
+                    let extra = selected
+                        .iter()
+                        .filter(|d| d.machine == row.saved.id)
+                        .flat_map(|d| &d.projects)
+                        .filter(|p| !choices.projects.iter().any(|other| other.path == p.path));
+                    for project in choices.projects.iter().chain(extra) {
                         projects.push((
                             row.saved.clone(),
                             row.state == ConnectionState::Connected,
@@ -508,9 +534,13 @@ fn status(title: impl Into<String>) -> impl IntoElement {
 
 fn short(name: String) -> impl IntoElement {
     let width = signal(Points::ZERO);
+    let font = move || format!("{}px sans-serif", SMALL.0 * font_scale());
+    let intrinsic = name.clone();
+    let name_for_min = name.clone();
     view()
+        .w(move || measure_text(&font(), &intrinsic) + px(2.))
         .flex_shrink_1()
-        .min_w(px(0.))
+        .min_w(move || measure_text(&font(), "…XX").min(measure_text(&font(), &name_for_min)))
         .on_layout(move |frame: &Bounds<Points>| width.set(frame.size.width))
         .child(
             text(move || {

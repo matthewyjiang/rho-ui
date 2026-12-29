@@ -415,6 +415,11 @@ impl FakeMachine {
         self.daemon.waiting(stage) != 0
     }
 
+    /// Continue the paused request on its original connection.
+    pub fn release(&self, stage: Answers) {
+        self.daemon.release(stage);
+    }
+
     /// Cut the current connection before letting the answer go.
     pub fn lose_answer(&self, stage: Answers) {
         self.bridge.stall();

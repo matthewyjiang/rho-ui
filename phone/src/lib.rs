@@ -663,6 +663,41 @@ mod tests {
     }
 
     #[test]
+    fn the_first_send_is_not_revived_by_reopening_the_pencil() -> Result<(), String> {
+        use rho_mobile_core::Answers;
+        for stage in [Answers::Attaches, Answers::PromptAnswers] {
+            let machine = FakeMachine::start();
+            machine.save_session("atlas", "Chart routes");
+            let mut app = phone(&machine, None);
+            app.wait_for("label:Chart routes")?;
+            app.press("label:New session")?;
+            app.wait_for("label:atlas · Desk")?;
+            machine.hold(stage);
+            app.type_text("id:composer", "Map the trail")?;
+            app.press("id:send")?;
+            app.wait_until("start paused", Duration::from_secs(5), |_| {
+                machine.waiting(stage)
+            })?;
+            app.press("label:Back")?;
+            app.wait_for("label:Chart routes")?;
+            app.press("label:New session")?;
+            app.wait_for("label:Opening")?;
+            machine.release(stage);
+            app.wait_for("label:Send")?;
+            app.wait_until("abandoned session detached", Duration::from_secs(5), |_| {
+                machine.followers("new-1") == 0
+            })?;
+            let taken = stage == Answers::PromptAnswers;
+            assert_eq!(machine.prompts("new-1"), u64::from(taken));
+            assert_eq!(
+                app.screen().input_text("id:composer")?,
+                Some(if taken { "" } else { "Map the trail" })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_first_send_survives_a_cut_at_each_stage() -> Result<(), String> {
         use nsh_core::platform::Lifecycle;
         use rho_mobile_core::Answers;
