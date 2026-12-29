@@ -39,6 +39,7 @@ fn native(registry: &mut Registry) {
 
 use nsh_base::{nav_page, nav_stack};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -79,7 +80,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
-    #[derive(Clone, PartialEq)]
+    #[derive(PartialEq)]
     struct Visit {
         machine: String,
         pairing: u64,
@@ -88,7 +89,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         bot: Option<rho_mobile_core::ListBotKind>,
     }
     let closing = signal(false);
-    let pending = signal(None::<Visit>);
+    let pending = signal(None::<Rc<Visit>>);
     let visit = move |machine: String, id, title, bot| {
         dismiss_keyboard();
         pending.set(
@@ -101,7 +102,8 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     id,
                     title,
                     bot,
-                }),
+                })
+                .map(Rc::new),
         );
     };
     // Close once, then open just the most recent destination, on its original pairing.
@@ -113,14 +115,17 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         owner.run(|| {
             spawn(async move {
                 let client = live.client.get_untracked();
-                let Visit {
-                    ref machine,
-                    pairing,
-                    ..
-                } = request;
-                if pending.get_untracked().as_ref() != Some(&request) {
+                // Equal consecutive taps coalesce, but A → B → A is a new attempt.
+                let current = || {
+                    pending
+                        .get_untracked()
+                        .is_some_and(|latest| Rc::ptr_eq(&latest, &request))
+                };
+                if !current() {
                     return;
                 }
+                let machine = &request.machine;
+                let pairing = request.pairing;
                 if client.machine_pairing(machine) != Some(pairing) {
                     pending.set(None);
                     return;
@@ -134,7 +139,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     }) => client.open_bot_channel(machine, &channel, owner).await,
                     _ => Ok(request.id.clone()),
                 };
-                if pending.get_untracked().as_ref() != Some(&request) {
+                if !current() {
                     return;
                 }
                 pending.set(None);
@@ -142,14 +147,14 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 if page.get().is_some() || client.machine_pairing(machine) != Some(pairing) {
                     return;
                 }
-                let Visit { machine, title, .. } = request;
+                let title = request.title.clone();
                 let open = sessions.with(|map| {
                     *map.entry((pairing, machine.clone(), id.clone()))
                         .or_insert_with(|| {
                             session::Open::new(live.client, machine.clone(), id.clone())
                         })
                 });
-                client.on_screen(&machine, &id);
+                client.on_screen(machine, &id);
                 live.open.set(Some(open));
                 page.set(Some(Page::Session(signal(title), open)));
                 open.attach().await;
