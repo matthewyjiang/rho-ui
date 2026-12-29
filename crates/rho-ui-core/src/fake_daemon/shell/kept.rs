@@ -191,7 +191,7 @@ impl Shells {
                         shell.opened_at,
                         attached,
                     );
-                    row.end = lock(&shell.output).end.clone();
+                    row.end.clone_from(&lock(&shell.output).end);
                     row
                 })
                 .collect(),
