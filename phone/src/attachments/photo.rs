@@ -5,12 +5,12 @@ use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
 use image::codecs::png::{PngDecoder, PngEncoder};
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, Limits};
-use rho_mobile_core::{OutgoingAttachment, attachment_limits, byte_count};
+use rho_mobile_core::{OutgoingAttachment, attachment_limits};
 
-// Match the desktop attachment preview (pictures::MAX_SIDE) before decoding pixels.
+// Match the desktop attachment preview (pictures::MAX_SIDE) after decoding pixels.
 pub(super) const MAX_SIDE: u32 = 4096;
-const UNREADABLE: &str = "Couldn’t read this picture. Try a JPEG or PNG.";
-const ANIMATED: &str = "Animated pictures aren’t supported. Choose a still picture.";
+const UNREADABLE: &str = "unreadable picture";
+const ANIMATED: &str = "animation unsupported";
 
 /// Only freshly encoded pixels leave the phone, never the original file or its metadata.
 pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::RgbaImage), String> {
@@ -37,10 +37,8 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
         }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(input).map_err(|_| UNREADABLE)?;
-            check_dimensions(&decoder)?;
-            decoder
-                .set_limits(Limits::default())
-                .map_err(|_| UNREADABLE)?;
+            check_dimensions(&mut decoder)?;
+
             let mut frames = decoder.into_frames();
             let frame = frames.next().ok_or(UNREADABLE)?.map_err(|_| UNREADABLE)?;
             if frames.next().transpose().map_err(|_| UNREADABLE)?.is_some() {
@@ -51,6 +49,11 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
         _ => return Err(UNREADABLE.into()),
     };
 
+    let pixels = if pixels.width().max(pixels.height()) > MAX_SIDE {
+        pixels.thumbnail(MAX_SIDE, MAX_SIDE)
+    } else {
+        pixels
+    };
     // Keep screenshots and transparency lossless. Don't shrink text to fit the message.
     let mut bytes = Vec::new();
     let (encoded, mime_type) = if format == ImageFormat::Jpeg {
@@ -62,7 +65,7 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
             "image/png",
         )
     };
-    encoded.map_err(|_| "Couldn’t prepare this picture.")?;
+    encoded.map_err(|_| "can’t encode picture")?;
     check_size(&bytes, limit)?;
     let preview = pixels.thumbnail(128, 128).into_rgba8();
     Ok((
@@ -75,31 +78,30 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
 }
 
 fn upright(mut decoder: impl ImageDecoder) -> Result<DynamicImage, String> {
-    check_dimensions(&decoder)?;
+    check_dimensions(&mut decoder)?;
     let orientation = decoder.orientation().map_err(|_| UNREADABLE)?;
     let mut pixels = DynamicImage::from_decoder(decoder).map_err(|_| UNREADABLE)?;
     pixels.apply_orientation(orientation);
     Ok(pixels)
 }
 
-fn check_dimensions(decoder: &impl ImageDecoder) -> Result<(), String> {
-    let (width, height) = decoder.dimensions();
-    if width.max(height) > MAX_SIDE {
-        return Err(format!(
-            "This picture is {width} × {height} px. Choose one up to {MAX_SIDE} px per side."
-        ));
+fn check_dimensions(decoder: &mut impl ImageDecoder) -> Result<(), String> {
+    // Same decoded buffer budget as the conversation viewer, including RGBA expansion.
+    const LIMIT: u64 = 80 << 20;
+    let (w, h) = decoder.dimensions();
+    let size = decoder
+        .total_bytes()
+        .max((u64::from(w) * u64::from(h)).saturating_mul(4));
+    if size > LIMIT {
+        return Err(super::over(size, LIMIT));
     }
-    Ok(())
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(LIMIT);
+    decoder.set_limits(limits).map_err(|_| UNREADABLE.into())
 }
-
 fn check_size(bytes: &[u8], limit: u64) -> Result<(), String> {
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if size >= limit {
-        return Err(format!(
-            "This picture is {}. Choose one under {}.",
-            byte_count(size),
-            byte_count(limit)
-        ));
+    if bytes.len() as u64 >= limit {
+        return Err(super::over(bytes.len() as u64, limit));
     }
     Ok(())
 }

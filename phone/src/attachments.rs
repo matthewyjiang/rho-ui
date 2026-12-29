@@ -27,14 +27,14 @@ impl Item {
     }
 }
 
-fn prepare(source: Source, file: PickedFile) -> Result<Item, String> {
+fn over(size: u64, limit: u64) -> String {
+    format!("{} · limit {}", byte_count(size), byte_count(limit))
+}
+
+fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
     let limits = attachment_limits();
     if file.status != PickedStatus::Read {
-        return Err(format!(
-            "This file is {}. Choose one under {}.",
-            byte_count(file.len),
-            byte_count(limits.image_bytes)
-        ));
+        return Err(over(file.len, limits.image_bytes));
     }
     if matches!(source, Source::Files)
         && !file.mime.starts_with("image/")
@@ -43,17 +43,13 @@ fn prepare(source: Source, file: PickedFile) -> Result<Item, String> {
         let text = std::str::from_utf8(&file.data)
             .ok()
             .filter(|s| !s.contains('\0'))
-            .ok_or("Choose a picture or a text file.")?;
-        if file.len > limits.resource_text_bytes {
-            return Err(format!(
-                "This text file is {}. Choose one up to {}.",
-                byte_count(file.len),
-                byte_count(limits.resource_text_bytes)
-            ));
+            .ok_or("unsupported file")?;
+        if text.len() as u64 > limits.resource_text_bytes {
+            return Err(over(text.len() as u64, limits.resource_text_bytes));
         }
-        let name = file.name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = &file.name;
         if name.is_empty() || name.contains(['?', '#']) || name.contains(char::is_control) {
-            return Err("Rename this file and try again.".into());
+            return Err("rename this file".into());
         }
         return Ok(Item {
             attachment: Arc::new(OutgoingAttachment::Resource {
@@ -78,7 +74,7 @@ fn prepare(source: Source, file: PickedFile) -> Result<Item, String> {
 pub(crate) struct Attachments {
     items: Signal<Vec<Item>>,
     loading: Signal<bool>,
-    error: Signal<String>,
+    errors: Signal<Vec<(String, String)>>,
     owner: Owner,
 }
 impl Attachments {
@@ -86,7 +82,7 @@ impl Attachments {
         Self {
             items: signal_with(Vec::new(), SignalEquals::Never),
             loading: signal(false),
-            error: signal(String::new()),
+            errors: signal(Vec::new()),
             owner: Owner::current(),
         }
     }
@@ -107,7 +103,7 @@ impl Attachments {
     }
     pub fn clear(self) {
         self.items.set(Vec::new());
-        self.error.set(String::new());
+        self.errors.set(Vec::new());
     }
     fn start(self, source: Source) {
         if self.loading() {
@@ -119,7 +115,7 @@ impl Attachments {
                 match source.pick().await {
                     Ok(files) => self.receive(source, files).await,
                     Err(message) => {
-                        self.error.set(message);
+                        self.errors.set(vec![("Camera".into(), message)]);
                         self.loading.set(false);
                     }
                 }
@@ -130,21 +126,19 @@ impl Attachments {
         if self.loading() {
             return;
         }
-        if let Some(file) = event.too_large.first() {
-            self.error.set(format!(
-                "This picture is {}. Choose one under {}.",
-                byte_count(file.len),
-                byte_count(attachment_limits().image_bytes)
-            ));
-            return;
-        }
-        if event.files.is_empty() {
+        if event.files.is_empty() && event.too_large.is_empty() {
             return;
         }
         let files = event
             .files
             .iter()
             .map(|f| PickedFile::new(f.name.clone(), f.mime.clone(), f.data.clone().into()))
+            .chain(
+                event
+                    .too_large
+                    .iter()
+                    .map(|f| PickedFile::too_large(&f.name, &f.mime, f.len)),
+            )
             .collect();
         self.loading.set(true);
         self.owner.run(|| {
@@ -155,28 +149,36 @@ impl Attachments {
     }
     async fn receive(self, source: Source, files: Vec<PickedFile>) {
         self.loading.set(true);
-        self.error.set(String::new());
+        self.errors.set(Vec::new());
         let mut total = self.items.with(|i| i.iter().map(Item::size).sum::<u64>());
         let limit = attachment_limits().prompt_bytes;
-        for file in files {
-            let result = tokio::task::spawn_blocking(move || prepare(source, file))
+        for mut file in files {
+            file.name = file
+                .name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let name = if file.name.is_empty() || file.name.contains(char::is_control) {
+                "File".to_owned()
+            } else {
+                file.name.clone()
+            };
+            let result = tokio::task::spawn_blocking(move || prepare(source, &file))
                 .await
-                .unwrap_or_else(|_| Err("Couldn’t prepare the attachment.".into()));
+                .unwrap_or_else(|_| Err("couldn’t read file".into()));
             match result {
-                Ok(item) => {
-                    let size = total + item.size();
-                    if size >= limit {
-                        self.error.set(format!(
-                            "This would be {}. Keep attachments under {}.",
-                            byte_count(size),
-                            byte_count(limit)
-                        ));
-                    } else {
-                        self.items.update(|i| i.push(item));
-                        total = size;
-                    }
+                Ok(item) if total + item.size() < limit => {
+                    total += item.size();
+                    self.items.update(|i| i.push(item));
                 }
-                Err(message) => self.error.set(message),
+                refused => {
+                    let reason = match refused {
+                        Ok(item) => over(total + item.size(), limit),
+                        Err(message) => message,
+                    };
+                    self.errors.update(|errors| errors.push((name, reason)));
+                }
             }
         }
         self.loading.set(false);
@@ -194,12 +196,14 @@ impl Attachments {
                     view()
                         .flex_row()
                         .items_center()
+                        .px(px(10.))
                         .gap(px(10.))
                         .h(px(44.))
                         .child(image(src).size(px(18.)).tint_color(ink))
                         .child(text(label).text_size(BODY).text_color(ink)),
                 )
         };
+        let rule = || view().h(px(1.)).bg(|| theme().border);
         menu()
             .presentation(nsh_base::MenuPresentation::Popover)
             .popup_style(|s| {
@@ -230,21 +234,49 @@ impl Attachments {
                 "Photo Library",
                 asset!("icons/image.svg"),
             ))
+            .child(rule())
             .child(choice(Source::Camera, "Camera", asset!("icons/camera.svg")))
+            .child(rule())
             .child(choice(Source::Files, "Files", asset!("icons/file.svg")))
     }
 
     pub fn warning(self) -> impl IntoElement {
         dynamic(move || {
-            let error = self.error.get();
-            (!error.is_empty()).then(|| {
-                text(error)
-                    .text_size(SMALL)
-                    .text_color(|| theme().destructive)
-                    .p(SIBLING)
+            let errors = self.errors.get();
+            let red = || theme().destructive;
+            (!errors.is_empty()).then(|| {
+                view()
+                    .pb(SIBLING)
+                    .gap(SIBLING)
+                    .children(errors.into_iter().map(|(name, reason)| {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                image(asset!("icons/circle-x.svg"))
+                                    .size(px(14.))
+                                    .tint_color(red)
+                                    .mr(SIBLING),
+                            )
+                            .child(
+                                text(name)
+                                    .flex_shrink(1.)
+                                    .number_of_lines(1)
+                                    .text_overflow(nsh_core::EllipsizeMode::Middle)
+                                    .text_size(SMALL)
+                                    .text_color(red),
+                            )
+                            .child(
+                                text(format!(": {reason}"))
+                                    .number_of_lines(1)
+                                    .text_size(SMALL)
+                                    .text_color(red),
+                            )
+                    }))
             })
         })
     }
+
     pub fn strip(self, locked: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
         view().child(dynamic(move || {
             self.items.with(|items| {
@@ -289,7 +321,7 @@ impl Attachments {
                                         self.items.update(|items| {
                                             items.remove(i);
                                         });
-                                        self.error.set(String::new());
+                                        self.errors.set(Vec::new());
                                     })
                                     .child(preview)
                                     .child(

@@ -34,10 +34,7 @@ impl Source {
                 camera::take_photo(request)
                     .await
                     .map(|photo| photo.into_iter().collect())
-                    .map_err(|_| {
-                        "Can’t open Camera. Check camera access in Settings or choose a picture."
-                            .into()
-                    })
+                    .map_err(|_| "check access in Settings".into())
             }
             Self::Files => {
                 let request = FilePickRequest::new(true, batch_limit())
