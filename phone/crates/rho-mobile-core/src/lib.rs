@@ -60,6 +60,8 @@ pub use pairing::{pair, pairing_address, pairing_needs_client_id, PairFailure, P
 pub use push::{PushEnvironment, PushRegistration};
 #[cfg(feature = "test-support")]
 pub use rho_ui_core::fake_daemon::Answers;
+#[cfg(feature = "test-support")]
+pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 /// rho-ui-core's own, which the app sees as they are (`event.rs`,
 /// `session_list.rs`, `start.rs`, `surface.rs`, `timeline.rs`).
 pub use rho_ui_core::{
@@ -87,8 +89,6 @@ pub use surface::{
     SurfaceFieldKind, SurfaceInput, SurfaceLabel, SurfaceMoment, SurfaceMomentKind, SurfaceNode,
     SurfaceOption, SurfacePart, SurfaceState, SurfaceTarget, SurfaceWidth,
 };
-#[cfg(feature = "test-support")]
-pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 #[cfg(feature = "test-support")]
 pub use testing::{recorded_timeline, FakeDevice, FakeMachine};
 pub use timeline::{
