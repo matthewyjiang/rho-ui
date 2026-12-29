@@ -2280,8 +2280,14 @@ async fn withdraw(fake: &FakeDaemon) {
 fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
     use rho_mobile_core::{UploadError, UploadPart};
 
-    let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-    std::fs::write(&file, b"fixture").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["a", "b"].map(|name| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("coast-guide.pdf");
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        path
+    });
     for answers in [Answers::PromptAnswers, Answers::Steers] {
         let kept = matches!(answers, Answers::PromptAnswers);
         let machine = Machine1::start(Script {
@@ -2321,7 +2327,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 "devbox",
                 "s1",
                 "wait",
-                vec![UploadPart::File(file.to_path_buf())],
+                paths.iter().cloned().map(UploadPart::File).collect(),
                 Some(turn),
                 std::future::pending(),
                 |_| {},
@@ -2350,7 +2356,14 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             assert_eq!(known, kept);
             assert_eq!(machine.fake.checked_prompt(), kept);
             assert_eq!(machine.fake.upload_sessions().len(), 1);
-            assert_eq!(machine.fake.uploaded().len(), 1);
+            assert_eq!(machine.fake.uploaded().len(), 2);
+            let received = machine.fake.steers("s1");
+            let [Attachment::File(first), Attachment::File(second)] = received[0].attachments()
+            else {
+                panic!("expected two files")
+            };
+            assert!(first.uri().ends_with("/0.pdf"));
+            assert!(second.uri().ends_with("/1.pdf"));
             assert_eq!(machine.fake.steers("s1").len(), 1);
         });
     }

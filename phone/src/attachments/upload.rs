@@ -21,6 +21,7 @@ pub(super) enum State {
     },
     Checking(Arc<UploadTicket>),
     Dispatched,
+    Editing,
 }
 
 fn root() -> io::Result<PathBuf> {
@@ -170,38 +171,50 @@ impl Attachments {
             let _ = send.send(());
         }
     }
-    pub fn controls(
+    pub fn uploading(self) -> bool {
+        self.transfer.with(|s| matches!(s, State::Sending { .. }))
+    }
+    pub fn editing_uncertain(self) -> bool {
+        self.transfer.with(|s| matches!(s, State::Editing))
+    }
+    pub fn unknown(
         self,
         busy: impl Fn() -> bool + Copy + 'static,
         edit: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
-        dynamic(move || match self.transfer.get() {
-            State::Sending { .. } => Some(
-                button()
-                    .focusable(false)
-                    .accessibility_label("Cancel upload")
-                    .h(px(44.))
-                    .px(SIBLING)
-                    .justify_center()
-                    .on_press(move || self.cancel())
-                    .child(text("Cancel").text_size(SMALL).text_color(ink))
-                    .into_element(),
-            ),
-            State::Checking(_) => Some(
-                button()
-                    .disabled(busy)
-                    .h(px(44.))
-                    .px(SIBLING)
-                    .justify_center()
-                    .on_press(move || {
-                        self.transfer.set(State::Idle);
-                        edit();
-                    })
-                    .child(text("Edit draft").text_size(SMALL).text_color(ink))
-                    .into_element(),
-            ),
-            _ => None,
-        })
+        when(
+            move || self.uncertain(),
+            move || {
+                let red = || theme().destructive;
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(SIBLING)
+                    .child(
+                        image(asset!("icons/circle-x.svg"))
+                            .size(px(14.))
+                            .tint_color(red),
+                    )
+                    .child(
+                        text("Couldn’t confirm delivery")
+                            .text_size(SMALL)
+                            .text_color(red)
+                            .flex_1(),
+                    )
+                    .child(
+                        button()
+                            .disabled(busy)
+                            .h(px(44.))
+                            .px(SIBLING)
+                            .justify_center()
+                            .on_press(move || {
+                                self.transfer.set(State::Editing);
+                                edit();
+                            })
+                            .child(text("Edit draft").text_size(SMALL).text_color(ink)),
+                    )
+            },
+        )
     }
     pub fn uncheckable(self) -> bool {
         self.transfer
@@ -209,28 +222,39 @@ impl Attachments {
     }
     pub(super) fn chip(self, i: usize, name: &str, len: u64) -> AnyElement {
         view()
-            .w(px(140.))
+            .w(px(154.))
+            .flex_row()
+            .items_center()
+            .gap(SIBLING)
             .h(px(56.))
-            .justify_center()
             .px(SIBLING)
             .rounded(px(10.))
             .bg(|| theme().background)
             .child(
-                text(name.to_owned())
-                    .truncate()
-                    .text_overflow(nsh_core::EllipsizeMode::Middle)
-                    .text_color(ink)
-                    .text_size(SMALL),
+                image(asset!("icons/file.svg"))
+                    .size(px(17.))
+                    .tint_color(ink),
             )
             .child(
-                text(move || match self.transfer.get() {
-                    State::Sending { file, bytes, .. } if i == file => {
-                        format!("{}%", bytes.saturating_mul(100) / len.max(1))
-                    }
-                    _ => byte_count(len),
-                })
-                .text_size(SMALL)
-                .text_color(quiet),
+                view()
+                    .flex_1()
+                    .child(
+                        text(name.to_owned())
+                            .truncate()
+                            .text_overflow(nsh_core::EllipsizeMode::Middle)
+                            .text_color(ink)
+                            .text_size(SMALL),
+                    )
+                    .child(
+                        text(move || match self.transfer.get() {
+                            State::Sending { file, bytes, .. } if i == file => {
+                                format!("{}%", bytes.saturating_mul(100) / len.max(1))
+                            }
+                            _ => byte_count(len),
+                        })
+                        .text_size(SMALL)
+                        .text_color(quiet),
+                    ),
             )
             .into_element()
     }

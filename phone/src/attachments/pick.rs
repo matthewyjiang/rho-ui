@@ -17,6 +17,8 @@ pub(super) enum Source {
 // NSH returns the whole batch at once. Keep it within the same 80 MiB
 // encoded input budget as the picture viewer; more can be added in another pick.
 pub(super) const BUDGET: u64 = 80 << 20;
+// A Files pick may hold four scans or PDFs; NSH reads every selected file before returning.
+pub(super) const FILE_BYTES: u64 = BUDGET / 4;
 fn batch_limit() -> u32 {
     (BUDGET / attachment_limits().image_bytes) as u32
 }
@@ -38,8 +40,8 @@ impl Source {
                     .map_err(|_| "check access in Settings".into())
             }
             Self::Files => {
-                let request = FilePickRequest::new(true, batch_limit())
-                    .max_size(attachment_limits().image_bytes);
+                let request =
+                    FilePickRequest::new(true, (BUDGET / FILE_BYTES) as u32).max_size(FILE_BYTES);
                 Ok(pick_files(request).await)
             }
         }

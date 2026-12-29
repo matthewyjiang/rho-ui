@@ -55,7 +55,14 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
 
     let limits = attachment_limits();
     if file.status != PickedStatus::Read {
-        return Err(over(file.len, limits.image_bytes));
+        return Err(over(
+            file.len,
+            if matches!(source, Source::Files) {
+                pick::FILE_BYTES
+            } else {
+                limits.image_bytes
+            },
+        ));
     }
     if matches!(source, Source::Files)
         && !file.mime.starts_with("image/")
