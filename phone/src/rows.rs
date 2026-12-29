@@ -1,5 +1,7 @@
 //! The sidebar below the home header. Search never changes the saved folds.
 
+mod moves;
+
 use crate::design::{BODY, Icon, PART, SIBLING, SMALL, added, icon, quiet, removed};
 use crate::{live::Live, search::Filter};
 use nsh_base::{button, theme};
@@ -112,7 +114,8 @@ pub fn rows(
             lines
         })
     });
-    list(
+    let actions = moves::Actions::new(live);
+    let list = list(
         move || lines.with(Vec::len),
         move |at| {
             dynamic(move || {
@@ -154,7 +157,7 @@ pub fn rows(
                                     move || open(row.clone()),
                                 ));
                             } else {
-                                cell = cell.child(session(row, label, compact, open, now));
+                                cell = cell.child(session(row, label, compact, open, now, actions));
                             }
                         }
                     }
@@ -166,10 +169,15 @@ pub fn rows(
     )
     .keys(move || lines.with(|lines| lines.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()))
     .estimated_item_size(scale(px(60.)))
-    .content_padding_bottom(move || keyboard_height() + controls.get())
+    .content_padding_bottom(move || keyboard_height() + controls.get() + actions.height.get())
     .flex_1()
     .test_id("home-list")
-    .on_scroll(move |event: &ScrollEvent| scrolled.set(event.offset.y > Points::ZERO))
+    .on_scroll(move |event: &ScrollEvent| scrolled.set(event.offset.y > Points::ZERO));
+    view()
+        .flex_1()
+        .child(list)
+        .child(actions.sheet())
+        .child(actions.feedback(controls))
 }
 
 fn scale(size: Points) -> Points {
@@ -235,11 +243,13 @@ fn session(
     compact: bool,
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
+    actions: moves::Actions,
 ) -> impl IntoElement {
     let title = record.title.clone();
     let target = record.clone();
-    let row = button()
-        .accessibility_label(title.clone())
+    let row = actions
+        .row(&record)
+        .label(title.clone())
         .on_press(move || open(target.clone()))
         .px(px(16.0));
     let title = text(title)
@@ -263,7 +273,18 @@ fn session(
         .flex_col()
         .justify_center()
         .gap(scale(PART))
-        .child(title)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(PART)
+                .children(record.pinned.then(|| {
+                    image(asset!("rows/pin.svg"))
+                        .size(scale(BODY))
+                        .tint_color(|| theme().primary)
+                }))
+                .child(title.flex_1()),
+        )
         .child(
             view()
                 .flex_row()
