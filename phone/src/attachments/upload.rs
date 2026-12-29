@@ -227,7 +227,8 @@ impl Attachments {
             .items_center()
             .gap(SIBLING)
             .h(px(56.))
-            .px(SIBLING)
+            .pl(SIBLING)
+            .pr(px(20.) + SIBLING)
             .rounded(px(10.))
             .bg(|| theme().background)
             .child(
