@@ -672,7 +672,7 @@ mod tests {
         app.press("label:New session")?;
         app.wait_for("label:atlas · Desk")?;
         machine.hold(stage);
-        app.type_text("id:composer", "Map the trail")?;
+        app.type_text("id:composer", "flaky")?;
         app.press("id:send")?;
         app.wait_for("label:Opening")?;
         let start = std::time::Instant::now();
@@ -705,7 +705,7 @@ mod tests {
             assert_eq!(machine.prompts("new-1"), u64::from(taken));
             assert_eq!(
                 app.screen().input_text("id:composer")?,
-                Some(if taken { "" } else { "Map the trail" })
+                Some(if taken { "" } else { "flaky" })
             );
         }
         Ok(())
@@ -722,26 +722,25 @@ mod tests {
         ] {
             let machine = FakeMachine::start();
             let mut app = held_start(&machine, stage)?;
-            assert_eq!(
-                app.screen().input_text("id:composer")?,
-                Some("Map the trail")
-            );
+            assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
             if stage == Answers::PromptAnswers {
                 assert_eq!(machine.prompts("new-1"), 1);
                 app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
                 machine.lose_answer(stage);
                 app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+            } else {
+                machine.lose_answer(stage);
+            }
+            if stage != Answers::NewSessions {
+                // The fake retains an unsaved session across a cut attach.
+                // Both that attach and a lost prompt answer recover in place.
                 app.wait_for_within("label:Stop", Duration::from_secs(60))?;
                 assert_eq!(machine.prompts("new-1"), 1);
                 assert_eq!(machine.cwd("new-2"), None);
                 assert_eq!(app.screen().input_text("id:composer")?, Some(""));
             } else {
-                machine.lose_answer(stage);
                 app.wait_for_within("label:Send", Duration::from_secs(60))?;
-                assert_eq!(
-                    app.screen().input_text("id:composer")?,
-                    Some("Map the trail")
-                );
+                assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
                 assert_eq!(machine.prompts("new-1"), 0);
                 assert_eq!(machine.followers("new-1"), 0);
             }
