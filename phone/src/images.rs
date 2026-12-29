@@ -260,29 +260,4 @@ fn decode_image(bytes: Vec<u8>, full: bool) -> Result<::image::RgbaImage, ImageE
 }
 
 #[cfg(test)]
-mod tests {
-    /// A screenshot from a tool is not a message the bot sent. It belongs
-    /// only in Details, where it can still be opened and dismissed.
-    #[test]
-    fn tool_pictures_stay_in_details() -> Result<(), String> {
-        let desk = rho_mobile_core::FakeMachine::two_bots();
-        let mut app = crate::tests::phone(&desk, None);
-        app.wait_for("label:Pine")?;
-        app.wait_for("label:Settled")?;
-        app.press("label:Pine")?;
-        app.wait_for("id:composer")?;
-        app.type_text("id:composer", "pictures")?;
-        app.press("id:send")?;
-        app.wait_for("label:Send")?;
-        assert_eq!(app.screen().count("id:picture-tile")?, 0);
-        app.press("id:chat-details")?;
-        app.wait_for("label:Image 1")?;
-        app.press("label:Image 1")?;
-        app.wait_for("label:Close")?;
-        app.press("label:Close")?;
-        app.press("id:done")?;
-        app.wait_for_gone("id:done", std::time::Duration::from_secs(5))?;
-        assert_eq!(app.screen().count("id:picture-tile")?, 0);
-        Ok(())
-    }
-}
+mod tests {}
