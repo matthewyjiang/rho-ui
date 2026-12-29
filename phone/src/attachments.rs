@@ -57,6 +57,23 @@ fn over(size: u64, limit: u64) -> String {
     }
 }
 
+fn unsupported_picture(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") || bytes.starts_with(b"\xff\x4f\xff\x51") {
+        return true;
+    }
+    let [a, b, c, d, b'f', b't', b'y', b'p', rest @ ..] = bytes else {
+        return false;
+    };
+    let size = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+    let brands = rest.get(..size.saturating_sub(8)).unwrap_or(rest);
+    brands.chunks_exact(4).any(|brand| {
+        matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"avif" | b"avis"
+        )
+    })
+}
+
 fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
     use ::image::ImageFormat::{Gif, Jpeg, Png, WebP};
 
@@ -81,20 +98,7 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
         && !file.mime.starts_with("image/")
         && !matches!(format, Some(Gif | Jpeg | Png | WebP))
     {
-        if matches!(
-            file.data.get(4..12),
-            Some(
-                b"ftypheic"
-                    | b"ftypheix"
-                    | b"ftyphevc"
-                    | b"ftyphevx"
-                    | b"ftypmif1"
-                    | b"ftypmsf1"
-                    | b"ftypavif"
-                    | b"ftypavis"
-            )
-        ) || file.data.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n")
-        {
+        if unsupported_picture(&file.data) {
             return Err("unsupported picture".into());
         }
         let Some(text) = std::str::from_utf8(&file.data)
