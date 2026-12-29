@@ -339,6 +339,6 @@ fn a_refused_handoff_can_be_retried_in_the_same_mode() {
         .await;
         let after = read(&client);
         assert_eq!(after.model, to);
-        assert!(after.others.is_empty());
+        assert_eq!(after.others, []);
     });
 }
