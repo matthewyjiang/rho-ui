@@ -14,7 +14,8 @@ type Result<T> = std::result::Result<T, KeepError>;
 pub(crate) trait Keychain {
     fn token(&self, account: &str) -> Result<Option<String>>;
     fn save(&self, account: &str, token: &str) -> Result<()>;
-    fn delete(&self, account: &str);
+    fn delete(&self, account: &str) -> Result<()>;
+    fn delete_push(&self, id: &str) -> Result<()>;
     fn push(&self, id: &str) -> Result<Option<Vec<u8>>>;
     fn replace(&self, id: &str, data: &[u8]) -> Result<()>;
 }
@@ -61,11 +62,38 @@ pub(crate) fn prepare(
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    commit(path, bytes, || Ok(()))
+}
+
+fn commit(path: &Path, bytes: &[u8], before_rename: impl FnOnce() -> Result<()>) -> Result<()> {
     let dir = path.parent().ok_or(KeepError)?;
     fs::create_dir_all(dir).map_err(|_| KeepError)?;
     let tmp = path.with_extension("new");
     fs::write(&tmp, bytes).map_err(|_| KeepError)?;
+    before_rename()?;
     fs::rename(tmp, path).map_err(|_| KeepError)
+}
+
+pub(crate) fn forget(path: &Path, keys: &impl Keychain, id: &str) -> Result<()> {
+    let mut rows = read(path)?;
+    let Some(index) = rows.iter().position(|row| row.id == id) else {
+        return Ok(());
+    };
+    let machine = rows.remove(index);
+    let bytes = serde_json::to_vec(&rows).map_err(|_| KeepError)?;
+    // Leave the row available for retry until every deletion succeeds.
+    // Delete the active token last, so a locked shared group can't strand it.
+    commit(path, &bytes, || {
+        let alternate = format!("{id}.alternate");
+        let (inactive, active) = if machine.alternate_token {
+            (id, alternate.as_str())
+        } else {
+            (alternate.as_str(), id)
+        };
+        keys.delete(inactive)?;
+        keys.delete_push(id)?;
+        keys.delete(active)
+    })
 }
 
 pub(crate) fn recover(keys: &impl Keychain, machine: &SavedMachine) -> Result<Option<[u8; 32]>> {
@@ -139,11 +167,11 @@ pub(crate) fn keep(
         result
     };
     if let Err(e) = commit() {
-        keys.delete(&account);
+        let _ = keys.delete(&account);
         return Err(e);
     }
     if let Some(old) = previous {
-        keys.delete(&old);
+        let _ = keys.delete(&old);
     }
     Ok(machine)
 }
@@ -156,7 +184,8 @@ mod tests {
     #[derive(Default)]
     struct Keys {
         tokens: RefCell<HashMap<String, String>>,
-        push: RefCell<Vec<u8>>,
+        push: RefCell<HashMap<String, Vec<u8>>>,
+        locked_push: bool,
     }
     impl Keychain for Keys {
         fn token(&self, a: &str) -> Result<Option<String>> {
@@ -166,14 +195,22 @@ mod tests {
             self.tokens.borrow_mut().insert(a.into(), t.into());
             Ok(())
         }
-        fn delete(&self, a: &str) {
+        fn delete(&self, a: &str) -> Result<()> {
             self.tokens.borrow_mut().remove(a);
+            Ok(())
         }
-        fn push(&self, _: &str) -> Result<Option<Vec<u8>>> {
-            Ok(Some(self.push.borrow().clone()))
+        fn delete_push(&self, id: &str) -> Result<()> {
+            if self.locked_push {
+                return Err(KeepError);
+            }
+            self.push.borrow_mut().remove(id);
+            Ok(())
         }
-        fn replace(&self, _: &str, data: &[u8]) -> Result<()> {
-            self.push.replace(data.to_vec());
+        fn push(&self, id: &str) -> Result<Option<Vec<u8>>> {
+            Ok(self.push.borrow().get(id).cloned())
+        }
+        fn replace(&self, id: &str, data: &[u8]) -> Result<()> {
+            self.push.borrow_mut().insert(id.into(), data.to_vec());
             Ok(())
         }
     }
@@ -184,6 +221,76 @@ mod tests {
             address: "a".into(),
             token: "abc".into(),
             redeemed: true,
+        }
+    }
+
+    /// A failed shared-key deletion must leave a retryable pairing.
+    #[test]
+    fn forget_retries_without_touching_the_other_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machines.json");
+        let mut keys = Keys {
+            locked_push: true,
+            ..Default::default()
+        };
+        let file = br#"[
+            {"id":"A","address":"a","label":"","alternateToken":true},
+            {"id":"B","address":"b","label":"","extra":42}
+        ]"#;
+        fs::write(&path, file).unwrap();
+        for id in ["A", "B"] {
+            keys.save(id, "first").unwrap();
+            keys.save(&format!("{id}.alternate"), "second").unwrap();
+            keys.replace(id, &[1; 32]).unwrap();
+        }
+        assert!(forget(&path, &keys, "A").is_err());
+        assert_eq!(fs::read(&path).unwrap(), file);
+        assert!(keys.token("A.alternate").unwrap().is_some());
+        keys.locked_push = false;
+        forget(&path, &keys, "A").unwrap();
+        forget(&path, &keys, "A").unwrap();
+        assert!(keys.token("A").unwrap().is_none());
+        assert!(keys.token("A.alternate").unwrap().is_none());
+        assert!(keys.push("A").unwrap().is_none());
+        let rows = read(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "B");
+        assert_eq!(rows[0].extra["extra"], 42);
+        assert!(keys.token("B").unwrap().is_some());
+        assert!(keys.token("B.alternate").unwrap().is_some());
+        assert!(keys.push("B").unwrap().is_some());
+    }
+
+    /// A reusable token needs confirmation, and a replacement inherits nothing.
+    #[test]
+    fn cleanup_follows_the_receipt_for_the_current_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machines.json");
+        let keys = Keys::default();
+        let paired = pairing();
+        keys.save("A", &paired.token).unwrap();
+        for (receipt, redeemed, due) in [
+            ("registered", false, true),
+            ("attempted", false, false),
+            ("attempted", true, true),
+            ("idle", true, false),
+        ] {
+            let file = json!([{
+                "id":"A", "address":"a", "label":"",
+                "pushRecord": {
+                    "fingerprint": "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=",
+                    "redeemed": redeemed, "receipt": receipt
+                }
+            }]);
+            fs::write(&path, file.to_string()).unwrap();
+            let saved = read(&path).unwrap().remove(0);
+            let stale = saved.ownership("different");
+            assert!(!stale.redeemed && !stale.cleanup_due);
+            let kept = keep(&path, &keys, &paired).unwrap();
+            for row in [saved, kept] {
+                let ownership = row.ownership(&paired.token);
+                assert_eq!((ownership.redeemed, ownership.cleanup_due), (redeemed, due));
+            }
         }
     }
 
@@ -200,15 +307,15 @@ mod tests {
         assert!(keep(&path, &keys, &pairing()).is_err());
         assert_eq!(fs::read(&path).unwrap(), swift);
         assert_eq!(keys.token("A").unwrap().as_deref(), Some("old"));
-        assert_eq!(keys.push.borrow().as_slice(), [1; 32]);
+        assert_eq!(keys.push("A").unwrap().unwrap(), [1; 32]);
         fs::remove_dir(path.with_extension("new")).unwrap();
         let machine = keep(&path, &keys, &pairing()).unwrap();
         assert_eq!(machine.token_account(), "A.alternate");
         assert!(keys.token("A").unwrap().is_none());
-        let key = keys.push.borrow().clone();
+        let key = keys.push("A").unwrap().unwrap();
         assert_ne!(key, [1; 32]);
         keep(&path, &keys, &pairing()).unwrap();
-        assert_eq!(*keys.push.borrow(), key);
+        assert_eq!(keys.push("A").unwrap().unwrap(), key);
         let rows: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             rows[0],

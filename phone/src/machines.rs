@@ -5,6 +5,8 @@ pub(crate) struct SavedMachine {
     pub id: String,
     pub address: String,
     pub label: String,
+    #[cfg(target_os = "ios")]
+    pub ownership: rho_mobile_core::PushOwnership,
 }
 
 #[cfg_attr(
@@ -18,6 +20,21 @@ pub(crate) enum Token {
 
 pub(crate) type Listing = Vec<(SavedMachine, Token)>;
 
+#[cfg(target_os = "ios")]
+static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "ios")]
+pub(crate) fn forget(id: &str) -> Result<(), ()> {
+    use crate::phone;
+    let _store = STORE.lock().map_err(|_| ())?;
+    phone::keep::forget(&phone::machines_path(), &phone::keychain::Device, id).map_err(|_| ())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn forget(_: &str) -> Result<(), ()> {
+    Ok(())
+}
+
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn load() -> Result<Listing, ()> {
     Ok(Vec::new())
@@ -27,13 +44,16 @@ pub(crate) fn load() -> Result<Listing, ()> {
 pub(crate) fn load() -> Result<Listing, ()> {
     use crate::phone;
     use phone::keep::Keychain;
+    let _store = STORE.lock().map_err(|_| ())?;
     Ok(phone::keep::read(&phone::machines_path())
         .map_err(|_| ())?
         .into_iter()
         .map(|machine| {
+            let mut ownership = rho_mobile_core::PushOwnership::default();
             let token = match phone::keychain::Device.token(&machine.token_account()) {
                 Ok(Some(value)) => {
                     let _ = phone::keep::recover(&phone::keychain::Device, &machine);
+                    ownership = machine.ownership(&value);
                     Token::Kept(value)
                 }
                 Ok(None) => Token::Refused(BridgeRefusal::NoToken),
@@ -46,6 +66,7 @@ pub(crate) fn load() -> Result<Listing, ()> {
                     id: machine.id,
                     address: machine.address,
                     label: machine.label,
+                    ownership,
                 },
                 token,
             )
@@ -68,8 +89,10 @@ pub(crate) fn keep(
     paired: &rho_mobile_core::PairedMachine,
 ) -> Result<SavedMachine, crate::phone::keep::KeepError> {
     use crate::phone;
+    let _store = STORE.lock().map_err(|_| phone::keep::KeepError)?;
     let machine = phone::keep::keep(&phone::machines_path(), &phone::keychain::Device, paired)?;
     Ok(SavedMachine {
+        ownership: machine.ownership(&paired.token),
         id: machine.id,
         address: machine.address,
         label: machine.label,

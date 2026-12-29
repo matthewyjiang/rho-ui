@@ -2068,7 +2068,7 @@ pub(crate) struct MachineLink {
 
 /// A reusable v1 token requires an acknowledged registration. A redeemed
 /// device is ours, but even then only an attempted write needs cleanup.
-#[derive(Debug, Default, uniffi::Record)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PushOwnership {
     /// The token came from redeeming a one-time code, not a reusable paste.
     pub redeemed: bool,

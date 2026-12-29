@@ -7,9 +7,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::{
-    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextNeedsYou,
-    NextTurn, OpenSettings, PreviousTurn, Quit, SearchSessions, ShowCommands, ShowProject,
-    ToggleRightPanel, ToggleSidebar,
+    AddToPrompt, FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession,
+    NextNeedsYou, NextTurn, OpenSettings, PreviousTurn, Quit, SearchSessions, ShowCommands,
+    ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 gpui_kit::actions!(
@@ -75,6 +75,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::action("Add to Prompt", AddToPrompt),
             MenuItem::separator(),
             MenuItem::action("Find…", FindInTranscript),
             MenuItem::action("Search Conversations…", SearchSessions),

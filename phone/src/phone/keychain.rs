@@ -139,6 +139,14 @@ fn update(attrs: Attributes, data: &[u8], token: bool) -> i32 {
     }
 }
 
+fn delete_item(attrs: Attributes) -> Result<(), KeepError> {
+    let query = CFDictionary::from_CFType_pairs(&attrs);
+    match unsafe { SecItemDelete(query.as_concrete_TypeRef()) } {
+        base::errSecSuccess | base::errSecItemNotFound => Ok(()),
+        _ => Err(KeepError),
+    }
+}
+
 impl Keychain for Device {
     fn token(&self, account: &str) -> Result<Option<String>, KeepError> {
         read(bridge(account))?
@@ -158,11 +166,12 @@ impl Keychain for Device {
         }
     }
 
-    fn delete(&self, account: &str) {
-        let query = CFDictionary::from_CFType_pairs(&bridge(account));
-        unsafe {
-            SecItemDelete(query.as_concrete_TypeRef());
-        }
+    fn delete(&self, account: &str) -> Result<(), KeepError> {
+        delete_item(bridge(account))
+    }
+
+    fn delete_push(&self, id: &str) -> Result<(), KeepError> {
+        delete_item(push_item(id)?)
     }
 
     fn push(&self, id: &str) -> Result<Option<Vec<u8>>, KeepError> {

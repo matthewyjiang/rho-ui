@@ -1,4 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use rho_mobile_core::PushOwnership;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -36,7 +37,28 @@ enum Receipt {
     Registered,
 }
 
+fn fingerprint(token: &str) -> String {
+    STANDARD.encode(Sha256::digest(token))
+}
+
 impl SavedMachine {
+    pub fn ownership(&self, token: &str) -> PushOwnership {
+        let Some(record) = &self.push_record else {
+            return PushOwnership::default();
+        };
+        if record.fingerprint != Some(fingerprint(token)) {
+            return PushOwnership::default();
+        }
+        PushOwnership {
+            redeemed: record.redeemed,
+            cleanup_due: match record.receipt {
+                Receipt::Idle => false,
+                Receipt::Attempted => record.redeemed,
+                Receipt::Registered => true,
+            },
+        }
+    }
+
     pub fn token_account(&self) -> String {
         if self.alternate_token {
             format!("{}.alternate", self.id)
@@ -53,7 +75,7 @@ impl SavedMachine {
     }
 
     pub fn record(&mut self, token: &str, redeemed: bool, same: bool) {
-        let fingerprint = Some(STANDARD.encode(Sha256::digest(token)));
+        let fingerprint = Some(fingerprint(token));
         if same
             && self
                 .push_record

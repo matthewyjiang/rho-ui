@@ -31,7 +31,9 @@ use crate::{
     right_panel::{
         changed_files::{ChangedFiles, Picked},
         diff::{line_counts, LineGone, PATCH_LIMIT},
-        failed_read, message, message_with_action,
+        failed_read,
+        links::TabLinks,
+        message, message_with_action,
     },
 };
 
@@ -53,6 +55,7 @@ pub(super) struct About {
     /// The other repositories it changes.
     pub(super) others: Vec<String>,
     pub(super) inset: Rems,
+    pub(super) links: TabLinks,
 }
 
 /// What the tab shows.
@@ -133,7 +136,9 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let files = cx.new(|cx| ChangedFiles::of_pull_request(about.inset, window, cx));
+        let files = cx.new(|cx| {
+            ChangedFiles::of_pull_request(&id, about.inset, about.links.clone(), window, cx)
+        });
         let subscriptions = [
             cx.subscribe(&files, |this, _, Picked, cx| {
                 this.astray = None;

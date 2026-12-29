@@ -277,13 +277,6 @@ fn a_selection_runs_past_the_rows_in_view() {
     let up = copied(&mut ui);
     let reply_part = up.strip_prefix("stream").unwrap_or(&up).trim_start();
     assert_eq!(reply_part, whole, "dragged up");
-    ui.act(|window, _| {
-        let button = window.find("add-to-prompt").bounds();
-        assert!(
-            button.top() > above.y,
-            "the button is at {button:?}, over the title bar"
-        );
-    });
     ui.shot("up");
 
     // Up to the gap above part 1, whose letters are all that is selected, and
@@ -313,9 +306,7 @@ fn a_selection_runs_past_the_rows_in_view() {
     assert_eq!(words(&far), words(&near), "with part 1 scrolled away");
     wheel_until(&mut ui, 400., first_letter);
 
-    // Down, let go on the last letter. Scrolling takes the button off the
-    // first one.
-    wheel(&mut ui, 400.);
+    // Down, let go on the last letter.
     let start = first_letter(&mut ui).expect("the reply's start shows");
     ui.act(|window, cx| window.pointer_down(start, MouseButton::Left, cx));
     let end = hold_until(&mut ui, point(px(300.), px(795.)), |ui| {
@@ -334,14 +325,7 @@ fn a_selection_runs_past_the_rows_in_view() {
     click_at(&mut ui, end, Modifiers::shift());
     assert_eq!(copied(&mut ui), whole, "Shift+click");
 
-    wheel(&mut ui, 100.);
-    ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt"), "gone as it scrolls"));
-    ui.cx.advance_clock(Duration::from_millis(500));
-    ui.wait_until("the button, once it rests", |window, _, _| {
-        is_visible(window, "add-to-prompt")
-    });
-    ui.shot("rests");
-    ui.click("add-to-prompt");
+    ui.click("composer-offer");
     let app = ui.app.clone();
     let quoted = ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
@@ -438,12 +422,12 @@ fn a_dropped_selection_takes_its_offer_back() {
     });
     let start = first_letter(&mut ui).expect("the reply shows");
     ui.act(|window, cx| window.drag(start, start + point(px(100.), px(0.)), cx));
-    ui.wait_until("the button", |window, _, _| {
-        is_visible(window, "add-to-prompt")
+    ui.wait_until("the offer", |window, _, _| {
+        is_visible(window, "composer-offer")
     });
     finish(&mut ui, reply);
-    ui.wait_until("the button to go", |window, _, _| {
-        !is_visible(window, "add-to-prompt")
+    ui.wait_until("the offer to go", |window, _, _| {
+        !is_visible(window, "composer-offer")
     });
 }
 
@@ -477,8 +461,7 @@ fn a_selection_out_of_view_outlasts_a_growing_reply() {
     finish(&mut ui, &reply);
     assert_eq!(copied(&mut ui), selected);
 
-    // A word picked by a double click stays too. Its button comes back with it,
-    // and not over what is read meanwhile.
+    // A word picked by a double click stays too, and so does its offer.
     let start = wheel_until(&mut ui, 400., first_letter);
     clicks_at(&mut ui, start, Modifiers::none(), 2);
     assert_eq!(copied(&mut ui), "First");
@@ -486,12 +469,8 @@ fn a_selection_out_of_view_outlasts_a_growing_reply() {
         wheel(&mut ui, -400.);
     }
     assert_eq!(copied(&mut ui), "First");
-    ui.settle();
-    ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt"), "over other text"));
-    wheel_until(&mut ui, 400., first_letter);
-    ui.cx.advance_clock(Duration::from_millis(500));
-    ui.wait_until("the button, once it rests", |window, _, _| {
-        is_visible(window, "add-to-prompt")
+    ui.wait_until("its offer", |window, _, _| {
+        is_visible(window, "composer-offer")
     });
 }
 
@@ -626,8 +605,8 @@ fn a_drag_from_a_side_chat_adds_no_message() {
         window.pointer_up(to, MouseButton::Left, cx);
     });
     // The side chat's to offer, as the press was in it.
-    let button = ui.bounds_of("add-to-prompt");
-    assert!(button.left() > panel.left(), "it is at {button:?}");
+    let offer = ui.bounds_of("composer-offer");
+    assert!(offer.left() > panel.left(), "it is at {offer:?}");
     // The session's own Copy, which the keyboard reaches without a press.
     ui.focus_composer();
     let near = copied(&mut ui);

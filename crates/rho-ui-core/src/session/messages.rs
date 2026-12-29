@@ -78,6 +78,13 @@ pub enum Sent<'a> {
 }
 
 impl ToolCall {
+    /// The existing session the message names, even before delivery or after
+    /// cancellation. Calls kept as steps in older history have no message row.
+    pub fn intended_recipient(&self) -> Option<&SessionId> {
+        let sending = self.sending.as_ref().filter(|sending| !sending.is_step)?;
+        sending.to.as_ref()
+    }
+
     /// The session the call's message reached, one it started included.
     pub fn reached(&self) -> Option<&SessionId> {
         self.sending.as_ref()?;
@@ -325,4 +332,48 @@ fn answers(entries: &[Entry], asks: impl Fn(&Entry) -> bool) -> Vec<usize> {
         from = until;
     }
     answers
+}
+
+/// The recipient is known before delivery, even if the send is cancelled.
+#[test]
+fn intended_recipient_is_not_proof_of_delivery() {
+    use super::Session;
+    use serde_json::json;
+
+    fn update(session: &mut Session, value: serde_json::Value) -> &ToolCall {
+        let at = session.update_tool(
+            serde_json::from_value(value).expect("valid tool update"),
+            None,
+        );
+        let Entry::Tool(tool) = &session.entries()[at] else {
+            panic!("expected a tool call");
+        };
+        tool
+    }
+
+    let to = SessionId::from("worker");
+    let mut session = Session::new("sender".into());
+    for id in ["cancel", "deliver"] {
+        let pending = update(
+            &mut session,
+            json!({
+                "id": id, "title": "sessions", "kind": "other", "status": "pending",
+                "raw_input": {"action": "prompt", "session": "worker", "prompt": "Go on."}
+            }),
+        );
+        assert_eq!(pending.sent(), None);
+        assert_eq!(pending.intended_recipient(), Some(&to));
+    }
+    let cancelled = update(&mut session, json!({"id": "cancel", "status": "cancelled"}));
+    assert_eq!(cancelled.sent(), None);
+    assert_eq!(cancelled.intended_recipient(), Some(&to));
+    let delivered = update(
+        &mut session,
+        json!({
+            "id": "deliver", "status": "completed",
+            "content": [{"type": "session", "session": "worker"}]
+        }),
+    );
+    assert_eq!(delivered.intended_recipient(), Some(&to));
+    assert_eq!(delivered.sent(), Some(Sent::To(&to)));
 }

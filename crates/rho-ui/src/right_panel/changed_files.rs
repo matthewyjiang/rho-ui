@@ -29,7 +29,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Rems, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use rho_ui_core::LeftOutFile;
+use rho_ui_core::{LeftOutFile, PullRequestId};
 
 use self::list::{row_height, FileList, Rows};
 use super::{
@@ -105,11 +105,13 @@ impl ChangedFiles {
 
     /// Of the files a pull request changes.
     pub(super) fn of_pull_request(
+        id: &PullRequestId,
         inset: Rems,
+        links: TabLinks,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let view = cx.new(|cx| ChangesView::of_pull_request(inset, cx));
+        let view = cx.new(|cx| ChangesView::of_pull_request(id, inset, links, cx));
         Self::new(view, inset, window, cx)
     }
 
