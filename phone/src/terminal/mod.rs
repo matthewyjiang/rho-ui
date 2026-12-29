@@ -10,7 +10,7 @@ use crate::live::Live;
 use chrono::{DateTime, Local};
 use nsh_base::{alert_dialog, button, theme};
 use nsh_core::prelude::*;
-use rho_mobile_core::{Client, Terminal};
+use rho_mobile_core::{Client, ShellForeground, Terminal};
 
 pub(crate) fn page(
     client: Arc<Client>,
@@ -109,13 +109,11 @@ pub(crate) fn page(
         .child(header(
             selected,
             move || {
-                let current = selected.get();
-                let original = folder.get();
-                let path = current
-                    .as_ref()
-                    .filter(|s| s.opened_at().is_some())
-                    .map_or(original.as_str(), |s| s.folder());
-                format!("{} · {}", label.get(), folder_name(path))
+                if selected.get().is_some_and(|s| s.opened_at().is_some()) {
+                    label.get()
+                } else {
+                    format!("{} · {}", label.get(), folder_name(&folder.get()))
+                }
             },
             showing,
             busy,
@@ -228,6 +226,14 @@ enum Start {
     New,
 }
 
+fn shell_title(shell: &Terminal) -> String {
+    if shell.opened_at().is_some() {
+        folder_name(shell.folder()).to_owned()
+    } else {
+        format!("Terminal {}", shell.number())
+    }
+}
+
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -278,10 +284,9 @@ fn header(
                 .flex_1()
                 .child(
                     text(move || {
-                        selected.get().map_or_else(
-                            || "Terminal".to_owned(),
-                            |s| format!("Terminal {}", s.number()),
-                        )
+                        selected
+                            .get()
+                            .map_or_else(|| "Terminal".to_owned(), |s| shell_title(&s))
                     })
                     .text_size(BODY)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -488,15 +493,10 @@ fn row(
     close: impl Fn(Arc<Terminal>) + Copy + 'static,
 ) -> impl IntoElement {
     let number = shell.number();
-    let (title, detail) = match shell.opened_at() {
-        Some(time) => (
-            folder_name(shell.folder()).to_owned(),
-            opened_at(time).unwrap_or_default(),
-        ),
-        None => (
-            format!("Terminal {number}"),
-            folder_name(shell.folder()).to_owned(),
-        ),
+    let title = shell_title(&shell);
+    let detail = match shell.opened_at() {
+        Some(time) => opened_at(time).unwrap_or_default(),
+        None => folder_name(shell.folder()).to_owned(),
     };
     let action = format!("Close {title}");
     let program = signal(None);
@@ -578,8 +578,8 @@ fn row(
 async fn confirm_close(shell: &Terminal, action: &str) -> bool {
     // Check again at the tap: the sheet's label can be stale by now.
     let program = match shell.check_foreground().await {
-        Ok(Some(program)) => program,
-        Ok(None) => return true,
+        Ok(ShellForeground::Running(program)) => program,
+        Ok(ShellForeground::Gone) => return true,
         Err(message) => {
             let _ = alert_dialog()
                 .title("Couldn’t check shell")
@@ -592,27 +592,32 @@ async fn confirm_close(shell: &Terminal, action: &str) -> bool {
     };
     if shell.ended()
         || matches!(
-            program.as_str(),
-            "sh" | "ash"
-                | "bash"
-                | "csh"
-                | "dash"
-                | "elvish"
-                | "fish"
-                | "ksh"
-                | "mksh"
-                | "nu"
-                | "pwsh"
-                | "tcsh"
-                | "xonsh"
-                | "zsh"
+            program.as_deref(),
+            Some(
+                "sh" | "ash"
+                    | "bash"
+                    | "csh"
+                    | "dash"
+                    | "elvish"
+                    | "fish"
+                    | "ksh"
+                    | "mksh"
+                    | "nu"
+                    | "pwsh"
+                    | "tcsh"
+                    | "xonsh"
+                    | "zsh"
+            )
         )
     {
         return true;
     }
     alert_dialog()
         .title(format!("{action}?"))
-        .description(format!("Closing this shell will stop {program}."))
+        .description(format!(
+            "Closing this shell will stop {}.",
+            program.as_deref().unwrap_or("any running program")
+        ))
         .cancel("cancel", "Cancel")
         .destructive("close", "Close")
         .show()
@@ -636,19 +641,38 @@ mod tests {
         app.wait_for("id:terminal")?;
         app.press("id:terminal")?;
         app.wait_for("id:terminal-grid")?;
+        let timeout = std::time::Duration::from_secs(5);
         for number in 2..=10 {
             app.press("id:terminals")?;
             app.wait_for("id:new-terminal")?;
             app.press("id:new-terminal")?;
-            app.wait_for(&format!("text:Terminal {number}"))?;
+            app.wait_until("another shell", timeout, |_| {
+                desk.shells().running_shells() == number
+            })?;
         }
         app.press("id:terminals")?;
         app.wait_for("id:terminal-limit")?;
+        app.answer_dialogs_myself();
         app.press("id:close-terminal-9")?;
+        app.wait_until(
+            "a warning for an unknown foreground job",
+            timeout,
+            |screen| !screen.dialogs().is_empty() || desk.shells().running_shells() < 10,
+        )?;
+        let dialog = app
+            .pending_dialog()
+            .expect("warn before stopping an unknown job");
+        assert_eq!(
+            dialog.message.as_deref(),
+            Some("Closing this shell will stop any running program.")
+        );
+        app.answer_dialog(nsh_testing::DialogAnswer::Press("Close".into()))?;
         app.wait_for("id:new-terminal")?;
         assert_eq!(desk.shells().running_shells(), 9);
         app.press("id:new-terminal")?;
-        app.wait_for("text:Terminal 11")?;
+        app.wait_until("replacement shell", timeout, |_| {
+            desk.shells().running_shells() == 10
+        })?;
         assert_eq!(desk.shells().running_shells(), 10);
         Ok(())
     }

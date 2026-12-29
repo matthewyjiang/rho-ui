@@ -15,6 +15,15 @@ use std::{
 };
 use tokio::sync::watch;
 
+/// A shell may still be running even when the machine cannot name its job.
+#[derive(Debug)]
+pub enum ShellForeground {
+    /// The shell has exited or no longer appears on the machine.
+    Gone,
+    /// The shell is live. Some machines cannot name its foreground program.
+    Running(Option<String>),
+}
+
 /// A session's terminal. Its screen survives the connection, but its input
 /// belongs only to the shell that produced it.
 pub struct Terminal {
@@ -336,9 +345,9 @@ impl Terminal {
     /// when the shell has no live stream on this device.
     /// # Errors
     /// If the machine cannot verify the current job, do not close the shell.
-    pub async fn check_foreground(&self) -> Result<Option<String>, String> {
+    pub async fn check_foreground(&self) -> Result<ShellForeground, String> {
         let Some(id) = self.id.as_ref() else {
-            return Ok(self.foreground().await);
+            return Ok(ShellForeground::Running(self.foreground().await));
         };
         let link = self.machine.upgrade().ok_or("Machine unavailable")?;
         let daemon = link.daemon(&link.id).map_err(|e| e.to_string())?;
@@ -349,8 +358,10 @@ impl Terminal {
             .await
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|s| s.shell.id == *id)
-            .and_then(|s| s.program))
+            .find(|s| s.shell.id == *id && s.end.is_none())
+            .map_or(ShellForeground::Gone, |s| {
+                ShellForeground::Running(s.program)
+            }))
     }
     /// The program at the terminal, when the daemon can tell.
     pub async fn foreground(&self) -> Option<String> {
