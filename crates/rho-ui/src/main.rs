@@ -140,6 +140,7 @@ mod web;
 mod web_gaps;
 mod web_keys;
 mod web_link;
+mod wide_tables;
 mod window_chrome;
 mod window_fit;
 #[cfg(not(target_family = "wasm"))]

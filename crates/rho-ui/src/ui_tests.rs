@@ -265,6 +265,7 @@ mod uploads;
 mod versions;
 mod views;
 mod waiting;
+mod wide_tables;
 mod worked_for;
 mod working_section;
 mod worktree_project;

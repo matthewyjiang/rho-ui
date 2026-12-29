@@ -114,7 +114,7 @@ use crate::{
     pictures::{self, PictureRead, Pictures},
     settings::Settings,
     surface_view::Surfaces,
-    time, usage,
+    time, usage, wide_tables,
     window_fit::Room,
     words::counted,
     work::{
@@ -168,11 +168,11 @@ fn message_extensions(
     }
 }
 
-/// The Markdown `text` of message `entry` in `style`: a prompt's, a reply's
-/// or a bot's, which all draw the same things. `videos` plays its videos.
+/// The Markdown `text` of message `entry`: a prompt's, a reply's or a bot's,
+/// which all draw the same things, each in a style of its own
+/// ([`wide_tables::draw`]). `videos` plays its videos.
 fn message_text(
     text: &Entity<TextViewState>,
-    style: TextViewStyle,
     entry: usize,
     videos: Option<&video::Source>,
     pictures: &Entity<Pictures>,
@@ -185,7 +185,6 @@ fn message_text(
         None => extensions,
     };
     decoded::text_view(text)
-        .style(style)
         .code_block_actions(code_actions)
         .markdown_extensions(extensions)
         .on_link_click(link_menu::on_url_click(links))
@@ -256,7 +255,8 @@ pub(crate) fn message_style(body: Pixels, cx: &App) -> TextViewStyle {
     };
     TextViewStyle {
         heading_base_font_size: body,
-        // Kit's least width, 4 rem, would cut off a wide table's last columns.
+        // Kit's least width, 4 rem, would cut off the last columns of a wide
+        // table that doesn't scroll.
         table_cell: table_cell.min_w_0(),
         code_block: StyleRefinement::default()
             .pt(CODE_BLOCK_PAD_TOP)
@@ -2025,15 +2025,8 @@ impl Transcript {
     /// `text`, said between this session and another as entry `ix` has it.
     pub(crate) fn said_text(&self, text: &Entity<TextViewState>, ix: usize, cx: &App) -> TextView {
         let style = message_style(small_text(cx), cx);
-        message_text(
-            text,
-            style,
-            ix,
-            None,
-            &self.pictures,
-            &self.links,
-            &self.find,
-        )
+        let view = message_text(text, ix, None, &self.pictures, &self.links, &self.find);
+        wide_tables::draw_in_bubble(view, text, style, cx)
     }
 
     /// Handoff `ix`'s notice, `handoff`.
@@ -2335,7 +2328,8 @@ fn reply_part(
     };
     let reach = Reach::new(MESSAGE_GROUP);
     let text = text.map(|text| {
-        message_text(text, style, ix.now, videos, pictures, links, search).motion(match phase {
+        let view = message_text(text, ix.now, videos, pictures, links, search);
+        wide_tables::draw(view, text, style, cx).motion(match phase {
             Phase::Live => motion::stream_fade(cx),
             Phase::Settled => TextViewMotion::default(),
         })
@@ -2498,14 +2492,11 @@ fn render_message(
                     div()
                         .id(SharedString::from(format!("user-{ix}")))
                         .test_support()
-                        .child(message_text(
+                        .child(wide_tables::draw_in_bubble(
+                            message_text(text, ix.now, None, pictures, links, search),
                             text,
                             message_style(small_text(cx), cx),
-                            ix.now,
-                            None,
-                            pictures,
-                            links,
-                            search,
+                            cx,
                         )),
                 )
             });
