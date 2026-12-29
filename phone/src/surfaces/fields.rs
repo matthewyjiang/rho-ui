@@ -7,7 +7,7 @@ use rho_mobile_core::{SurfaceEdit, SurfaceField, SurfaceFieldKind};
 pub(super) fn field(form: Form, field: SurfaceField) -> AnyElement {
     let kind = field.kind;
     let long = kind == SurfaceFieldKind::Long;
-    let editor = form.input(&field.input.target);
+    let editor = form.input(&field.input.target, field.input.editable);
     let binding = stored((form, field.input.target));
     let focused = signal(false);
 

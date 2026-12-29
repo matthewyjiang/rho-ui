@@ -8,16 +8,17 @@ use crate::{
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Surface, SurfaceEdit, SurfaceField, SurfaceNode as Node, SurfaceTarget as Target,
+    Surface, SurfaceEdit, SurfaceField, SurfaceFieldKind, SurfaceNode as Node,
+    SurfaceTarget as Target,
 };
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct Form {
     open: Open,
     id: String,
     call: String,
-    inputs: Rc<Vec<(Target, ElementRef)>>,
+    inputs: Rc<RefCell<Vec<(Target, ElementRef)>>>,
     focus: Signal<Option<Target>>,
     expanded: Signal<HashMap<Target, bool>>,
 }
@@ -60,12 +61,12 @@ impl Form {
         found
     }
 
-    pub(super) fn input(&self, target: &Target) -> ElementRef {
-        self.inputs
-            .iter()
-            .find(|(id, _)| id == target)
-            .expect("registered field")
-            .1
+    pub(super) fn input(&self, target: &Target, editable: bool) -> ElementRef {
+        let editor = element_ref();
+        if editable {
+            self.inputs.borrow_mut().push((target.clone(), editor));
+        }
+        editor
     }
 
     pub(super) fn focused(&self, target: &Target) {
@@ -82,9 +83,10 @@ impl Form {
     }
 
     fn neighbor(&self, target: &Target, forward: bool) -> Option<ElementRef> {
-        let i = self.inputs.iter().position(|(id, _)| id == target)?;
+        let inputs = self.inputs.borrow();
+        let i = inputs.iter().position(|(id, _)| id == target)?;
         let next = if forward { i + 1 } else { i.checked_sub(1)? };
-        self.inputs.get(next).map(|(_, editor)| *editor)
+        inputs.get(next).map(|(_, editor)| *editor)
     }
 
     pub(super) fn next(&self, target: &Target) {
@@ -95,13 +97,59 @@ impl Form {
         }
     }
 
+    fn clear_passwords(&self) {
+        if let Some(card) = self.card()
+            && let Some(root) = &card.root
+        {
+            visit(root, &mut |n| {
+                if let Node::Field(field) = n
+                    && field.kind == SurfaceFieldKind::Obscured
+                    && field.input.editable
+                    && !field.value.is_empty()
+                {
+                    self.edit(
+                        &field.input.target,
+                        SurfaceEdit::Text {
+                            text: String::new(),
+                        },
+                    );
+                }
+            });
+        }
+    }
+
     fn draw(&self, node: Node) -> AnyElement {
         match node {
             Node::Field(field) => fields::field(self.clone(), field),
-            Node::Choices { .. }
-            | Node::CheckBox { .. }
-            | Node::Slider { .. }
-            | Node::Moment { .. } => choices::control(self.clone(), node),
+            Node::Choices { input, .. }
+            | Node::CheckBox { input, .. }
+            | Node::Slider { input, .. }
+            | Node::Moment { input, .. } => {
+                let form = self.clone();
+                let current = computed(move || {
+                    let card = form.card()?;
+                    let mut found = None;
+                    visit(card.root.as_ref()?, &mut |node| match node {
+                        Node::Choices { input: here, .. }
+                        | Node::CheckBox { input: here, .. }
+                        | Node::Slider { input: here, .. }
+                        | Node::Moment { input: here, .. }
+                            if here.target == input.target =>
+                        {
+                            found = Some(node.clone())
+                        }
+                        _ => {}
+                    });
+                    found
+                });
+                let form = self.clone();
+                dynamic(move || {
+                    current
+                        .get()
+                        .map(|node| choices::control(form.clone(), node))
+                })
+                .into_element()
+            }
             Node::Column { children, .. } => view()
                 .gap(px(20.))
                 .children(children.into_iter().map(|n| self.draw(n)))
@@ -198,6 +246,11 @@ impl Form {
                 content,
             } => {
                 let showing = signal(false);
+                let dialog = Form {
+                    inputs: Rc::default(),
+                    focus: signal(None),
+                    ..self.clone()
+                };
                 let trigger = button()
                     .min_h(px(44.))
                     .justify_center()
@@ -211,7 +264,7 @@ impl Form {
                         "Form",
                         scroll()
                             .h(move || window().height * 0.55)
-                            .children(content.map(|n| self.draw(*n))),
+                            .children(content.map(|n| dialog.draw(*n))),
                     ))
                     .into_element()
             }
@@ -242,7 +295,21 @@ impl Form {
         tree::draw(
             open,
             node,
-            move |action: Activation| open.surfaces.activate(open, id.clone(), revision, action),
+            move |action: Activation| {
+                let revision = if matches!(action, Activation::Link(_)) {
+                    let Some(now) = open
+                        .surfaces
+                        .shown
+                        .with_untracked(|cards| cards.get(&id).map(|card| card.revision))
+                    else {
+                        return;
+                    };
+                    now
+                } else {
+                    revision
+                };
+                open.surfaces.activate(open, id.clone(), revision, action);
+            },
             pending.as_ref(),
         )
     }
@@ -288,6 +355,22 @@ fn layout(node: &mut Node) {
             field.value.clear();
             field.input.failures.clear();
         }
+        Node::Choices { input, options, .. } => {
+            input.failures.clear();
+            options.clear();
+        }
+        Node::CheckBox { input, checked } => {
+            input.failures.clear();
+            *checked = false;
+        }
+        Node::Slider { input, value, .. } => {
+            input.failures.clear();
+            *value = 0.0;
+        }
+        Node::Moment { input, value, .. } => {
+            input.failures.clear();
+            *value = None;
+        }
         Node::Button(action) => {
             action.failures.clear();
             action.enabled = false;
@@ -316,10 +399,6 @@ fn layout(node: &mut Node) {
 pub(crate) fn screen(open: Open) -> impl IntoElement {
     let page = open.surfaces.page;
     let (id, call) = page.get_untracked().expect("form opened");
-    let back = move || {
-        dismiss_keyboard();
-        page.set(None);
-    };
     let form = Form {
         open,
         id,
@@ -327,6 +406,12 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         inputs: Rc::default(),
         focus: signal(None),
         expanded: signal(HashMap::new()),
+    };
+    let leaving = form.clone();
+    let back = move || {
+        dismiss_keyboard();
+        leaving.clear_passwords();
+        page.set(None);
     };
     let heading = form
         .card()
@@ -341,21 +426,16 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
     });
     let body = dynamic(move || {
         let mut root = skeleton.get()?;
-        let mut inputs = Vec::new();
-        visit(&root, &mut |node| {
-            if let Node::Field(field) = node {
-                inputs.push((field.input.target.clone(), element_ref()));
-            }
-        });
         let current = Form {
-            inputs: Rc::new(inputs),
+            inputs: Rc::default(),
             ..form.clone()
         };
         if let Node::Card { child } = root {
             root = *child;
         }
         let footer = if let Node::Column { children, .. } = &mut root {
-            if matches!(children.first(), Some(Node::Text { .. })) {
+            if matches!(children.first(), Some(Node::Text {text,caption:false}) if text.lines().count()==1 && !text.contains('['))
+            {
                 children.remove(0);
             }
             if children.last().is_some_and(actions) {
@@ -400,15 +480,18 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
                 ),
         )
     });
-    nav_page().header_visible(false).on_dismiss(back).child(
-        view()
-            .flex_1()
-            .bg(|| theme().background)
-            .pt_safe_area()
-            .pb_keyboard()
-            .child(crate::header(heading, back, None))
-            .child(body),
-    )
+    nav_page()
+        .header_visible(false)
+        .on_dismiss(back.clone())
+        .child(
+            view()
+                .flex_1()
+                .bg(|| theme().background)
+                .pt_safe_area()
+                .pb_keyboard()
+                .child(crate::header(heading, back, None))
+                .child(body),
+        )
 }
 
 fn actions(node: &Node) -> bool {
