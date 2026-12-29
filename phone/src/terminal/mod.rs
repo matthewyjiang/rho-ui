@@ -642,13 +642,15 @@ mod tests {
         app.press("id:terminal")?;
         app.wait_for("id:terminal-grid")?;
         let timeout = std::time::Duration::from_secs(5);
+        let ready = |screen: &nsh_testing::Screen| {
+            screen.matches("id:done") == Ok(false) && screen.enabled("id:terminals") == Ok(true)
+        };
         for number in 2..=10 {
             app.press("id:terminals")?;
             app.wait_for("id:new-terminal")?;
             app.press("id:new-terminal")?;
-            app.wait_until("another shell", timeout, |_| {
-                desk.shells().running_shells() == number
-            })?;
+            app.wait_until("Terminals available again", timeout, ready)?;
+            assert_eq!(desk.shells().running_shells(), number);
         }
         app.press("id:terminals")?;
         app.wait_for("id:terminal-limit")?;
@@ -670,9 +672,7 @@ mod tests {
         app.wait_for("id:new-terminal")?;
         assert_eq!(desk.shells().running_shells(), 9);
         app.press("id:new-terminal")?;
-        app.wait_until("replacement shell", timeout, |_| {
-            desk.shells().running_shells() == 10
-        })?;
+        app.wait_until("Terminals available again", timeout, ready)?;
         assert_eq!(desk.shells().running_shells(), 10);
         Ok(())
     }

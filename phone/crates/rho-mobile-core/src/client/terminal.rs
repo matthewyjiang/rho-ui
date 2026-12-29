@@ -37,7 +37,7 @@ pub struct Terminal {
     program: Mutex<Option<String>>,
     input: Mutex<Option<ShellInput>>,
     replies: Arc<Mutex<Option<ShellInput>>>,
-    started: std::sync::OnceLock<()>,
+    stop_reader: std::sync::OnceLock<tokio::sync::Notify>,
     control: Mutex<Option<ShellControl>>,
     screen: Mutex<Term<Replies>>,
     changed: watch::Sender<()>,
@@ -220,13 +220,21 @@ impl Client {
         let Some(link) = terminal.machine.upgrade() else {
             return;
         };
-        if terminal.started.set(()).is_err() {
+        if terminal
+            .stop_reader
+            .set(tokio::sync::Notify::new())
+            .is_err()
+        {
             return;
         }
         lock(&link.terminals).push(Arc::clone(terminal));
         let reader = Arc::clone(terminal);
         self.inner.spawn(async move {
-            reader.follow(first).await;
+            let stop = reader.stop_reader.get().expect("reader started");
+            tokio::select! {
+                () = reader.follow(first) => (),
+                () = stop.notified() => (),
+            }
             reader.end();
         });
     }
@@ -260,7 +268,13 @@ impl Client {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        terminal.end();
+        // An in-flight reattach can still own a slot after the machine has closed the shell.
+        if let Some(stop) = terminal.stop_reader.get() {
+            stop.notify_one();
+            terminal.wait_ended().await;
+        } else {
+            terminal.end();
+        }
         if let Some(link) = terminal.machine.upgrade() {
             lock(&link.terminals).retain(|t| !Arc::ptr_eq(t, terminal));
         }
@@ -291,7 +305,7 @@ impl Terminal {
             id: None,
             opened_at: None,
             program: Mutex::default(),
-            started: std::sync::OnceLock::new(),
+            stop_reader: std::sync::OnceLock::new(),
             input: Mutex::default(),
             control: Mutex::default(),
             screen: Mutex::new(Term::new(
@@ -324,7 +338,7 @@ impl Terminal {
     }
     /// Whether the shell has closed or lost its connection.
     pub fn ended(&self) -> bool {
-        (self.exited && self.started.get().is_none()) || *self.finished.borrow()
+        (self.exited && self.stop_reader.get().is_none()) || *self.finished.borrow()
     }
     /// Wait until the last output has been read.
     pub async fn wait_ended(&self) {

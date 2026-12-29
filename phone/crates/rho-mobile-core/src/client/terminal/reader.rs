@@ -8,10 +8,9 @@ impl Terminal {
         let mut changes = link.changes.subscribe();
         let mut parser: Processor = Processor::new();
         let mut offset = 0;
-        let mut finished = self.finished.subscribe();
         let mut next = first.map(|(shell, lease)| (shell, lease, None));
         loop {
-            if *finished.borrow() || link.state().gone {
+            if link.state().gone {
                 return;
             }
             let (shell, lease, window) = if let Some(first) = next.take() {
@@ -20,7 +19,8 @@ impl Terminal {
                 let Some(id) = &self.id else { return };
                 changes.borrow_and_update();
                 let Ok((daemon, lease)) = link.daemon_for_write(&link.id) else {
-                    tokio::select! {_ = finished.changed()=>return,_=changes.changed()=>continue}
+                    let _ = changes.changed().await;
+                    continue;
                 };
                 let Some(shells) = daemon.shells() else {
                     return;
@@ -32,7 +32,8 @@ impl Terminal {
                         return;
                     }
                     drop(lease);
-                    tokio::select! {_=finished.changed()=>return,()=tokio::time::sleep(std::time::Duration::from_secs(4))=>continue}
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    continue;
                 };
                 (shell, lease, Some(window))
             };
