@@ -4,7 +4,7 @@
 
 With Rho 3.39 or later, a message sent during a turn stays with the session until the agent reads it. It appears in a faint outline on every phone. Stop puts unread text above your draft. A message sent while a model switch waits for the turn to end still goes to the current turn, as on earlier versions.
 
-Result cards appear where the session sent them. Tap a button to reply. A waiting card above the message box takes you back to the question. Forms that need typing or choices still require another client.
+Result cards appear where the session sent them. Tap a button to reply. A waiting card above the message box takes you back to the question. Tap Answer to open a form. Use Next to move between fields. Back leaves the form without sending it. Unsent edits stay in memory while the app is open, except for passwords.
 
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 

@@ -1,6 +1,9 @@
 //! A live card belongs to one showing of one call. Keep the press outside
 //! virtual rows: scrolling, replay or a second tap must not send it twice.
 
+mod choices;
+mod fields;
+pub(crate) mod page;
 mod tree;
 
 use crate::{
@@ -21,6 +24,7 @@ pub(crate) struct Cards {
     pub(crate) visible: Signal<Option<(usize, usize)>>,
     sending: Signal<HashMap<String, SurfaceTarget>>,
     last: Signal<Option<time::Instant>>,
+    pub(crate) page: Signal<Option<(String, String)>>,
 }
 
 enum Activation {
@@ -36,6 +40,7 @@ impl Cards {
             visible: signal(None),
             sending: signal(HashMap::new()),
             last: signal(None),
+            page: signal(None),
         }
     }
 
@@ -48,6 +53,19 @@ impl Cards {
                 if surface.call.is_none() && surface.state == SurfaceState::Closed {
                     surface.call.clone_from(&old.call);
                 }
+            }
+            if self.page.with_untracked(|shown| {
+                shown.as_ref().is_some_and(|(id, call)| {
+                    id == &surface.id
+                        && (Some(call) != surface.call.as_ref()
+                            || matches!(
+                                surface.state,
+                                SurfaceState::Closed | SurfaceState::Answered
+                            ))
+                })
+            }) {
+                dismiss_keyboard();
+                self.page.set(None);
             }
             cards.insert(surface.id.clone(), Rc::new(surface));
         });
@@ -74,52 +92,66 @@ impl Cards {
             }
             _ => {}
         }
-        let Some(root) = card.root.as_ref().filter(|node| inline(node)) else {
+        let root = card.root.as_ref()?;
+        if !inline(root) {
+            let pair = (id.to_owned(), call.to_owned());
             return Some(
-                line(Icon::Edit, title.unwrap_or_else(|| "Form".to_owned())).into_element(),
+                entry(
+                    title.unwrap_or_else(|| "Form".to_owned()),
+                    "Answer",
+                    move || self.enter(pair.clone()),
+                )
+                .into_element(),
             );
-        };
+        }
         let key = id.to_owned();
         let pending = computed(move || self.sending.with(|all| all.get(&key).cloned()));
         let busy = pending.get();
         let revision = card.revision;
         let id = id.to_owned();
-        let press = move |action| {
-            if !self.begin(&id, revision, &action) {
+        let press = move |action| self.activate(open, id.clone(), revision, action);
+        Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
+    }
+
+    fn enter(self, pair: (String, String)) {
+        dismiss_keyboard();
+        self.page.set(Some(pair));
+    }
+
+    fn activate(self, open: Open, id: String, revision: u64, action: Activation) {
+        if !self.begin(&id, revision, &action) {
+            return;
+        }
+        let target = match action {
+            Activation::Press(target) => target,
+            Activation::Link(url) => {
+                drop(open_url(url));
                 return;
             }
-            let target = match action {
-                Activation::Press(target) => target,
-                Activation::Link(url) => {
-                    drop(open_url(url));
-                    return;
-                }
-            };
-            let id = id.clone();
-            // Sending redraws the button. Its task belongs to the session, not the button.
-            self.owner.run(|| {
-                spawn(async move {
-                    let (machine, session) = open.target.get();
-                    let result = open
-                        .client
-                        .get()
-                        .press_surface(&machine, &session, &id, &target, revision)
-                        .await;
-                    self.sending.update(|pending| {
-                        pending.remove(&id);
-                    });
-                    match result {
-                        Ok(links) => {
-                            for link in links {
-                                drop(open_url(link));
-                            }
-                        }
-                        Err(_) => open.error.set("Couldn’t send answer".to_owned()),
-                    }
-                });
-            });
         };
-        Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
+
+        // Sending redraws the button. Its task belongs to the session, not the button.
+        self.owner.run(|| {
+            spawn(async move {
+                let (machine, session) = open.target.get();
+                let result = open
+                    .client
+                    .get()
+                    .press_surface(&machine, &session, &id, &target, revision)
+                    .await;
+                self.sending.update(|pending| {
+                    pending.remove(&id);
+                });
+                match result {
+                    Ok(links) => {
+                        for link in links {
+                            drop(open_url(link));
+                        }
+                    }
+                    Err(_) => open.error.set("Couldn’t send answer".to_owned()),
+                }
+            });
+        });
     }
 
     fn begin(self, id: &str, revision: u64, action: &Activation) -> bool {
@@ -163,7 +195,16 @@ impl Cards {
                     if card.state != SurfaceState::Waiting || card.call.as_ref() != Some(call) {
                         return None;
                     }
-                    Some((index, title(card).unwrap_or_else(|| "Form".to_owned())))
+                    let page = card
+                        .root
+                        .as_ref()
+                        .filter(|node| !inline(node))
+                        .map(|_| (surface.clone(), call.clone()));
+                    Some((
+                        index,
+                        title(card).unwrap_or_else(|| "Form".to_owned()),
+                        page,
+                    ))
                 };
                 open.timeline.with(|timeline| {
                     let timeline = timeline.as_ref()?;
@@ -183,7 +224,7 @@ impl Cards {
             })
         });
         dynamic(move || {
-            let (index, title) = waiting.get()?;
+            let (index, title, page) = waiting.get()?;
             if self
                 .visible
                 .get()
@@ -192,37 +233,47 @@ impl Cards {
                 return None;
             }
             let index = u32::try_from(index).ok()?;
+            let action = if page.is_some() { "Answer" } else { "View" };
             Some(
-                view().px_4().pb(SIBLING).child(
-                    button()
-                        .accessibility_label(format!("View {title}"))
-                        .on_press(move || {
-                            list.scroll_to_index(index, percentage(0.5), px(0.), !reduce_motion())
-                        })
-                        .flex_row()
-                        .items_center()
-                        .gap(SIBLING)
-                        .min_h(px(56.))
-                        .px(GROUP)
-                        .rounded(px(20.))
-                        .border_1()
-                        .border_color(|| theme().input)
-                        .bg(|| theme().card)
-                        .active(|s| s.opacity(0.65))
-                        .child(icon(Icon::Edit, 19., || theme().primary))
-                        .child(
-                            text(title)
-                                .flex_1()
-                                .text_size(BODY)
-                                .text_color(ink)
-                                .number_of_lines(1),
-                        )
-                        .child(text("View").text_size(SMALL).text_color(|| theme().primary))
-                        .child(icon(Icon::Folded, 18., || theme().primary)),
-                ),
+                view()
+                    .px_4()
+                    .pb(SIBLING)
+                    .child(entry(title, action, move || {
+                        if let Some(pair) = &page {
+                            self.enter(pair.clone());
+                        } else {
+                            list.scroll_to_index(index, percentage(0.5), px(0.), !reduce_motion());
+                        }
+                    })),
             )
         })
     }
+}
+
+fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .accessibility_label(format!("{action} {title}"))
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .gap(SIBLING)
+        .min_h(px(56.))
+        .px(GROUP)
+        .rounded(px(20.))
+        .border_1()
+        .border_color(|| theme().input)
+        .bg(|| theme().card)
+        .active(|s| s.opacity(0.65))
+        .child(icon(Icon::Edit, 19., || theme().primary))
+        .child(
+            text(title)
+                .flex_1()
+                .text_size(BODY)
+                .text_color(ink)
+                .number_of_lines(1),
+        )
+        .child(text(action).text_size(SMALL).text_color(|| theme().primary))
+        .child(icon(Icon::Folded, 18., || theme().primary))
 }
 
 fn title(card: &Surface) -> Option<String> {

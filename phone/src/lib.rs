@@ -192,6 +192,17 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             },
         ))
         .child(when(
+            move || {
+                live.open
+                    .get()
+                    .is_some_and(|open| open.surfaces.page.get().is_some())
+            },
+            move || {
+                let open = live.open.get_untracked().unwrap();
+                surfaces::page::screen(open)
+            },
+        ))
+        .child(when(
             move || shell.get() && live.open.get().is_some(),
             move || {
                 let open = live.open.get_untracked().unwrap();
