@@ -416,9 +416,9 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
     let code = signal(String::new());
     let editor = element_ref();
     request_animation_frame(move |_| editor.focus());
-    let send = move || {
-        if !code.get().trim().is_empty() {
-            submit(code.get());
+    let send = move |value: &str| {
+        if !value.trim().is_empty() {
+            submit(value.to_owned());
         }
     };
     view()
@@ -446,7 +446,7 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
                         .flex_1()
                         .value(move || code.get())
                         .on_change(move |v: &str| code.set(v.into()))
-                        .on_submit(move |_: &str| send()),
+                        .on_submit(send),
                 )
                 .child(
                     button()
@@ -482,7 +482,7 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
                 .justify_center()
                 .active(|s| s.opacity(0.65))
                 .disabled(move || code.get().trim().is_empty())
-                .on_press(send)
+                .on_press(move || send(&code.get()))
                 .child(
                     text("Pair")
                         .font_weight(FontWeight::SEMIBOLD)

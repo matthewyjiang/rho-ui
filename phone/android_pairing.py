@@ -163,7 +163,9 @@ class Fixture(http.server.HTTPServer):
         encoded = base64.urlsafe_b64encode(json.dumps(body).encode()).rstrip(b"=")
         tap("Enter code")
         tap("Pairing code")
-        adb("shell", "-T", stdin=b"input text rho_pair_2_" + encoded + b"\n")
+        # Deliver one completed key sequence at a time, not a burst of shifted keys.
+        text = b"rho_pair_2_" + encoded
+        adb("shell", "-T", stdin=b"".join(b"input text %c\n" % char for char in text))
         adb("shell", "input", "keyevent", "KEYCODE_ENTER")
         if scheme == "wss":
             find("Connection refused.")
