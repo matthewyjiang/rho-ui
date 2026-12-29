@@ -12,14 +12,34 @@ pub(crate) enum Side {
     Theirs,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Reveal {
+    Earlier(u32),
+    Copy(u32, usize),
+}
+
+pub(crate) type Reveals = Signal<std::collections::HashSet<Reveal>>;
+
+impl Reveal {
+    pub(crate) fn toggle(self, reveals: Reveals) {
+        reveals.update(|open| {
+            if !open.remove(&self) {
+                open.insert(self);
+            }
+        });
+    }
+}
+
 pub(crate) fn message(
+    reveals: Reveals,
+    key: Reveal,
     side: Side,
     content: impl IntoElement,
     copy: String,
     at: Option<SystemTime>,
     reaction: Option<String>,
 ) -> impl IntoElement {
-    let tapped = signal(false);
+    let tapped = move || reveals.with(|open| open.contains(&key));
     let mine = side == Side::Mine;
     let copy = stored(copy);
     view()
@@ -36,7 +56,7 @@ pub(crate) fn message(
                         .rounded(px(15.))
                         .when(mine, |v| v.bg(|| theme().muted))
                         .when(!mine, |v| v.border_1().border_color(|| theme().border))
-                        .on_press(move || tapped.update(|v| *v = !*v))
+                        .on_press(move || key.toggle(reveals))
                         .child(content),
                 )
                 .children(reaction.map(|emoji| {
@@ -72,7 +92,7 @@ pub(crate) fn message(
                         .justify_center()
                         .on_press(move || {
                             drop(set_clipboard_text(copy.with(|s| s.clone())));
-                            tapped.set(false);
+                            key.toggle(reveals);
                         })
                         .child(text("Copy").text_size(SMALL).text_color(quiet)),
                 )

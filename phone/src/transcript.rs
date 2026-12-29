@@ -147,6 +147,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             })
         })
     };
+    let reveals = signal(std::collections::HashSet::new());
     let rows = list(count, move |at| {
         let item = computed(move || {
             timeline.with(|t| {
@@ -230,7 +231,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     Item::Row(TimelineRow::Surface { surface, call, .. }, _) => {
                         open.surfaces.row(open, &surface, &call)?
                     }
-                    Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
+                    Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps, reveals)?,
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
@@ -479,10 +480,29 @@ fn bubble(markdown: String) -> impl IntoElement {
     )
 }
 
+pub(crate) fn allowed_link(href: &str) -> Option<String> {
+    let url = url::Url::parse(href).ok()?;
+    match url.scheme() {
+        "mailto" if !url.has_authority() => Some(url.into()),
+        "http" | "https"
+            if url.has_host() && url.username().is_empty() && url.password().is_none() =>
+        {
+            Some(url.into())
+        }
+        _ => None,
+    }
+}
+
+fn open_link(event: &nsh_base::TextViewLinkPressEvent) {
+    if let Some(url) = allowed_link(&event.url) {
+        drop(open_url(url));
+    }
+}
+
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
     text_view()
         .markdown(markdown)
-        .links(nsh_base::TextViewLinks::Open)
+        .on_link_press(open_link)
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
             ..Default::default()
@@ -496,7 +516,7 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
     text_view()
         .markdown(markdown)
-        .links(nsh_base::TextViewLinks::Open)
+        .on_link_press(open_link)
         .selectable(true)
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),
@@ -722,6 +742,14 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn links_accept_mail_addresses_but_not_credentials() {
+        let mail = "mailto:reader@example.org";
+        assert_eq!(allowed_link(mail).as_deref(), Some(mail));
+        assert!(allowed_link("mailto://reader@example.org").is_none());
+        assert!(allowed_link("https://reader@example.org").is_none());
+    }
 
     #[component]
     fn Messages() -> impl IntoElement {
