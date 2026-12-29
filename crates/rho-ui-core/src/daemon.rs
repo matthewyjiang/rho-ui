@@ -1632,7 +1632,8 @@ fn writer() -> &'static ConfigWriter {
 /// session's latest turn, and answers with that turn. Make one per prompt
 /// and send it with every try of that prompt ([`Daemon::prompt`]), as
 /// after a connection that closed before the daemon answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct PromptKey(IdempotencyKey);
 
 impl PromptKey {
