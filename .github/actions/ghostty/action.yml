@@ -10,8 +10,8 @@ runs:
     # libghostty-vt's build script builds the Ghostty GHOSTTY_SOURCE_DIR
     # names, fetching nothing; without, each build clones Ghostty and
     # fetches its packages. A tag's run restores what main's CI saved, as
-    # caches go. Only main saves: PRs' own
-    # copies pushed the repository past GitHub's 10 GB, which evicted main's.
+    # caches go. Only main saves: PRs' own copies pushed the repository past
+    # GitHub's 10 GB, which evicted main's.
     #
     # The key names libghostty-rs's rev in Cargo.lock, which pins the
     # Ghostty commit, so a new rev fetches anew: with GHOSTTY_SOURCE_DIR
@@ -67,9 +67,11 @@ runs:
         # code 134): it loses the error of a package that one manifest lists
         # as lazy and another needs.
         #
-        # Zig first compiles its own package fetcher, optimized, which took
-        # 62 to 97 s of each fetch here. ZIG_DEBUG_CMD has it build that for
-        # debugging, in about 10 s; it checks the packages' hashes the same.
+        # Zig first compiles its own package fetcher, optimized: most of the
+        # 62 to 97 s this took on Linux. ZIG_DEBUG_CMD has Zig 0.17.1 compile
+        # it for debugging, and this takes 12 to 20 s (runs 52440924850 and
+        # 52440946253). The packages' hashes are still checked. Its
+        # `debug(fetch): FileNotFound` lines are normal.
         packages="$RUNNER_TEMP/ghostty-zig-packages"
         ZIG_DEBUG_CMD=1 ZIG_GLOBAL_CACHE_DIR="$packages" sh "$DIR/nix/build-support/fetch-zig-cache.sh" "$DIR/deps/libghostty-vt.txt"
         rm -f "$packages"/p/*.tar.gz # Zig's archives of the same packages.
