@@ -16,6 +16,7 @@ use web_sys::{Event, Storage, VisibilityState};
 use super::files::{document, listen_to, page_app};
 use crate::{
     app::{Kept, Tab},
+    right_panel::RightPanel,
     store::{Key, StateDb, UNSENT, UNSENT_MESSAGES, UNSENT_TEXT},
 };
 
@@ -48,6 +49,7 @@ pub(super) fn tab(window: &web_sys::Window) -> Tab {
     // nothing by itself; the text is still in the sidebar.
     if stopped || token.is_some() {
         db.remove(Key::LastSession);
+        db.remove(Key::LastTab);
         db.remove(Key::LastDraft);
         // Also for a page that reloads before its window opens.
         keep(&db);
@@ -110,6 +112,9 @@ fn open() -> StateDb {
 /// Marks that the app opens now, and has the tab keep all of its database as
 /// the page is hidden, or goes as it reloads, for as long as it is open. A
 /// phone may drop a hidden page without another word.
+///
+/// The right panel's tab is kept only as the page goes: a hidden page may
+/// still hang.
 pub(super) fn listen(cx: &App) {
     let Some((window, document)) = web_sys::window().zip(document()) else {
         return;
@@ -127,7 +132,19 @@ pub(super) fn listen(cx: &App) {
     listen_to(&window, "pagehide", {
         let app = app.clone();
         move |_: Event| {
-            app.update(keep_all);
+            app.update(|cx| {
+                if !stopped() {
+                    with_panel(RightPanel::leave_tab, cx);
+                }
+                keep_all(cx);
+            });
+        }
+    });
+    // Back from another page, as it was.
+    listen_to(&window, "pageshow", {
+        let app = app.clone();
+        move |_: Event| {
+            app.update(|cx| with_panel(RightPanel::forget_left_tab, cx));
         }
     });
     listen_to(&document, "visibilitychange", move |_: Event| {
@@ -135,6 +152,12 @@ pub(super) fn listen(cx: &App) {
             app.update(keep_all);
         }
     });
+}
+
+fn with_panel(act: impl FnOnce(&RightPanel), cx: &mut App) {
+    if let Some(app) = page_app(cx) {
+        act(app.read(cx).right_panel().read(cx));
+    }
 }
 
 /// Has the tab keep all of its database, with what changed last.
@@ -200,16 +223,20 @@ fn put(own: &StateDb, unsent: &[&str]) -> bool {
     }
 }
 
-/// Takes the mark away, unless the page stopped: what is left of it may
-/// still run.
+/// Takes the mark away, unless the page stopped.
 fn settled() {
-    let stopped = js_sys::Reflect::has(&js_sys::global(), &"rhoUiStopped".into());
-    if stopped.unwrap_or(false) {
+    if stopped() {
         return;
     }
     if let Some(storage) = storage() {
         let _ = storage.remove_item(STARTING);
     }
+}
+
+/// Whether the page stopped working: what is left of it may still run.
+fn stopped() -> bool {
+    let stopped = js_sys::Reflect::has(&js_sys::global(), &"rhoUiStopped".into());
+    stopped.unwrap_or(false)
 }
 
 pub(super) fn is_hidden() -> bool {

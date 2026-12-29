@@ -275,6 +275,12 @@ impl RhoApp {
             .update(cx, |files, cx| files.tab_kept(kept, cx));
     }
 
+    /// Whose tab the page keeps ([`RightPanel::leave_tab`]).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn right_panel(&self) -> &Entity<crate::right_panel::RightPanel> {
+        &self.panel
+    }
+
     /// The files with unsaved text, for UI tests.
     #[cfg(test)]
     pub(crate) fn unsaved_files(&self) -> &Entity<crate::unsaved_files::UnsavedFiles> {

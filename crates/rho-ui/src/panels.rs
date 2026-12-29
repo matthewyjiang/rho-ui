@@ -183,6 +183,11 @@ impl Panels {
             .map_or_default(|panels| panels.0.clone())
     }
 
+    /// Whether [`Self::all`] knows them yet.
+    pub(crate) fn are_listed(cx: &App) -> bool {
+        cx.has_global::<Self>()
+    }
+
     /// Follows a change of the folders, which are now `folders`.
     pub(crate) fn take(folders: Vec<PanelFolder>, cx: &mut App) {
         let had = Self::all(cx);
@@ -198,7 +203,7 @@ impl Panels {
                 cx.new(|_| Panel::new(folder))
             });
         }
-        if now != had {
+        if now != had || !Self::are_listed(cx) {
             cx.set_global(Self(now));
         }
     }

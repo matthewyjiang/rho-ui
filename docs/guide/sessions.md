@@ -12,6 +12,7 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI.
 - **Sessions you leave are let go.** Once a session you left has nothing under way, Rho UI stops following it, so the daemon can unload it and Rho's terminal UI can open it. Switching back shows it as you left it, scroll position and typed text included, while Rho UI catches up with the daemon. You can send once it has. A `ui` panel above where you were is rebuilt, which can move the scroll.
 - **What you haven't sent is kept.** Drafts, and what you typed in a session or entered in its [forms](./replies), come back after the desktop app quits, updates or crashes, though a crash can lose the last second. They stay on this computer, unencrypted, until you send or clear them, or delete their session. If their machine is [removed elsewhere](./machines#removed-elsewhere), they last only until Rho UI closes. Discarding a draft can be undone for a few seconds, and calls off a message in it still waiting to send. Passwords and side chats aren't kept.
 - **In a browser, each tab keeps its own.** Text and form input you haven't sent there, except passwords and side chats, comes back after a reload or an update of Rho UI. Closing the tab loses it, and the browser doesn't ask first for unsent text alone. Other tabs and the desktop app don't show it. It stays on the device the browser runs on.
+- **The right panel’s tab returns** with the last session after a restart or reload, except terminals and side chats. Nothing returns there after a crash, hang or discarded page.
 
 ## Conversation exports
 

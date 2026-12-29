@@ -836,8 +836,8 @@ impl RhoApp {
         let notifier = launch.notifier.clone();
         let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
         let panel = cx.new(|cx| {
-            let (prs, sidebar) = (prs.clone(), sidebar.clone());
-            RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), cx)
+            let (prs, sidebar, own) = (prs.clone(), sidebar.clone(), own.clone());
+            RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), own, cx)
         });
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.resume_side_chat(window, cx);

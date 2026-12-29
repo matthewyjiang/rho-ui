@@ -80,6 +80,8 @@
       const unquoted = (text) => text.replace(/"(?:[^"\\]|\\.)*("|$)/gs, '"…"');
       let reported = false;
       const stopped = (why) => {
+        // For `src/web/tab.rs`.
+        globalThis.rhoUiStopped = true;
         if (reported) return;
         reported = true;
         dialog.showModal();
@@ -118,8 +120,6 @@
         // A custom panel's own engine, which `panels.js` sees to.
         const from = /https?:[^\s)]+/.exec(error.stack ?? "")?.[0];
         if (from && new URL(from).pathname.startsWith("/nsh/")) return;
-        // For `src/web/tab.rs`.
-        globalThis.rhoUiStopped = true;
         if (reported) event.preventDefault();
         stopped(panic ?? `WebAssembly trapped: ${error.message}`);
       };

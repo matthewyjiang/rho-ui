@@ -1,6 +1,8 @@
 use super::*;
 use rho_ui_core::fake_daemon::MeshMethods;
 
+use crate::{right_panel::Surface, store::UNSENT};
+
 pub(super) fn machine() -> FakeDaemon {
     let daemon = FakeDaemon::start(Script {
         mesh: MeshMethods::Served,
@@ -150,6 +152,59 @@ fn a_refused_join_of_the_apps_own_isnt_repeated() {
     remote.take_attaches(&old);
     ui.click("session-box-old");
     asks(&mut ui);
+}
+
+/// The browser's tab, which only a joined session has, comes back once the
+/// user joins it.
+#[test]
+fn the_browsers_tab_waits_for_the_session_to_be_joined() {
+    let (local, remote) = (machine(), machine());
+    let state = saved(&local, &remote);
+    let tabs = |ui: &mut Harness| {
+        ui.settle();
+        let app = ui.app.clone();
+        ui.cx.update(|cx| app.read(cx).panel_tabs(cx))
+    };
+    let mut ui = launch(&local, &remote, &state);
+    ui.click("session-box-old");
+    ui.toggle_panel_key();
+    ui.click("open-surface-browser");
+    assert_eq!(tabs(&mut ui), [Surface::Browser]);
+    drop(ui);
+
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_for_session("restored history", |session| session.entries().len() > 20);
+    assert_eq!(tabs(&mut ui), []);
+    ui.click("session-box-old");
+    ui.wait_until("the tab", |window, _, _| {
+        is_visible(window, "panel-tab-browser")
+    });
+    assert_eq!(tabs(&mut ui), [Surface::Browser]);
+}
+
+/// A tab that shows again and then hangs or stops Rho UI, however late, isn't
+/// there in the run after.
+#[test]
+fn a_run_cut_short_leaves_no_tab() {
+    let (local, remote) = (machine(), machine());
+    let state = saved(&local, &remote);
+    let mut ui = launch(&local, &remote, &state);
+    ui.toggle_panel_key();
+    ui.click("open-surface-files");
+    drop(ui);
+
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_until("the tab", |window, _, _| {
+        is_visible(window, "panel-tab-files")
+    });
+    let left = state.image(UNSENT).expect("the state");
+    let left = StateDb::from_image(&left).expect("the state");
+    drop(ui);
+
+    let mut ui = launch(&local, &remote, &left);
+    ui.wait_until("the panel, empty", |window, _, _| {
+        is_visible(window, "open-surface-files")
+    });
 }
 
 /// A page of the tab `own` is the database of, on `daemon`.

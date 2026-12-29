@@ -565,6 +565,20 @@ def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):
     assert page.tab.evaluate("location.hash") == ""
 
 
+def test_a_tab_that_stopped_the_page_stays_away(page):
+    open_session(page, "files")
+    page.wait("the tab", lambda: page.find("panel-tab-files"))
+    # As after its first seconds, which reopen nothing by themselves.
+    page.tab.evaluate("sessionStorage.removeItem('rho-ui-tab-starting')")
+    page.tab.evaluate("dispatchEvent(new Event('webglcontextlost'))")
+    assert page.tab.evaluate("document.getElementById('stopped').open")
+    page.tab.reload()
+    page.problems.clear()  # It said that it stopped.
+    page.wait("the session again", lambda: page.says("Done."))
+    page.wait("the panel, empty", lambda: page.find("open-surface-files"))
+    assert not page.find("panel-tab-files")
+
+
 # Keeps in `tops` where the text it is given was on each frame.
 WATCH = """text => {
     globalThis.tops = [];
