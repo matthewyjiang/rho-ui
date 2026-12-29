@@ -281,7 +281,7 @@ impl Draft {
                     machine,
                     &opened.session,
                     &send.text,
-                    send.attachments.clone(),
+                    send.payload(),
                     &send.key,
                 )
                 .await;

@@ -15,7 +15,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         (open.draft, open.attachments),
         open.settings,
         element_ref(),
-        move || (open.busy.get(), false),
+        move || (open.busy.get(), open.awaiting_attachments()),
         move |choice| open.choose(choice),
         move || {
             let stop = open.running()
@@ -96,7 +96,6 @@ pub(crate) fn compose(
         .border_1()
         .border_color(move || theme().input)
         .bg(move || theme().secondary)
-        .child(when(move || !expanded(), move || attachments.add(adding)))
         .child(attachments.strip(locked))
         .child(
             input()
@@ -119,7 +118,7 @@ pub(crate) fn compose(
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
                 .test_id("composer")
-                .style_when(move || !expanded(), |s| s.flex_1())
+                .style_when(move || !expanded(), |s| s.flex_1().ml(px(44.)))
                 .h(move || height.get().max(px(24.0)).min(px(120.0)) + px(24.0))
                 .px(px(12.0))
                 .py(px(12.0))
@@ -130,10 +129,14 @@ pub(crate) fn compose(
             view()
                 .flex_row()
                 .items_center()
-                .child(when(expanded, move || attachments.add(adding)))
+                .style_when(expanded, |s| s.pl(px(44.)))
                 .child(when(eligible, move || {
                     crate::settings::picker(settings, focused, editor, choose)
                 }))
+                .child(when(
+                    move || expanded() && !focused.get(),
+                    || view().flex_1(),
+                ))
                 .child(
                     button()
                         .test_id("send")
@@ -217,6 +220,13 @@ pub(crate) fn compose(
                                 ),
                         ),
                 ),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(4.))
+                .bottom(px(6.))
+                .child(attachments.add(adding)),
         );
     view()
         .px_4()
@@ -251,5 +261,6 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
+        .child(attachments.warning())
         .child(card)
 }

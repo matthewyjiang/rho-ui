@@ -7,6 +7,7 @@ use nsh_core::{
 };
 use pick::Source;
 use rho_mobile_core::{OutgoingAttachment, attachment_limits, byte_count, encoded_image_bytes};
+use std::sync::Arc;
 mod photo;
 mod pick;
 #[cfg(test)]
@@ -14,12 +15,12 @@ mod tests;
 
 #[derive(Clone)]
 struct Item {
-    attachment: OutgoingAttachment,
+    attachment: Arc<OutgoingAttachment>,
     preview: Option<ImageSrc>,
 }
 impl Item {
     fn size(&self) -> u64 {
-        match &self.attachment {
+        match self.attachment.as_ref() {
             OutgoingAttachment::Resource { text, .. } => text.len() as u64,
             OutgoingAttachment::Image { bytes, .. } => encoded_image_bytes(bytes.len() as u64),
         }
@@ -55,16 +56,16 @@ fn prepare(source: Source, file: PickedFile) -> Result<Item, String> {
             return Err("Rename this file and try again.".into());
         }
         return Ok(Item {
-            attachment: OutgoingAttachment::Resource {
+            attachment: Arc::new(OutgoingAttachment::Resource {
                 uri: format!("file:///{name}"),
                 text: text.into(),
-            },
+            }),
             preview: None,
         });
     }
     let (attachment, preview) = photo::normalize(&file.data)?;
     Ok(Item {
-        attachment,
+        attachment: Arc::new(attachment),
         preview: Some(ImageSrc::rgba(
             preview.width(),
             preview.height(),
@@ -95,7 +96,7 @@ impl Attachments {
     pub fn is_empty(self) -> bool {
         self.items.with(Vec::is_empty)
     }
-    pub fn snapshot(self) -> Vec<OutgoingAttachment> {
+    pub fn snapshot(self) -> Vec<Arc<OutgoingAttachment>> {
         self.items
             .with(|items| items.iter().map(|i| i.attachment.clone()).collect())
     }
@@ -151,29 +152,27 @@ impl Attachments {
         self.loading.set(true);
         self.error.set(String::new());
         let mut total = self.items.with(|i| i.iter().map(Item::size).sum::<u64>());
-        let result = tokio::task::spawn_blocking(move || {
-            files
-                .into_iter()
-                .map(|file| {
-                    let item = prepare(source, file)?;
-                    total += item.size();
-                    let limit = attachment_limits().prompt_bytes;
-                    if total >= limit {
-                        return Err(format!(
-                            "These attachments need {}. Send fewer than {} at once.",
-                            byte_count(total),
+        let limit = attachment_limits().prompt_bytes;
+        for file in files {
+            let result = tokio::task::spawn_blocking(move || prepare(source, file))
+                .await
+                .unwrap_or_else(|_| Err("Couldn’t prepare the attachment.".into()));
+            match result {
+                Ok(item) => {
+                    let size = total + item.size();
+                    if size >= limit {
+                        self.error.set(format!(
+                            "This would be {}. Keep attachments under {}.",
+                            byte_count(size),
                             byte_count(limit)
                         ));
+                    } else {
+                        self.items.update(|i| i.push(item));
+                        total = size;
                     }
-                    Ok(item)
-                })
-                .collect::<Result<Vec<_>, String>>()
-        })
-        .await
-        .unwrap_or_else(|_| Err("Couldn’t prepare the attachment.".into()));
-        match result {
-            Ok(files) => self.items.update(|i| i.extend(files)),
-            Err(message) => self.error.set(message),
+                }
+                Err(message) => self.error.set(message),
+            }
         }
         self.loading.set(false);
     }
@@ -198,9 +197,19 @@ impl Attachments {
         };
         menu()
             .presentation(nsh_base::MenuPresentation::Popover)
+            .popup_style(|s| {
+                s.bg(|| theme().secondary)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .rounded(px(14.))
+                    .p(px(4.))
+                    .min_w(px(166.))
+            })
             .trigger(
                 button()
                     .test_id("attach")
+                    .focusable(false)
+                    .disabled(locked)
                     .accessibility_label("Add attachment")
                     .size(px(44.))
                     .items_center()
@@ -220,80 +229,81 @@ impl Attachments {
             .child(choice(Source::Files, "Files", asset!("icons/file.svg")))
     }
 
+    pub fn warning(self) -> impl IntoElement {
+        dynamic(move || {
+            let error = self.error.get();
+            (!error.is_empty()).then(|| {
+                text(error)
+                    .text_size(SMALL)
+                    .text_color(|| theme().destructive)
+                    .p(SIBLING)
+            })
+        })
+    }
     pub fn strip(self, locked: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-        view()
-            .child(dynamic(move || {
-                let error = self.error.get();
-                (!error.is_empty()).then(|| {
-                    text(error)
-                        .text_size(SMALL)
-                        .text_color(|| theme().destructive)
-                        .p(SIBLING)
-                })
-            }))
-            .child(dynamic(move || {
-                self.items.with(|items| {
-                    (!items.is_empty()).then(|| {
-                        scroll().horizontal().h(px(68.)).child(
-                            view().flex_row().gap(SIBLING).p(SIBLING).children(
-                                items.iter().enumerate().map(|(i, item)| {
-                                    let preview = match &item.attachment {
-                                        OutgoingAttachment::Image { .. } => {
-                                            image(item.preview.clone().unwrap())
-                                                .size(px(56.))
-                                                .rounded(px(10.))
-                                                .into_element()
-                                        }
-                                        OutgoingAttachment::Resource {
-                                            uri,
-                                            text: contents,
-                                        } => view()
-                                            .w(px(124.))
-                                            .h(px(56.))
-                                            .justify_center()
-                                            .px(SIBLING)
+        view().child(dynamic(move || {
+            self.items.with(|items| {
+                (!items.is_empty()).then(|| {
+                    scroll().horizontal().h(px(68.)).child(
+                        view().flex_row().gap(SIBLING).p(SIBLING).children(
+                            items.iter().enumerate().map(|(i, item)| {
+                                let preview = match item.attachment.as_ref() {
+                                    OutgoingAttachment::Image { .. } => {
+                                        image(item.preview.clone().unwrap())
+                                            .size(px(56.))
+                                            .rounded(px(10.))
+                                            .into_element()
+                                    }
+                                    OutgoingAttachment::Resource {
+                                        uri,
+                                        text: contents,
+                                    } => view()
+                                        .w(px(124.))
+                                        .h(px(56.))
+                                        .justify_center()
+                                        .px(SIBLING)
+                                        .rounded(px(10.))
+                                        .bg(|| theme().background)
+                                        .child(
+                                            text(uri.trim_start_matches("file:///").to_owned())
+                                                .truncate()
+                                                .text_color(ink)
+                                                .text_size(SMALL),
+                                        )
+                                        .child(
+                                            text(byte_count(contents.len() as u64))
+                                                .text_size(SMALL)
+                                                .text_color(quiet),
+                                        )
+                                        .into_element(),
+                                };
+                                button()
+                                    .accessibility_label(format!("Remove attachment {}", i + 1))
+                                    .disabled(move || locked() || self.loading())
+                                    .on_press(move || {
+                                        self.items.update(|items| {
+                                            items.remove(i);
+                                        });
+                                        self.error.set(String::new());
+                                    })
+                                    .child(preview)
+                                    .child(
+                                        view()
+                                            .absolute()
+                                            .top(px(1.))
+                                            .right(px(1.))
                                             .rounded(px(10.))
                                             .bg(|| theme().background)
-                                            .child(
-                                                text(uri.trim_start_matches("file:///").to_owned())
-                                                    .truncate()
-                                                    .text_color(ink)
-                                                    .text_size(SMALL),
-                                            )
-                                            .child(
-                                                text(byte_count(contents.len() as u64))
-                                                    .text_size(SMALL)
-                                                    .text_color(quiet),
-                                            )
-                                            .into_element(),
-                                    };
-                                    button()
-                                        .accessibility_label(format!("Remove attachment {}", i + 1))
-                                        .disabled(move || locked() || self.loading())
-                                        .on_press(move || {
-                                            self.items.update(|items| {
-                                                items.remove(i);
-                                            });
-                                            self.error.set(String::new());
-                                        })
-                                        .child(preview)
-                                        .child(
-                                            view()
-                                                .absolute()
-                                                .top(px(1.))
-                                                .right(px(1.))
-                                                .rounded(px(10.))
-                                                .bg(|| theme().background)
-                                                .size(px(18.))
-                                                .items_center()
-                                                .justify_center()
-                                                .child(text("×").text_color(ink).text_size(SMALL)),
-                                        )
-                                }),
-                            ),
-                        )
-                    })
+                                            .size(px(18.))
+                                            .items_center()
+                                            .justify_center()
+                                            .child(text("×").text_color(ink).text_size(SMALL)),
+                                    )
+                            }),
+                        ),
+                    )
                 })
-            }))
+            })
+        }))
     }
 }

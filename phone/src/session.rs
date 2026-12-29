@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[derive(Clone, PartialEq)]
 pub(crate) struct Submission {
     pub text: String,
-    pub attachments: Vec<OutgoingAttachment>,
+    pub attachments: Vec<Arc<OutgoingAttachment>>,
     pub key: PromptKey,
     turn: Option<RunningTurn>,
 }
@@ -17,7 +17,7 @@ pub(crate) struct Submission {
 impl Submission {
     pub fn new(
         text: String,
-        attachments: Vec<OutgoingAttachment>,
+        attachments: Vec<Arc<OutgoingAttachment>>,
         turn: Option<RunningTurn>,
     ) -> Self {
         Self {
@@ -28,7 +28,13 @@ impl Submission {
         }
     }
 
-    fn matches(&self, text: &str, attachments: &[OutgoingAttachment]) -> bool {
+    pub fn payload(&self) -> Vec<OutgoingAttachment> {
+        self.attachments
+            .iter()
+            .map(|a| a.as_ref().clone())
+            .collect()
+    }
+    fn matches(&self, text: &str, attachments: &[Arc<OutgoingAttachment>]) -> bool {
         self.text == text && self.attachments == attachments
     }
 }
@@ -36,7 +42,7 @@ impl Submission {
 // A prompt and a steer with the same key are unrelated to Rho.
 fn submission(
     text: String,
-    attachments: Vec<OutgoingAttachment>,
+    attachments: Vec<Arc<OutgoingAttachment>>,
     turn: Option<RunningTurn>,
     retry: Option<Arc<Submission>>,
 ) -> Arc<Submission> {
@@ -242,6 +248,12 @@ impl Open {
             *draft = text;
         });
     }
+    pub(crate) fn awaiting_attachments(self) -> bool {
+        self.sending.with(Option::is_some)
+            && self
+                .retry
+                .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
+    }
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
             return;
@@ -285,7 +297,7 @@ impl Open {
             }
         }
         spawn(async move {
-            let attachments = send.attachments.clone();
+            let attachments = send.payload();
             let result = if let Some(turn) = &send.turn {
                 client
                     .steer(
@@ -319,7 +331,12 @@ impl Open {
         self.sending.set(None);
         match result {
             Err(error) => {
-                if send.turn.is_some() && matches!(error, ClientError::Busy { .. }) {
+                if matches!(
+                    error,
+                    ClientError::Busy { .. }
+                        | ClientError::Unsupported { .. }
+                        | ClientError::InvalidAttachment { .. }
+                ) {
                     self.retry.set(None);
                 }
                 if kept && send.attachments.is_empty() {
@@ -462,10 +479,10 @@ mod tests {
             delay: None,
         };
         let image = |byte| {
-            vec![OutgoingAttachment::Image {
+            vec![Arc::new(OutgoingAttachment::Image {
                 bytes: vec![byte],
                 mime_type: "image/png".into(),
-            }]
+            })]
         };
         let first = submission("wait".into(), image(1), Some(turn), None);
         let retry =

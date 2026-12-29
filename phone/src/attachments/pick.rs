@@ -14,12 +14,17 @@ pub(super) enum Source {
     Paste,
 }
 
+// NSH returns the whole batch at once. Keep it within the same 80 MiB
+// encoded input budget as the picture viewer; more can be added in another pick.
+fn batch_limit() -> u32 {
+    ((80 << 20) / attachment_limits().image_bytes) as u32
+}
 impl Source {
     pub(super) async fn pick(self) -> Result<Vec<PickedFile>, String> {
         match self {
             Self::Paste => unreachable!("paste comes from the editor"),
             Self::Library => {
-                let mut request = PickRequest::new(true, 0);
+                let mut request = PickRequest::new(true, batch_limit());
                 request.max_dimension = Some(DevicePixels(photo::MAX_SIDE as i32));
                 Ok(pick_images(request).await)
             }
@@ -35,8 +40,8 @@ impl Source {
                     })
             }
             Self::Files => {
-                let request =
-                    FilePickRequest::new(true, 0).max_size(attachment_limits().image_bytes);
+                let request = FilePickRequest::new(true, batch_limit())
+                    .max_size(attachment_limits().image_bytes);
                 Ok(pick_files(request).await)
             }
         }
