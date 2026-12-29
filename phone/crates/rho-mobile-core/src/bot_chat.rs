@@ -27,9 +27,12 @@ pub(crate) enum Seat {
     /// The replay arrived before the roster.
     Reading,
     /// To its person alone.
-    Private(std::collections::HashMap<String, String>),
+    Private(
+        Option<crate::BotHeader>,
+        std::collections::HashMap<String, String>,
+    ),
     /// The bot answering in this Discord channel.
-    Channel(String),
+    Channel(Option<crate::BotHeader>),
 }
 
 /// Whether older history is still unloaded.
@@ -69,6 +72,10 @@ pub(crate) struct View<'a> {
 /// The chat of `session`, whose rows `view` holds.
 pub(crate) fn chat(view: &View<'_>, session: &Session, writing: Writing) -> BotChat {
     BotChat {
+        header: match view.seat {
+            Seat::Private(header, _) | Seat::Channel(header) => header.clone(),
+            Seat::Reading => None,
+        },
         rows: rows(view),
         activity: activity(session, writing),
     }
@@ -127,13 +134,8 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
                 messages: asked
                     .messages
                     .iter()
-                    .map(|message| DiscordChatLine {
-                        name: message.name.clone(),
-                        text: message.text.clone(),
-                        bot: message.bot,
-                        avatar_url: message.avatar_url.clone(),
-                        member_avatar_url: message.member_avatar_url.clone(),
-                    })
+                    .cloned()
+                    .map(DiscordChatLine::from)
                     .collect(),
                 folded: index(asked.messages.len().saturating_sub(SHOWN)),
                 older_left_out: asked.older_left_out,
@@ -145,6 +147,7 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
         }
         Entry::User(message) if message.origin().is_none() => Some(BotChatRow::Person {
             entry: id,
+            at: message.arrived().map(Into::into),
             text: message.text().to_owned(),
             images: image::attached(view.base + ix, message),
             reaction: reaction_to(ix, view.timeline, entries),
@@ -173,7 +176,7 @@ fn sent_post(ix: usize, view: &View<'_>) -> Option<BotChatRow> {
     };
     let post = tool.post()?;
     let mut labels = Vec::new();
-    if let (Seat::Private(channels), Some(id)) = (view.seat, &post.destination) {
+    if let (Seat::Private(_, channels), Some(id)) = (view.seat, &post.destination) {
         let channel = channels.get(id).unwrap_or(id);
         if tool.status() == ToolStatus::Failed {
             return Some(BotChatRow::Ending {
@@ -189,6 +192,7 @@ fn sent_post(ix: usize, view: &View<'_>) -> Option<BotChatRow> {
     }
     Some(BotChatRow::Post {
         entry: index(view.base + ix),
+        at: tool.updated().map(Into::into),
         text: post.text.clone(),
         mentions: labels
             .into_iter()
@@ -211,7 +215,7 @@ fn ending_after(at: usize, view: &View<'_>) -> Option<BotChatRow> {
         Some(cut) => (cut_words(cut), false),
         None => {
             let whole = joined.start > 0 || matches!(view.history, History::Complete);
-            if matches!(view.seat, Seat::Private(_))
+            if matches!(view.seat, Seat::Private(..))
                 || !whole
                 || !timeline.is_answered(turn, view.entries)
                 || !asked_here(view, &joined)

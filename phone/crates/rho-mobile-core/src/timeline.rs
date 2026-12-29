@@ -52,11 +52,26 @@ pub struct SessionTimeline {
 /// A bot's private chat or Discord channel, as rho-ui's chat draws it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BotChat {
+    /// The bot from the machine's roster, when it has arrived.
+    pub header: Option<BotHeader>,
     /// What shows, in order. Plain chat leaves out what the bot did for
     /// its answers, and a post still sending or refused.
     pub rows: Vec<BotChatRow>,
     /// Working or typing, while a turn runs. None when the chat is idle.
     pub activity: Option<BotChatActivity>,
+}
+
+/// The bot and, in a channel, where it answers.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BotHeader {
+    /// The bot's display name.
+    pub name: String,
+    /// Its selected face.
+    pub face: crate::BotFace,
+    /// The channel name, without the leading number sign.
+    pub channel: Option<String>,
+    /// The validated URL for Open in Discord.
+    pub url: Option<String>,
 }
 
 /// Whether the bot is working or writing a post.
@@ -77,6 +92,8 @@ pub enum BotChatRow {
     Person {
         /// The entry it is.
         entry: u32,
+        /// When this message arrived.
+        at: Option<SystemTime>,
         /// The message, as Markdown.
         text: String,
         /// The images attached to it.
@@ -103,6 +120,8 @@ pub enum BotChatRow {
     Post {
         /// The entry of the call that sent it.
         entry: u32,
+        /// When this message arrived.
+        at: Option<SystemTime>,
         /// The message, as Markdown.
         text: String,
         /// Who it @s, as the model named them.
@@ -818,6 +837,8 @@ pub struct Asked {
 /// One message from Discord inside an [`Asked`].
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct DiscordChatLine {
+    /// Rho identified the writer by account, never by display name.
+    pub owner: bool,
     /// The name of whoever wrote it, as it was then.
     pub name: String,
     /// Its text.
@@ -830,17 +851,26 @@ pub struct DiscordChatLine {
     pub member_avatar_url: Option<String>,
 }
 
+impl From<DiscordMessage> for DiscordChatLine {
+    fn from(msg: DiscordMessage) -> Self {
+        let valid = |url: &String| rho_ui_core::discord::is_avatar_url(url);
+        Self {
+            owner: msg.owner,
+            name: msg.name,
+            text: msg.text,
+            bot: msg.bot,
+            avatar_url: msg.avatar_url.filter(valid),
+            member_avatar_url: msg.member_avatar_url.filter(valid),
+        }
+    }
+}
+
 uniffi::custom_type!(DiscordMessage, DiscordChatLine, {
     remote,
-    lower: |msg| DiscordChatLine {
-        name: msg.name,
-        text: msg.text,
-        bot: msg.bot,
-        avatar_url: msg.avatar_url,
-        member_avatar_url: msg.member_avatar_url,
-    },
+    lower: |msg| msg.into(),
     try_lift: |line| {
         let mut msg = DiscordMessage::new(line.name, line.text, line.bot);
+        msg.owner = line.owner;
         msg.avatar_url = line.avatar_url;
         msg.member_avatar_url = line.member_avatar_url;
         Ok(msg)

@@ -1,12 +1,59 @@
-use nsh_base::button;
-use nsh_core::prelude::*;
-use rho_mobile_core::{BotChatActivity, BotChatRow, BotReaction, Messaging, TimelineRow, WorkStep};
-
 use crate::{
-    design::{GROUP, Icon, SIBLING, SMALL, quiet},
+    bubble::{Side, message},
+    design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet},
     session::Open,
     transcript::{self, line, reply},
 };
+use nsh_base::{MenuButtonItem, avatar, button, menu_button, theme};
+use nsh_core::{element::ImageSrc, platform::Lifecycle, prelude::*};
+use rho_mobile_core::{
+    BotChatActivity as Activity, BotChatRow, BotFace, BotHeader, BotReaction, DiscordChatLine,
+    MascotAnimator, TimelineRow, WorkStep, bot_face_still,
+};
+use std::time::Duration;
+
+fn header(open: Open) -> Option<BotHeader> {
+    open.timeline
+        .with(|t| t.as_ref()?.bot_chat.as_ref()?.header.clone())
+}
+
+pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
+    let info = computed(move || session.and_then(header));
+    view().flex_1().py(SIBLING).child(dynamic(move || {
+        let Some(bot) = info.get() else {
+            return view()
+                .child(
+                    text(title.clone())
+                        .text_size(BODY)
+                        .text_color(ink)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1),
+                )
+                .children(session.map(crate::model))
+                .into_element();
+        };
+        let f = bot_face_still(bot.face, 96);
+        view()
+            .flex_row()
+            .items_center()
+            .gap(SIBLING)
+            .child(image(ImageSrc::rgba(f.width, f.height, f.rgba)).size(px(32.)))
+            .child(
+                text(bot.name)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .text_size(BODY)
+                    .truncate(),
+            )
+            .children(bot.channel.map(|channel| {
+                text(format!("/  #{channel}"))
+                    .text_size(SMALL)
+                    .text_color(quiet)
+                    .truncate()
+            }))
+            .into_element()
+    }))
+}
 
 pub(crate) fn details(open: Open) -> impl IntoElement {
     when(
@@ -14,35 +61,129 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
             open.timeline.with(|t| {
                 t.as_ref()
                     .and_then(|t| t.bot_chat.as_ref())
-                    .is_some_and(|chat| chat.activity != Some(BotChatActivity::Loading))
+                    .is_some_and(|chat| chat.activity != Some(Activity::Loading))
             })
         },
         move || {
-            button()
+            menu_button()
                 .test_id("chat-details")
-                .min_h(px(48.))
+                .accessibility_label("Chat menu")
+                .size(px(44.))
+                .items_center()
                 .justify_center()
-                .active(|s| s.opacity(0.65))
-                .on_press(move || {
-                    dismiss_keyboard();
-                    open.details.set(true);
+                .items(move || {
+                    let mut items = vec![];
+                    if header(open).is_some_and(|h| h.url.is_some()) {
+                        items.push(
+                            MenuButtonItem::new("discord", "Open in Discord")
+                                .icon("arrow.up.right.square"),
+                        );
+                    }
+                    items
+                        .push(MenuButtonItem::new("details", "Show details").icon("sidebar.right"));
+                    items
                 })
-                .child(text("Details").text_size(SMALL).text_color(quiet))
+                .on_select(move |id: &SharedString| match id.as_ref() {
+                    "details" => {
+                        dismiss_keyboard();
+                        open.details.set(true);
+                    }
+                    "discord" => {
+                        if let Some(url) = header(open).and_then(|h| h.url) {
+                            spawn(async move {
+                                if !open_url(url).await {
+                                    open.error.set("Couldn't open Discord".into());
+                                }
+                            });
+                        }
+                    }
+                    _ => {}
+                })
+                .child(text("•••").text_size(SMALL).text_color(ink))
         },
     )
 }
 
-pub(crate) fn activity(activity: BotChatActivity) -> AnyElement {
-    let label = match activity {
-        BotChatActivity::Loading => "Loading…",
-        BotChatActivity::Working => "Working…",
-        BotChatActivity::Typing => "Typing…",
-    };
-    line(Icon::Think, label.into()).into_element()
+pub(crate) fn activity(open: Open) -> impl IntoElement {
+    let state = computed(move || {
+        open.timeline.with(|t| {
+            let chat = t.as_ref()?.bot_chat.as_ref()?;
+            let what = chat.activity?;
+            if what == Activity::Loading {
+                return None;
+            }
+            Some((
+                what,
+                chat.header.as_ref().map(|h| h.face).unwrap_or_default(),
+            ))
+        })
+    });
+    dynamic(move || {
+        let (what, face) = state.get()?;
+        let shell = use_context::<crate::TerminalPage>();
+        let shown = move || {
+            lifecycle() == Lifecycle::Active
+                && !open.details.get()
+                && open.surfaces.page.get().is_none()
+                && !shell.is_some_and(|s| s.0.get())
+        };
+        Some(
+            view()
+                .h(px(36.))
+                .pl(GROUP)
+                .justify_center()
+                .child(indicator(what, face, shown)),
+        )
+    })
 }
 
-fn reaction(r: BotReaction) -> impl IntoElement {
-    text(r.shown).text_color(crate::design::ink)
+fn indicator(
+    what: Activity,
+    face: BotFace,
+    shown: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let frame = signal(0u32);
+    effect(move || {
+        if shown() && !reduce_motion() {
+            let timer = set_interval(Duration::from_millis(40), move || {
+                frame.update(|n| *n = n.wrapping_add(1))
+            });
+            cleanup(move || timer.cancel());
+        }
+    });
+    let typing = what == Activity::Typing;
+    let animator = MascotAnimator::new();
+    view()
+        .label(if typing { "Typing" } else { "Working" })
+        .child(dynamic(move || {
+            let t = f64::from(frame.get()) * 0.04;
+            if typing {
+                view()
+                    .flex_row()
+                    .h(px(26.))
+                    .items_center()
+                    .gap(PART)
+                    .children((0..3).map(|i| {
+                        let lift = if reduce_motion() {
+                            0.
+                        } else {
+                            (t * 7. - f64::from(i)).sin().max(0.) as f32 * 5.
+                        };
+                        view()
+                            .size(px(6.))
+                            .rounded(px(3.))
+                            .bg(|| theme().primary)
+                            .mb(px(lift))
+                    }))
+                    .into_element()
+            } else {
+                let f = animator.frame(face, t, false, 96, reduce_motion());
+                image(ImageSrc::rgba(f.width, f.height, f.rgba))
+                    .w(px(42.7))
+                    .h(px(32.))
+                    .into_element()
+            }
+        }))
 }
 
 pub(crate) fn draw(
@@ -52,63 +193,199 @@ pub(crate) fn draw(
     steps: Signal<Vec<WorkStep>>,
 ) -> Option<AnyElement> {
     let plain = |row| transcript::draw(row, None, open, showing, steps);
-    let body = view().gap(SIBLING);
     Some(match row {
         BotChatRow::Person {
             entry,
+            at,
             text,
             images,
-            reaction: reacted,
-        } => body
-            .child(plain(TimelineRow::User {
-                entry,
-                text,
-                images,
-                origin: None,
-            }))
-            .children(reacted.map(reaction))
-            .into_element(),
-        BotChatRow::Post { text, mentions, .. } => body
-            .child(dynamic(move || match open.messaging.get() {
-                Messaging::Channel(Some(name)) => Some(line(Icon::Send, name)),
-                _ => None,
-            }))
-            .children((!mentions.is_empty()).then(|| line(Icon::Send, mentions)))
-            .child(reply(text))
-            .into_element(),
+            reaction,
+        } => {
+            if images.is_empty() {
+                message(
+                    Side::Mine,
+                    transcript::personal(text.clone()),
+                    text,
+                    at,
+                    reaction.map(|r| r.shown),
+                )
+                .into_element()
+            } else {
+                view()
+                    .child(plain(TimelineRow::User {
+                        entry,
+                        text,
+                        images,
+                        origin: None,
+                    }))
+                    .children(reaction.map(|r| {
+                        view().items_end().child(
+                            nsh_core::prelude::text(r.shown)
+                                .label(r.label)
+                                .text_size(SMALL)
+                                .text_color(ink),
+                        )
+                    }))
+                    .into_element()
+            }
+        }
+        BotChatRow::Post {
+            at, text, mentions, ..
+        } => {
+            let copy = if mentions.is_empty() {
+                text.clone()
+            } else {
+                format!("{mentions}\n{text}")
+            };
+            let content = view()
+                .gap(PART)
+                .children((!mentions.is_empty()).then(|| {
+                    nsh_core::prelude::text(mentions)
+                        .text_color(ink)
+                        .text_size(SMALL)
+                }))
+                .child(reply(text));
+            message(Side::Theirs, content, copy, at, None).into_element()
+        }
         BotChatRow::Detail {
             row: TimelineRow::Surface { surface, call, .. },
         } => open.surfaces.row(open, &surface, &call)?,
         BotChatRow::Detail { row } => plain(row),
-        BotChatRow::Ending { text, failed, .. } => {
-            line(if failed { Icon::Failed } else { Icon::Stopped }, text).into_element()
-        }
+        BotChatRow::Ending {
+            text, failed: true, ..
+        } => failure(text),
+        BotChatRow::Ending { text, .. } => line(Icon::Stopped, text).into_element(),
         BotChatRow::Discord {
             messages,
+            folded,
             older_left_out,
             approval,
-            reaction: reacted,
+            reaction,
             ..
-        } => body
-            .gap(GROUP)
-            .children(older_left_out.then(|| line(Icon::Mark, "Earlier messages omitted".into())))
-            .children(messages.into_iter().map(|m| {
-                let name = if m.bot {
-                    format!("{} · Bot", m.name)
-                } else {
-                    m.name
-                };
-                view()
-                    .gap(SIBLING)
-                    .child(line(Icon::Send, name))
-                    .child(reply(m.text))
-            }))
-            .children(reacted.map(reaction))
-            .children(approval.map(|label| line(Icon::Mark, label)))
-            .into_element(),
+        } => {
+            let expanded = signal(false);
+            let n = messages.len();
+            view()
+                .gap(GROUP)
+                .children((folded > 0).then(|| {
+                    button()
+                        .min_h(px(44.))
+                        .flex_row()
+                        .items_center()
+                        .gap(SIBLING)
+                        .on_press(move || expanded.update(|v| *v = !*v))
+                        .child(dynamic(move || {
+                            icon(
+                                if expanded.get() {
+                                    Icon::Open
+                                } else {
+                                    Icon::Folded
+                                },
+                                14.,
+                                quiet,
+                            )
+                        }))
+                        .child(
+                            text(move || {
+                                if expanded.get() {
+                                    "Show less".into()
+                                } else if folded == 1 {
+                                    "1 earlier message".into()
+                                } else {
+                                    format!("{folded} earlier messages")
+                                }
+                            })
+                            .text_color(quiet)
+                            .text_size(SMALL),
+                        )
+                }))
+                .child(when(
+                    move || older_left_out && (expanded.get() || folded == 0),
+                    || line(Icon::Mark, "Earlier messages omitted".into()),
+                ))
+                .child(dynamic(move || {
+                    let skip = if expanded.get() { 0 } else { folded as usize };
+                    view().gap(GROUP).children(
+                        messages
+                            .iter()
+                            .enumerate()
+                            .skip(skip)
+                            .map(|(i, m)| discord(m, reaction.as_ref().filter(|_| i + 1 == n))),
+                    )
+                }))
+                .children(approval.map(|label| line(Icon::Mark, label)))
+                .into_element()
+        }
     })
 }
 
+pub(crate) fn failure(label: String) -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(SIBLING)
+        .child(icon(Icon::Failed, 16., || theme().destructive))
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(SMALL)
+                .text_color(|| theme().destructive),
+        )
+        .into_element()
+}
+
+fn discord(m: &DiscordChatLine, reaction: Option<&BotReaction>) -> AnyElement {
+    let side = if m.owner { Side::Mine } else { Side::Theirs };
+    let bubble = message(
+        side,
+        text(m.text.clone()).text_size(BODY).text_color(ink),
+        m.text.clone(),
+        None,
+        reaction.map(|r| r.shown.clone()),
+    );
+    if m.owner {
+        return bubble.into_element();
+    }
+    let name = if m.bot {
+        format!("{} · Bot", m.name)
+    } else {
+        m.name.clone()
+    };
+    let member = m.member_avatar_url.clone();
+    let account = m.avatar_url.clone();
+    let failed = signal(false);
+    view()
+        .flex_row()
+        .items_start()
+        .gap(SIBLING)
+        .child(
+            avatar()
+                .name(m.name.clone())
+                .src(move || {
+                    if failed.get() {
+                        account.clone()
+                    } else {
+                        member.clone().or_else(|| account.clone())
+                    }
+                    .map(ImageSrc::from)
+                })
+                .on_status_change(move |status: &nsh_base::AvatarStatus| {
+                    if *status == nsh_base::AvatarStatus::Error {
+                        failed.set(true);
+                    }
+                })
+                .size(px(28.))
+                .mt(px(22.)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .gap(PART)
+                .child(text(name).text_size(SMALL).text_color(quiet).truncate())
+                .child(bubble),
+        )
+        .into_element()
+}
 #[cfg(test)]
 mod tests {
     use nsh_core::prelude::*;
@@ -119,6 +396,83 @@ mod tests {
         TurnState,
     };
     use std::sync::Arc;
+
+    fn choose(app: &mut Headless, label: &str) -> Result<(), String> {
+        for node in app.screen().layout_nodes() {
+            let selector = format!("view:{}", node.id);
+            let Ok(Some(menu)) = app.screen().native_component(&selector) else {
+                continue;
+            };
+            if menu.name.as_ref() != nsh_core::platform::MENU_BUTTON_COMPONENT {
+                continue;
+            }
+            if let Some(item) = menu.props["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["label"] == label)
+            {
+                return app.native_event(&selector, "select", item["id"].clone());
+            }
+        }
+        Err(format!("No menu item {label}"))
+    }
+
+    #[component]
+    fn Activity() -> impl IntoElement {
+        let shown = signal(true);
+        let typing = signal(false);
+        let visible = move || shown.get() && lifecycle() == super::Lifecycle::Active;
+        view()
+            .child(dynamic(move || {
+                super::indicator(
+                    if typing.get() {
+                        super::Activity::Typing
+                    } else {
+                        super::Activity::Working
+                    },
+                    Default::default(),
+                    visible,
+                )
+            }))
+            .child(text("Visibility").on_press(move || shown.update(|v| *v = !*v)))
+            .child(text("Type").on_press(move || typing.set(true)))
+    }
+
+    #[test]
+    fn activity_only_moves_while_visible_and_motion_is_allowed() -> Result<(), String> {
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Activity>())).unwrap();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let seen = changes.clone();
+        app.observe(move |_, batch| {
+            seen.fetch_add(batch.items.len(), Ordering::Relaxed);
+        });
+        let moves = |app: &mut Headless| -> Result<bool, String> {
+            app.wait(Duration::from_millis(100))?;
+            changes.store(0, Ordering::Relaxed);
+            app.wait(Duration::from_millis(200))?;
+            Ok(changes.load(Ordering::Relaxed) > 0)
+        };
+        for label in ["Working", "Typing"] {
+            if label == "Typing" {
+                app.press("text:Type")?;
+            }
+            app.wait_for(&format!("label:{label}"))?;
+            assert!(moves(&mut app)?, "{label} is still");
+            app.press("text:Visibility")?;
+            assert!(!moves(&mut app)?, "hidden {label} still moves");
+            app.press("text:Visibility")?;
+            app.set_environment("reduce motion", |e| e.reduce_motion = true)?;
+            assert!(!moves(&mut app)?, "{label} ignores Reduce Motion");
+            app.set_environment("motion", |e| e.reduce_motion = false)?;
+            assert!(moves(&mut app)?, "{label} did not resume");
+        }
+        Ok(())
+    }
 
     #[component]
     fn Chat() -> impl IntoElement {
@@ -142,8 +496,10 @@ mod tests {
                 text: "Check the forecast".into(),
             }],
             bot_chat: known.then_some(BotChat {
+                header: None,
                 rows: vec![
                     BotChatRow::Post {
+                        at: None,
                         entry: 1,
                         text: "Clear skies".into(),
                         mentions: String::new(),
@@ -214,6 +570,12 @@ mod tests {
         app.wait_for("text:The gate is open.")?;
         app.wait_for("text:Pine")?;
         assert!(!app.screen().matches("id:settings-picker")?);
+        choose(&mut app, "Open in Discord")?;
+        app.wait_until(
+            "channel opened",
+            std::time::Duration::from_secs(5),
+            |screen| screen.opened_urls() == ["https://discord.com/channels/server/room"],
+        )?;
         desk.ask("garden", "Configure the project");
         app.wait_for("id:request")?;
         app.wait(crate::composer::DOUBLE_TAP)?;
@@ -245,12 +607,26 @@ mod tests {
     }
 
     #[test]
+    fn tapping_a_post_reveals_copy_without_hiding_the_post() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
+        app.wait_for("text:Clear skies")?;
+        assert!(!app.screen().matches("text:Copy")?);
+        app.press("text:Clear skies")?;
+        app.wait_for("text:Copy")?;
+        assert!(app.screen().matches("text:Clear skies")?);
+        app.press("text:Copy")?;
+        app.wait_until("clipboard", std::time::Duration::from_secs(5), |screen| {
+            screen.clipboard() == Some("Clear skies")
+        })
+    }
+
+    #[test]
     fn notes_are_only_in_details() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
         app.wait_for("id:transcript")?;
         assert!(app.screen().layout("text:Check the forecast")?.is_none());
         app.wait_for("text:Clear skies")?;
-        app.press("id:chat-details")?;
+        choose(&mut app, "Show details")?;
         app.wait_for("text:Check the forecast")?;
         Ok(())
     }

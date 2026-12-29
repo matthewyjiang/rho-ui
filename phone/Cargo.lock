@@ -3781,6 +3781,7 @@ dependencies = [
  "alacritty_terminal",
  "bot-mascot-core",
  "bot-mascot-render",
+ "chrono",
  "futures",
  "jni",
  "rcgen",

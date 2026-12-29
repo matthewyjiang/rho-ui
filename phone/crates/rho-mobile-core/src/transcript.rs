@@ -144,7 +144,11 @@ impl Transcript {
         use bot_chat::Seat;
         if self.chat == chat
             || matches!(chat, Some(Seat::Reading))
-            || (chat.is_none() && matches!(self.chat, Some(Seat::Private(_) | Seat::Channel(_))))
+            || matches!(
+                (&self.chat, &chat),
+                (Some(Seat::Channel(Some(_))), Some(Seat::Channel(None)))
+            )
+            || (chat.is_none() && matches!(self.chat, Some(Seat::Private(..) | Seat::Channel(_))))
         {
             return false;
         }
@@ -161,9 +165,9 @@ impl Transcript {
             let leaf = parts.next().unwrap_or_default();
             let channel = leaf.parse::<u64>().is_ok() && parts.next() != Some("bots");
             self.chat = Some(if channel {
-                bot_chat::Seat::Channel(String::new())
+                bot_chat::Seat::Channel(None)
             } else {
-                bot_chat::Seat::Private(HashMap::new())
+                bot_chat::Seat::Private(None, HashMap::new())
             });
         }
     }
@@ -192,6 +196,7 @@ impl Transcript {
         let seat = self.chat.as_ref()?;
         if matches!(seat, bot_chat::Seat::Reading) {
             return Some(BotChat {
+                header: None,
                 rows: Vec::new(),
                 activity: Some(crate::timeline::BotChatActivity::Loading),
             });

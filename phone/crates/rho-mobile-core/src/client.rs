@@ -1641,7 +1641,7 @@ impl Machines {
         use crate::bot_chat::Seat;
         self.bots.seat(machine, session).or_else(|| {
             if self.sessions.in_channel(machine, session) {
-                Some(Seat::Channel(String::new()))
+                Some(Seat::Channel(None))
             } else if !self.bots.roster_read(machine) {
                 Some(Seat::Reading)
             } else {

@@ -18,6 +18,7 @@ rust-version.workspace = true
 test-support = ["rho-ui-core/test-support", "dep:tempfile"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 # Animated bot mascot, rasterized flat with tiny-skia (`mascot.rs`).
 bot-mascot-core.workspace = true
