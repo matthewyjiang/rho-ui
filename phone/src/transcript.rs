@@ -483,7 +483,7 @@ fn bubble(markdown: String) -> impl IntoElement {
 pub(crate) fn allowed_link(href: &str) -> Option<String> {
     let url = url::Url::parse(href).ok()?;
     match url.scheme() {
-        "mailto" => Some(url.into()),
+        "mailto" if !url.has_authority() => Some(url.into()),
         "http" | "https"
             if url.has_host() && url.username().is_empty() && url.password().is_none() =>
         {
@@ -742,6 +742,14 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn links_accept_mail_addresses_but_not_credentials() {
+        let mail = "mailto:reader@example.org";
+        assert_eq!(allowed_link(mail).as_deref(), Some(mail));
+        assert!(allowed_link("mailto://reader@example.org").is_none());
+        assert!(allowed_link("https://reader@example.org").is_none());
+    }
 
     #[component]
     fn Messages() -> impl IntoElement {
