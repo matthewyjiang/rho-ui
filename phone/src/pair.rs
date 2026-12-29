@@ -74,7 +74,19 @@ impl Pair {
     #[cfg(any(test, target_os = "ios"))]
     pub(crate) fn dismiss(self) {
         self.machine.close();
+        self.close();
+    }
+
+    fn close(self) {
         self.showing.set(false);
+        self.cancel_scan();
+    }
+
+    fn cancel_scan(self) {
+        if let Some(task) = self.scan.replace(None) {
+            task.cancel();
+            self.step.set(Step::Ready);
+        }
     }
 
     fn show(self, address: Option<String>) {
@@ -162,21 +174,12 @@ impl Pair {
     }
 
     pub fn page(self, live: Live, done: impl Fn() + Copy + 'static) -> impl IntoElement {
-        let cancel = move || {
-            if let Some(task) = self.scan.replace(None) {
-                task.cancel();
-                self.step.set(Step::Ready);
-            }
-        };
         effect(move || {
             if lifecycle() == Lifecycle::Background {
-                cancel();
+                self.cancel_scan();
             }
         });
-        let back = move || {
-            self.showing.set(false);
-            cancel();
-        };
+        let back = move || self.close();
         when(
             move || self.showing.get(),
             move || {
@@ -613,6 +616,7 @@ mod tests {
     fn Retry() -> impl IntoElement {
         let live = crate::live::Live::start(Vec::new());
         let pair = super::Pair::new();
+        on_host_event("notification", move |_| pair.dismiss());
         crate::app_window().id("main").content(move || {
             nsh_base::nav_stack()
                 .flex_1()
@@ -628,6 +632,28 @@ mod tests {
                 )
                 .child(pair.page(live, || {}))
         })
+    }
+
+    #[test]
+    fn notification_dismissal_cancels_the_scan_before_reopening() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        let mut app = phone(Root::of::<Retry>());
+        let (send, receive) = std::sync::mpsc::channel();
+        app.host()
+            .handle("scan", move |call| send.send(call).unwrap());
+        app.wait_for("label:Switch machine")?;
+        app.press("label:Switch machine")?;
+        app.press("label:Scan code")?;
+        let held = receive.try_recv().unwrap();
+        app.send_host_event("notification", nsh_core::JsonValue::Null)?;
+        app.wait_for("label:Switch machine")?;
+        app.press("label:Switch machine")?;
+        app.press("label:Enter code")?;
+        held.reply(Ok(desk.pairing_code("desk").into()));
+        app.type_text("id:pair-code", "still typing")?;
+        app.wait_for("label:Paste")?;
+        assert!(desk.paired().is_empty());
+        Ok(())
     }
 
     #[test]
