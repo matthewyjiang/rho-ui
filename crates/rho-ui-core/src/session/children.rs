@@ -103,9 +103,16 @@ impl Wake {
     /// The cards, among `entries`, of the subagents whose results opened
     /// the turn, in the order the results came.
     pub fn children<'a>(&'a self, entries: &'a [Entry]) -> impl Iterator<Item = &'a ChildCall> {
+        self.cards(entries).map(|(_, child)| child)
+    }
+
+    pub(crate) fn cards<'a>(
+        &'a self,
+        entries: &'a [Entry],
+    ) -> impl Iterator<Item = (usize, &'a ChildCall)> {
         self.returned.iter().filter_map(|run| {
-            entries.iter().rev().find_map(|entry| match entry {
-                Entry::Child(child) if matches!(&child.link, CallLink::Subagent { run: ran, .. } if ran == run) => Some(child),
+            entries.iter().enumerate().rev().find_map(|(ix,entry)| match entry {
+                Entry::Child(child) if matches!(&child.link, CallLink::Subagent { run: ran, .. } if ran == run) => Some((ix,child)),
                 _ => None,
             })
         })
