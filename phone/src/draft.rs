@@ -192,9 +192,6 @@ impl Draft {
                             };
                             self.text.set(String::new());
                             self.reset();
-                            if crate::saved::BoxId::New.save("").is_err() {
-                                self.error.set("Couldn’t clear draft".into());
-                            }
                             if !self.abandoned.get() {
                                 started(open, title);
                             } else {
@@ -300,6 +297,17 @@ impl Draft {
             // An attach can finish after its follow was lost. A loose prompt
             // would not retry and its timeline would have no reader.
             client.timeline(machine, &opened.session)?;
+            if client.machine_pairing(machine) != Some(target.pairing) {
+                return Err(ClientError::Closed);
+            }
+            let receipt = crate::saved::BoxId::Session {
+                machine: machine.clone(),
+                session: opened.session.clone(),
+            };
+            if receipt.first(send).is_err() {
+                self.error.set("Couldn’t save draft".into());
+                return Ok(None);
+            }
             self.pending.set(Some((opened.clone(), send.clone())));
             if self.attachments.has_files() {
                 let sent = self
@@ -328,9 +336,15 @@ impl Draft {
                         | ClientError::Unsupported { .. }
                         | ClientError::InvalidAttachment { .. })
             ) {
+                if receipt.settle(send, sent.is_ok()).is_err() {
+                    self.error.set("Couldn’t clear draft".into());
+                }
                 self.pending.set(None);
             }
             sent?;
+            if retry.is_some() && open.draft.get() == send.text {
+                open.draft.set(String::new());
+            }
             Ok(Some(open))
         }
         .await;

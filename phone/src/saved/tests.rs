@@ -212,10 +212,13 @@ fn restart_after_an_idle_prompt_started_but_before_its_answer() {
     let path = dir.path().join("drafts");
     let restart = || Store::open(path.clone());
     let send = Submission::new("flaky".into(), vec![], None);
-    let later = send.receipt(false, &send.text).unwrap();
-    restart()
-        .sending(&target(), &send.text, &send.key, later)
-        .unwrap();
+    restart().replace(&BoxId::New, &send.text).unwrap();
+    restart().first(&target(), &send).unwrap();
+    assert!(restart().text(&BoxId::New).is_empty());
+    restart().settle(&target(), &send, false).unwrap();
+    assert!(restart().text(&BoxId::New) == send.text);
+    assert!(!has_key(&path, &send.key));
+    restart().first(&target(), &send).unwrap();
     assert!(has_key(&path, &send.key));
     assert!(send.receipt(false, "new typing").is_none());
     tokio::runtime::Builder::new_current_thread()

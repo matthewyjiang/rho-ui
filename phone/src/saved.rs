@@ -20,6 +20,14 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.sending(self, text, key, later))
     }
 
+    pub fn first(&self, send: &crate::session::Submission) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.first(self, send))
+    }
+
+    pub fn settle(&self, send: &crate::session::Submission, accepted: bool) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.settle(self, send, accepted))
+    }
+
     pub fn save(&self, text: &str) -> Result<(), ()> {
         store().map_or(Ok(()), |s| s.replace(self, text))
     }
@@ -44,6 +52,8 @@ fn store() -> Option<&'static Store> {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Pending {
+    #[serde(skip)]
+    live: bool,
     text: String,
     // A damaged receipt must not make the text unreadable.
     #[serde(default)]
@@ -76,6 +86,7 @@ pub(crate) fn recover(
         let BoxId::Session { machine, session } = draft.target.clone() else {
             continue;
         };
+        let target = draft.target;
         let owner = Owner::current();
         let id = machine.clone();
         let connected = computed(move || {
@@ -92,7 +103,19 @@ pub(crate) fn recover(
             let Some(pairing) = client.machine_pairing(&machine) else {
                 return;
             };
-            let (machine, session, draft) = (machine.clone(), session.clone(), draft.clone());
+            let Some(draft) = store
+                .with(|drafts| {
+                    drafts
+                        .iter()
+                        .find(|d| d.target == target && d.pending.as_ref().is_some_and(|p| !p.live))
+                        .cloned()
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let (machine, session) = (machine.clone(), session.clone());
             owner.run(|| {
                 spawn(async move {
                     if let Some(text) = store.check(&client, &draft).await
@@ -196,10 +219,52 @@ impl Store {
 
     fn sending(&self, target: &BoxId, text: &str, key: &PromptKey, later: &str) -> Result<(), ()> {
         let pending = Pending {
+            live: true,
             text: text.to_owned(),
             key: serde_json::to_value(key).map_err(|_| ())?,
         };
         self.write(target, later, Some(pending))
+    }
+
+    fn first(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
+        let key = serde_json::to_value(&send.key).map_err(|_| ())?;
+        self.change(|drafts| {
+            drafts.retain(|d| d.target != BoxId::New);
+            if !send.text.is_empty() && !drafts.iter().any(|d| &d.target == target) {
+                drafts.push(Draft {
+                    target: target.clone(),
+                    text: String::new(),
+                    pending: Some(Pending {
+                        live: true,
+                        text: send.text.clone(),
+                        key,
+                    }),
+                });
+            }
+        })
+    }
+
+    fn settle(
+        &self,
+        target: &BoxId,
+        send: &crate::session::Submission,
+        accepted: bool,
+    ) -> Result<(), ()> {
+        let key = serde_json::to_value(&send.key).map_err(|_| ())?;
+        self.change(|drafts| {
+            if let Some(index) = drafts.iter().position(|d| {
+                &d.target == target && d.pending.as_ref().is_some_and(|p| p.key == key)
+            }) {
+                drafts.remove(index);
+                if !accepted && !drafts.iter().any(|d| d.target == BoxId::New) {
+                    drafts.push(Draft {
+                        target: BoxId::New,
+                        text: send.text.clone(),
+                        pending: None,
+                    });
+                }
+            }
+        })
     }
 
     fn pending(&self) -> Vec<Draft> {
