@@ -33,6 +33,8 @@ fn PhotoPrompt() -> impl IntoElement {
             let file = PickedFile::new("photo.jpg", "image/jpeg", tagged_photo().into());
             open.attachments.receive(source, vec![file]).await;
         }
+        let notes = PickedFile::new("Küste 2.txt", "text/plain", b"Coast".to_vec().into());
+        open.attachments.receive(Source::Files, vec![notes]).await;
         let mut paste = PasteEvent::default();
         paste
             .files
@@ -58,7 +60,14 @@ fn PhotoPrompt() -> impl IntoElement {
             }
             let timeline = client.timeline("echo", "atlas").unwrap();
             let Some(images) = timeline.rows.into_iter().find_map(|row| match row {
-                TimelineRow::User { images, text, .. } if text == "Compare these photos" => {
+                TimelineRow::User {
+                    images,
+                    text,
+                    files,
+                    origin: None,
+                    ..
+                } if text == "Compare these photos" => {
+                    assert_eq!(files.as_slice(), ["Küste 2.txt"]);
                     Some(images)
                 }
                 _ => None,
@@ -87,7 +96,7 @@ fn PhotoPrompt() -> impl IntoElement {
             if checked.get() {
                 "Checked"
             } else if !open.attachments.loading()
-                && open.attachments.items.with(|items| items.len() == 4)
+                && open.attachments.items.with(|items| items.len() == 5)
             {
                 "Ready"
             } else {
@@ -97,8 +106,8 @@ fn PhotoPrompt() -> impl IntoElement {
 }
 
 #[test]
-fn photos_from_library_camera_files_and_paste_reach_rho_upright_without_exif() -> Result<(), String>
-{
+fn sent_message_keeps_the_text_filename_and_rotates_all_four_photo_inputs_without_exif()
+-> Result<(), String> {
     let mut app = Headless::start(EngineConfig::new(Root::of::<PhotoPrompt>())).unwrap();
     app.wait_for("text:Ready")?;
     app.press("id:send")?;
