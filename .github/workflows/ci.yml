@@ -553,8 +553,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two jobs took 17 minutes after the page build (52489964520).
-        # Six finished in 5 (52507186468), alongside desktop tests.
+        # The slowest Chromium job took 18 minutes in run 52489964520.
+        # With six it took 7 (52512669322), less than the desktop tests.
         shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -574,7 +574,7 @@ jobs:
           uv run --locked playwright install chromium --no-shell
       - name: Test the page
         working-directory: tests/browser
-        run: uv run --locked pytest --slice "$SLICE" --durations=0
+        run: uv run --locked pytest --slice "$SLICE" --durations=10
         env:
           SLICE: ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v7
