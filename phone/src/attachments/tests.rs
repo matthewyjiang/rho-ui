@@ -104,3 +104,27 @@ fn photos_from_library_camera_files_and_paste_reach_rho_upright_without_exif() -
     app.press("id:send")?;
     app.wait_for("text:Checked")
 }
+
+#[test]
+fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+    let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
+    assert_eq!(
+        super::prepare(Source::Files, &notes).err().as_deref(),
+        Some("312 KiB · limit 200 KiB")
+    );
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&[0; 8192 * 2], 8192, 2, image::ExtendedColorType::L8)
+        .unwrap();
+    let scan = PickedFile::new("scan.png", "image/png", bytes.into());
+    for source in [Source::Files, Source::Paste] {
+        let item = super::prepare(source, &scan).unwrap();
+        let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } = item.attachment.as_ref()
+        else {
+            panic!("not a picture")
+        };
+        let png = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(png.dimensions(), (4096, 1));
+    }
+}
