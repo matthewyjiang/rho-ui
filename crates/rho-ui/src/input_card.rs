@@ -521,7 +521,7 @@ impl InputCard {
     pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut App) {
         // What takes the keyboard may not be drawn yet, and only a card that
         // is open draws it.
-        if window_fit::is_low(window) {
+        if window_fit::is_low_for_request(window) {
             self.take_shape(Shape::Alone);
         }
         if keys::raises_keyboard(window, cx) {

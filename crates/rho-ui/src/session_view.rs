@@ -4358,7 +4358,7 @@ impl SessionView {
         let opens = self.focus.is_idle(window, cx)
             || card.read(cx).contains_focus(window, cx)
             || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
-        let shape = if !window_fit::is_low(window) {
+        let shape = if !window_fit::is_low_for_request(window) {
             Shape::Whole
         } else if self.in_channel() {
             Shape::Alone
