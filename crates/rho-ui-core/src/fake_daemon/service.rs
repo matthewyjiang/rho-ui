@@ -67,7 +67,8 @@ use rho_protocol::{
 };
 
 use rho_protocol::{
-    methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse, SettingValue,
+    methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse, SessionActivity,
+    SettingValue,
 };
 use rho_protocol::{
     BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
@@ -1509,7 +1510,7 @@ impl Service for Fake {
         if state.says_how_it_ends {
             features.insert(DaemonFeature::StoppingNotice);
         }
-        if state.job_pushes == JobLists::Pushed {
+        if state.job_pushes != JobLists::Polled {
             features.insert(DaemonFeature::JobChanges);
         }
         if !state.browsers.none {
@@ -2247,6 +2248,7 @@ impl Service for Fake {
         &self,
     ) -> Result<SessionBackgroundListAnswer, RpcError> {
         let mut state = self.lock();
+        state.background_lists += 1;
         if state.session_lists == SessionLists::Plain {
             return Err(RpcError::new(
                 ErrorCode::MethodNotFound,
@@ -3004,7 +3006,17 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
             usage: None,
-            activity: None,
+            activity: (state.job_pushes == JobLists::Pushed && !session.jobs.is_run()).then(|| {
+                // rho counts the turns it started in other sessions.
+                let awaits_turn = state.sessions.values().any(|other| {
+                    !other.subagent && other.parent.as_deref() == Some(id) && other.turn.is_some()
+                });
+                if awaits_turn {
+                    SessionActivity::Active
+                } else {
+                    session.activity()
+                }
+            }),
             inputs: session.inputs(),
         }),
     };

@@ -10,8 +10,8 @@ use rho_ui_core::{
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
         tree_start, tree_turn, AgentMethods, Answers, BotMethods, Delivered, DeviceMethods,
-        FakeDaemon, MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script,
-        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
+        FakeDaemon, JobLists, MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod,
+        Script, SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
         LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
@@ -21,13 +21,14 @@ use rho_ui_core::{
     BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
     DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
     DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
-    JobActivity, Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith,
-    OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId,
-    PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
-    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionListing, SessionMark, SessionSummary, StartedMode,
-    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
-    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    Job, JobActivity, JobFeed, Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark,
+    OpenWith, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
+    PullRequestId, PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost,
+    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
+    SessionContextReport, SessionHooksReport, SessionId, SessionListing, SessionMark,
+    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
+    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
+    MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -1491,6 +1492,48 @@ fn a_daemon_from_before_marks_refuses_one() {
             matches!(refused, Err(DaemonError::Refused(_))),
             "{refused:?}"
         );
+    });
+}
+
+/// A session at rest isn't settled while a turn it started in another
+/// session runs, yet waits on no work of its own. A daemon that says so on
+/// the job is asked for the background work once, as that begins, and not
+/// at each change of the others; an older one beside it at every change.
+#[test]
+fn a_session_does_not_wait_on_the_turns_it_started_in_others() {
+    let daemon = |jobs| {
+        FakeDaemon::start(Script {
+            jobs,
+            ..Script::default()
+        })
+    };
+    let newer = daemon(JobLists::Pushed);
+    let older = daemon(JobLists::PushedWithoutActivity);
+    block_on(async {
+        for (fake, reads) in [(&newer, [0, 1, 1]), (&older, [1, 2, 3])] {
+            let (daemon, mut events) = connect(fake).await;
+            // The feed's changes arrive as the connection's events are read.
+            let mut read = pin!(async { while events.recv().await.is_some() {} });
+            let mut feed = daemon.follow_jobs().await.unwrap();
+            feed.refresh().await.unwrap();
+            assert_eq!(fake.background_lists(), reads[0], "all settled");
+            for (worker, reads) in [("w1", reads[1]), ("w2", reads[2])] {
+                fake.start_session("s1", worker, "Worker", Started::Working);
+                let works = |feed: &JobFeed, id: &str| {
+                    let jobs = feed.jobs().active;
+                    let job = jobs.iter().find(|job| job.session().as_str() == id);
+                    job.map(Job::activity)
+                };
+                while works(&feed, worker).is_none() {
+                    let changed = pin!(feed.changed());
+                    let either = futures::future::select(changed, &mut read);
+                    within(WAIT, "the worker's job", either).await;
+                }
+                feed.refresh().await.unwrap();
+                assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
+                assert_eq!(fake.background_lists(), reads, "{worker} started");
+            }
+        }
     });
 }
 

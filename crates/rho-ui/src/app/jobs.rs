@@ -25,6 +25,9 @@ impl RhoApp {
             let Some(mut feed) = follow(&this, &daemon, &machine, cx).await else {
                 return;
             };
+            // Kept while a session waits: jobs that change more often than it
+            // runs would otherwise put it off for good.
+            let mut awaited = None;
             loop {
                 let read = feed.refresh().await;
                 let shown = match read {
@@ -52,9 +55,13 @@ impl RhoApp {
                         timer(wait).await;
                         None
                     }
-                    FeedWait::Changed(None) => Some(feed.changed().await),
+                    FeedWait::Changed(None) => {
+                        awaited = None;
+                        Some(feed.changed().await)
+                    }
                     FeedWait::Changed(Some(wait)) => {
-                        match future::select(pin!(feed.changed()), timer(wait)).await {
+                        let due = awaited.get_or_insert_with(|| timer(wait));
+                        match future::select(pin!(feed.changed()), due).await {
                             Either::Left((changed, _)) => Some(changed),
                             Either::Right(_) => None,
                         }
@@ -64,7 +71,10 @@ impl RhoApp {
                     // The event pump reports the connection's end.
                     Some(Err(_)) => return,
                     Some(Ok(())) => {}
-                    None => feed.elapsed(),
+                    None => {
+                        awaited = None;
+                        feed.elapsed();
+                    }
                 }
             }
         })
