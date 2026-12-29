@@ -17,6 +17,7 @@ pub(crate) trait Keychain {
     fn delete(&self, account: &str) -> Result<()>;
     fn delete_push(&self, id: &str) -> Result<()>;
     fn push(&self, id: &str) -> Result<Option<Vec<u8>>>;
+    fn create(&self, id: &str, data: &[u8]) -> Result<()>;
     fn replace(&self, id: &str, data: &[u8]) -> Result<()>;
 }
 
@@ -105,6 +106,70 @@ pub(crate) fn recover(keys: &impl Keychain, machine: &SavedMachine) -> Result<Op
         keys.replace(&machine.id, &key)?;
     }
     Ok(Some(key))
+}
+
+pub(crate) enum Change {
+    Enable(bool),
+    Receipt(super::Receipt),
+}
+
+pub(crate) fn change(
+    path: &Path,
+    keys: &impl Keychain,
+    id: &str,
+    credential: &str,
+    change: Change,
+) -> Result<()> {
+    let mut rows = read(path)?;
+    let machine = rows.iter_mut().find(|m| m.id == id).ok_or(KeepError)?;
+    let token = keys.token(&machine.token_account())?.ok_or(KeepError)?;
+    if super::fingerprint(&token) != credential {
+        return Err(KeepError);
+    }
+    match change {
+        Change::Enable(on) => machine.push_on = on,
+        Change::Receipt(super::Receipt::Idle) if !machine.ownership(&token).cleanup_due => {
+            return Ok(());
+        }
+        Change::Receipt(receipt) => machine.receipt(&token, receipt),
+    }
+    write(path, &serde_json::to_vec(&rows).map_err(|_| KeepError)?)
+}
+
+pub(crate) fn public_key(
+    path: &Path,
+    keys: &impl Keychain,
+    id: &str,
+    credential: &str,
+) -> Result<String> {
+    use x25519_dalek::{PublicKey, StaticSecret};
+    let machine = read(path)?
+        .into_iter()
+        .find(|m| m.id == id && m.push_on)
+        .ok_or(KeepError)?;
+    let token = keys.token(&machine.token_account())?.ok_or(KeepError)?;
+    if super::fingerprint(&token) != credential {
+        return Err(KeepError);
+    }
+    let key = match recover(keys, &machine)? {
+        Some(key) => StaticSecret::from(key),
+        None => {
+            let mut bytes = zeroize::Zeroizing::new([0; 32]);
+            getrandom::fill(&mut *bytes).map_err(|_| KeepError)?;
+            keys.create(id, &*bytes)?;
+            StaticSecret::from(*bytes)
+        }
+    };
+    if machine.ownership(&token).redeemed && !machine.ownership(&token).cleanup_due {
+        change(
+            path,
+            keys,
+            id,
+            credential,
+            Change::Receipt(super::Receipt::Attempted),
+        )?;
+    }
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(PublicKey::from(&key).as_bytes()))
 }
 
 pub(crate) fn keep(
@@ -209,6 +274,12 @@ mod tests {
         fn push(&self, id: &str) -> Result<Option<Vec<u8>>> {
             Ok(self.push.borrow().get(id).cloned())
         }
+        fn create(&self, id: &str, data: &[u8]) -> Result<()> {
+            if self.locked_push || self.push.borrow().contains_key(id) {
+                return Err(KeepError);
+            }
+            self.replace(id, data)
+        }
         fn replace(&self, id: &str, data: &[u8]) -> Result<()> {
             self.push.borrow_mut().insert(id.into(), data.to_vec());
             Ok(())
@@ -222,6 +293,48 @@ mod tests {
             token: "abc".into(),
             redeemed: true,
         }
+    }
+
+    /// A late answer cannot claim a replacement credential or restart a removed pairing.
+    #[test]
+    fn registration_follows_the_credential_and_reuses_the_key() {
+        use super::super::{Receipt, fingerprint};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machines.json");
+        let mut keys = Keys::default();
+        let mut paired = pairing();
+        let id = keep(&path, &keys, &paired).unwrap().id;
+        let old = fingerprint(&paired.token);
+        let edit = |update| change(&path, &keys, &id, &old, update);
+        edit(Change::Enable(true)).unwrap();
+        let key = public_key(&path, &keys, &id, &old).unwrap();
+        assert!(read(&path).unwrap()[0].ownership(&paired.token).cleanup_due);
+        edit(Change::Receipt(Receipt::Registered)).unwrap();
+        edit(Change::Enable(false)).unwrap();
+        edit(Change::Receipt(Receipt::Idle)).unwrap();
+        edit(Change::Enable(true)).unwrap();
+        assert_eq!(public_key(&path, &keys, &id, &old).unwrap(), key);
+        paired.token = "replacement".into();
+        paired.redeemed = false;
+        keep(&path, &keys, &paired).unwrap();
+        assert!(edit(Change::Receipt(Receipt::Registered)).is_err());
+        let new = fingerprint(&paired.token);
+        assert_ne!(public_key(&path, &keys, &id, &new).unwrap(), key);
+        assert!(!read(&path).unwrap()[0].ownership(&paired.token).cleanup_due);
+        keys.locked_push = true;
+        assert!(forget(&path, &keys, &id).is_err());
+        keys.locked_push = false;
+        forget(&path, &keys, &id).unwrap();
+        assert!(
+            change(
+                &path,
+                &keys,
+                &id,
+                &new,
+                Change::Receipt(Receipt::Registered)
+            )
+            .is_err()
+        );
     }
 
     /// A failed shared-key deletion must leave a retryable pairing.

@@ -18,6 +18,8 @@ mod notifications;
 mod pair;
 #[cfg(target_os = "ios")]
 mod phone;
+#[cfg(any(test, target_os = "ios"))]
+mod registration;
 mod rows;
 mod search;
 mod session;

@@ -17,6 +17,8 @@ pub(crate) struct LiveMachine {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Live {
+    #[cfg(target_os = "ios")]
+    pub registration: crate::registration::Registration,
     pub client: Signal<Arc<Client>>,
     machines: Signal<Vec<LiveMachine>>,
     pub sessions: Signal<SessionListing>,
@@ -29,6 +31,8 @@ impl Live {
     pub(crate) fn start(saved: Vec<(SavedMachine, Token)>) -> Self {
         let client = Arc::new(Client::new());
         let live = Self {
+            #[cfg(target_os = "ios")]
+            registration: crate::registration::Registration::new(),
             client: signal_with(client.clone(), SignalEquals::Never),
             machines: signal(Vec::new()),
             sessions: signal_with(SessionListing::default(), SignalEquals::Never),
@@ -52,6 +56,8 @@ impl Live {
                 live.event(client.next_event().await);
             }
         });
+        #[cfg(target_os = "ios")]
+        live.registration.listen(live);
         let owner = Owner::current();
         let away = stored(None::<Spawned<()>>);
         #[cfg(target_os = "ios")]

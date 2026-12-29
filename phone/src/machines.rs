@@ -6,6 +6,10 @@ pub(crate) struct SavedMachine {
     pub address: String,
     pub label: String,
     #[cfg(target_os = "ios")]
+    pub push_on: bool,
+    #[cfg(target_os = "ios")]
+    pub credential: String,
+    #[cfg(target_os = "ios")]
     pub ownership: rho_mobile_core::PushOwnership,
 }
 
@@ -21,7 +25,7 @@ pub(crate) enum Token {
 pub(crate) type Listing = Vec<(SavedMachine, Token)>;
 
 #[cfg(target_os = "ios")]
-static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(target_os = "ios")]
 pub(crate) fn forget(id: &str) -> Result<(), ()> {
@@ -49,10 +53,12 @@ pub(crate) fn load() -> Result<Listing, ()> {
         .map_err(|_| ())?
         .into_iter()
         .map(|machine| {
+            let mut credential = String::new();
             let mut ownership = rho_mobile_core::PushOwnership::default();
             let token = match phone::keychain::Device.token(&machine.token_account()) {
                 Ok(Some(value)) => {
                     let _ = phone::keep::recover(&phone::keychain::Device, &machine);
+                    credential = phone::fingerprint(&value);
                     ownership = machine.ownership(&value);
                     Token::Kept(value)
                 }
@@ -67,6 +73,8 @@ pub(crate) fn load() -> Result<Listing, ()> {
                     address: machine.address,
                     label: machine.label,
                     ownership,
+                    credential,
+                    push_on: machine.push_on,
                 },
                 token,
             )
@@ -92,6 +100,8 @@ pub(crate) fn keep(
     let _store = STORE.lock().map_err(|_| phone::keep::KeepError)?;
     let machine = phone::keep::keep(&phone::machines_path(), &phone::keychain::Device, paired)?;
     Ok(SavedMachine {
+        push_on: machine.push_on,
+        credential: phone::fingerprint(&paired.token),
         ownership: machine.ownership(&paired.token),
         id: machine.id,
         address: machine.address,

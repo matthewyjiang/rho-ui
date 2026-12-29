@@ -3,6 +3,7 @@ pub(crate) mod keychain;
 mod model;
 
 use model::SavedMachine;
+pub(crate) use model::{Receipt, fingerprint};
 use objc2_foundation::{NSHomeDirectory, NSNumber, NSString, NSURL, NSURLIsExcludedFromBackupKey};
 use std::path::{Path, PathBuf};
 

@@ -57,6 +57,13 @@ impl Page {
                             return pending();
                         }
                         let mut rows = view();
+                        #[cfg(target_os = "ios")]
+                        if let Some(row) = crate::registration::row(live, &m, self.problem) {
+                            rows = rows.child(row);
+                        }
+                        let problem = self.problem.get();
+                        #[cfg(target_os = "ios")]
+                        let problem = problem.or_else(|| live.registration.problem(live, &m));
                         match m.state {
                             ConnectionState::Connected => {
                                 rows = rows.child(
@@ -114,7 +121,7 @@ impl Page {
                             design::removed,
                             move || self.confirm(live, saved.clone(), None, removed),
                         )))
-                        .children(self.problem.get().map(message))
+                        .children(problem.map(message))
                     }),
                 )
             },

@@ -178,6 +178,12 @@ impl Keychain for Device {
         read(push_item(id)?)
     }
 
+    fn create(&self, id: &str, data: &[u8]) -> Result<(), KeepError> {
+        (add(push_item(id)?, data) == base::errSecSuccess)
+            .then_some(())
+            .ok_or(KeepError)
+    }
+
     fn replace(&self, id: &str, data: &[u8]) -> Result<(), KeepError> {
         (update(push_item(id)?, data, false) == base::errSecSuccess)
             .then_some(())
