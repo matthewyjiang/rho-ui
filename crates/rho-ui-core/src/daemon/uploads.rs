@@ -37,6 +37,15 @@ pub struct UploadProgress {
     pub acknowledged: u64,
 }
 
+/// Omit an unusable suggestion; the daemon can assign its own name.
+pub(crate) fn upload_name(name: &str) -> Option<&str> {
+    (!matches!(name.trim(), "" | "." | "..")
+        && name.len() <= 255
+        && !name.contains(['/', '\\'])
+        && !name.contains(char::is_control))
+    .then_some(name)
+}
+
 /// The extension the daemon keeps on an uploaded file: only a plain one.
 pub(crate) fn upload_extension(name: &Path) -> Option<String> {
     let extension = name.extension()?.to_str()?;

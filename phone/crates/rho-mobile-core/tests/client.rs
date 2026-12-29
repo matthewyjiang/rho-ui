@@ -2274,6 +2274,197 @@ async fn withdraw(fake: &FakeDaemon) {
         .expect("take back");
 }
 
+/// A staged upload's echo shows the picked name, not a temp name or escaped URI.
+#[test]
+fn an_uploaded_prompt_shows_the_picked_name() {
+    use rho_mobile_core::UploadPart;
+
+    let machine = Machine1::start(Script::default());
+    machine.fake.enable_named_uploads();
+    let client = Client::new();
+    client.connect(&machine.machine(TOKEN)).unwrap();
+    block_on(async {
+        connected(&client).await;
+        client.attach("devbox", "s1").await.unwrap();
+        replaced(&client, "s1").await;
+        until_fact("the session is writable", || {
+            client.session_settings("devbox", "s1").is_some()
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0");
+        std::fs::write(&path, b"fixture").unwrap();
+        let part = UploadPart::File {
+            path,
+            name: "Küste 2.pdf".into(),
+        };
+        let sent = client
+            .upload(
+                "devbox",
+                "s1",
+                "report",
+                vec![part],
+                None,
+                std::future::pending(),
+                |_| {},
+            )
+            .await;
+        if let Err(rho_mobile_core::UploadError::Refused(reason)) = &sent {
+            panic!("unexpected upload refusal: {reason}");
+        }
+        assert!(sent.is_ok());
+        idle_reply(&client, "s1").await;
+        let timeline = client.timeline("devbox", "s1").unwrap();
+        assert!(timeline.rows.iter().any(|row| matches!(
+            row,
+            TimelineRow::User { text, files, .. }
+                if text == "report" && files.as_slice() == ["Küste 2.pdf"]
+        )));
+    });
+}
+
+/// Lose the reply after Rho accepts the file and steer. Only a kept steer
+/// has a receipt; neither kind is safe to resend to find out.
+#[test]
+fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
+    use rho_mobile_core::{UploadError, UploadPart};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["a", "b"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        path
+    });
+    for answers in [Answers::PromptAnswers, Answers::Steers] {
+        let kept = matches!(answers, Answers::PromptAnswers);
+        let machine = Machine1::start(Script {
+            mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
+            ..Script::default()
+        });
+        if kept {
+            machine.fake.enable_named_uploads();
+        } else {
+            machine.fake.enable_uploads();
+            machine.fake.keep_no_steers();
+        }
+        let client = Client::new();
+        client.connect(&machine.machine(TOKEN)).unwrap();
+        block_on(async {
+            connected(&client).await;
+            assert!(client.uploads_files("devbox"));
+            client.attach("devbox", "s1").await.unwrap();
+            replaced(&client, "s1").await;
+            client
+                .prompt("devbox", "s1", "flaky", vec![], &PromptKey::new())
+                .await
+                .unwrap();
+            let turn = until(&client, "the first turn starts", |event| match event {
+                ClientEvent::TurnChanged {
+                    state: TurnState::Running { turn },
+                    ..
+                } if turn.key.is_some() => Some(turn),
+                _ => None,
+            })
+            .await;
+            until_fact("the session is writable", || {
+                client.session_settings("devbox", "s1").is_some()
+            })
+            .await;
+
+            machine.fake.hold(answers);
+            let send = client.upload(
+                "devbox",
+                "s1",
+                "wait",
+                paths
+                    .iter()
+                    .cloned()
+                    .map(|path| UploadPart::File {
+                        path,
+                        name: "coast-guide.pdf".into(),
+                    })
+                    .collect(),
+                Some(turn),
+                std::future::pending(),
+                |_| {},
+            );
+            let cut = async {
+                until_fact("the reply is held", || machine.fake.waiting(answers) == 1).await;
+                assert_eq!(machine.fake.steers("s1").len(), 1);
+                client.suspend_now();
+                suspended(&client).await;
+                machine.fake.release(answers);
+            };
+            let (result, ()) = within(
+                "the interrupted upload",
+                smol::future::zip(Box::pin(send), cut),
+            )
+            .await;
+            let Err(UploadError::Uncertain(ticket)) = result else {
+                panic!("the reply was lost after acceptance");
+            };
+
+            assert_eq!(ticket.queryable(), kept);
+            client.resume_now();
+            connected(&client).await;
+            assert!(!client.upload_known("devbox", "wrong", &ticket).await);
+            let known = client.upload_known("devbox", "s1", &ticket).await;
+            assert_eq!(known, kept);
+            assert_eq!(machine.fake.checked_prompt(), kept);
+            assert_eq!(machine.fake.upload_sessions().len(), 1);
+            assert_eq!(machine.fake.uploaded().len(), 2);
+            let received = machine.fake.steers("s1");
+            let [Attachment::File(first), Attachment::File(second)] = received[0].attachments()
+            else {
+                panic!("expected two files")
+            };
+            if kept {
+                assert_eq!(first.name(), "coast-guide.pdf");
+                assert_eq!(second.name(), "coast-guide.pdf");
+                assert!(first.uri().ends_with("/0/coast-guide.pdf"));
+                assert!(second.uri().ends_with("/1/coast-guide.pdf"));
+            } else {
+                assert!(first.uri().ends_with("/0.pdf"));
+                assert!(second.uri().ends_with("/1.pdf"));
+            }
+            assert_eq!(machine.fake.steers("s1").len(), 1);
+        });
+    }
+}
+
+/// An older Rho must not get the message with its file silently dropped.
+#[test]
+fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
+    use rho_mobile_core::{UploadError, UploadPart};
+
+    let machine = Machine1::start(Script::default());
+    let client = Client::new();
+    client.connect(&machine.machine(TOKEN)).unwrap();
+    block_on(async {
+        connected(&client).await;
+        client.attach("devbox", "s1").await.unwrap();
+        assert!(!client.uploads_files("devbox"));
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::write(&file, b"fixture").unwrap();
+        let result = client
+            .upload(
+                "devbox",
+                "s1",
+                "look",
+                vec![UploadPart::File {
+                    path: file.to_path_buf(),
+                    name: "notes.bin".into(),
+                }],
+                None,
+                std::future::pending(),
+                |_| {},
+            )
+            .await;
+        assert!(matches!(result, Err(UploadError::Refused(_))));
+        assert_eq!(machine.fake.prompts("s1"), 0);
+    });
+}
+
 /// Losing the answer after staging must not queue a second steer.
 #[test]
 fn a_steer_cut_mid_send_is_staged_once() {

@@ -250,10 +250,11 @@ impl Open {
         });
     }
     pub(crate) fn awaiting_attachments(self) -> bool {
-        self.sending.with(Option::is_some)
-            && self
-                .retry
-                .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
+        self.attachments.uncertain()
+            || self.sending.with(Option::is_some)
+                && self
+                    .retry
+                    .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
     }
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
@@ -278,6 +279,21 @@ impl Open {
                 match client.stop(&m, &id, turn).await {
                     Ok(restored) => self.give_back(restored),
                     Err(error) => self.failed(error),
+                }
+                self.busy.set(false);
+            });
+            return;
+        }
+        if self.attachments.has_files() {
+            if !self.attachments.supported(&client, &m) {
+                self.busy.set(false);
+                return;
+            }
+            spawn(async move {
+                if self.attachments.upload(&client, &m, &id, &text, turn).await {
+                    self.attachments.clear();
+                    self.draft.set(String::new());
+                    self.retry.set(None);
                 }
                 self.busy.set(false);
             });
@@ -354,6 +370,10 @@ impl Open {
         }
     }
     fn check_delivery(self) {
+        if self.attachments.uncertain() {
+            self.submit();
+            return;
+        }
         if self.busy.get() || self.sending.with(Option::is_none) {
             return;
         }

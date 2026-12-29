@@ -38,10 +38,9 @@ pub(crate) const GIVEN_TO_PAGE: &str = "attachment:///";
 /// message holds on one line: without any path before it, and with `_` for
 /// each control character.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) fn plain_name(name: &str) -> String {
-    let last = name.rsplit('/').find(|part| !part.is_empty());
-    let last = last.unwrap_or("file");
-    last.replace(char::is_control, "_")
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    let last = name.rsplit('/').find(|part| !part.is_empty())?;
+    (!last.trim().is_empty()).then(|| last.replace(char::is_control, "_"))
 }
 
 /// Attachments that together pass [`MAX_PROMPT_ATTACHMENT_BYTES`], so no
@@ -188,6 +187,7 @@ pub struct AttachedFile {
 #[derive(Clone, PartialEq, Eq)]
 enum FileBody {
     Inline(Arc<str>),
+    Local(Option<Arc<str>>),
     Link,
     /// Where the daemon's machine has it, as the daemon echoes a file sent
     /// before, in that OS's spelling.
@@ -200,6 +200,19 @@ impl std::fmt::Debug for AttachedFile {
         f.debug_struct("AttachedFile")
             .field("inline", &self.text().is_some())
             .finish_non_exhaustive()
+    }
+}
+
+fn uri_path(uri: &str) -> Option<&str> {
+    let (uri, suffix) = uri.split_once(['?', '#']).unwrap_or((uri, ""));
+    // Desktop file URLs can contain raw delimiters in a directory name.
+    if suffix.contains(['/', '\\']) {
+        return None;
+    }
+    match uri.split_once("://") {
+        Some((_, rest)) => Some(rest.split_once('/')?.1),
+        None if uri.contains(':') && !uri.contains(":\\") => None,
+        None => Some(uri),
     }
 }
 
@@ -227,18 +240,32 @@ impl AttachedFile {
 
     /// The file at `path`, an absolute one, sent whole as `text`.
     pub fn with_text(path: &Path, text: impl Into<Arc<str>>) -> Self {
-        Self {
-            uri: platform::file_uri(path),
-            body: FileBody::Inline(text.into()),
-        }
+        Self::picked_text(platform::file_uri(path), text)
     }
 
     /// The file at `path`, an absolute one, sent as a link to it.
     pub fn linked(path: &Path) -> Self {
         Self {
             uri: platform::file_uri(path),
-            body: FileBody::Link,
+            body: FileBody::Local(None),
         }
+    }
+
+    /// A picked document or its saved copy. Unlike a resource, its URI
+    /// contains a literal filename, not a query or fragment.
+    pub fn picked_text(uri: String, text: impl Into<Arc<str>>) -> Self {
+        if !uri.contains(['?', '#']) {
+            return Self::resource(uri, text);
+        }
+        Self {
+            uri,
+            body: FileBody::Local(Some(text.into())),
+        }
+    }
+
+    /// Whether restoring this inline document needs a literal name.
+    pub fn has_literal_name(&self) -> bool {
+        matches!(self.body, FileBody::Local(Some(_)))
     }
 
     /// A resource of an MCP server, sent whole as `text` under its `uri`,
@@ -296,11 +323,16 @@ impl AttachedFile {
 
     /// Its name: the last part of its path.
     pub fn name(&self) -> &str {
-        self.uri
-            .rsplit('/')
+        let path = match &self.body {
+            FileBody::Selected(source) => return source.name(),
+            FileBody::Remote(path) => path.as_ref(),
+            FileBody::Local(_) => &self.uri,
+            FileBody::Link | FileBody::Inline(_) => uri_path(&self.uri).unwrap_or_default(),
+        };
+        path.rsplit(['/', '\\'])
             .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&self.uri)
+            .filter(|name| !name.trim().is_empty() && !name.contains(char::is_control))
+            .unwrap_or_default()
     }
 
     /// Whether a daemon that can't read this path needs its bytes uploaded: it goes
@@ -309,15 +341,15 @@ impl AttachedFile {
         match self.body {
             FileBody::Selected(_) => true,
             // A page links no file of its own: this one is the daemon's.
-            FileBody::Link => cfg!(not(target_family = "wasm")),
-            FileBody::Inline(_) | FileBody::Remote(_) => false,
+            FileBody::Link | FileBody::Local(None) => cfg!(not(target_family = "wasm")),
+            FileBody::Inline(_) | FileBody::Local(Some(_)) | FileBody::Remote(_) => false,
         }
     }
 
     /// Its text when it goes whole; `None` when it goes as a link.
     pub fn text(&self) -> Option<&str> {
         match &self.body {
-            FileBody::Inline(text) => Some(text),
+            FileBody::Local(Some(text)) | FileBody::Inline(text) => Some(text),
             _ => None,
         }
     }
@@ -663,6 +695,26 @@ mod tests {
         }
     }
 
+    /// A query is not a filename, but the same characters in a native path are.
+    #[test]
+    fn only_native_names_keep_uri_delimiters() {
+        let local = AttachedFile::with_text(std::path::Path::new("/dir#1/Küste 2?#.txt"), "body");
+        assert_eq!(local.name(), "Küste 2?#.txt");
+        let uri = "file:///somewhere/K%C3%BCste%202%3F%23.pdf";
+        assert_eq!(
+            AttachedFile::on_daemon(uri.into(), "/folder/Küste 2?#.pdf").name(),
+            "Küste 2?#.pdf"
+        );
+        for (uri, name) in [
+            ("file:///notes.txt?private", "notes.txt"),
+            ("https://host/path#private/tail", ""),
+            ("https://host", ""),
+        ] {
+            assert_eq!(AttachedFile::resource(uri.into(), "").name(), name);
+            assert_eq!(AttachedFile::from_link(uri, None).name(), name);
+        }
+    }
+
     /// A browser names a file as it likes, and the name can end neither the
     /// line nor the fence the daemon puts the text in.
     #[test]
@@ -674,7 +726,10 @@ mod tests {
             ("folder/", "folder"),
             ("", "file"),
         ] {
-            let uri = format!("{GIVEN_TO_PAGE}{}", plain_name(given));
+            let uri = format!(
+                "{GIVEN_TO_PAGE}{}",
+                plain_name(given).as_deref().unwrap_or("file")
+            );
             let prompt = Prompt::from_wire(&[fenced(&uri, "text")]);
             let [Attachment::File(file)] = prompt.attachments() else {
                 panic!("{given:?} is a file: {prompt:?}")

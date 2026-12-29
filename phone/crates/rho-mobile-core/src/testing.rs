@@ -472,6 +472,12 @@ impl FakeMachine {
         );
     }
 
+    /// Pause file uploads before dispatch.
+    pub fn hold_uploads(&self) {
+        self.daemon.enable_uploads();
+        self.daemon.hold(Answers::Uploads);
+    }
+
     /// Hold a reply after the queue shows the new message.
     pub fn hold_prompt_answers(&self) {
         self.daemon.hold(Answers::PromptAnswers);

@@ -52,10 +52,22 @@ impl SelectedFile {
     ///
     /// Rejects links, non-files and inaccessible or changing sources.
     pub fn read(path: &Path) -> Result<Self, SelectionError> {
-        Self::capture(path).map_err(|_| SelectionError)
+        Self::capture(path, None).map_err(|_| SelectionError)
     }
 
-    fn capture(path: &Path) -> io::Result<Self> {
+    /// Read a private staged copy, suggesting the picker name for remote uploads only.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the same sources as [`Self::read`].
+    pub fn read_staged(path: &Path, name: String) -> Result<Self, SelectionError> {
+        if name.is_empty() || name.contains(['/', '\\']) || name.contains(char::is_control) {
+            return Err(SelectionError);
+        }
+        Self::capture(path, Some(name)).map_err(|_| SelectionError)
+    }
+
+    fn capture(path: &Path, staged_name: Option<String>) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         if path.to_string_lossy().contains(['\r', '\n']) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -63,6 +75,7 @@ impl SelectedFile {
         let (file, stamp) = open(&path)?;
         let mut source = Source {
             path,
+            staged_name,
             stamp,
             fingerprint: None,
         };
@@ -103,6 +116,7 @@ impl SelectedFile {
 #[derive(PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
+    staged_name: Option<String>,
     stamp: Stamp,
     fingerprint: Option<[u8; 32]>,
 }
@@ -203,6 +217,13 @@ fn change_time(file: &File) -> io::Result<i64> {
 }
 
 impl Source {
+    pub(crate) fn name(&self) -> &str {
+        self.staged_name
+            .as_deref()
+            .or_else(|| self.path.file_name()?.to_str())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn uri(&self) -> String {
         crate::platform::file_uri(&self.path)
     }
@@ -238,11 +259,20 @@ impl UploadSource for Upload {
     type Reader = Reader;
 
     fn descriptor(&self) -> UploadFile {
-        let extension = upload_extension(&self.0.path);
+        let extension = upload_extension(
+            self.0
+                .staged_name
+                .as_deref()
+                .map_or(self.0.path.as_path(), Path::new),
+        );
         UploadFile {
             bytes: self.0.stamp.bytes,
             extension,
         }
+    }
+
+    fn name(&self) -> Option<&str> {
+        crate::daemon::uploads::upload_name(self.0.name())
     }
 
     async fn open(self) -> io::Result<Reader> {

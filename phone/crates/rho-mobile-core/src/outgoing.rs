@@ -82,6 +82,13 @@ pub(crate) fn prompt_for(
         .into_iter()
         .map(attachment_for)
         .collect::<Result<Vec<_>, _>>()?;
+    checked_prompt(text, attachments)
+}
+
+pub(crate) fn checked_prompt(
+    text: &str,
+    attachments: Vec<Attachment>,
+) -> Result<Prompt, ClientError> {
     check_attachment_total(&attachments).map_err(|_| ClientError::InvalidAttachment {
         message: format!(
             "it is {} encoded, over the {} the daemon reads in one message; \
@@ -111,7 +118,7 @@ fn encoded_image_len(bytes: usize) -> usize {
     usize::try_from(encoded_image_bytes(bytes)).unwrap_or(usize::MAX)
 }
 
-fn attachment_for(attachment: OutgoingAttachment) -> Result<Attachment, ClientError> {
+pub(crate) fn attachment_for(attachment: OutgoingAttachment) -> Result<Attachment, ClientError> {
     match attachment {
         OutgoingAttachment::Image { bytes, mime_type } => {
             let format = match mime_type.to_ascii_lowercase().as_str() {

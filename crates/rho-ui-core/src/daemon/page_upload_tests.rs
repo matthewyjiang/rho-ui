@@ -14,6 +14,7 @@ use crate::{
 /// A file in memory; `len` is what it said it had when it was picked. A read
 /// from `stalls_at` or after never ends, so its upload can't either.
 struct Picked {
+    name: &'static str,
     bytes: Vec<u8>,
     len: usize,
     stalls_at: u64,
@@ -23,6 +24,7 @@ impl Picked {
     fn of(len: usize) -> Self {
         let bytes = (0..=u8::MAX).cycle().take(len).collect();
         Self {
+            name: "guide.pdf",
             bytes,
             len,
             stalls_at: u64::MAX,
@@ -38,6 +40,10 @@ impl Picked {
 }
 
 impl Slices for Picked {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
     fn descriptor(&self) -> UploadFile {
         UploadFile {
             bytes: u64::try_from(self.len).expect("a short file"),
@@ -93,6 +99,33 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
         smol::future::or(held, timeout).await,
         "{what} took over 10 s"
     );
+}
+
+/// A page must omit the new field entirely until the peer advertises it.
+#[test]
+fn page_names_follow_the_connection() {
+    for named in [false, true] {
+        let fake = FakeDaemon::start(Script::default());
+        if named {
+            fake.enable_named_uploads();
+        } else {
+            fake.enable_uploads();
+        }
+        block_on(async {
+            let (daemon, _events) = Daemon::connect(fake.target()).await.unwrap();
+            let picks = ["guide.pdf", "", "   ", "../private", ".."].map(|name| Picked {
+                name,
+                ..Picked::of(1)
+            });
+            let files = upload_to(&daemon, &picks, pending(), |_| {}).await.unwrap();
+            assert!(files[0]
+                .uri
+                .ends_with(if named { "/guide.pdf" } else { "/0" }));
+            for (index, file) in files.iter().enumerate().skip(1) {
+                assert!(file.uri.ends_with(&format!("/{index}")), "{}", file.uri);
+            }
+        });
+    }
 }
 
 /// Empty, exact and uneven last parts all arrive whole and in order.

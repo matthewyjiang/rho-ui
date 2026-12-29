@@ -65,6 +65,7 @@ impl Draft {
 
     pub fn leave(self) {
         self.abandoned.set(true);
+        self.attachments.cancel();
         self.live.open.set(None);
         if !self.locked()
             && self.text.with(String::is_empty)
@@ -159,6 +160,12 @@ impl Draft {
                 self.live.retry();
                 return;
             }
+            if !self
+                .attachments
+                .supported(&self.live.client.get(), &target.machine)
+            {
+                return;
+            }
             self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());
@@ -197,6 +204,20 @@ impl Draft {
                 })
             });
         };
+        // While the draft is on screen, a reconnect only looks up its receipt.
+        effect(move || {
+            let connected = self.live.machines().with(|rows| {
+                rows.iter().any(|row| {
+                    row.state == ConnectionState::Connected
+                        && self
+                            .destination
+                            .with(|d| d.as_ref().is_some_and(|d| d.machine == row.saved.id))
+                })
+            });
+            if connected && self.attachments.uncertain() && !self.attachments.uncheckable() {
+                untracked(send);
+            }
+        });
         view()
             .flex_1()
             .child(self.header(back))
@@ -208,6 +229,7 @@ impl Draft {
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),
+                move || self.pending.set(None),
                 move |choice| self.choose(choice),
                 send,
             ))
@@ -276,6 +298,16 @@ impl Draft {
             // would not retry and its timeline would have no reader.
             client.timeline(machine, &opened.session)?;
             self.pending.set(Some((opened.clone(), send.clone())));
+            if self.attachments.has_files() {
+                let sent = self
+                    .attachments
+                    .upload(&client, machine, &opened.session, &send.text, None)
+                    .await;
+                if !self.attachments.uncertain() || sent {
+                    self.pending.set(None);
+                }
+                return Ok(sent.then_some(open));
+            }
             let sent = client
                 .prompt(
                     machine,

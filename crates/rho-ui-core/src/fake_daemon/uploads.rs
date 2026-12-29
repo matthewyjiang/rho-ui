@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use rho_protocol::{
     methods::{
-        UploadAbortParams, UploadAbortResponse, UploadBeginParams, UploadBeginResponse,
+        NamedUploadBeginParams, UploadAbortParams, UploadAbortResponse, UploadBeginResponse,
         UploadBudget, UploadDigest, UploadFinishParams, UploadFinishResponse, UploadId,
         UploadLimit, UploadWriteParams, UploadWriteResponse, UploadedAttachment,
     },
@@ -19,6 +19,7 @@ use super::{hold, service::Fake, Answers, FakeDaemon};
 #[derive(Default, Debug)]
 pub(super) struct Uploads {
     next: u64,
+    pub(super) names: bool,
     pub(super) lose_prompt_reply: bool,
     pub(super) looked_up: bool,
     sessions: Vec<String>,
@@ -89,6 +90,14 @@ impl FakeDaemon {
             .is_some_and(|uploads| uploads.looked_up)
     }
 
+    /// Accept synthetic basenames in separate virtual folders per file.
+    pub fn enable_named_uploads(&self) {
+        self.service.lock().uploads = Some(Uploads {
+            names: true,
+            ..Uploads::default()
+        });
+    }
+
     /// Advertise session uploads to subsequent connections, returning
     /// generated Windows links, including to a Unix client.
     pub fn enable_uploads(&self) {
@@ -105,10 +114,10 @@ fn refused() -> RpcError {
     reason = "the in-memory peer needs no disk waits"
 )]
 impl UploadService for Fake {
-    async fn begin(
+    async fn begin_named(
         &self,
         _: Caller,
-        params: UploadBeginParams,
+        params: NamedUploadBeginParams,
     ) -> Result<UploadBeginResponse, RpcError> {
         let mut state = self.lock();
         let uploads = state.uploads.as_mut().ok_or_else(refused)?;
@@ -130,7 +139,13 @@ impl UploadService for Fake {
                 let suffix = file
                     .extension
                     .map_or_else(String::new, |ext| format!(".{ext}"));
-                let path = format!(r"C:\Rho UI\{}\{i}{suffix}", uploads.next);
+                let path = match file.name {
+                    Some(name) if uploads.names => {
+                        format!(r"C:\Rho UI\{}\{i}\{name}", uploads.next)
+                    }
+                    Some(_) => return Err(refused()),
+                    None => format!(r"C:\Rho UI\{}\{i}{suffix}", uploads.next),
+                };
                 let file = UploadedAttachment::new(HostPath::new(path), file.bytes);
                 file.map_err(|_| refused()).map(|file| Receiving {
                     file,

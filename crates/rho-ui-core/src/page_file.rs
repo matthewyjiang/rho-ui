@@ -83,7 +83,7 @@ impl SelectedFile {
 
     /// Its name, on one line and without a path.
     pub fn name(&self) -> &str {
-        &self.source.name
+        self.source.name()
     }
 
     /// Its length in bytes when it was given.
@@ -113,7 +113,7 @@ impl SelectedFile {
 
     /// The file sent whole as `text`.
     pub fn with_text(self, text: String) -> AttachedFile {
-        AttachedFile::resource(self.source.uri(), text)
+        AttachedFile::picked_text(self.source.uri(), text)
     }
 
     /// The file uploaded on Send.
@@ -124,7 +124,7 @@ impl SelectedFile {
 
 pub(crate) struct Source {
     id: u64,
-    name: String,
+    name: Option<String>,
     kind: Kind,
 }
 
@@ -151,6 +151,10 @@ impl Drop for Source {
 }
 
 impl Source {
+    pub(crate) fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or("file")
+    }
+
     fn new(name: &str, kind: Kind) -> Self {
         static GIVEN: AtomicU64 = AtomicU64::new(0);
         Self {
@@ -168,7 +172,7 @@ impl Source {
     }
 
     pub(crate) fn uri(&self) -> String {
-        format!("{GIVEN_TO_PAGE}{}", self.name)
+        format!("{GIVEN_TO_PAGE}{}", self.name())
     }
 }
 
@@ -182,8 +186,12 @@ impl Upload {
 }
 
 impl Slices for Upload {
+    fn name(&self) -> &str {
+        self.0.name.as_deref().unwrap_or_default()
+    }
+
     fn descriptor(&self) -> UploadFile {
-        let extension = upload_extension(Path::new(&self.0.name));
+        let extension = upload_extension(Path::new(self.0.name()));
         UploadFile {
             bytes: self.0.bytes(),
             extension,

@@ -55,6 +55,7 @@ enum Page {
 /// The phone home and its open session.
 #[component]
 pub fn App() -> impl IntoElement {
+    attachments::upload::cleanup();
     startup(machines::load)
 }
 

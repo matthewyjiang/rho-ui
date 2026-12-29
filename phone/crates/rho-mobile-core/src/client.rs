@@ -11,6 +11,7 @@ mod events;
 pub(crate) mod icons;
 pub(crate) mod settings;
 pub(crate) mod terminal;
+pub(crate) mod upload;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},

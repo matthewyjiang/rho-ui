@@ -16,6 +16,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         open.settings,
         element_ref(),
         move || (open.busy.get(), open.awaiting_attachments()),
+        || (),
         move |choice| open.choose(choice),
         move || {
             let stop = open.running()
@@ -29,12 +30,17 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "two composer owners share one editor"
+)]
 pub(crate) fn compose(
     open: Option<Open>,
     (draft, attachments): (Signal<String>, crate::attachments::Attachments),
     settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     editor: ElementRef,
     busy: impl Fn() -> (bool, bool) + Copy + 'static,
+    edit: impl Fn() + Copy + 'static,
     choose: impl Fn(rho_mobile_core::Setting) -> Option<rho_mobile_core::ModelPick> + Copy + 'static,
     send: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
@@ -64,7 +70,11 @@ pub(crate) fn compose(
     let empty = move || attachments.is_empty() && draft.with(|text| text.trim().is_empty());
     let stop = move || running() && empty();
     let label = move || {
-        if starting() || attachments.loading() {
+        if attachments.uploading() {
+            "Cancel upload"
+        } else if attachments.uncertain() {
+            "Check delivery"
+        } else if starting() || attachments.loading() {
             "Opening"
         } else if stop() {
             "Stop"
@@ -75,6 +85,10 @@ pub(crate) fn compose(
         }
     };
     let submit = move || {
+        if attachments.uploading() {
+            attachments.cancel();
+            return;
+        }
         if stop() {
             if sent
                 .get()
@@ -83,6 +97,24 @@ pub(crate) fn compose(
                 send();
             }
         } else if !empty() {
+            if attachments.editing_uncertain() {
+                spawn(async move {
+                    let choice = nsh_base::alert_dialog()
+                        .title("Send again?")
+                        .description("Rho may already have this message.")
+                        .cancel("cancel", "Cancel")
+                        .action("send", "Send again")
+                        .show()
+                        .await;
+                    if choice.is_ok_and(|c| c.action.as_deref() == Some("send"))
+                        && attachments.editing_uncertain()
+                        && !adding()
+                    {
+                        send();
+                    }
+                });
+                return;
+            }
             send();
             sent.set(Some(time::now()));
             editor.commit_composition();
@@ -144,7 +176,10 @@ pub(crate) fn compose(
                         .focusable(false)
                         .accessibility_label(move || Some(SharedString::from(label())))
                         .disabled(move || {
-                            busy().0 || attachments.loading() || (empty() && !running())
+                            (busy().0 && !attachments.uploading())
+                                || attachments.uncheckable()
+                                || attachments.loading()
+                                || (empty() && !running())
                         })
                         .active(|s| s.opacity(0.8))
                         .size(px(48.0))
@@ -181,6 +216,15 @@ pub(crate) fn compose(
                                             .size(px(22.))
                                             .tint_color(|| theme().primary_foreground)
                                             .when(!reduce_motion(), |i| i.animate_spin())
+                                    },
+                                ))
+                                .child(when(
+                                    move || attachments.uploading(),
+                                    || {
+                                        text("×")
+                                            .absolute()
+                                            .text_size(px(15.))
+                                            .text_color(|| theme().primary_foreground)
                                     },
                                 ))
                                 .child(
@@ -252,6 +296,7 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
+        .child(attachments.unknown(move || busy().0, edit))
         .child(attachments.warning())
         .child(card)
 }

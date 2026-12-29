@@ -204,10 +204,11 @@ impl Draft {
     }
 
     fn excluded(self, machine: &str) -> bool {
-        self.pending.with(Option::is_some)
-            && self
-                .destination
-                .with(|d| d.as_ref().is_some_and(|d| d.machine == machine))
+        self.attachments.uncertain()
+            || self.pending.with(Option::is_some)
+                && self
+                    .destination
+                    .with(|d| d.as_ref().is_some_and(|d| d.machine == machine))
     }
 
     fn sheet(self, offers: Offers, showing: Signal<bool>) -> impl IntoElement {

@@ -115,20 +115,24 @@ fn sent_message_keeps_the_text_filename_and_rotates_all_four_photo_inputs_withou
 }
 
 #[test]
-fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
+fn larger_text_files_need_uploads_and_scans_fit_from_files_or_paste() {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let text = "P1: fix the crash";
     let file = PickedFile::new("todo.txt", "text/plain", text.as_bytes().to_vec().into());
     let item = super::prepare(Source::Files, &file).unwrap();
     assert!(matches!(
-        item.attachment.as_ref(),
+        item.inline().unwrap().as_ref(),
         rho_mobile_core::OutgoingAttachment::Resource { text: body, .. } if body == text
     ));
-    let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
-    assert_eq!(
-        super::prepare(Source::Files, &notes).err().as_deref(),
-        Some("312 KiB · limit 200 KiB")
+    let named = PickedFile::new("Küste 2?#.txt", "text/plain", b"hello".to_vec().into());
+    assert!(
+        matches!(super::prepare(Source::Files, &named), Ok(super::Item::File(f)) if f.name == named.name)
     );
+    let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
+    assert!(matches!(
+        super::prepare(Source::Files, &notes),
+        Ok(super::Item::File(_))
+    ));
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
         .write_image(&[0; 8192 * 2], 8192, 2, image::ExtendedColorType::L8)
@@ -136,7 +140,8 @@ fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
     let scan = PickedFile::new("scan.png", "image/png", bytes.into());
     for source in [Source::Files, Source::Paste] {
         let item = super::prepare(source, &scan).unwrap();
-        let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } = item.attachment.as_ref()
+        let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } =
+            item.inline().unwrap().as_ref()
         else {
             panic!("not a picture")
         };
@@ -185,4 +190,110 @@ fn only_the_corner_removes_its_picture() -> Result<(), String> {
     assert_eq!(area.origin, origin + point(px(12.), px(0.)));
     app.press_at(first, point(px(34.), px(10.)))?;
     app.wait_for("text:Second remains")
+}
+
+#[component]
+fn Resend() -> impl IntoElement {
+    let machine = FakeMachine::start();
+    machine.save_session("atlas", "Map");
+    machine.hold_uploads();
+    let client = Arc::new(Client::new());
+    client.connect(&machine.machine("desk".into())).unwrap();
+    let machine = stored(machine);
+    let open = Open::new(
+        signal_with(client.clone(), SignalEquals::Never),
+        "desk".into(),
+        "atlas".into(),
+    );
+    spawn(async move {
+        open.attach().await;
+        while !open.writable() {
+            open.apply(client.next_event().await);
+            open.refresh_settings();
+        }
+        open.draft.set("Check the map".into());
+        let file = PickedFile::new("map.pdf", "application/pdf", vec![0; 100].into());
+        open.attachments.receive(Source::Files, vec![file]).await;
+        open.attachments.transfer.set(super::upload::State::Editing);
+    });
+    view()
+        .child(crate::composer::composer(
+            open,
+            element_ref(),
+            Owner::current(),
+        ))
+        .child(text(move || {
+            if !open.busy.get()
+                && !open.attachments.loading()
+                && open.attachments.editing_uncertain()
+                && open.draft.get() == "Check the map"
+                && machine.with(|m| m.prompts("atlas")) == 0
+            {
+                "Needs confirmation"
+            } else {
+                "Waiting"
+            }
+        }))
+}
+
+/// Cancelling the second attempt says nothing about the first delivery.
+#[test]
+fn cancelling_a_resend_keeps_the_draft_and_the_next_send_requires_confirmation()
+-> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<Resend>())).unwrap();
+    app.answer_dialogs_myself();
+    let confirm = |app: &mut Headless| {
+        app.wait_until(
+            "duplicate warning",
+            std::time::Duration::from_secs(3),
+            |s| !s.dialogs().is_empty(),
+        )
+    };
+    app.wait_for("text:Needs confirmation")?;
+    app.press("id:send")?;
+    confirm(&mut app)?;
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("Send again".into()))?;
+    app.wait_for("label:Cancel upload")?;
+    app.press("id:send")?;
+    app.wait_for("label:Remove attachment 1")?;
+    app.wait_for("text:Needs confirmation")?;
+    app.press("id:send")?;
+    confirm(&mut app)
+}
+
+/// Binary, text, and normalized pictures picked in Files share one budget.
+#[test]
+fn files_count_original_sizes_and_report_a_single_excess_byte() {
+    let text = PickedFile::new("notes.txt", "text/plain", vec![b'x'].into());
+    let photo = PickedFile::new("photo.jpg", "image/jpeg", tagged_photo().into());
+    for file in [text, photo] {
+        assert_eq!(
+            super::prepare(Source::Files, &file)
+                .unwrap()
+                .selected_bytes(),
+            file.data.len() as u64
+        );
+    }
+    let over = PickedFile::too_large("map.pdf", "application/pdf", (20 << 20) + 1);
+    assert_eq!(
+        super::prepare(Source::Files, &over).err().as_deref(),
+        Some("20971521 bytes · limit 20.0 MiB")
+    );
+}
+
+/// A renamed photo we can't normalize must not fall back to a verbatim file upload.
+#[test]
+fn unsupported_photos_do_not_bypass_metadata_removal() {
+    for data in [
+        b"II*\0\x08\0\0\0".as_slice(),
+        b"\0\0\0\x18ftypheic",
+        b"BM\0\0\0\0",
+        b"\0\0\0\x18ftyphevc",
+        b"\0\0\0\x14ftypisom\0\0\0\0heic",
+        b"\0\0\0\x0cjP  \r\n\x87\n",
+        b"\xff\x4f\xff\x51",
+    ] {
+        let file = PickedFile::new("map.bin", "application/octet-stream", data.to_vec().into());
+        assert!(super::prepare(Source::Files, &file).is_err());
+    }
 }

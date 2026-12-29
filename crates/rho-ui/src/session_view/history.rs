@@ -298,7 +298,7 @@ impl Back {
                 return true;
             }
             if let Attachment::File(file) = attachment {
-                gone.push(file.name().to_owned().into());
+                gone.push(crate::attachments::file_label(file));
             }
             false
         });
