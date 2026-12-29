@@ -133,7 +133,7 @@ fn a_suggestion_gives_way() {
 
     let message = ui.bounds_of("user-0");
     ui.select_and_copy(message);
-    ui.click("add-to-prompt");
+    ui.click("composer-offer");
     assert!(!shows(&mut ui), "a passage is quoted");
     ui.click("composer-quote-1-remove");
     assert!(shows(&mut ui), "the quote is removed");

@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
     diff::{
         Diff, DiffEvent, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide,
@@ -30,13 +30,15 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
+use rho_ui_core::PullRequestId;
 
 use super::group::{split, Group};
 use crate::{
+    composer::{self, offer_selected, ComposerState, Quoted, Quotes},
     design::space,
     held_menu::{HeldMenu, HeldMenuExt as _},
     highlight,
@@ -44,6 +46,7 @@ use crate::{
     right_panel::{
         follow::{follow, Followed},
         links::TabLinks,
+        quoted_lines::{find, Line, Of, Place},
     },
 };
 
@@ -52,20 +55,32 @@ use crate::{
 type TopHeader = Rc<RefCell<Option<(Pixels, SharedString)>>>;
 
 /// Where the files listed are.
+#[derive(Clone)]
 enum Files {
     /// In the session's folder, whose links offer each its menu.
     OnDisk(TabLinks),
     /// In a pull request. Their names end as far from the panel's side as
     /// the rest of its page.
-    InPullRequest { inset: Rems },
+    InPullRequest {
+        inset: Rems,
+        /// Which, as a message names it.
+        name: SharedString,
+        links: TabLinks,
+    },
 }
 
 impl Files {
+    fn links(&self) -> &TabLinks {
+        match self {
+            Self::OnDisk(links) | Self::InPullRequest { links, .. } => links,
+        }
+    }
+
     /// What a pull request's page keeps at the sides.
     fn inset(&self) -> Option<Rems> {
         match *self {
             Self::OnDisk(_) => None,
-            Self::InPullRequest { inset } => Some(inset),
+            Self::InPullRequest { inset, .. } => Some(inset),
         }
     }
 
@@ -127,6 +142,7 @@ pub(in crate::right_panel) struct ChangesView {
     /// go as far up as asked, so the first draw may start in the file it
     /// went to and the second in one before.
     landing: u8,
+    pointer: Rc<RefCell<Pointer>>,
 }
 
 impl ChangesView {
@@ -136,8 +152,14 @@ impl ChangesView {
     }
 
     /// One of the files a pull request changes, which needn't be on disk.
-    pub(in crate::right_panel) fn of_pull_request(inset: Rems, cx: &mut Context<'_, Self>) -> Self {
-        Self::of(Files::InPullRequest { inset }, cx)
+    pub(in crate::right_panel) fn of_pull_request(
+        id: &PullRequestId,
+        inset: Rems,
+        links: TabLinks,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let name = id.to_string().into();
+        Self::of(Files::InPullRequest { inset, name, links }, cx)
     }
 
     fn of(files: Files, cx: &mut Context<'_, Self>) -> Self {
@@ -152,13 +174,14 @@ impl ChangesView {
             at: None,
             sought: None,
             landing: 0,
+            pointer: Rc::default(),
         }
     }
 
     /// Keeps `inset` at the sides of the names of a pull request's files.
     pub(in crate::right_panel) fn set_inset(&mut self, inset: Rems) {
-        if let Files::InPullRequest { .. } = *self.files {
-            self.files = Rc::new(Files::InPullRequest { inset });
+        if let Files::InPullRequest { inset: now, .. } = Rc::make_mut(&mut self.files) {
+            *now = inset;
         }
     }
 
@@ -322,6 +345,12 @@ impl ChangesView {
         if focused {
             window.focus(&self.state.focus_handle(cx), cx);
         }
+        // What was offered may have other numbers now, or be gone.
+        let this = cx.entity();
+        let is_offered = |it: Entity<ComposerState>| it.read(cx).is_offered_by(this.entity_id());
+        if self.composer(cx).is_some_and(is_offered) {
+            window.defer(cx, move |window, cx| offer_selected(&this, window, cx));
+        }
     }
 
     /// The text at the top of the view: a line, or a file's path; and the
@@ -346,6 +375,183 @@ impl ChangesView {
         let folded = folded.filter(|path| folds.contains(*path));
         let folded = folded.map(ToString::to_string).collect();
         (top, folded)
+    }
+}
+
+/// Where in the changes the pointer selects text: Kit tells no lines of that.
+#[derive(Default)]
+struct Pointer {
+    is_down: bool,
+    /// The line of the letter it is over.
+    over: Option<DiffLinePosition>,
+    /// The line of the last letter it was over while it was down.
+    selected: Option<DiffLinePosition>,
+}
+
+impl Pointer {
+    fn hover(&mut self, over: Option<DiffLinePosition>) {
+        if self.is_down && over.is_some() {
+            self.selected.clone_from(&over);
+        }
+        self.over = over;
+    }
+
+    fn press(&mut self) {
+        self.is_down = true;
+        self.selected.clone_from(&self.over);
+    }
+}
+
+impl Quotes for ChangesView {
+    fn composer(&self, cx: &App) -> Option<Entity<ComposerState>> {
+        self.files.links().composer(cx)
+    }
+
+    fn quoted(&self, _: &mut Window, cx: &mut App) -> Option<Quoted> {
+        let state = self.state.read(cx);
+        let text = state.selected_text(cx);
+        let trimmed = text.trim_end_matches('\n');
+        if let Some(range) = state.selected_lines() {
+            let file = file_at(state.files(), range.path())?;
+            let lines = lines_in(file, &range)?;
+            return self.in_file(file, cx, |place| {
+                // Kit tells which lines are removed, but not which of those
+                // before the change are still there.
+                if is_before(&range) && lines.len() < trimmed.split('\n').count() {
+                    let (first, last) = (range.start(), range.end());
+                    return Some(place.quote_before(first.min(last), first.max(last), trimmed));
+                }
+                place.quote(&lines)
+            });
+        }
+        if trimmed.trim().is_empty() {
+            return None;
+        }
+        let at = self.pointer.borrow().selected.clone();
+        let file = if let Some(at) = &at {
+            file_at(state.files(), at.path())
+        } else {
+            // A finger's selection.
+            let mut files = state.files().iter().filter(|file| has_text(file, trimmed));
+            files.next().filter(|_| files.next().is_none())
+        };
+        let Some(file) = file else {
+            return Quoted::passage(trimmed);
+        };
+        let lines = lines_of(file, trimmed, at.as_ref());
+        self.in_file(file, cx, |place| match lines {
+            Some(lines) => place.quote(&lines),
+            None => place.quote_text(trimmed),
+        })
+    }
+
+    fn deselect(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        (self.state).update(cx, |state, cx| state.set_selected_lines(None, cx));
+        TextSelection::clear(window, cx);
+    }
+}
+
+impl ChangesView {
+    /// Has `quote` quote lines of `file`.
+    fn in_file(
+        &self,
+        file: &DiffFile,
+        cx: &App,
+        quote: impl FnOnce(Place<'_>) -> Option<Quoted>,
+    ) -> Option<Quoted> {
+        let (name, path) = split(file.path());
+        let (path, of) = match &*self.files {
+            Files::OnDisk(links) => {
+                let group = self.groups.iter().find(|it| it.name.as_deref() == name)?;
+                (links.path_in(&group.top, path, cx)?, Of::File)
+            }
+            Files::InPullRequest { name, .. } => (path.to_owned(), Of::PullRequest(name)),
+        };
+        let language = file.language();
+        quote(Place {
+            path: &path,
+            of,
+            language: &language,
+        })
+    }
+}
+
+/// Whether `range` is numbered as the file was before the change.
+fn is_before(range: &DiffLineRange) -> bool {
+    (range.side(), range.end_side()) == (DiffSide::Original, DiffSide::Original)
+}
+
+fn file_at<'a>(files: &'a [DiffFile], path: &SharedString) -> Option<&'a DiffFile> {
+    files.iter().find(|file| file.path() == path)
+}
+
+/// The lines of `file` and those removed from it, in the change's order.
+fn all_lines(file: &DiffFile) -> impl Iterator<Item = Line<'_>> {
+    file.source_lines().map(|(at, text)| Line {
+        number: at.line(),
+        is_removed: at.side() == DiffSide::Original,
+        text,
+    })
+}
+
+/// Those of them that `range` selects. On one side alone, the other's aren't.
+fn lines_in<'a>(file: &'a DiffFile, range: &DiffLineRange) -> Option<Vec<Line<'a>>> {
+    let ends = [
+        (range.side(), range.start()),
+        (range.end_side(), range.end()),
+    ]
+    .map(|(side, line)| (side == DiffSide::Original, line));
+    let [(is_removed, start), (is_end_removed, end)] = ends;
+    if is_removed == is_end_removed {
+        let numbers = start.min(end)..=start.max(end);
+        let lines = all_lines(file)
+            .filter(|line| line.is_removed == is_removed && numbers.contains(&line.number));
+        return Some(lines.collect());
+    }
+    let lines: Vec<_> = all_lines(file).collect();
+    let [a, b] = ends.map(|end| {
+        lines
+            .iter()
+            .position(|line| (line.is_removed, line.number) == end)
+    });
+    let (a, b) = (a?, b?);
+    Some(lines[a.min(b)..=a.max(b)].to_vec())
+}
+
+/// Whether `text` is somewhere on one side of `file`.
+fn has_text(file: &DiffFile, text: &str) -> bool {
+    [false, true].into_iter().any(|is_removed| {
+        let lines = all_lines(file).filter(|line| line.is_removed == is_removed);
+        let lines: Vec<_> = lines.map(|line| line.text).collect();
+        lines.join("\n").contains(text)
+    })
+}
+
+/// Those that `text`, selected by its letters, is in, on one side as Kit
+/// selects it: at `pointed` or, if that isn't known, where it only is once.
+fn lines_of<'a>(
+    file: &'a DiffFile,
+    text: &str,
+    pointed: Option<&DiffLinePosition>,
+) -> Option<Vec<Line<'a>>> {
+    let on_side = |is_removed| {
+        let lines: Vec<_> = all_lines(file)
+            .filter(|line| line.is_removed == is_removed)
+            .collect();
+        let near = pointed.map(|at| {
+            let before = lines.iter().take_while(|line| line.number < at.line());
+            before.count()
+        });
+        let texts: Vec<_> = lines.iter().map(|line| line.text).collect();
+        let (first, last) = find(&texts, text, near)?;
+        Some(lines[first..=last].to_vec())
+    };
+    match pointed.map(DiffLinePosition::side) {
+        Some(side) => on_side(side == DiffSide::Original),
+        None => match (on_side(false), on_side(true)) {
+            (Some(_), Some(_)) => None,
+            (there, removed) => there.or(removed),
+        },
     }
 }
 
@@ -692,6 +898,10 @@ impl Render for ChangesView {
         let (at, this) = (self.at.clone(), cx.weak_entity());
         let is_landing = self.landing > 0;
         let is_on_disk = matches!(*self.files, Files::OnDisk(_));
+        let pointer = Rc::clone(&self.pointer);
+        let (pressed, released) = (Rc::clone(&pointer), Rc::clone(&pointer));
+        let released_out = Rc::clone(&pointer);
+        let view = composer::follow(view.relative(), self, window, cx);
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
         let header = Rc::new(Header {
@@ -703,6 +913,11 @@ impl Render for ChangesView {
             changes: self.state.focus_handle(cx),
         });
         view.size_full()
+            .capture_any_mouse_down(move |_, _, _| pressed.borrow_mut().press())
+            .capture_any_mouse_up(move |_, _, _| released.borrow_mut().is_down = false)
+            .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
+                released_out.borrow_mut().is_down = false;
+            })
             // Runs before the rows inside are laid out and placed, but after
             // the header pinned over them is made.
             .on_prepaint(move |_, _, _| {
@@ -713,6 +928,10 @@ impl Render for ChangesView {
                 &self.state,
                 Diff::new(&self.state)
                     .soft_wrap(true)
+                    .on_text_hover(move |at, _, _, _| {
+                        let at = at.map(|at| at.position().clone());
+                        pointer.borrow_mut().hover(at);
+                    })
                     .render_header({
                         let header = Rc::clone(&header);
                         move |file, window, cx| match heading(&header.groups, file.path()) {

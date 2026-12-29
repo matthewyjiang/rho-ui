@@ -953,6 +953,7 @@ impl PullRequestSurface {
                 .map(Into::into),
             others: header::other_repositories(summary),
             inset,
+            links: self.links.clone(),
         };
         let id = summary.id.clone();
         if let Some(changes) = &self.pr_mut(&id).changes {

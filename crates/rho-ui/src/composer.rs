@@ -14,9 +14,9 @@
 //! copied file. Each has a remove control on hover; Backspace in the empty
 //! text box removes the last.
 //!
-//! Text the user adds from the transcript (see [`ComposerState::add_quote`])
-//! shows as quotes above the text, each with a remove control, and goes
-//! before the text as Markdown block quotes.
+//! What the user adds with **Add to prompt** ([`quotes`]) shows as chips above
+//! the text, each with a remove control, and goes before the text as Markdown
+//! block quotes.
 //!
 //! Typing a slash command at the start of the text, or a `$skill` anywhere
 //! in it, opens a menu of the session's names that complete it, floating
@@ -35,10 +35,12 @@
 //! suggested next message ([`suggestion`]).
 
 mod mcp;
+mod quotes;
 mod suggestion;
 mod unsent;
 
 pub(crate) use mcp::McpLink;
+pub(crate) use quotes::{add_to_prompt, follow, offer_selected, render_bar, Quoted, Quotes};
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -143,8 +145,10 @@ impl Delivery {
 pub(crate) struct ComposerState {
     input: Entity<TextareaState>,
     attachments: Vec<Item>,
-    /// Passages quoted from the transcript, in the order added.
-    quotes: Vec<Quote>,
+    /// What is quoted, in the order added.
+    quotes: Vec<quotes::Quote>,
+    /// What is selected, for the user to quote.
+    offer: Option<quotes::Offer>,
     /// Names the next attachment or quote. Never reused, so a card keeps
     /// its identity as others come and go.
     next_id: u64,
@@ -211,12 +215,6 @@ struct Item {
     order: u64,
     attachment: Attachment,
     preview: Preview,
-}
-
-/// A passage quoted from the transcript.
-struct Quote {
-    id: u64,
-    text: String,
 }
 
 /// What is being typed at the cursor that the menu can complete.
@@ -374,6 +372,7 @@ impl ComposerState {
             input,
             attachments: Vec::new(),
             quotes: Vec::new(),
+            offer: None,
             next_id: 0,
             refusal: None,
             delivery: None,
@@ -788,6 +787,11 @@ impl ComposerState {
             && self.input.read(cx).value().is_empty()
     }
 
+    /// Whether a row of cards shows the attachments.
+    fn has_cards(&self) -> bool {
+        !self.attachments.is_empty() || !self.reads.is_empty()
+    }
+
     /// How many quotes and attachments the message has, with those still read.
     fn added(&self) -> usize {
         self.quotes.len() + self.attachments.len() + self.reads.len()
@@ -841,24 +845,10 @@ impl ComposerState {
     /// attachments.
     pub(crate) fn prompt(&self, cx: &App) -> Prompt {
         let typed = self.input.read(cx).value();
-        let quotes = self.quotes.iter().map(|quote| quote.text.as_str());
+        let quotes = self.quotes.iter().map(|quote| quote.quoted.text.as_str());
         let text = with_quotes(quotes, typed.trim());
         let attachments = self.attachments.iter().map(|item| item.attachment.clone());
         Prompt::new(text, attachments.collect())
-    }
-
-    /// Quotes `text` above the composer's text box, after any quoted
-    /// already; see [`trim_quote`]. Blank text adds nothing.
-    pub(crate) fn add_quote(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        let Some(text) = trim_quote(text) else {
-            return;
-        };
-        self.next_id += 1;
-        self.quotes.push(Quote {
-            id: self.next_id,
-            text: text.to_owned(),
-        });
-        cx.notify();
     }
 
     /// Removes quote `id`.
@@ -1514,7 +1504,7 @@ impl Composer {
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
         let draft = SharedString::from(with_quotes(
-            state.quotes.iter().map(|quote| quote.text.as_str()),
+            state.quotes.iter().map(|quote| quote.quoted.text.as_str()),
             &text,
         ));
         let most =
@@ -1629,48 +1619,6 @@ impl Composer {
         )
     }
 
-    /// The quotes, each a muted passage of up to three lines with its
-    /// remove control.
-    fn render_quotes(&self, cx: &App) -> Option<impl IntoElement> {
-        let quotes = &self.state.read(cx).quotes;
-        if quotes.is_empty() {
-            return None;
-        }
-        let rows = quotes.iter().map(|quote| {
-            let (id, state) = (quote.id, self.state.clone());
-            h_flex()
-                .id(SharedString::from(format!("composer-quote-{id}")))
-                .test_support()
-                .aria_label(SharedString::from(quote.text.clone()))
-                .items_start()
-                .gap_2()
-                .pl_2()
-                .border_l_2()
-                .border_color(cx.theme().ring)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .line_clamp(3)
-                        .child(quote.text.clone()),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("composer-quote-{id}-remove")))
-                        .custom(ghost_on_secondary(cx))
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .accessibility_label("Remove quote")
-                        .tooltip("Remove quote")
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |state, cx| state.remove_quote(id, cx));
-                        }),
-                )
-        });
-        Some(v_flex().gap(space::PART).children(rows))
-    }
-
     /// How many lines the text shows, and how quotes and attachments do. A phone
     /// on its side has no room for them even without a keyboard, so there the box
     /// gets taller for a row of them.
@@ -1678,7 +1626,13 @@ impl Composer {
         if Room::of(window) != Room::Page {
             return (MAX_ROWS, Added::Whole);
         }
-        let [around, line, gap, least] = [AROUND_TEXT, LINE, space::SIBLING, LEAST_ADDED]
+        let state = self.state.read(cx);
+        let least = if state.has_cards() {
+            LEAST_ADDED
+        } else {
+            quotes::CHIP
+        };
+        let [around, line, gap, least] = [AROUND_TEXT, LINE, space::SIBLING, least]
             .map(|size| size.to_pixels(window.rem_size()));
         let rows_in = |room: Pixels| {
             let fits = (LEAST_ROWS..=MAX_ROWS)
@@ -1688,7 +1642,7 @@ impl Composer {
         };
         let most = window.viewport_size().height * self.page_share;
         let room = most - touch_size(FOOTER_HEIGHT, window) - around;
-        let added = self.state.read(cx).added();
+        let added = state.added();
         if added == 0 {
             return (rows_in(room), Added::Whole);
         }
@@ -1700,29 +1654,33 @@ impl Composer {
         (rows_in(room - gap - scrolls), Added::Scrolls(scrolls))
     }
 
-    /// The quotes and attachments over the text.
-    fn render_added(&self, fit: Added, cx: &App) -> Option<impl IntoElement> {
-        if self.state.read(cx).added() == 0 {
-            return None;
-        }
+    /// The quotes and attachments over the text, each with a gap under it. It
+    /// is there with none too, for the box to grow from as the first comes.
+    fn render_added(&self, fit: Added, window: &Window, cx: &App) -> impl IntoElement {
+        let room = match fit {
+            Added::Whole | Added::Scrolls(_) => quotes::ForQuotes::Enough,
+            Added::Hidden(_) => quotes::ForQuotes::None,
+        };
+        let cards = match fit {
+            Added::Whole | Added::Scrolls(_) => {
+                self.render_attachments(self.state.read(cx).remote.as_ref(), cx)
+            }
+            Added::Hidden(_) => None,
+        };
         let added = v_flex()
             .id("composer-added")
             .test_support()
             .flex_shrink_0()
-            .gap(space::SIBLING)
-            .children(self.render_quotes(cx))
-            .children(self.render_attachments(self.state.read(cx).remote.as_ref(), cx));
+            .child(self.render_chips(room, window, cx))
+            .children(cards.map(|cards| div().pb(space::SIBLING).child(cards)));
         match fit {
-            Added::Whole => Some(added),
-            Added::Scrolls(most) => Some(
-                added
-                    .max_h(most)
-                    .overflow_y_scroll()
-                    // What scrolls cuts off a focus ring at its edge.
-                    .p(FOCUS_RING)
-                    .m(-FOCUS_RING),
-            ),
-            Added::Hidden(_) => None,
+            Added::Scrolls(most) => added
+                .max_h(most + space::SIBLING.to_pixels(window.rem_size()))
+                .overflow_y_scroll()
+                // What scrolls cuts off a focus ring at its edge.
+                .p(FOCUS_RING)
+                .m(-FOCUS_RING),
+            Added::Whole | Added::Hidden(_) => added,
         }
     }
 
@@ -1817,10 +1775,22 @@ impl Composer {
         )
     }
 
+    /// Whether attachments' cards are first in the box. Kit's remove control
+    /// rides 6px, 0.375 rem at the default rem, above and right of each, in
+    /// room the card keeps for it: that room is part of the box's 0.75 rem
+    /// padding then.
+    fn starts_with_cards(&self, fit: Added, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        state.has_cards() && !state.has_chips() && !matches!(fit, Added::Hidden(_))
+    }
+
     /// The text box, which shows up to `rows` lines, with what takes its
-    /// suggestion.
+    /// suggestion, or adds what is selected.
     fn render_text(&self, rows: usize, window: &mut Window, cx: &mut App) -> Div {
         let suggestion = self.shown_suggestion(cx);
+        let offer = self.render_offer(window, cx);
+        // Its key would be under the offer.
+        let key = (suggestion.clone()).filter(|_| !self.state.read(cx).has_offer());
         self.state.update(cx, |state, cx| {
             state.word(suggestion.as_ref(), window, cx);
             state.set_rows(rows, cx);
@@ -1828,7 +1798,8 @@ impl Composer {
         div()
             .relative()
             .child(self.render_text_box(suggestion.clone(), cx))
-            .children(suggestion.map(|text| self.render_take(text, window, cx)))
+            .children(key.map(|text| self.render_take(text, window, cx)))
+            .children(offer)
     }
 
     /// The text box. An open completion menu takes its keys before the box
@@ -2050,7 +2021,7 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
 impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fits, fit) = self.fit(window, cx);
-        let added = self.render_added(fit, cx);
+        let added = self.render_added(fit, window, cx);
         let refusal = self.render_refusal(Composition::Editable, cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
@@ -2061,11 +2032,7 @@ impl RenderOnce for Composer {
         let one_row = self.takes_one_row(labeled, window);
         let drop_into = self.state.clone();
         let room = Room::of(window);
-        // Kit's remove control rides 6px, 0.375 rem at the default rem,
-        // above and right of each card, in room the card keeps for it. When
-        // the cards come first, that room is part of the box's 0.75 rem
-        // padding.
-        let top = if added.is_some() && self.state.read(cx).quotes.is_empty() {
+        let top = if self.starts_with_cards(fit, cx) {
             rems(0.375)
         } else if one_row {
             space::PART
@@ -2122,7 +2089,6 @@ impl RenderOnce for Composer {
             .id("composer")
             .test_support()
             .w_full()
-            .gap(space::SIBLING)
             .pt(top)
             .map(|composer| match room {
                 Room::Sides => composer.px_3().pb_2(),
@@ -2153,8 +2119,12 @@ impl RenderOnce for Composer {
                 }
             })
             .children(menu)
-            .children(added)
-            .child(over_footer(text_box, footer, room));
+            .child(
+                v_flex()
+                    .w_full()
+                    .child(added)
+                    .child(over_footer(text_box, footer, room)),
+            );
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }
 }
@@ -2225,14 +2195,6 @@ fn external(paths: &ExternalPaths) -> Vec<Picked> {
     files
 }
 
-/// `text` without the blank lines around it, its first line keeping its
-/// indent, as code does; `None` if it is blank.
-fn trim_quote(text: &str) -> Option<&str> {
-    let first = text.find(|c: char| !c.is_whitespace())?;
-    let start = text[..first].rfind('\n').map_or(0, |newline| newline + 1);
-    Some(text[start..].trim_end())
-}
-
 /// `text` and `quotes`, each a Markdown block quote of its own, a blank
 /// line apart. The quotes go first, unless `text` is a slash command, which
 /// rho runs only from the start of a prompt.
@@ -2289,7 +2251,7 @@ mod tests {
         PlatformInfo, PlatformTarget, Render, TestAppContext, TestDispatcher, Window,
     };
 
-    use super::{trim_quote, with_quotes, Composer, ComposerMode, ComposerState};
+    use super::{with_quotes, Composer, ComposerMode, ComposerState};
     use crate::settings::{SendKey, Settings};
     use crate::store::StateDb;
 
@@ -2381,20 +2343,6 @@ mod tests {
         ];
         for (quotes, text, sent) in cases {
             assert_eq!(with_quotes(quotes.iter().copied(), text), sent);
-        }
-    }
-
-    /// A selection loses the blank lines around it, not the indent of its
-    /// first line.
-    #[test]
-    fn a_quote_keeps_its_first_indent() {
-        let cases = [
-            ("  \n\n", None),
-            ("\n  let x = 1;\n  x\n\n", Some("  let x = 1;\n  x")),
-            ("plain ", Some("plain")),
-        ];
-        for (selected, quoted) in cases {
-            assert_eq!(trim_quote(selected), quoted, "{selected:?}");
         }
     }
 }

@@ -39,7 +39,9 @@ use crate::{
     pull_requests::{site_name, PullRequests},
     right_panel::{
         diff::{line_counts, AtFile, ChangesView, LineGone, PATCH_LIMIT},
-        failed_read, message, message_with_action,
+        failed_read,
+        links::TabLinks,
+        message, message_with_action,
     },
 };
 
@@ -68,6 +70,7 @@ pub(super) struct About {
     /// The other repositories it changes.
     pub(super) others: Vec<String>,
     pub(super) inset: Rems,
+    pub(super) links: TabLinks,
 }
 
 /// What the tab shows.
@@ -156,7 +159,8 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let view = cx.new(|cx| ChangesView::of_pull_request(about.inset, cx));
+        let view =
+            cx.new(|cx| ChangesView::of_pull_request(&id, about.inset, about.links.clone(), cx));
         let files = FileList::new(cx.weak_entity());
         let list = cx.new(|cx| ListState::new(files, window, cx));
         let subscriptions = [

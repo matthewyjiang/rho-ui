@@ -27,9 +27,7 @@
 //! conversation, and a composer that writes to the fork alone. Closing its
 //! tab winds it down, then deletes it ([`SessionView::discard`]).
 //!
-//! Text selected in the transcript gets an "Add to prompt" button where the
-//! drag ended, which quotes it above the composer's text box; see
-//! [`ComposerState::add_quote`].
+//! The composer offers to quote text selected in the transcript ([`quote`]).
 //!
 //! The view lives as long as the session is open, across the connection
 //! that follows it: when the daemon stops sending the session's events, as
@@ -132,7 +130,6 @@ use self::back::Back;
 use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::held_rows::{HeldRows, Holder};
-use self::quote::QuoteOffer;
 use self::side_chat::{side_question, Discarding};
 use self::subagent::{OwnJoin, Subagent, Writer};
 use self::waiting::SendRefusal;
@@ -626,8 +623,6 @@ pub(crate) struct SessionView {
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
     plan: Disclosure,
-    /// The offer of the text selected in the transcript to the composer.
-    quote: QuoteOffer,
     /// Where that selection's ends are.
     held_rows: Rc<RefCell<HeldRows>>,
     /// The find bar over the transcript, while open.
@@ -804,7 +799,6 @@ impl SessionView {
             signed_out_turn: None,
             unauthenticated: None,
             plan: Disclosure::default(),
-            quote: QuoteOffer::None,
             held_rows: Rc::default(),
             find: None,
             messages: None,
@@ -4254,7 +4248,6 @@ impl SessionView {
             }))
             // The scrollbar scrolls too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
-            .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
             .child(
                 self.transcript.list(
@@ -5277,6 +5270,11 @@ impl Render for SessionView {
             .test_support()
             .track_focus(self.focus.quiet())
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
+            .capture_key_up(cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)))
+            // macOS tells of no key let go while Cmd is held.
+            .on_modifiers_changed(
+                cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)),
+            )
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {

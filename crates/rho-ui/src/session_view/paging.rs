@@ -35,7 +35,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.hide_quote_while_scrolling(window, cx);
         match &self.messages {
             // A request may take the other half.
             Some(messages) => messages.scroll(key.distance(self.height / 2., window), cx),

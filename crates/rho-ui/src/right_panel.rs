@@ -56,6 +56,7 @@ mod links;
 mod note;
 mod panel;
 mod pull_request;
+mod quoted_lines;
 mod report_read;
 mod tab_mark;
 mod tabs;
@@ -81,8 +82,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity,
-    FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, SessionId};
 
@@ -117,6 +119,7 @@ pub(crate) use self::terminal::{Direction, PaneCommand};
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     bot::Seat,
+    composer::{self, Quotes as _},
     confirm::{Confirmation, Stakes},
     design::{space, Touch as _, CHROME, PANE_INSET, TOOL},
     failure,
@@ -736,6 +739,9 @@ pub(crate) struct RightPanel {
     /// The session on screen, if any, with the subscription that redraws
     /// the panel as it changes.
     session: Option<(SessionKey, Subscription)>,
+    /// The message box whose offer shows at the panel's foot, and what redraws
+    /// the panel as that changes.
+    offers: Option<(EntityId, Subscription)>,
     /// The tab under the pointer, which shows × in place of its icon.
     hovered: Option<TabKey>,
     /// What the Pull request and Agents surfaces read PRs through.
@@ -791,6 +797,7 @@ impl RightPanel {
             unsaved,
             sets: HashMap::new(),
             session: None,
+            offers: None,
             hovered: None,
             prs,
             sidebar,
@@ -2403,6 +2410,29 @@ fn failed_read(
         .into_any_element()
 }
 
+impl RightPanel {
+    /// What is selected in the tab on screen, to add to the message that is
+    /// under the panel. A side chat has its own in sight.
+    fn render_offer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        if !PanelLayout::is_over(cx) || self.side_chat().is_some() {
+            self.offers = None;
+            return None;
+        }
+        let view = self.set()?.view.upgrade()?;
+        let composer = view.read(cx).composer(cx)?;
+        let id = composer.entity_id();
+        if self.offers.as_ref().is_none_or(|(of, _)| *of != id) {
+            let redraws = cx.observe(&composer, |_, _, cx| cx.notify());
+            self.offers = Some((id, redraws));
+        }
+        Some(composer::render_bar(&composer, window, cx))
+    }
+}
+
 impl Render for RightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         cx.defer_in(window, Self::sync_tab);
@@ -2435,6 +2465,7 @@ impl Render for RightPanel {
             })
             .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_offer(window, cx))
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the panel sits in. Over the page, its width is the
             // window's to say.

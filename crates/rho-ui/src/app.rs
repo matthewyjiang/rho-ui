@@ -5614,6 +5614,9 @@ impl Render for RhoApp {
             .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
                 this.filter_sessions(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::AddToPrompt, window, cx| {
+                this.add_to_prompt(window, cx);
+            }))
             .on_action(cx.listener(|this, open: &OpenSurface, window, cx| {
                 this.open_surface(open.0, window, cx);
             }))

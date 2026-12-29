@@ -247,6 +247,7 @@ fn bind_app_keys(cx: &mut App) {
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
         shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
         shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
+        shortcut("secondary-shift-l", AddToPrompt, Some("RhoApp"), cx),
         // Only where a session has the keyboard: a terminal beside it takes
         // these keys itself.
         shortcut("alt-up", PreviousTurn, Some("SessionView"), cx),
@@ -277,6 +278,8 @@ gpui_kit::actions!(
         ShowProject,
         /// Return to the main prompt.
         FocusPrompt,
+        /// Add what is selected to the message, as a quote.
+        AddToPrompt,
         /// Stop the running turn in the focused session.
         StopTurn,
         /// Cycle output streaming without saving.

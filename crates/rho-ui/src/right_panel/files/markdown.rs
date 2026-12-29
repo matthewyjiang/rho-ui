@@ -245,6 +245,11 @@ impl MarkdownPreview {
         });
     }
 
+    /// The text selected in it.
+    pub(super) fn selected_text(&self, cx: &gpui_kit::App) -> String {
+        self.view.read(cx).selected_text()
+    }
+
     /// The text the view shows, for UI tests.
     #[cfg(test)]
     pub(super) fn text(&self) -> &str {
