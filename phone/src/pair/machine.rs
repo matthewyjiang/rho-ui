@@ -132,6 +132,7 @@ impl Page {
                     self.problem.set(None);
                     self.listing.set(false)
                 };
+                let now = crate::rows::minute_clock();
                 let refresh = signal(false);
                 let list = signal(None::<Result<PairedDevices, ()>>);
                 effect(move || {
@@ -192,7 +193,7 @@ impl Page {
                                 }
                                 rows.children(list.devices.into_iter().map(move |device| {
                                     let saved = m.saved.clone();
-                                    device_row(device, move |d| {
+                                    device_row(device, now, move |d| {
                                         self.confirm(
                                             live,
                                             saved.clone(),
@@ -324,21 +325,24 @@ fn message(s: &str) -> impl IntoElement + use<> {
         .text_size(SMALL)
         .text_color(design::removed)
 }
-fn device_row(d: PairedDevice, revoke: impl Fn(PairedDevice) + 'static) -> impl IntoElement {
+fn device_row(
+    d: PairedDevice,
+    now: Signal<std::time::SystemTime>,
+    revoke: impl Fn(PairedDevice) + 'static,
+) -> impl IntoElement {
     let name = if d.this_device {
         "This iPhone".to_owned()
     } else {
         d.name.clone()
     };
-    let status = if d.connected {
-        "Connected".to_owned()
-    } else if let Some(last) = d.last_seen {
-        format!(
-            "Last seen · {}",
-            crate::rows::age(last, std::time::SystemTime::now())
-        )
-    } else {
-        "Offline".to_owned()
+    let status = move || {
+        if d.connected {
+            "Connected".to_owned()
+        } else if let Some(last) = d.last_seen {
+            format!("Last seen · {}", crate::rows::age(last, now.get()))
+        } else {
+            "Offline".to_owned()
+        }
     };
     let mut row = view().min_h(px(76.)).py_2().gap_2();
     let mut info = view().gap_1();

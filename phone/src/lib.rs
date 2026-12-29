@@ -152,6 +152,13 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         page.set(None);
     };
     let removed = move |id: &str| {
+        if let Some(open) = live.open.get_untracked()
+            && open.target.with_untracked(|(machine, _)| machine == id)
+        {
+            shell.set(false);
+            dismiss_keyboard();
+            back();
+        }
         sessions.with(|map| map.retain(|(_, machine, _), _| machine != id));
         if matches!(filter.get(),Some(search::Filter::Machine{id: ref selected,..}) if selected==id)
         {

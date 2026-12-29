@@ -28,14 +28,7 @@ pub fn rows(
 ) -> impl IntoElement {
     let live = use_context::<Live>().unwrap();
     let folded = signal(false);
-    let now = signal(std::time::SystemTime::now());
-    effect(move || {
-        if lifecycle() == nsh_core::platform::Lifecycle::Active {
-            let refresh = move || now.set(std::time::SystemTime::now());
-            refresh();
-            set_interval(std::time::Duration::from_secs(60), refresh);
-        }
-    });
+    let now = minute_clock();
     let lines = computed(move || {
         let filter = filter.get();
         let searching = !query.get().is_empty();
@@ -371,6 +364,18 @@ fn status(
                 .text_size(SMALL)
                 .text_color(color),
         )
+}
+
+pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {
+    let now = signal(std::time::SystemTime::now());
+    effect(move || {
+        if lifecycle() == nsh_core::platform::Lifecycle::Active {
+            let refresh = move || now.set(std::time::SystemTime::now());
+            refresh();
+            set_interval(std::time::Duration::from_secs(60), refresh);
+        }
+    });
+    now
 }
 
 pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
