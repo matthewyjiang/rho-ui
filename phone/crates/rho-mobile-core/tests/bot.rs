@@ -631,54 +631,69 @@ fn opening_a_new_channel_uses_its_bots_selector() {
 }
 
 #[test]
-fn only_the_prompt_shows_when_the_bot_sends_nothing_live_and_on_replay() {
+fn only_a_channel_marks_a_silent_turn_live_and_on_replay() {
+    use rho_ui_core::fake_daemon::REMINDED;
+
     block_on(async {
         let (daemon, _bridge, client) = connected_served("devbox").await;
-        added_bot(&client).await;
-        let chat = client.open_bot("devbox", None).await.unwrap();
-        client.attach("devbox", &chat).await.unwrap();
-        replaced(&client, &chat).await;
-        let id = SessionId::from(chat.as_str());
-        let news = Delivered::Message(
-            Origin::Session {
-                id: "other".into(),
-                title: None,
-                on: None,
-            },
-            "Updated",
-        );
-        daemon.deliver_messages(&id, &[news.clone(), Delivered::Prompt("Ready?")], "Ready");
-        daemon.deliver_messages(&id, std::slice::from_ref(&news), "Note to self");
-        daemon.deliver_messages(&id, &[news], "");
-        daemon.deliver_messages(
-            &id,
-            &[Delivered::Card(&rho_ui_core::fake_daemon::ANSWERED)],
-            "Blue it is",
-        );
-        let timeline = || client.timeline("devbox", &chat).unwrap();
-        let live = within("surface answer", async {
-            loop {
-                let t = timeline();
-                if t.state == rho_mobile_core::TurnState::Idle && t.rows.iter().any(
-                    |row| matches!(row, rho_mobile_core::TimelineRow::Agent{text,..} if text == "Blue it is"),
-                ) {
-                    break t;
+        let agents = setup_discord_channel(&client).await;
+        let private = client.open_bot("devbox", None).await.unwrap();
+        let channel = client
+            .open_bot_channel("devbox", &agents, None)
+            .await
+            .unwrap();
+        for chat in [&private, &channel] {
+            client.attach("devbox", chat).await.unwrap();
+            replaced(&client, chat).await;
+            let id = SessionId::from(chat.as_str());
+            daemon.deliver_messages(&id, &[Delivered::Prompt("Thanks!")], "No reply needed");
+            daemon.deliver_messages(
+                &id,
+                &[Delivered::Message(
+                    Origin::Rho(rho_ui_core::RhoNotice::Restart),
+                    "Go on",
+                )],
+                "",
+            );
+            daemon.deliver_messages(
+                &id,
+                &[
+                    Delivered::Prompt("Ready?"),
+                    Delivered::Card(&REMINDED),
+                    Delivered::Post("", "Yes", Ok(())),
+                ],
+                "Note to self",
+            );
+            let timeline = || client.timeline("devbox", chat).unwrap();
+            let live = within("post after reminder", async {
+                loop {
+                    let t = timeline();
+                    if t.state == rho_mobile_core::TurnState::Idle && t.rows.iter().any(
+                        |row| matches!(row, rho_mobile_core::TimelineRow::Agent{text,..} if text == "Note to self"),
+                    ) {
+                        break t;
+                    }
+                    let _ = client.next_event().await;
                 }
-                let _ = client.next_event().await;
-            }
-        })
-        .await;
-        assert!(live.rows.iter().any(
-            |r| matches!(r, rho_mobile_core::TimelineRow::Agent{text,..} if text == "Note to self")
-        ));
-        let rows = live.bot_chat.unwrap().rows;
-        assert!(
-            matches!(&rows[..], [BotChatRow::Person{text,..}] if text == "Ready?"),
-            "{rows:?}"
-        );
-        client.detach("devbox", &chat).await.unwrap();
-        client.attach("devbox", &chat).await.unwrap();
-        replaced(&client, &chat).await;
-        assert_eq!(timeline().bot_chat.unwrap().rows, rows);
+            }).await;
+            let check = |rows: &[BotChatRow]| {
+                let mut shown = rows.iter();
+                assert!(matches!(shown.next(), Some(BotChatRow::Person { .. })));
+                if chat == &channel {
+                    assert!(
+                        matches!(shown.next(), Some(BotChatRow::Ending { failed: false, text, .. }) if text == "Ended without an answer.")
+                    );
+                }
+                assert!(
+                    matches!(shown.as_slice(), [BotChatRow::Person{..}, BotChatRow::Post{text,..}] if text == "Yes"),
+                    "{rows:?}"
+                );
+            };
+            check(&live.bot_chat.unwrap().rows);
+            client.detach("devbox", chat).await.unwrap();
+            client.attach("devbox", chat).await.unwrap();
+            replaced(&client, chat).await;
+            check(&timeline().bot_chat.unwrap().rows);
+        }
     });
 }
