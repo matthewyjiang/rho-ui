@@ -304,7 +304,7 @@ fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed
     let dir = tempfile::tempdir().unwrap();
     let restart = || Store::open(dir.path().join("drafts"));
     for id in [BoxId::New, target()] {
-        for text in ["", "Map"] {
+        for text in ["Map", ""] {
             restart().write(&id, text, true, None).unwrap();
             assert_eq!(restart().restore(&id), (text.into(), true));
             restart().replace(&id, text).unwrap();
