@@ -189,7 +189,7 @@ impl Pair {
                 nav_page().header_visible(false).on_dismiss(back).child(
                     view()
                         .flex_1()
-                        .bg(design::chrome)
+                        .bg(|| theme().background)
                         .pt_safe_area()
                         .pb(|| keyboard_height().max(safe_area().bottom))
                         .child(crate::header("Pair a machine".into(), back, None))
@@ -485,7 +485,13 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
                     text("Pair")
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(BODY)
-                        .text_color(ink),
+                        .text_color(move || {
+                            if code.with(|s| s.trim().is_empty()) {
+                                quiet()
+                            } else {
+                                ink()
+                            }
+                        }),
                 ),
         )
 }
