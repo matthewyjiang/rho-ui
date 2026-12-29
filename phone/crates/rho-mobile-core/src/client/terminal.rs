@@ -1,4 +1,5 @@
-use super::{Client, MachineLink};
+use super::{Client, MachineLink, WriteLease};
+mod reader;
 use crate::lock;
 use alacritty_terminal::{
     event::{Event, EventListener},
@@ -7,7 +8,7 @@ use alacritty_terminal::{
     vte::ansi::Processor,
     Term,
 };
-use rho_ui_core::{ShellControl, ShellInput};
+use rho_ui_core::{HostShell, KeptShell, ShellControl, ShellInput};
 use std::{
     fmt,
     sync::{Arc, Mutex, Weak},
@@ -18,14 +19,20 @@ use tokio::sync::watch;
 /// belongs only to the shell that produced it.
 pub struct Terminal {
     machine: Weak<MachineLink>,
-    session: String,
+    sessions: Mutex<Vec<String>>,
+    exited: bool,
     number: usize,
-    input: ShellInput,
+    folder: String,
+    id: Option<String>,
+    opened_at: Option<u64>,
+    program: Mutex<Option<String>>,
+    input: Mutex<Option<ShellInput>>,
+    replies: Arc<Mutex<Option<ShellInput>>>,
+    started: std::sync::OnceLock<()>,
     control: Mutex<Option<ShellControl>>,
     screen: Mutex<Term<Replies>>,
     changed: watch::Sender<()>,
     finished: watch::Sender<bool>,
-    failure: std::sync::OnceLock<String>,
 }
 
 impl fmt::Debug for Terminal {
@@ -39,11 +46,13 @@ impl fmt::Debug for Terminal {
 
 /// Sends terminal protocol replies back on the same input stream as keys.
 #[derive(Debug)]
-pub struct Replies(ShellInput);
+pub struct Replies(Arc<Mutex<Option<ShellInput>>>);
 impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         if let Event::PtyWrite(text) = event {
-            self.0.write(text.as_bytes());
+            if let Some(input) = lock(&self.0).as_ref() {
+                input.write(text.as_bytes());
+            }
         }
     }
 }
@@ -74,97 +83,154 @@ impl Client {
         let terminals = lock(&link.terminals);
         terminals
             .iter()
-            .filter(|t| t.session == session)
+            .filter(|t| lock(&t.sessions).iter().any(|s| s == session))
             .cloned()
             .collect()
     }
 
-    /// Starts a shell in the session's folder, sized in columns and rows.
+    /// All shells on this machine, with the current folder first.
     /// # Errors
-    /// Returns the reason the machine or shell is unavailable.
-    pub fn open_terminal(
+    /// Returns a connection or listing error rather than opening duplicates.
+    pub async fn machine_terminals(
+        &self,
+        machine: &str,
+        session: &str,
+    ) -> Result<Vec<Arc<Terminal>>, String> {
+        let link = self.inner.machine(machine).map_err(|e| e.to_string())?;
+        let daemon = link.daemon(machine).map_err(|e| e.to_string())?;
+        let shells = daemon.shells().ok_or("Shells unavailable")?;
+        if !shells.keeps_shells() {
+            return Ok(self.terminals(machine, session));
+        }
+        let folder = self
+            .terminal_folder(machine, session)
+            .ok_or("Session unavailable")?;
+        let mut listed = shells.list().await.map_err(|e| e.to_string())?;
+        listed.sort_by_key(|s| {
+            (
+                s.cwd.as_str() != folder,
+                s.end.is_some(),
+                std::cmp::Reverse(s.opened_at),
+            )
+        });
+        let terminals = lock(&link.terminals).clone();
+        Ok(listed
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                if let Some(t) = terminals
+                    .iter()
+                    .find(|t| t.id.as_ref() == Some(&entry.shell.id))
+                {
+                    *lock(&t.program) = entry.program;
+                    return Arc::clone(t);
+                }
+                let mut t = Terminal::new(
+                    &link,
+                    session,
+                    entry.cwd.to_string(),
+                    (entry.shell.columns, entry.shell.rows),
+                );
+                t.number += index;
+                t.exited = entry.end.is_some();
+                t.id = Some(entry.shell.id);
+                t.opened_at = Some(entry.opened_at);
+                *lock(&t.program) = entry.program;
+                Arc::new(t)
+            })
+            .collect())
+    }
+
+    /// Reopen the newest shell in this folder after an app restart.
+    /// # Errors
+    /// Returns a connection, listing or startup error.
+    pub async fn resume_terminal(
         &self,
         machine: &str,
         session: &str,
         size: (u16, u16),
     ) -> Result<Arc<Terminal>, String> {
-        let folder = lock(&self.inner.machines)
-            .sessions
-            .folder(machine, session)
+        let folder = self
+            .terminal_folder(machine, session)
+            .ok_or("Session unavailable")?;
+        if let Some(shell) = self
+            .machine_terminals(machine, session)
+            .await?
+            .into_iter()
+            .find(|s| s.folder == folder && !s.ended())
+        {
+            self.select_terminal(session, &shell);
+            shell.resize(size.0, size.1);
+            return Ok(shell);
+        }
+        self.open_terminal(machine, session, size).await
+    }
+
+    /// Starts a shell in the session's folder, sized in columns and rows.
+    /// # Errors
+    /// Returns the reason the machine or shell is unavailable.
+    pub async fn open_terminal(
+        &self,
+        machine: &str,
+        session: &str,
+        size: (u16, u16),
+    ) -> Result<Arc<Terminal>, String> {
+        let folder = self
+            .terminal_folder(machine, session)
             .ok_or("Session unavailable")?;
         let link = self.inner.machine(machine).map_err(|e| e.to_string())?;
-        // Hold the connection through a short suspension. Expiration still
-        // forces it closed, which ends the reader and releases this lease.
         let (daemon, lease) = link.daemon_for_write(machine).map_err(|e| e.to_string())?;
         let shells = daemon.shells().ok_or("Shells unavailable")?;
-        let mut terminals = lock(&link.terminals);
-        if let Some(reason) = shells.refusal() {
-            return Err(reason);
+        let size = (size.0.max(2), size.1.max(1));
+        let (shell, window) = shells
+            .open_kept(
+                std::path::Path::new(&folder),
+                "xterm-256color",
+                size,
+                vec![("COLORTERM".into(), "truecolor".into())],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut terminal = Terminal::new(&link, session, folder, size);
+        if let Some(window) = window {
+            terminal.id = Some(window.id);
+            terminal.opened_at = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            );
         }
-        let columns = size.0.max(2);
-        let rows = size.1.max(1);
-        let mut shell = shells.open(
-            &folder,
-            "xterm-256color",
-            (columns, rows),
-            vec![("COLORTERM".into(), "truecolor".into())],
-        );
-        let number = terminals
-            .iter()
-            .filter(|t| t.session == session)
-            .map(|t| t.number)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let terminal = Arc::new(Terminal {
-            machine: Arc::downgrade(&link),
-            session: session.to_owned(),
-            number,
-            screen: Mutex::new(Term::new(
-                alacritty_terminal::term::Config::default(),
-                &TermSize::new(columns.into(), rows.into()),
-                Replies(shell.input.clone()),
-            )),
-            input: shell.input,
-            control: Mutex::new(Some(shell.control)),
-            changed: watch::channel(()).0,
-            finished: watch::channel(false).0,
-            failure: std::sync::OnceLock::new(),
-        });
-        terminals.push(Arc::clone(&terminal));
-        let reader = Arc::clone(&terminal);
-        self.inner.spawn(async move {
-            let mut parser: Processor = Processor::new();
-            loop {
-                let next = if let Some(deadline) = parser.sync_timeout().sync_timeout() {
-                    tokio::time::timeout_at(deadline.into(), shell.output.recv()).await
-                } else {
-                    Ok(shell.output.recv().await)
-                };
-                match next {
-                    Ok(Some(bytes)) => parser.advance(&mut *lock(&reader.screen), &bytes),
-                    // A program can be interrupted halfway through a synchronized redraw.
-                    Err(_) => parser.stop_sync(&mut *lock(&reader.screen)),
-                    Ok(None) => {
-                        parser.stop_sync(&mut *lock(&reader.screen));
-                        break;
-                    }
-                }
-                reader.changed.send_replace(());
-            }
-            if let Err(rho_ui_core::ShellError::NotStarted(reason)) = shell.ended.wait().await {
-                let _ = reader.failure.set(reason);
-            }
-            reader.end();
-            drop(lease);
-        });
+        *lock(&terminal.input) = Some(shell.input.clone());
+        let terminal = Arc::new(terminal);
+        self.start_reader(&terminal, Some((shell, lease)));
         Ok(terminal)
     }
 
+    fn start_reader(&self, terminal: &Arc<Terminal>, first: Option<(HostShell, WriteLease)>) {
+        let Some(link) = terminal.machine.upgrade() else {
+            return;
+        };
+        if terminal.started.set(()).is_err() {
+            return;
+        }
+        lock(&link.terminals).push(Arc::clone(terminal));
+        let reader = Arc::clone(terminal);
+        self.inner.spawn(async move {
+            reader.follow(first).await;
+            reader.end();
+        });
+    }
+
     /// Remember this shell when the session's terminal page opens again.
-    pub fn select_terminal(&self, terminal: &Arc<Terminal>) {
+    pub fn select_terminal(&self, session: &str, terminal: &Arc<Terminal>) {
+        self.start_reader(terminal, None);
         if let Some(link) = terminal.machine.upgrade() {
             let mut terminals = lock(&link.terminals);
+            let mut sessions = lock(&terminal.sessions);
+            if !sessions.iter().any(|s| s == session) {
+                sessions.push(session.to_owned());
+            }
             if let Some(i) = terminals.iter().position(|t| Arc::ptr_eq(t, terminal)) {
                 terminals[i..].rotate_left(1);
             }
@@ -172,15 +238,72 @@ impl Client {
     }
 
     /// Hang up the selected shell and forget its output.
-    pub fn close_terminal(&self, terminal: &Arc<Terminal>) {
+    /// # Errors
+    /// A failed end leaves the shell in the list.
+    pub async fn close_terminal(&self, terminal: &Arc<Terminal>) -> Result<(), String> {
+        if let Some(id) = &terminal.id {
+            let link = terminal.machine.upgrade().ok_or("Machine unavailable")?;
+            let (daemon, _lease) = link.daemon_for_write(&link.id).map_err(|e| e.to_string())?;
+            daemon
+                .shells()
+                .ok_or("Shells unavailable")?
+                .end(id.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         terminal.end();
         if let Some(link) = terminal.machine.upgrade() {
             lock(&link.terminals).retain(|t| !Arc::ptr_eq(t, terminal));
         }
+        Ok(())
     }
 }
 
 impl Terminal {
+    fn new(
+        link: &Arc<MachineLink>,
+        session: &str,
+        folder: String,
+        (columns, rows): (u16, u16),
+    ) -> Self {
+        let number = lock(&link.terminals)
+            .iter()
+            .map(|t| t.number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let replies: Arc<Mutex<Option<ShellInput>>> = Arc::default();
+        Self {
+            machine: Arc::downgrade(link),
+            sessions: Mutex::new(vec![session.into()]),
+            exited: false,
+            number,
+            folder,
+            id: None,
+            opened_at: None,
+            program: Mutex::default(),
+            started: std::sync::OnceLock::new(),
+            input: Mutex::default(),
+            control: Mutex::default(),
+            screen: Mutex::new(Term::new(
+                alacritty_terminal::term::Config::default(),
+                &TermSize::new(columns.max(2).into(), rows.max(1).into()),
+                Replies(Arc::clone(&replies)),
+            )),
+            changed: watch::channel(()).0,
+            finished: watch::channel(false).0,
+            replies,
+        }
+    }
+    /// The folder this shell started in.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+    /// The time a kept shell started, in Unix seconds.
+    pub fn opened_at(&self) -> Option<u64> {
+        self.opened_at
+    }
+
     /// Shell number within the session.
     pub fn number(&self) -> usize {
         self.number
@@ -192,7 +315,7 @@ impl Terminal {
     }
     /// Whether the shell has closed or lost its connection.
     pub fn ended(&self) -> bool {
-        lock(&self.control).is_none()
+        self.exited || *self.finished.borrow()
     }
     /// Wait until the last output has been read.
     pub async fn wait_ended(&self) {
@@ -200,10 +323,6 @@ impl Terminal {
         if !self.ended() {
             let _ = finished.changed().await;
         }
-    }
-    /// Why the machine refused to start the shell, if it never ran.
-    pub fn startup_error(&self) -> Option<&str> {
-        self.failure.get().map(String::as_str)
     }
     /// Coalesced updates; the app draws the latest screen once per frame.
     pub fn changes(&self) -> watch::Receiver<()> {
@@ -213,9 +332,31 @@ impl Terminal {
     pub fn screen<R>(&self, read: impl FnOnce(&mut Term<Replies>) -> R) -> R {
         read(&mut lock(&self.screen))
     }
+    /// Refresh the foreground job at the time of an explicit close, even
+    /// when the shell has no live stream on this device.
+    /// # Errors
+    /// If the machine cannot verify the current job, do not close the shell.
+    pub async fn check_foreground(&self) -> Result<Option<String>, String> {
+        let Some(id) = self.id.as_ref() else {
+            return Ok(self.foreground().await);
+        };
+        let link = self.machine.upgrade().ok_or("Machine unavailable")?;
+        let daemon = link.daemon(&link.id).map_err(|e| e.to_string())?;
+        Ok(daemon
+            .shells()
+            .ok_or("Shells unavailable")?
+            .list()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|s| s.shell.id == *id)
+            .and_then(|s| s.program))
+    }
     /// The program at the terminal, when the daemon can tell.
     pub async fn foreground(&self) -> Option<String> {
-        let ask = lock(&self.control).as_ref()?.foreground();
+        let Some(ask) = lock(&self.control).as_ref().map(ShellControl::foreground) else {
+            return lock(&self.program).clone();
+        };
         ask.await
     }
     /// Resize only when the settled cell count changes.
@@ -288,7 +429,9 @@ impl Terminal {
     }
     /// Send a key to this shell, never a replacement.
     pub fn write(&self, bytes: &[u8]) {
-        self.input.write(bytes);
+        if let Some(input) = lock(&self.input).as_ref() {
+            input.write(bytes);
+        }
         if let Ok(mut screen) = self.screen.try_lock() {
             if screen.grid().display_offset() != 0 {
                 screen.scroll_display(Scroll::Bottom);

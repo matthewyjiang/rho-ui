@@ -593,3 +593,17 @@ pub fn recorded_timeline(text: &str) -> (String, Vec<u8>) {
 
 #[cfg(test)]
 mod settings;
+
+impl FakeMachine {
+    /// A bridge with scripted kept shells rather than real processes.
+    pub fn start_kept() -> Self {
+        let machine = Self::start();
+        machine.daemon.enable_kept_shells();
+        machine
+    }
+
+    /// Script terminal output and inspect input on the other side of the bridge.
+    pub fn shells(&self) -> &FakeDaemon {
+        &self.daemon
+    }
+}

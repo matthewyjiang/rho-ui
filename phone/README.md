@@ -10,7 +10,9 @@ Tap the pencil on Home to start a session. Pick a recent project or browse to a 
 
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
-If the connection ends, so do its shells. The last output stays on screen. On iPhone, a short switch to another app keeps the connection open until iOS ends the background task.
+With Rho 3.39 or later, the phone reconnects to its shells automatically. After restarting the app, opening a terminal resumes the most recent running shell in that folder. Terminals lists shells across folders on that machine. Tap × to end one. The machine can run ten kept shells and keeps the last 2 MiB of each shell’s output. A line in the terminal marks any missing output.
+
+A shell expires after seven days disconnected. Restarting Rho or revoking the pairing ends it sooner. With older versions of Rho, losing the connection ends the shell. Its last screen stays visible and New shell starts another.
 
 In a bot’s Discord channel, posts show the bot’s name. You can answer input cards and open Details, but the message box and its settings are only for ordinary sessions and private chats.
 

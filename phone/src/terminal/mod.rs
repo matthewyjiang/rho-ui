@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chrome, icon, ink, quiet};
 use crate::live::Live;
+use chrono::{DateTime, Local};
 use nsh_base::{alert_dialog, button, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{Client, Terminal};
@@ -29,22 +30,17 @@ pub(crate) fn page(
             })
         })
         .unwrap_or_else(|| machine.clone());
-    let folder = folder
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&folder)
-        .to_owned();
-    let subtitle = format!("{label} · {folder}");
     let folder = stored(folder);
+    let label = stored(label);
+    let owner = Owner::current();
+    let busy = signal(false);
     let client = stored(client);
     let machine = stored(machine);
     let session = stored(session);
     let shells = move || client.get().terminals(&machine.get(), &session.get());
     let selected = signal_with(shells().pop(), SignalEquals::Never);
     let showing = signal(false);
-    let error = signal(None::<String>);
+    let error = signal(None::<(Start, String)>);
     let size = stored(None);
     let leave = move || {
         dismiss_keyboard();
@@ -54,29 +50,34 @@ pub(crate) fn page(
         showing.set(false);
         error.set(None);
         if !selected.with(|current| current.as_ref().is_some_and(|s| Arc::ptr_eq(s, &shell))) {
-            client.get().select_terminal(&shell);
+            client.get().select_terminal(&session.get(), &shell);
             selected.set(Some(shell));
         }
     };
-    let open = move || {
+    let start = move |action: Start| {
         let Some(size) = size.get() else { return };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
         showing.set(false);
-        match client
-            .get()
-            .open_terminal(&machine.get(), &session.get(), size)
-        {
-            Ok(shell) => select(shell),
-            Err(message) => error.set(Some(message)),
-        }
+        error.set(None);
+        owner.run(|| {
+            spawn(async move {
+                let (client, machine, session) = (client.get(), machine.get(), session.get());
+                let result = match action {
+                    Start::Resume => client.resume_terminal(&machine, &session, size).await,
+                    Start::New => client.open_terminal(&machine, &session, size).await,
+                };
+                busy.set(false);
+                match result {
+                    Ok(shell) => select(shell),
+                    Err(message) => error.set(Some((action, message))),
+                }
+            });
+        });
     };
-    let close = move |shell: Arc<Terminal>| {
-        client.get().close_terminal(&shell);
-        if let Some(next) = shells().pop() {
-            select(next);
-        } else {
-            leave();
-        }
-    };
+    let open = move || start(Start::New);
     let disconnected = move || {
         live.is_some_and(|live| {
             live.machines().with(|machines| {
@@ -93,9 +94,10 @@ pub(crate) fn page(
         if let Some(live) = live {
             live.machines().with(|_| ());
         }
-        client
-            .get()
-            .can_open_terminal(&machine.get(), &session.get())
+        !busy.get()
+            && client
+                .get()
+                .can_open_terminal(&machine.get(), &session.get())
     };
     view()
         .flex_1()
@@ -104,7 +106,21 @@ pub(crate) fn page(
         .pl(|| safe_area().left)
         .pr(|| safe_area().right)
         .pb(|| keyboard_height().max(safe_area().bottom))
-        .child(header(selected, subtitle, showing, leave))
+        .child(header(
+            selected,
+            move || {
+                let current = selected.get();
+                let original = folder.get();
+                let path = current
+                    .as_ref()
+                    .filter(|s| s.opened_at().is_some())
+                    .map_or(original.as_str(), |s| s.folder());
+                format!("{} · {}", label.get(), folder_name(path))
+            },
+            showing,
+            busy,
+            leave,
+        ))
         .child(
             view()
                 .flex_1()
@@ -115,7 +131,7 @@ pub(crate) fn page(
                         && size.replace(Some(grid::size(width, height))).is_none()
                         && selected.get_untracked().is_none()
                     {
-                        open();
+                        start(Start::Resume);
                     }
                 })
                 .child(dynamic(move || {
@@ -125,7 +141,7 @@ pub(crate) fn page(
                 })),
         )
         .child(dynamic(move || {
-            error.get().map(|message| {
+            error.get().map(|(action, message)| {
                 view()
                     .flex_row()
                     .items_center()
@@ -141,7 +157,7 @@ pub(crate) fn page(
                         button()
                             .min_h(px(48.))
                             .justify_center()
-                            .on_press(open)
+                            .on_press(move || start(action))
                             .child(text("Retry").text_color(ink).text_size(BODY)),
                     )
             })
@@ -150,43 +166,93 @@ pub(crate) fn page(
             showing,
             "Terminals",
             when(showing, move || {
-                let mut shells = shells();
-                shells.sort_by_key(|s| s.number());
-                let rows = shells.into_iter().map(move |shell| {
-                    let checked = selected
-                        .get_untracked()
-                        .is_some_and(|s| Arc::ptr_eq(&s, &shell));
-                    row(shell, folder.get(), checked, select, close)
-                });
-                view()
-                    .max_h(|| window().height * 0.65)
-                    .child(scroll().min_h(px(0.)).flex_shrink(1.).children(rows))
-                    .child(
-                        button()
-                            .test_id("new-terminal")
-                            .min_h(px(56.))
-                            .flex_row()
-                            .items_center()
-                            .gap(GROUP)
-                            .active(|s| s.opacity(0.65))
-                            .disabled(move || !available())
-                            .style_when(move || !available(), |s| s.opacity(0.5))
-                            .on_press(open)
-                            .child(
-                                image(asset!("icons/plus.svg"))
-                                    .size(px(22.))
-                                    .tint_color(ink),
-                            )
-                            .child(text("New terminal").text_size(BODY).text_color(ink)),
-                    )
+                let listing = signal_with(None, SignalEquals::Never);
+                let refresh = move || {
+                    spawn(async move {
+                        let result = client
+                            .get()
+                            .machine_terminals(&machine.get(), &session.get())
+                            .await;
+                        let result = result.or_else(|message| {
+                            // Older machines lose their shells on disconnect, but their last screens remain readable.
+                            let local = shells();
+                            if !local.is_empty()
+                                && local.iter().all(|shell| shell.opened_at().is_none())
+                            {
+                                Ok(local)
+                            } else {
+                                Err(message)
+                            }
+                        });
+                        listing.set(Some(result));
+                    });
+                };
+                refresh();
+                let close = move |shell: Arc<Terminal>| {
+                    busy.set(true);
+                    owner.run(|| {
+                        spawn(async move {
+                            let result = client.get().close_terminal(&shell).await;
+                            busy.set(false);
+                            if let Err(message) = result {
+                                listing.try_set(Some(Err(message)));
+                            } else if selected
+                                .get_untracked()
+                                .is_some_and(|s| Arc::ptr_eq(&s, &shell))
+                            {
+                                if let Some(next) = shells().pop() {
+                                    select(next);
+                                } else {
+                                    leave();
+                                }
+                            } else if let Some(Some(Ok(mut rows))) = listing.try_get() {
+                                rows.retain(|s| !Arc::ptr_eq(s, &shell));
+                                listing.set(Some(Ok(rows)));
+                            }
+                        });
+                    });
+                };
+                switcher(listing, refresh, selected, busy, select, close, move || {
+                    new_terminal(available, open)
+                })
             }),
         ))
 }
 
+// Rho limits kept shells per machine, not per session.
+const SHELL_LIMIT: usize = 10;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    Resume,
+    New,
+}
+
+fn folder_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
+fn opened_at(seconds: u64) -> Option<String> {
+    let opened = DateTime::from_timestamp(seconds.try_into().ok()?, 0)?.with_timezone(&Local);
+    let today = Local::now().date_naive();
+    Some(if opened.date_naive() == today {
+        opened.format("%-I:%M %p").to_string()
+    } else if Some(opened.date_naive()) == today.pred_opt() {
+        "Yesterday".to_owned()
+    } else {
+        opened.format("%b %-d").to_string()
+    })
+}
+
 fn header(
     selected: Signal<Option<Arc<Terminal>>>,
-    subtitle: String,
+    subtitle: impl Fn() -> String + 'static,
     showing: Signal<bool>,
+    busy: Signal<bool>,
     leave: impl Fn() + 'static,
 ) -> impl IntoElement {
     view()
@@ -234,6 +300,7 @@ fn header(
                 .accessibility_label("Terminals")
                 .test_id("terminals")
                 .has_popup(true)
+                .disabled(busy)
                 .expanded(move || Some(showing.get()))
                 .size(px(48.))
                 .items_center()
@@ -272,7 +339,6 @@ fn terminal(
     let focused = signal(false);
     let preedit = signal(String::new());
     let ended = watch_end(shell.clone());
-    let status = shell.clone();
     view()
         .key(format!("terminal-{}", shell.number()))
         .flex_1()
@@ -291,7 +357,7 @@ fn terminal(
                         view()
                             .flex_1()
                             .child(
-                                text(status.startup_error().unwrap_or("Shell ended").to_owned())
+                                text("Shell ended")
                                     .test_id("shell-ended")
                                     .text_size(SMALL)
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -324,15 +390,114 @@ fn terminal(
         )
 }
 
+type Listing = Option<Result<Vec<Arc<Terminal>>, String>>;
+
+fn switcher<E: IntoElement + 'static>(
+    listing: Signal<Listing>,
+    refresh: impl Fn() + Copy + 'static,
+    selected: Signal<Option<Arc<Terminal>>>,
+    busy: Signal<bool>,
+    select: impl Fn(Arc<Terminal>) + Copy + 'static,
+    close: impl Fn(Arc<Terminal>) + Copy + 'static,
+    new_terminal: impl Fn() -> E + Copy + 'static,
+) -> impl IntoElement {
+    dynamic(move || {
+        let mut content = view().max_h(|| window().height * 0.65);
+        let mut shells = match listing.get() {
+            None => {
+                return content.child(text("Loading…").text_color(quiet).text_size(SMALL));
+            }
+            Some(Err(message)) => {
+                return content
+                    .child(
+                        text(message)
+                            .text_color(|| theme().destructive)
+                            .text_size(SMALL),
+                    )
+                    .child(
+                        button()
+                            .min_h(px(48.))
+                            .justify_center()
+                            .on_press(refresh)
+                            .child(text("Retry").text_color(ink).text_size(BODY)),
+                    );
+            }
+            Some(Ok(shells)) => shells,
+        };
+        if shells.iter().all(|s| s.opened_at().is_none()) {
+            shells.sort_by_key(|s| s.number());
+        }
+        let mut kept = Vec::new();
+        let mut rows = Vec::new();
+        for shell in shells {
+            let checked = selected
+                .get_untracked()
+                .is_some_and(|s| Arc::ptr_eq(&s, &shell));
+            let ended = watch_end(shell.clone());
+            if shell.opened_at().is_some() {
+                kept.push(ended);
+            }
+            rows.push(row(shell, checked, ended, busy, select, close));
+        }
+        content = content.child(scroll().min_h(px(0.)).flex_shrink(1.).children(rows));
+        content.child(
+            when(
+                move || kept.iter().filter(|ended| !ended.get()).count() >= SHELL_LIMIT,
+                || {
+                    view().min_h(px(56.)).justify_center().child(
+                        text(format!("Limit of {SHELL_LIMIT} running shells"))
+                            .test_id("terminal-limit")
+                            .text_size(BODY)
+                            .text_color(quiet),
+                    )
+                },
+            )
+            .otherwise(new_terminal),
+        )
+    })
+}
+
+fn new_terminal(
+    available: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .test_id("new-terminal")
+        .min_h(px(56.))
+        .flex_row()
+        .items_center()
+        .gap(GROUP)
+        .active(|s| s.opacity(0.65))
+        .disabled(move || !available())
+        .style_when(move || !available(), |s| s.opacity(0.5))
+        .on_press(open)
+        .child(
+            image(asset!("icons/plus.svg"))
+                .size(px(22.))
+                .tint_color(ink),
+        )
+        .child(text("New terminal").text_size(BODY).text_color(ink))
+}
+
 fn row(
     shell: Arc<Terminal>,
-    folder: String,
     checked: bool,
+    ended: Signal<bool>,
+    busy: Signal<bool>,
     select: impl Fn(Arc<Terminal>) + 'static,
     close: impl Fn(Arc<Terminal>) + Copy + 'static,
 ) -> impl IntoElement {
     let number = shell.number();
-    let ended = watch_end(shell.clone());
+    let (title, detail) = match shell.opened_at() {
+        Some(time) => (
+            folder_name(shell.folder()).to_owned(),
+            opened_at(time).unwrap_or_default(),
+        ),
+        None => (
+            format!("Terminal {number}"),
+            folder_name(shell.folder()).to_owned(),
+        ),
+    };
     let program = signal(None);
     if !shell.ended() {
         let shell = shell.clone();
@@ -354,6 +519,7 @@ fn row(
                 .items_center()
                 .gap(GROUP)
                 .selected(checked)
+                .disabled(busy)
                 .active(|s| s.opacity(0.65))
                 .on_press(move || select(pick.clone()))
                 .child(icon(Icon::Execute, 22., ink))
@@ -361,7 +527,7 @@ fn row(
                     view()
                         .flex_1()
                         .child(
-                            text(format!("Terminal {number}"))
+                            text(title)
                                 .text_color(ink)
                                 .text_size(BODY)
                                 .number_of_lines(1),
@@ -372,8 +538,8 @@ fn row(
                                     return "Shell ended".to_owned();
                                 }
                                 match program.get() {
-                                    Some(name) => format!("{name} · {folder}"),
-                                    None => folder.clone(),
+                                    Some(name) => format!("{name} · {detail}"),
+                                    None => detail.clone(),
                                 }
                             })
                             .text_color(quiet)
@@ -391,7 +557,7 @@ fn row(
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.65))
-                .disabled(checking)
+                .disabled(move || checking.get() || busy.get())
                 .on_press(move || {
                     checking.set(true);
                     let shell = shell.clone();
@@ -409,39 +575,79 @@ fn row(
 
 async fn confirm_close(shell: &Terminal) -> bool {
     // Check again at the tap: the sheet's label can be stale by now.
-    let program = shell.foreground().await;
+    let program = match shell.check_foreground().await {
+        Ok(Some(program)) => program,
+        Ok(None) => return true,
+        Err(message) => {
+            let _ = alert_dialog()
+                .title("Couldn’t check shell")
+                .description(message)
+                .cancel("ok", "OK")
+                .show()
+                .await;
+            return false;
+        }
+    };
     if shell.ended()
         || matches!(
-            program.as_deref(),
-            Some(
-                "sh" | "ash"
-                    | "bash"
-                    | "csh"
-                    | "dash"
-                    | "elvish"
-                    | "fish"
-                    | "ksh"
-                    | "mksh"
-                    | "nu"
-                    | "pwsh"
-                    | "tcsh"
-                    | "xonsh"
-                    | "zsh"
-            )
+            program.as_str(),
+            "sh" | "ash"
+                | "bash"
+                | "csh"
+                | "dash"
+                | "elvish"
+                | "fish"
+                | "ksh"
+                | "mksh"
+                | "nu"
+                | "pwsh"
+                | "tcsh"
+                | "xonsh"
+                | "zsh"
         )
     {
         return true;
     }
-    let warning = match program {
-        Some(name) => format!("Closing this shell will stop {name}."),
-        None => "Closing this shell will stop any running program.".to_owned(),
-    };
     alert_dialog()
         .title(format!("Close Terminal {}?", shell.number()))
-        .description(warning)
+        .description(format!("Closing this shell will stop {program}."))
         .cancel("cancel", "Cancel")
         .destructive("close", "Close")
         .show()
         .await
         .is_ok_and(|answer| answer.action.as_deref() == Some("close"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use crate::tests::phone;
+    use rho_mobile_core::FakeMachine;
+
+    /// At capacity, ending another shell must free a slot without losing the active one.
+    #[test]
+    fn kept_shell_limit_allows_closing_a_background_shell() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        desk.save_pictures_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:terminal")?;
+        app.press("id:terminal")?;
+        app.wait_for("id:terminal-grid")?;
+        for number in 2..=10 {
+            app.press("id:terminals")?;
+            app.wait_for("id:new-terminal")?;
+            app.press("id:new-terminal")?;
+            app.wait_for(&format!("text:Terminal {number}"))?;
+        }
+        app.press("id:terminals")?;
+        app.wait_for("id:terminal-limit")?;
+        app.press("id:close-terminal-9")?;
+        app.wait_for("id:new-terminal")?;
+        assert_eq!(desk.shells().running_shells(), 9);
+        app.press("id:new-terminal")?;
+        app.wait_for("text:Terminal 11")?;
+        assert_eq!(desk.shells().running_shells(), 10);
+        Ok(())
+    }
 }
