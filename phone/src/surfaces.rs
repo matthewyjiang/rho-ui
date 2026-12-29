@@ -265,6 +265,66 @@ mod tests {
     use rho_mobile_core::{ButtonVariant, SurfaceButton, SurfaceLabel};
 
     #[component]
+    fn LiveCard() -> impl IntoElement {
+        use rho_mobile_core::{Client, ClientEvent, FakeMachine, PromptKey};
+        let desk = FakeMachine::start();
+        desk.save_session("proof", "Print");
+        let client = std::sync::Arc::new(Client::new());
+        client.connect(&desk.machine("desk".into())).unwrap();
+        let open = Open::new(
+            signal_with(std::sync::Arc::clone(&client), SignalEquals::Never),
+            "desk".into(),
+            "proof".into(),
+        );
+        let call = signal(None);
+        spawn(async move {
+            let _desk = desk;
+            client.attach("desk", "proof").await.unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::TimelineReplaced { .. }
+            ) {}
+            client
+                .prompt("desk", "proof", "ui", vec![], &PromptKey::new())
+                .await
+                .unwrap();
+            loop {
+                let ClientEvent::SurfaceChanged { mut surface, .. } = client.next_event().await
+                else {
+                    continue;
+                };
+                call.set(surface.call.clone());
+                // Present the fake form's Cancel as a one-button result card.
+                surface.root = Some(SurfaceNode::Button(SurfaceButton {
+                    target: SurfaceTarget {
+                        component: "cancel".into(),
+                        item: None,
+                    },
+                    label: SurfaceLabel {
+                        text: "Cancel".into(),
+                        icon: None,
+                    },
+                    accessible_name: "Cancel".into(),
+                    variant: ButtonVariant::Default,
+                    enabled: true,
+                    sends: true,
+                    failures: vec![],
+                }));
+                open.surfaces.changed(surface);
+            }
+        });
+        dynamic(move || open.surfaces.row(open, "deploy", &call.get()?))
+    }
+
+    #[test]
+    fn a_card_press_finishes_after_the_button_redraws() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LiveCard>())).unwrap();
+        app.wait_for("label:Cancel")?;
+        app.press("label:Cancel")?;
+        app.wait_for("text:Answered")
+    }
+
+    #[component]
     fn Results() -> impl IntoElement {
         let open = Open::new(
             signal_with(
