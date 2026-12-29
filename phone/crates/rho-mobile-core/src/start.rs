@@ -124,7 +124,7 @@ impl StartSettings {
                     Some(*mode)
                         != options
                             .and_then(|o| o.permission_mode())
-                            .map(|m| m.current())
+                            .map(rho_ui_core::Choices::current)
                 })
                 .map(OptionChange::PermissionMode),
             self.reasoning.map(OptionChange::Reasoning),

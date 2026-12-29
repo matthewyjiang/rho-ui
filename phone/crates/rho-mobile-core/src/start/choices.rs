@@ -148,7 +148,7 @@ pub(crate) async fn runtimes(
             runtime.name().to_owned()
         };
         let unavailable = info.unavailable().map(str::to_owned);
-        let modes = PermissionMode::ALL
+        let permissions = PermissionMode::ALL
             .into_iter()
             .filter(|m| info.permission_modes().is_some_and(|list| list.contains(m)))
             .collect();
@@ -156,14 +156,14 @@ pub(crate) async fn runtimes(
             RuntimeModels::Session => RuntimeChoice {
                 label,
                 unavailable,
-                modes,
+                modes: permissions,
                 ..rho(models)
             },
             RuntimeModels::Listed { models, default } => RuntimeChoice {
                 runtime,
                 label,
                 unavailable,
-                modes,
+                modes: permissions,
                 default_model: models
                     .iter()
                     .find(|choice| choice.model() == default)
@@ -174,7 +174,7 @@ pub(crate) async fn runtimes(
                 runtime,
                 label,
                 unavailable,
-                modes,
+                modes: permissions,
                 models: Vec::new(),
                 default_model: None,
             },
