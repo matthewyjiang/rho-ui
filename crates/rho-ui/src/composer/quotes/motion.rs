@@ -11,7 +11,8 @@ use gpui_kit::{
 
 /// Draws a chip on its way: the start of its name goes in a straight line from
 /// where it was to its place, over all it passes. Laid out, the chip is in its
-/// place from the first frame.
+/// place from the first frame. Kit animates values, but has no element that
+/// goes from one place to another over the rest.
 pub(super) struct Fly {
     /// Taken as it is handed on to be drawn over the rest.
     chip: Option<AnyElement>,
