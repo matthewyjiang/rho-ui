@@ -122,7 +122,6 @@ enum Item {
     Exchange(rho_mobile_core::MessageLine, Option<Box<TimelineRow>>),
     Cards(Vec<TimelineRow>),
     Loading,
-    Working(rho_mobile_core::RunningTurn),
     Failed(String),
     Stopped,
     Waiting(String),
@@ -148,6 +147,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
         .flex_1()
         .child(messages(open, handle, false))
         .child(open.surfaces.waiting(open, handle))
+        .child(events::activity(open))
         .child(crate::bot_chat::activity(open))
         .child(crate::panel(
             open.details,
@@ -177,7 +177,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
         t.rows.len()
             + usize::from(matches!(
                 t.state,
-                TurnState::Failed { .. } | TurnState::Cancelled | TurnState::Running { .. }
+                TurnState::Failed { .. } | TurnState::Cancelled
             ))
     };
     let count = move || {
@@ -262,7 +262,6 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                 match &t.state {
                     TurnState::Failed { message } => Some(Item::Failed(message.clone())),
                     TurnState::Cancelled => Some(Item::Stopped),
-                    TurnState::Running { turn } => Some(Item::Working(turn.clone())),
                     _ => None,
                 }
             })
@@ -343,7 +342,6 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         conversation.work(work, took, showing, steps)
                     }
                     Item::Cards(cards) => events::cards(cards),
-                    Item::Working(turn) => events::working(turn),
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {

@@ -95,7 +95,23 @@ pub(super) fn work(
     Some(joined)
 }
 
-pub(super) fn working(turn: RunningTurn) -> AnyElement {
+pub(super) fn activity(open: Open) -> impl IntoElement {
+    let running = computed(move || {
+        if open.messaging.get() != rho_mobile_core::Messaging::Direct {
+            return None;
+        }
+        open.timeline.with(|t| {
+            let timeline = t.as_ref()?;
+            match &timeline.state {
+                TurnState::Running { turn } if timeline.bot_chat.is_none() => Some(turn.clone()),
+                _ => None,
+            }
+        })
+    });
+    dynamic(move || running.get().map(working))
+}
+
+fn working(turn: RunningTurn) -> AnyElement {
     let label = match turn.delay {
         None => "Working",
         Some(TurnDelay::Queued) => "Queued",
@@ -107,6 +123,8 @@ pub(super) fn working(turn: RunningTurn) -> AnyElement {
     let timer = set_interval(Duration::from_secs(1), move || time.set(elapsed()));
     cleanup(move || timer.cancel());
     view()
+        .px_4()
+        .py(SIBLING)
         .flex_row()
         .items_center()
         .gap(SIBLING)
