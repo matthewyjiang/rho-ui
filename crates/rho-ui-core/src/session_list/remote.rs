@@ -259,10 +259,13 @@ impl SessionList {
                 row.parent = None;
             }
         }
+        let remote = self.remote.values().flatten();
+        let named: HashSet<_> = remote.map(|it| it.address.session.as_str()).collect();
         let rowed: HashMap<SessionKey, usize> = self
             .rows
             .iter()
             .enumerate()
+            .filter(|(_, row)| named.contains(row.id.id.as_str()))
             .map(|(ix, row)| (row.id.clone(), ix))
             .collect();
         let mut only = Vec::new();

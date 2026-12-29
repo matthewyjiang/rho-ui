@@ -20,6 +20,7 @@
 
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -293,6 +294,8 @@ enum Held {
 /// indices instead of paths.
 pub(crate) struct Workspaces {
     list: Vec<Workspace>,
+    /// Where each folder is in `list`.
+    by_place: HashMap<Place, usize>,
     remotes: Vec<Remote>,
     /// Each connected machine's host calls.
     hosts: Vec<Hosted>,
@@ -305,6 +308,8 @@ pub(crate) struct Workspaces {
     /// at its end: a session list names many at once, which one call to
     /// their machine's daemon reads.
     pending: Vec<usize>,
+    /// Those the later pages of a list added, read once it is whole.
+    unread: Vec<usize>,
     /// The folder of the session on screen, whose repositories are read.
     shown: Option<usize>,
     _reread: Task<()>,
@@ -328,11 +333,13 @@ impl Workspaces {
         });
         Self {
             list: Vec::new(),
+            by_place: HashMap::new(),
             remotes: Vec::new(),
             hosts: Vec::new(),
             repos_unread: Vec::new(),
             scratch_roots: Vec::new(),
             pending: Vec::new(),
+            unread: Vec::new(),
             shown: None,
             _reread: reread,
         }
@@ -540,6 +547,13 @@ impl Workspaces {
             }
             None => self.add(cwd),
         };
+        self.read_soon(ix, cx);
+        ix
+    }
+
+    /// Reads the repository of the folder at `ix` once this effect cycle
+    /// ends, with the others that wait for it.
+    fn read_soon(&mut self, ix: usize, cx: &mut Context<'_, Self>) {
         if self.pending.is_empty() {
             let this = cx.weak_entity();
             cx.defer(move |cx| {
@@ -550,7 +564,6 @@ impl Workspaces {
             });
         }
         self.pending.push(ix);
-        ix
     }
 
     /// Adds `cwd`, by its folder's name.
@@ -558,8 +571,10 @@ impl Workspaces {
         let home = self.home(&cwd.machine);
         let mut workspace = Workspace::new(cwd.clone(), repo::folder(&cwd.path), home.as_deref());
         workspace.scratch = self.under_scratch_root(cwd);
+        let ix = self.list.len();
         self.list.push(workspace);
-        self.list.len() - 1
+        self.by_place.insert(cwd.clone(), ix);
+        ix
     }
 
     /// Those named for themselves, not only as a folder's repositories.
@@ -693,15 +708,15 @@ impl Workspaces {
 
     /// The workspace whose directory is one of `places`, if any.
     pub(crate) fn find(&self, places: &[&Place]) -> Option<usize> {
-        self.list
-            .iter()
-            .position(|workspace| places.contains(&&workspace.place))
+        let known = places.iter().filter_map(|place| self.by_place.get(*place));
+        known.min().copied()
     }
 
     /// Dates each of `machine`'s workspaces by its newest saved session,
-    /// given as `(workspace, updated)`, and notifies if that changed any. A
-    /// page only adds to what others said.
-    /// Other machines' workspaces keep their dates.
+    /// given as `(workspace, updated)`, and notifies if that changed any.
+    /// Other machines' workspaces keep their dates. After a later page of a
+    /// list it does nothing, and the folders new on it wait to be read: both
+    /// come once, with the whole list.
     pub(crate) fn set_history(
         &mut self,
         machine: &MachineId,
@@ -709,10 +724,16 @@ impl Workspaces {
         sessions: impl IntoIterator<Item = (usize, i64)>,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut newest: Vec<_> = match extent {
-            Extent::Whole => vec![0; self.list.len()],
-            Extent::Page => self.list.iter().map(|it| it.last_used).collect(),
-        };
+        if matches!(extent, Extent::LaterPage) {
+            self.unread.append(&mut self.pending);
+            return;
+        }
+        let theirs = |ix: &mut usize| self.list[*ix].machine() == machine;
+        let theirs: Vec<_> = self.unread.extract_if(.., theirs).collect();
+        for ix in theirs {
+            self.read_soon(ix, cx);
+        }
+        let mut newest = vec![0_i64; self.list.len()];
         for (ix, updated) in sessions {
             newest[ix] = newest[ix].max(updated);
         }

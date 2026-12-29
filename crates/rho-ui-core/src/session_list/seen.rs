@@ -23,9 +23,13 @@ pub(super) struct Seen {
 impl Seen {
     /// Whether session `id` is Done.
     pub(super) fn is_done(&self, id: &SessionKey) -> bool {
-        self.daemon.get(id).is_some_and(|LastTurn { seen, .. }| {
-            seen.ended_unseen() && seen.turn_ended_at_ms != self.told.get(id).copied()
-        })
+        self.is_unseen(id, &self.last_turn(id))
+    }
+
+    /// Whether session `id`, whose last turn is `turn`, is Done.
+    pub(super) fn is_unseen(&self, id: &SessionKey, turn: &LastTurn) -> bool {
+        let seen = &turn.seen;
+        seen.ended_unseen() && seen.turn_ended_at_ms != self.told.get(id).copied()
     }
 
     /// Whether the daemon spoke of session `id` the last time it was asked.

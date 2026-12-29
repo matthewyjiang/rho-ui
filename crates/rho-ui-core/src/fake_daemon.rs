@@ -1514,6 +1514,11 @@ impl FakeDaemon {
         self.service.lock().detailed_lists
     }
 
+    /// The folders each `rho/git/repos` asked for.
+    pub fn repo_reads(&self) -> Vec<Vec<String>> {
+        self.service.lock().repo_reads.clone()
+    }
+
     /// How many `rho/session/background/list` requests the daemon got, each
     /// refusal one.
     pub fn background_lists(&self) -> usize {
@@ -4702,6 +4707,7 @@ struct State {
     /// How many `rho/session/list_detailed` requests it got, each page and
     /// each refusal one.
     detailed_lists: usize,
+    repo_reads: Vec<Vec<String>>,
     background_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
@@ -4986,6 +4992,7 @@ impl State {
             session_lists: script.session_lists,
             sessions_page: 1000,
             detailed_lists: 0,
+            repo_reads: Vec::new(),
             background_lists: 0,
             process_reads: 0,
             job_pushes: script.jobs,
