@@ -374,12 +374,16 @@ mod tests {
             "desk".into(),
             "work".into(),
         );
+        fixture(open)
+    }
+
+    fn fixture(open: Open) -> impl IntoElement {
         open.messaging.set(Messaging::Direct);
         let child = |status, result| TimelineRow::Child {
             entry: 0,
             label: "Review changes".into(),
             run: Some("first".into()),
-            session: None,
+            session: Some("review".into()),
             status: Some(status),
             result,
         };
@@ -536,19 +540,7 @@ mod tests {
         )]);
         provide_context(live);
         let open = Open::new(live.client, "desk".into(), "parent".into());
-        dynamic(move || {
-            cards(
-                open,
-                vec![TimelineRow::Child {
-                    entry: 0,
-                    label: "Review snapshots".into(),
-                    status: Some(ToolState::Running),
-                    session: Some("review".into()),
-                    run: Some("run".into()),
-                    result: None,
-                }],
-            )
-        })
+        fixture(open)
     }
 
     /// The parent transcript never changes as another client answers the child.
