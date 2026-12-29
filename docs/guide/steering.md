@@ -4,7 +4,7 @@ title: Steering a turn
 
 Send a message while a turn runs, with <kbd>Enter</kbd> or [the key you set](./appearance#sending), and it steers the turn. It joins the turn's next model request, attachments included.
 
-Until the agent reads it, you can take it back, and Rho keeps it with the session: closing Rho UI, reloading its page or restarting Rho doesn't lose it. Every app that shows the session can edit or remove it. With a Rho [too old](./versions) for this, only the Rho UI you sent it from has it, as with a steer sent while a model switch waits for the turn's end.
+Until the agent reads it, you can take it back, and Rho keeps it with the session: closing Rho UI, reloading its page or restarting Rho doesn't lose it. You can edit or remove your steer in any Rho UI window showing the session. If another session sent it, you can remove it but not edit it. With a Rho [too old](./versions) for this, only the Rho UI you sent it from has it, as with a steer sent while a model switch waits for the turn's end.
 
 If you stop the turn, the steers the agent hasn't read go back in the composer. If the turn completes first, they run as the next messages. If it fails, they wait for your next message, or with an older Rho go back in the composer.
 
