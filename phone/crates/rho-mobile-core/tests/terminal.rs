@@ -21,12 +21,14 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 fn contains(shell: &Terminal, needle: &str) -> bool {
+    text(shell).contains(needle)
+}
+fn text(shell: &Terminal) -> String {
     shell.screen(|s| {
         s.bounds_to_string(
             Point::new(Line(0), Column(0)),
             Point::new(s.bottommost_line(), s.last_column()),
         )
-        .contains(needle)
     })
 }
 
@@ -126,13 +128,7 @@ fi)"#,
 fn reattach_after_suspension_and_cold_start() {
     let machine = FakeMachine::start_kept();
     machine.save_pictures_session("atlas", "Atlas");
-    let connect = || {
-        let client = Client::new();
-        client.connect(&machine.machine("desk".into())).unwrap();
-        until(|| client.can_open_terminal("desk", "atlas"));
-        let shell = smol::block_on(client.resume_terminal("desk", "atlas", (80, 15))).unwrap();
-        (client, shell)
-    };
+    let connect = || resume(&machine);
     let (client, shell) = connect();
     let fake = machine.shells();
     let id = "shell-1";
@@ -156,4 +152,81 @@ fn reattach_after_suspension_and_cold_start() {
     assert_eq!(fake.shell_input(id), b"n");
     smol::block_on(client.close_terminal(&shell)).unwrap();
     assert_eq!(fake.running_shells(), 0);
+}
+
+fn resume(machine: &FakeMachine) -> (Client, Arc<Terminal>) {
+    let client = Client::new();
+    client
+        .connect(&machine.machine("desk".into()))
+        .expect("connect to the machine");
+    until(|| client.can_open_terminal("desk", "atlas"));
+    let shell = smol::block_on(client.resume_terminal("desk", "atlas", (80, 15)))
+        .expect("resume the terminal");
+    (client, shell)
+}
+
+/// Eviction during a suspension leaves one gap before the retained tail,
+/// even when the tail spans many reads. Input resumes on the same shell.
+#[test]
+fn a_long_absence_keeps_the_tail_and_marks_one_gap() {
+    let machine = FakeMachine::start_kept();
+    machine.save_pictures_session("atlas", "Atlas");
+    let (client, shell) = resume(&machine);
+    client.suspend_now();
+    until(|| !client.can_open_terminal("desk", "atlas"));
+    let fake = machine.shells();
+    // Model the daemon's 2 MiB tail after a 3 MiB burst. NUL padding keeps
+    // the gap on screen rather than scrolling it out of the viewport.
+    fake.skip_shell_output("shell-1", 1 << 20);
+    let mut tail = vec![0; 2 << 20];
+    let last = tail.len() - 6;
+    tail[last..].copy_from_slice(b"newest");
+    fake.print_shell("shell-1", &tail);
+    client.resume_now();
+    until(|| contains(&shell, "newest"));
+    let screen = text(&shell);
+    let (before, _) = screen.split_once("newest").unwrap();
+    assert_eq!(before.matches("Some output was missed").count(), 1);
+    shell.write(b"k");
+    until(|| fake.shell_input("shell-1") == b"k");
+}
+
+/// A retained exit is still readable after the old page or the entire app
+/// disappeared. Never replace it with a new prompt before an explicit tap.
+#[test]
+fn a_shell_that_exited_while_away_shows_its_last_words() {
+    for restart in [false, true] {
+        let machine = FakeMachine::start_kept();
+        machine.save_pictures_session("atlas", "Atlas");
+        let (client, shell) = resume(&machine);
+        client.suspend_now();
+        until(|| !client.can_open_terminal("desk", "atlas"));
+        let fake = machine.shells();
+        fake.print_shell("shell-1", b"job complete");
+        fake.exit_shell("shell-1");
+        let (_client, shell) = if restart {
+            drop((client, shell));
+            resume(&machine)
+        } else {
+            client.resume_now();
+            (client, shell)
+        };
+        assert_eq!(fake.running_shells(), 1, "opened a replacement shell");
+        until(|| shell.ended());
+        assert!(contains(&shell, "job complete"));
+    }
+}
+
+/// Once expiry removes the entry, no further attach can recover it.
+#[test]
+fn an_expired_shell_stops_reconnecting() {
+    let machine = FakeMachine::start_kept();
+    machine.save_pictures_session("atlas", "Atlas");
+    let (client, shell) = resume(&machine);
+    client.suspend_now();
+    until(|| !client.can_open_terminal("desk", "atlas"));
+    machine.shells().expire_shell("shell-1");
+    client.resume_now();
+    until(|| shell.ended());
+    assert_eq!(machine.shells().running_shells(), 0);
 }

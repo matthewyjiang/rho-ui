@@ -498,6 +498,7 @@ fn row(
             folder_name(shell.folder()).to_owned(),
         ),
     };
+    let action = format!("Close {title}");
     let program = signal(None);
     if !shell.ended() {
         let shell = shell.clone();
@@ -552,7 +553,7 @@ fn row(
         .child(
             button()
                 .test_id(&format!("close-terminal-{number}"))
-                .accessibility_label(format!("Close Terminal {number}"))
+                .accessibility_label(action.clone())
                 .size(px(48.))
                 .items_center()
                 .justify_center()
@@ -561,8 +562,9 @@ fn row(
                 .on_press(move || {
                     checking.set(true);
                     let shell = shell.clone();
+                    let action = action.clone();
                     spawn(async move {
-                        if shell.ended() || confirm_close(&shell).await {
+                        if shell.ended() || confirm_close(&shell, &action).await {
                             close(shell);
                         } else {
                             checking.set(false);
@@ -573,7 +575,7 @@ fn row(
         )
 }
 
-async fn confirm_close(shell: &Terminal) -> bool {
+async fn confirm_close(shell: &Terminal, action: &str) -> bool {
     // Check again at the tap: the sheet's label can be stale by now.
     let program = match shell.check_foreground().await {
         Ok(Some(program)) => program,
@@ -609,7 +611,7 @@ async fn confirm_close(shell: &Terminal) -> bool {
         return true;
     }
     alert_dialog()
-        .title(format!("Close Terminal {}?", shell.number()))
+        .title(format!("{action}?"))
         .description(format!("Closing this shell will stop {program}."))
         .cancel("cancel", "Cancel")
         .destructive("close", "Close")

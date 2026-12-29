@@ -141,7 +141,7 @@ impl Client {
             .collect())
     }
 
-    /// Reopen the newest shell in this folder after an app restart.
+    /// Prefer a running shell here; otherwise show the last unread exit.
     /// # Errors
     /// Returns a connection, listing or startup error.
     pub async fn resume_terminal(
@@ -157,7 +157,7 @@ impl Client {
             .machine_terminals(machine, session)
             .await?
             .into_iter()
-            .find(|s| s.folder == folder && !s.ended())
+            .find(|s| s.folder == folder)
         {
             self.select_terminal(session, &shell);
             shell.resize(size.0, size.1);
@@ -315,7 +315,7 @@ impl Terminal {
     }
     /// Whether the shell has closed or lost its connection.
     pub fn ended(&self) -> bool {
-        self.exited || *self.finished.borrow()
+        (self.exited && self.started.get().is_none()) || *self.finished.borrow()
     }
     /// Wait until the last output has been read.
     pub async fn wait_ended(&self) {
