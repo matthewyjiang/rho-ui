@@ -6,7 +6,7 @@ use rho_mobile_core::{PairedDevice, PairedDevices};
 pub(crate) struct Page {
     selected: Signal<Option<String>>,
     listing: Signal<bool>,
-    busy: Signal<std::collections::HashSet<String>>,
+    revoking: Signal<std::collections::HashSet<String>>,
     problem: Signal<Option<&'static str>>,
     owner: Owner,
 }
@@ -16,7 +16,7 @@ impl Page {
         Self {
             selected: signal(None),
             listing: signal(false),
-            busy: signal(Default::default()),
+            revoking: signal(Default::default()),
             problem: signal(None),
             owner: Owner::current(),
         }
@@ -53,7 +53,7 @@ impl Page {
                         let Some(m) = self.current(live) else {
                             return view();
                         };
-                        if self.busy.with(|ids| ids.contains(&m.saved.id)) {
+                        if self.revoking.with(|ids| ids.contains(&m.saved.id)) {
                             return pending();
                         }
                         let mut rows = view();
@@ -129,7 +129,7 @@ impl Page {
                     let Some(machine) = self.current(live) else {
                         return;
                     };
-                    if self.busy.with(|ids| ids.contains(&machine.saved.id)) {
+                    if self.revoking.with(|ids| ids.contains(&machine.saved.id)) {
                         return;
                     }
                     list.set(None);
@@ -156,7 +156,7 @@ impl Page {
                         let Some(m) = self.current(live) else {
                             return view();
                         };
-                        if self.busy.with(|ids| ids.contains(&m.saved.id)) {
+                        if self.revoking.with(|ids| ids.contains(&m.saved.id)) {
                             return pending();
                         }
                         let mut rows = view().children(self.problem.get().map(message));
@@ -170,9 +170,10 @@ impl Page {
                                 .child(action("Retry", ink, move || refresh.update(|v| *v = !*v))),
                             Some(Ok(list)) => {
                                 if !list.revokes_on_the_bridge {
-                                    rows = rows.child(message(
-                                        "Update Rho here. A revoked device may still get in.",
-                                    ));
+                                    rows = rows.child(message(&format!(
+                                        "Update Rho on {}. A revoked device may still get in.",
+                                        m.saved.label
+                                    )));
                                 }
                                 if list.devices.is_empty() {
                                     return rows.child(
@@ -204,7 +205,7 @@ impl Page {
         device: Option<(PairedDevice, bool)>,
         removed: impl Fn(&str) + Copy + 'static,
     ) {
-        if self.busy.with(|ids| ids.contains(&machine.id)) {
+        if self.revoking.with(|ids| ids.contains(&machine.id)) {
             return;
         }
         let client = live.client.get();
@@ -246,12 +247,12 @@ impl Page {
                 {
                     return;
                 }
-                self.busy.update(|ids| {
-                    ids.insert(id.clone());
-                });
                 self.problem.set(None);
                 let mut forget = true;
                 if let Some((d, _)) = device {
+                    self.revoking.update(|ids| {
+                        ids.insert(id.clone());
+                    });
                     forget = d.this_device;
                     if client.revoke_device(&id, &d.name).await.is_err() {
                         forget = false;
@@ -259,6 +260,9 @@ impl Page {
                             self.problem.set(Some("Couldn’t revoke device."));
                         }
                     }
+                    self.revoking.update(|ids| {
+                        ids.remove(&id);
+                    });
                 }
                 if forget {
                     if live.forget(&id, pairing).is_ok() {
@@ -270,9 +274,6 @@ impl Page {
                         self.problem.set(Some("Couldn’t remove machine."));
                     }
                 }
-                self.busy.update(|ids| {
-                    ids.remove(&id);
-                });
             })
         });
     }
@@ -308,8 +309,10 @@ fn action(
 fn pending() -> View {
     view().child(text("Revoking…").text_size(BODY).text_color(quiet))
 }
-fn message(s: &'static str) -> impl IntoElement {
-    text(s).text_size(SMALL).text_color(design::removed)
+fn message(s: &str) -> impl IntoElement + use<> {
+    text(s.to_owned())
+        .text_size(SMALL)
+        .text_color(design::removed)
 }
 fn device_row(d: PairedDevice, revoke: impl Fn(PairedDevice) + 'static) -> impl IntoElement {
     let name = if d.this_device {
