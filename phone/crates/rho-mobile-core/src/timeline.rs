@@ -384,6 +384,17 @@ pub enum TimelineRow {
         /// before it says who wrote one.
         origin: Option<Origin>,
     },
+    /// A message to another session, not a step in the surrounding work.
+    Sent {
+        /// The entry of the call.
+        entry: u32,
+        /// The destination, absent when a new session could not start.
+        to: Option<String>,
+        /// What the call sent or tried to send.
+        text: String,
+        /// Whether Rho confirmed delivery.
+        delivered: bool,
+    },
     /// A reply, as Markdown.
     Agent {
         /// The entry it is.
@@ -935,8 +946,21 @@ impl TimelineRow {
                 surface: shown.surface().to_owned(),
                 call: shown.call().to_owned(),
             },
-            // `Timeline` puts every step in a work row.
-            Some(step @ (Entry::Thought(_) | Entry::Tool(_))) => {
+            Some(step @ Entry::Tool(tool)) => {
+                use rho_ui_core::SentMessage;
+                let (to, delivered) = match tool.sent() {
+                    Some(SentMessage::To(id)) => (Some(id), true),
+                    Some(SentMessage::Failed(id)) => (id, false),
+                    None => return Self::Work(WorkRow::of(base + ix, std::slice::from_ref(step))),
+                };
+                Self::Sent {
+                    entry: at,
+                    to: to.map(|id| id.as_str().to_owned()),
+                    text: step.said().unwrap_or_default().to_owned(),
+                    delivered,
+                }
+            }
+            Some(step @ Entry::Thought(_)) => {
                 Self::Work(WorkRow::of(base + ix, std::slice::from_ref(step)))
             }
             None => Self::Notice {

@@ -215,6 +215,7 @@ fn shape(rows: &[TimelineRow]) -> Vec<(&'static str, u32)> {
             TimelineRow::Child { entry, .. } => ("child", *entry),
             TimelineRow::Wake { entry, .. } => ("wake", *entry),
             TimelineRow::Surface { entry, .. } => ("surface", *entry),
+            TimelineRow::Sent { entry, .. } => ("sent", *entry),
             TimelineRow::Work(work) => ("work", work.entry),
         })
         .collect()
@@ -1738,6 +1739,60 @@ fn a_report_is_one_line_with_its_body() {
             [true],
             "the card explains the wake: {:?}",
             timeline.rows
+        );
+    });
+}
+
+#[test]
+fn messages_to_another_session_are_not_empty_work_rows() {
+    let machine = Machine1::start(Script::default());
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("valid machine");
+    block_on(async {
+        connected(&client).await;
+        client.attach("devbox", "old").await.expect("old attaches");
+        replaced(&client, "old").await;
+        let to = ("other", "Tests");
+        machine.fake.deliver_messages(
+            &SessionId::from("old"),
+            &[
+                Delivered::Prompt("Check the build"),
+                Delivered::Tell("prompt", to, "Run the tests", Ok(())),
+                Delivered::Tell("prompt", to, "Send results", Err("Offline")),
+            ],
+            "Done",
+        );
+        idle_reply(&client, "old").await;
+        let timeline = client.timeline("devbox", "old").expect("attached");
+        assert!(
+            !timeline
+                .rows
+                .iter()
+                .any(|row| matches!(row, TimelineRow::Work(work) if work.steps.is_empty())),
+            "sent or refused message shows as zero steps"
+        );
+        let messages: Vec<_> = timeline
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                TimelineRow::Sent {
+                    to,
+                    text,
+                    delivered,
+                    ..
+                } => Some((to.as_deref(), text.as_str(), *delivered)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                (Some("other"), "Run the tests", true),
+                (Some("other"), "Send results", false)
+            ],
+            "both attempts keep their recipient, text and delivery state"
         );
     });
 }

@@ -233,7 +233,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     }
                     Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
                     Item::Activity(activity) => crate::bot_chat::activity(activity),
-                    Item::Row(row, took) => draw(row, took, showing, steps),
+                    Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
                         line(Icon::Failed, format!("Failed · {message}")).into_element()
                     }
@@ -314,6 +314,7 @@ fn took(timeline: &SessionTimeline, row: usize) -> Option<String> {
 pub(crate) fn draw(
     row: TimelineRow,
     took: Option<String>,
+    open: crate::session::Open,
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
 ) -> AnyElement {
@@ -347,6 +348,35 @@ pub(crate) fn draw(
                 message = message.child(line(Icon::Read, name));
             }
             message.into_element()
+        }
+        TimelineRow::Sent {
+            to,
+            text,
+            delivered,
+            ..
+        } => {
+            let target = use_context::<crate::live::Live>()
+                .and_then(|live| {
+                    let id = to.as_ref()?;
+                    let (machine, _) = open.target.get();
+                    live.sessions.with(|list| {
+                        list.rows
+                            .iter()
+                            .find(|row| row.machine == machine && row.id == *id)
+                            .map(|row| row.plain_title.clone())
+                    })
+                })
+                .unwrap_or_else(|| "another session".into());
+            let (glyph, label) = if delivered {
+                (Icon::Send, format!("Messaged {target}"))
+            } else {
+                (Icon::Failed, format!("Couldn't message {target}"))
+            };
+            view()
+                .gap(SIBLING)
+                .child(line(glyph, label))
+                .child(reply(text))
+                .into_element()
         }
         TimelineRow::Agent { text, .. } => reply(text).into_element(),
         TimelineRow::Work(work) => run(work, took, showing, steps).into_element(),
