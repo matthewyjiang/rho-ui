@@ -26,6 +26,7 @@ def adb(*args, stdin=None):
 
 
 def find(label):
+    failure = None
     for _ in range(10):  # Same UIAutomator budget as the empty-home smoke test.
         dump = adb("shell", "-tt", "uiautomator", "dump", "/dev/tty")
         xml, end, _ = dump.partition(b"</hierarchy>")
@@ -33,7 +34,16 @@ def find(label):
             for node in ET.fromstring(xml + end).iter("node"):
                 if any(label.casefold() == node.get(key, "").casefold() for key in ("text", "content-desc")):
                     return map(int, re.findall(r"\d+", node.get("bounds")))
-    raise SystemExit(f"Missing control: {label}")
+                # Only classify known outcomes; the hierarchy can contain pairing data.
+                failure = {
+                    "Not a pairing code.": "invalid input",
+                    "This code is damaged. Copy all of it.": "incomplete input",
+                    "Can't access saved machines. Try again.": "storage preflight",
+                    "Couldn't save the machine.": "storage commit",
+                    "Couldn't reach the machine.": "connection failed",
+                    "Pairing code": "editor still open",
+                }.get(node.get("text"), failure)
+    raise SystemExit(f"Missing control: {label} ({failure or 'unexpected screen'})")
 
 
 def tap(label):
@@ -153,9 +163,8 @@ class Fixture(http.server.HTTPServer):
         encoded = base64.urlsafe_b64encode(json.dumps(body).encode()).rstrip(b"=")
         tap("Enter code")
         tap("Pairing code")
-        left, top, right, bottom = find("Pair")
         adb("shell", "-T", stdin=b"input text rho_pair_2_" + encoded + b"\n")
-        adb("shell", "input", "tap", (left + right) // 2, (top + bottom) // 2)
+        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
         if scheme == "wss":
             find("Connection refused.")
             if not self.refused:
