@@ -43,6 +43,7 @@ pub use bot::{
     BotFace, BotFolderSummary, BotLevel, BotListing, BotPartKind, BotRemovalSummary, BotSummary,
     BotVisibleChannelSummary, MachineBotEntry,
 };
+pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::terminal::{Replies, ShellForeground, Terminal};
 pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
@@ -86,6 +87,8 @@ pub use surface::{
     SurfaceFieldKind, SurfaceInput, SurfaceLabel, SurfaceMoment, SurfaceMomentKind, SurfaceNode,
     SurfaceOption, SurfacePart, SurfaceState, SurfaceTarget, SurfaceWidth,
 };
+#[cfg(feature = "test-support")]
+pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 #[cfg(feature = "test-support")]
 pub use testing::{recorded_timeline, FakeDevice, FakeMachine};
 pub use timeline::{

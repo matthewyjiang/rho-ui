@@ -13,6 +13,8 @@ use crate::design::{
     SMALL_LINE, XSMALL, icon, ink, link, quiet, thought,
 };
 
+mod conversation;
+
 const FOLLOW: Points = px(40.0);
 
 #[derive(Clone, Default)]
@@ -83,6 +85,7 @@ fn message(row: &TimelineRow) -> Option<(u32, bool)> {
 enum Item {
     Row(TimelineRow, Option<String>),
     Chat(BotChatRow),
+    Exchange(rho_mobile_core::MessageLine, Option<Box<TimelineRow>>),
     Loading,
     Failed(String),
     Stopped,
@@ -126,6 +129,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     let timeline = open.timeline;
     let showing = signal(false);
     let steps = signal(Vec::new());
+    let conversation = conversation::Panel::new(open);
     let waiting = move || !details && open.messaging.get() != rho_mobile_core::Messaging::Direct;
     let visible = move |t: &SessionTimeline| {
         if !details && let Some(chat) = &t.bot_chat {
@@ -175,6 +179,25 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     return None;
                 }
                 if let Some(row) = t.rows.get(index) {
+                    if !details && let Some(line) = conversation.group(row) {
+                        let news = match row {
+                            TimelineRow::Notice {
+                                entry,
+                                lines,
+                                detail,
+                            } if !line.news.is_empty() => Some(Box::new(TimelineRow::Notice {
+                                entry: *entry,
+                                lines: line
+                                    .news
+                                    .iter()
+                                    .filter_map(|&i| lines.get(i).cloned())
+                                    .collect(),
+                                detail: detail.clone(),
+                            })),
+                            _ => None,
+                        };
+                        return Some(Item::Exchange(line, news));
+                    }
                     return Some(Item::Row(row.clone(), took(t, index)));
                 }
                 match &t.state {
@@ -234,6 +257,31 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         open.surfaces.row(open, &surface, &call)?
                     }
                     Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps, reveals)?,
+                    Item::Exchange(line, Some(news)) => view()
+                        .children(conversation.lines(line))
+                        .child(draw(*news, None, open, showing, steps))
+                        .into_element(),
+                    Item::Exchange(line, None) => conversation.lines(line)?,
+                    Item::Row(
+                        TimelineRow::Sent {
+                            to: Some(id),
+                            recipient_name,
+                            delivered: false,
+                            ..
+                        },
+                        _,
+                    ) if !details => conversation.delivery(
+                        rho_mobile_core::MessageContact {
+                            id,
+                            name: recipient_name,
+                        },
+                        ToolState::Failed,
+                    ),
+                    Item::Row(TimelineRow::Work(work), took)
+                        if !details && work.steps.iter().any(conversation::is_message) =>
+                    {
+                        conversation.work(work, took, showing, steps)
+                    }
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
@@ -313,6 +361,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
         .flex_1()
         .child(rows)
         .child(crate::panel(showing, "Work", details))
+        .child(conversation.sheet())
 }
 
 /// How long the turn row `row` belongs to took, for its work's summary.

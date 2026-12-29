@@ -6,6 +6,7 @@
 //! no Rust executor: every method is a plain future that any executor can
 //! poll, Swift's included, or a plain function.
 
+pub(crate) mod conversation;
 pub(crate) mod settings;
 pub(crate) mod terminal;
 
