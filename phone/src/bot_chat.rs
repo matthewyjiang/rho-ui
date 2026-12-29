@@ -556,6 +556,7 @@ mod tests {
                         entry: 4,
                         at: None,
                         images: vec![],
+                        files: vec![],
                         reaction: None,
                         text: "[Launch](other-app://weather)".into(),
                     },
