@@ -2372,10 +2372,12 @@ fn a_steer_cut_mid_send_is_staged_once() {
 /// Back can end a follow while the last removal reply is still on the wire.
 #[test]
 fn reopening_recovers_a_steer_removed_before_disconnect() {
-    for (hold, continued, expected) in [
-        (Answers::QueueRemovals, false, "wait"),
-        (Answers::QueueRemoveRequests, true, ""),
-        (Answers::QueueRemovals, true, "wait"),
+    for (hold, back, desktop, expected) in [
+        (Answers::QueueRemovals, true, None, "wait"),
+        (Answers::QueueRemovals, true, Some("flaky"), "wait"),
+        (Answers::QueueRemovals, true, Some("wait"), "wait"),
+        (Answers::QueueRemoveRequests, true, Some("flaky"), ""),
+        (Answers::QueueRemoveRequests, false, Some("flaky"), ""),
     ] {
         let machine = Machine1::start(Script {
             tui_job: TuiJob::Running,
@@ -2415,7 +2417,9 @@ fn reopening_recovers_a_steer_removed_before_disconnect() {
                 machine.fake.waiting(hold) == 1
             })
             .await;
-            client.detach("devbox", TUI_SESSION).await.expect("leave");
+            if back {
+                client.detach("devbox", TUI_SESSION).await.expect("leave");
+            }
             client.suspend_now();
             until(&client, "suspended", |event| {
                 matches!(
@@ -2428,7 +2432,7 @@ fn reopening_recovers_a_steer_removed_before_disconnect() {
                 .then_some(())
             })
             .await;
-            if continued {
+            if let Some(text) = desktop {
                 let (other, _events) = Daemon::connect(machine.fake.target())
                     .await
                     .expect("desktop");
@@ -2437,26 +2441,33 @@ fn reopening_recovers_a_steer_removed_before_disconnect() {
                 other
                     .prompt(
                         &id,
-                        &Prompt::from("flaky"),
+                        &Prompt::from(text),
                         &rho_ui_core::PromptKey::generate(),
                     )
                     .await
                     .expect("desktop continues");
                 if matches!(hold, Answers::QueueRemoveRequests) {
-                    machine.fake.read_steer(TUI_SESSION, "wait");
+                    if back {
+                        // Finishing the desktop turn starts the message's own turn.
+                        machine.fake.finish_retry(&id);
+                    } else {
+                        machine.fake.read_steer(TUI_SESSION, "wait");
+                    }
                 }
             }
             machine.fake.release(hold);
             client.resume_now();
             connected(&client).await;
-            client.attach("devbox", TUI_SESSION).await.expect("reopen");
+            if back {
+                client.attach("devbox", TUI_SESSION).await.expect("reopen");
+            }
             let (_, timeline) = replaced(&client, TUI_SESSION).await;
             assert_eq!(timeline.composing.waiting, Vec::<String>::new());
             until_fact("stop returns", || stopping.is_finished()).await;
             assert_eq!(
                 stopping.join().unwrap().expect("stop"),
                 expected,
-                "continued={continued}"
+                "desktop={desktop:?} back={back}"
             );
         });
     }

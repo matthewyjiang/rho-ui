@@ -23,9 +23,8 @@ use std::{
 
 use rho_ui_core::{
     session_list::Activity, Answer, BridgeAddress, BridgeTarget, Capability, Continuity, Cursor,
-    Daemon, DaemonError, DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, During, Entry, Form,
-    Kind, NewSessionMark, RunState, Session, SessionId, SessionKey, SurfaceActionError,
-    TurnInstant,
+    Daemon, DaemonError, DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, During, Form, Kind,
+    NewSessionMark, RunState, Session, SessionId, SessionKey, SurfaceActionError, TurnInstant,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, Notify},
@@ -938,7 +937,7 @@ impl Client {
         };
         // Cancellation answers before the turn ends. A later turn may
         // already have started, in which case this stop held nothing.
-        let (turns, last_user) = loop {
+        let turns: Vec<_> = loop {
             {
                 let mut state = link.state();
                 if state.writable(session)? != followed || state.daemon.is_none() {
@@ -950,21 +949,12 @@ impl Client {
                 }
                 let queue = current.queue();
                 if current.ended_turn() == Some(turn) && (queue.held || queue.messages.is_empty()) {
-                    let last_user = current
-                        .entries()
-                        .iter()
-                        .rev()
-                        .find_map(|entry| match entry {
-                            Entry::User(user) => Some(user.id().to_owned()),
-                            _ => None,
-                        });
-                    let turns = queue
+                    break queue
                         .messages
                         .iter()
                         .filter(|m| m.steer && m.from.is_none() && m.attachments == 0)
                         .map(|m| m.turn.clone())
-                        .collect::<Vec<_>>();
-                    break (turns, last_user);
+                        .collect();
                 }
             }
             changes.changed().await.map_err(|_| ClientError::Closed)?;
@@ -987,14 +977,7 @@ impl Client {
                     drop(daemon);
                     drop(write);
                     if link
-                        .restore_after_reconnect(
-                            session,
-                            &turn,
-                            last_user.as_deref(),
-                            message.text(),
-                            generation,
-                            &mut changes,
-                        )
+                        .restore_after_reconnect(session, &turn, generation, &mut changes)
                         .await
                     {
                         draft.append(message);
@@ -2243,8 +2226,6 @@ impl MachineLink {
         &self,
         session: &str,
         queued: &rho_ui_core::TurnId,
-        last_user: Option<&str>,
-        text: &str,
         generation: u64,
         changes: &mut watch::Receiver<u64>,
     ) -> bool {
@@ -2262,26 +2243,9 @@ impl MachineLink {
                         && open.caught_up()
                 }) {
                     let current = &open.session;
-                    if current.queue().messages.iter().any(|m| &m.turn == queued)
-                        || current.running_turn() == Some(queued)
-                        || current.ended_turn() == Some(queued)
-                    {
-                        return false;
-                    }
-                    // Replay can omit steer IDs. Count only a person's exact message
-                    // after the saved one. If history no longer reaches it, keep the draft.
-                    let mut users = current.entries().iter().filter_map(|entry| match entry {
-                        Entry::User(user) => Some(user),
-                        _ => None,
-                    });
-                    if !users.any(|user| Some(user.id()) == last_user) {
-                        return true;
-                    }
-                    return !users.any(|user| {
-                        user.origin().is_none()
-                            && user.attachments().is_empty()
-                            && user.text() == text
-                    });
+                    // A different turn, even with identical words, proves nothing.
+                    return !current.queue().messages.iter().any(|m| &m.turn == queued)
+                        && !current.took_queued(queued);
                 }
             }
             if changes.changed().await.is_err() {
