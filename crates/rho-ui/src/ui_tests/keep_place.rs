@@ -231,6 +231,41 @@ fn changes_keep_the_readers_place() {
     assert_eq!(headers(&mut ui), before);
 }
 
+/// The list over the diff grows with the files only while the diff is at its
+/// very top: further down, even in the first file, it would push the
+/// reader's line down.
+#[test]
+fn the_list_over_the_diff_doesnt_push_the_readers_line() {
+    let (_dir, repo, mut ui) = open("keep-place-list");
+    std::fs::write(repo.join("a.rs"), steps("first")).unwrap();
+    ui.click("open-surface-diff");
+    ui.wait_until("the changes", |window, cx, app| {
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 4)
+            && is_visible(window, "changed-files")
+    });
+    ui.settle();
+    let list = |ui: &mut Harness| ui.bounds_of("changed-files").size.height;
+    let turn = |ui: &mut Harness, path: &str, count: usize| {
+        std::fs::write(repo.join(path), "fn new() {}\n").unwrap();
+        ui.send("background");
+        ui.wait_until("the file the turn added", |_, cx, app| {
+            app.diff_paths(cx).is_some_and(|paths| paths.len() == count)
+        });
+        ui.settle();
+    };
+    let four = list(&mut ui);
+    turn(&mut ui, "zzz.rs", 5);
+    let five = list(&mut ui);
+    assert!(five > four);
+
+    wheel(&mut ui, 300.);
+    let (line, _) = changes_at(&mut ui);
+    assert!(line.as_ref().is_some_and(|line| line.contains("first(")));
+    turn(&mut ui, "zzzz.rs", 6);
+    assert_eq!(changes_at(&mut ui).0, line);
+    assert_eq!(list(&mut ui), five);
+}
+
 /// Writes `text` to `path` once Windows lets it: not while git, reading the
 /// changes after a turn, has the file mapped.
 fn rewrite(ui: &mut Harness, path: &std::path::Path, text: &str) {

@@ -10,7 +10,7 @@
 //! diff is at, and moves only to keep that in sight as the diff goes on to
 //! another: not on a click in it, nor as new changes come. Nor do these move
 //! the diff: over it, the list keeps its height until the user next picks a
-//! file, unless they are still at the first one.
+//! file, unless the diff is at its very top.
 
 mod list;
 
@@ -172,11 +172,7 @@ impl ChangedFiles {
     ) {
         let rows = Rows::of(&groups, left_out);
         let list = self.list.read(cx).delegate();
-        let is_at_first = self.at.as_ref().is_none_or(|at| {
-            let row = list.row_of(at);
-            row.is_some_and(|row| list.rows().is_first(row))
-        });
-        if is_at_first || list.rows().files() <= 1 {
+        if self.view.read(cx).is_at_top(cx) || list.rows().files() <= 1 {
             self.rows = rows.len();
         }
         self.view.update(cx, |view, cx| view.set_groups(groups, cx));

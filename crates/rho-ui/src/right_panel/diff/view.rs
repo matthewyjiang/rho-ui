@@ -189,6 +189,12 @@ impl ChangesView {
         self.at.as_ref()
     }
 
+    /// Whether nothing is scrolled past, as last drawn.
+    pub(in crate::right_panel) fn is_at_top(&self, cx: &App) -> bool {
+        let header = self.top_header.borrow();
+        Spot::of(self.state.read(cx), header.as_ref().map(|(_, path)| path)).is_none()
+    }
+
     /// Gives it the keyboard, to scroll with.
     pub(in crate::right_panel) fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.state.focus_handle(cx), cx);
