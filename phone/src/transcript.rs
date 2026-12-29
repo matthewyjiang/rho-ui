@@ -301,8 +301,16 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                 _ => None,
             })
         });
+        // A surface already tracks its call and revision. Rebuilding its cell
+        // on replay would remove the Answer button under a finger.
+        let replay = computed(move || {
+            item.with(|item| match item {
+                Some(Item::Row(TimelineRow::Surface { .. }, _)) => None,
+                _ => Some(open.replay.get()),
+            })
+        });
         dynamic(move || {
-            open.replay.get();
+            replay.get();
             let mut entrance = None;
             if let Some((entry, sent)) = identity.get() {
                 open.arrivals.update(|a| {
@@ -910,6 +918,46 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn a_tap_on_answer_survives_replay_of_the_same_question() -> Result<(), String> {
+        use nsh_core::platform::Lifecycle;
+        use rho_mobile_core::{Answers, FakeMachine};
+        use std::time::Duration;
+
+        let desk = FakeMachine::start();
+        desk.save_session("atlas", "Release");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "gallery")?;
+        app.press("id:send")?;
+        app.wait_for("text:Here is every component.")?;
+
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.wait_until("detached", Duration::from_secs(5), |_| {
+            desk.followers("atlas") == 0
+        })?;
+        desk.deliver("atlas", "Caught up.");
+        desk.hold(Answers::Attaches);
+        app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+
+        let answer = "label:Answer Component gallery";
+        let before = app.screen().layout(answer)?.unwrap().bounds;
+        app.drag_and_hold(
+            answer,
+            nsh_core::geometry::point(px(0.), px(0.)),
+            Default::default(),
+        )?;
+        desk.release(Answers::Attaches);
+        app.wait_for("text:Caught up.")?;
+        assert_eq!(app.screen().layout(answer)?.unwrap().bounds, before);
+        app.drop_held()?;
+        app.wait_for("label:Obscured")?;
+        app.press("label:Back")?;
+        app.wait_for(answer)
+    }
 
     #[test]
     fn links_accept_mail_addresses_but_not_credentials() {
