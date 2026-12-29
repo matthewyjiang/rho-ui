@@ -558,7 +558,7 @@ impl Client {
             };
             let daemon = link.state().follow(machine, session, role)?;
             link.read_continues(&machines.sessions, session);
-            let seat = machines.bots.seat(machine, session);
+            let seat = machines.chat_seat(machine, session);
             if let Some(open) = link.state().sessions.get_mut(session) {
                 open.transcript.set_chat(seat);
             }
@@ -1510,8 +1510,19 @@ impl Machines {
         self.refresh_bot_chats();
     }
 
-    /// A followed session becomes a bot chat, or stops being one, when the
-    /// bot listing says so. The timeline already shown is sent again.
+    fn chat_seat(&self, machine: &str, session: &str) -> Option<crate::bot_chat::Seat> {
+        use crate::bot_chat::Seat;
+        self.bots.seat(machine, session).or_else(|| {
+            if self.sessions.in_channel(machine, session) {
+                Some(Seat::Channel(String::new()))
+            } else if !self.bots.roster_read(machine) {
+                Some(Seat::Reading)
+            } else {
+                None
+            }
+        })
+    }
+
     fn refresh_bot_chats(&mut self) {
         let seats: Vec<_> = self
             .entries
@@ -1525,7 +1536,7 @@ impl Machines {
                         (
                             machine.clone(),
                             session.clone(),
-                            self.bots.seat(machine, session),
+                            self.chat_seat(machine, session),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1632,6 +1643,7 @@ impl Inner {
         entry.list_state = Some(state.clone());
         let (seen, unasked) = if let Ok(read) = read {
             machines.sessions.read(&machine.id, read);
+            machines.refresh_bot_chats();
             // An open session the read listed only now, and whether rho
             // continues each, as its row says now.
             let open: Vec<String> = machine.state().sessions.keys().cloned().collect();
@@ -2786,9 +2798,6 @@ impl MachineLink {
                     let Machines { sessions, bots, .. } = &mut *machines;
                     sessions.sync_bots(bots);
                 }
-                if forgot {
-                    machines.refresh_bot_chats();
-                }
                 machines.emit_list();
             }
         }
@@ -2928,6 +2937,11 @@ impl MachineLink {
             set_writer(events, &self.id, session, open, Writer::Person);
         }
         self.apply_change(inner, session, state, |open| {
+            // An attach can beat the connection's first roster update.
+            if !daemon.info().keeps_bot() {
+                open.transcript.set_chat(None);
+            }
+            open.transcript.note_workspace(attached.workspace());
             open.workspace = Some(attached.workspace().to_path_buf());
             let continuity = open.session.attached(attached);
             if matches!(continuity, Continuity::Replaced { kept: 0, .. }) {
@@ -3408,7 +3422,7 @@ impl Open {
             shown_composing: None,
             settings: settings::Settings::default(),
             session: Session::new(SessionId::from(session)),
-            transcript: Transcript::default(),
+            transcript: Transcript::new(),
             surfaces: Surfaces::default(),
             loading: Weak::new(),
             cursor: None,

@@ -961,6 +961,7 @@ async fn joined(client: &Client, before: &SessionTimeline) -> SessionTimeline {
     }
     timeline.turns.splice(..0, page.turns);
     timeline.earlier = page.earlier;
+    timeline.bot_chat = page.bot_chat;
     timeline.state = page.state;
     assert_eq!(
         timeline,
@@ -1090,6 +1091,87 @@ fn history_retries_once_asked_and_keeps_live_updates() {
         assert_previous_rows(&live, &joined);
         assert!(joined.rows.len() > live.rows.len());
         assert_eq!(joined, client.timeline("devbox", "old").expect("attached"));
+    });
+}
+
+#[test]
+fn ordinary_rows_survive_a_roster_refresh_on_reconnect() {
+    ordinary_rows_survive_roster_refresh("devbox");
+}
+
+#[test]
+fn ordinary_rows_survive_another_machines_roster_while_offline() {
+    ordinary_rows_survive_roster_refresh("other");
+}
+
+fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
+    let machine = Machine1::start(Script {
+        bot: rho_ui_core::fake_daemon::BotMethods::Served,
+        replay_turns: 1,
+        ..Script::default()
+    });
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("valid machine");
+    block_on(async {
+        until_fact("first roster and list", || {
+            client.messaging("devbox", "old") == rho_mobile_core::Messaging::Direct
+        })
+        .await;
+        client.attach("devbox", "old").await.expect("old attaches");
+        let (_, opened) = replaced(&client, "old").await;
+        assert!(
+            !opened.rows.is_empty() && opened.bot_chat.is_none(),
+            "ordinary rows before suspension"
+        );
+        client.begin_suspend();
+        client.suspend().await;
+        machine.fake.hold(Answers::BotCalls);
+        let other = Machine1::start(Script {
+            bot: rho_ui_core::fake_daemon::BotMethods::Served,
+            ..Script::default()
+        });
+        if refreshing == "other" {
+            drop(machine.bridge);
+            client
+                .connect(&Machine {
+                    id: refreshing.into(),
+                    ..other.machine(TOKEN)
+                })
+                .expect("second machine");
+        }
+        client.resume_now();
+        until(&client, "the fresh list", |event| match event {
+            ClientEvent::TimelineChanged { change, .. } => {
+                assert!(
+                    change.bot_chat.is_none(),
+                    "an ordinary session became a chat: {:?}",
+                    change.bot_chat
+                );
+                None
+            }
+            ClientEvent::TimelineReplaced { timeline, .. } => {
+                assert_eq!(timeline.rows, opened.rows, "reattaching keeps the rows");
+                assert!(
+                    timeline.bot_chat.is_none(),
+                    "reattaching keeps the ordinary transcript"
+                );
+                None
+            }
+            ClientEvent::SessionListState {
+                machine,
+                state: ListState::Current,
+            } if machine == refreshing => Some(()),
+            _ => None,
+        })
+        .await;
+        let now = client
+            .timeline("devbox", "old")
+            .expect("session still followed");
+        assert_eq!(now.rows, opened.rows, "refreshing the list keeps the rows");
+        assert!(now.bot_chat.is_none(), "{:?}", now.bot_chat);
+        machine.fake.release(Answers::BotCalls);
     });
 }
 
