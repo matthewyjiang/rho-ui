@@ -419,13 +419,14 @@ fn model(open: session::Open) -> impl IntoElement {
 
 fn panel(
     showing: Signal<bool>,
-    title: &'static str,
+    title: impl Into<String>,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    let title = title.into();
     sheet()
         .open(move || Some(showing.get()))
         .close_on_swipe(true)
-        .accessibility_label(title)
+        .accessibility_label(title.clone())
         .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
         .on_open_change(move |e: &SheetEvent| {
             if let SheetEvent::OpenChange(next, _) = e {

@@ -254,14 +254,14 @@ impl Form {
                 let trigger = button()
                     .min_h(px(44.))
                     .justify_center()
-                    .accessibility_label(accessible_name)
+                    .accessibility_label(accessible_name.clone())
                     .on_press(move || showing.set(true))
                     .child(text(label.text).text_color(|| theme().primary));
                 view()
                     .child(trigger)
                     .child(crate::panel(
                         showing,
-                        "Form",
+                        accessible_name,
                         scroll()
                             .h(move || window().height * 0.55)
                             .children(content.map(|n| dialog.draw(*n))),
@@ -523,7 +523,7 @@ impl Form {
                             editor.focus();
                         }
                     })
-                    .child(icon(Icon::Back, 20., ink)),
+                    .child(view().rotate(deg(180.)).child(icon(Icon::Open, 20., ink))),
             )
             .child(
                 button()
