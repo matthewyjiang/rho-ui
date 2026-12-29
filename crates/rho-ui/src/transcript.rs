@@ -23,6 +23,7 @@
 //! parts near the window.
 
 mod ahead;
+mod answered;
 pub(crate) mod chat;
 mod child_card;
 pub(crate) mod find;
@@ -92,9 +93,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, BotFace, ChildCall, Compaction, CutShort, DaemonId, Entry, Handoff,
-    HandoffState, ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline,
-    ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, AnswerText, BotFace, ChildCall, Compaction, CutShort, DaemonId, Entry,
+    Handoff, HandoffState, ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId,
+    Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::{space, CONTENT_WIDTH, PROSE_WIDTH};
@@ -2003,6 +2004,7 @@ impl Transcript {
         match entries.get(self.names.now(ix)?)? {
             Entry::User(message) => Some(message.text().to_owned()),
             Entry::Agent(message) => Some(message.text().to_owned()),
+            Entry::Notice(notice) => answered::copied(notice),
             entry => chat::post(entry).map(|post| self.posted(post)),
         }
     }
@@ -2201,12 +2203,15 @@ fn markdown_parts<'a>(
             state: HandoffState::Done(_),
             ..
         }) => moves.summary.as_deref(),
+        Entry::Notice(notice) => match notice.answered() {
+            Some(AnswerText::Whole(text)) => Some(text),
+            Some(AnswerText::Each(_)) | None => None,
+        },
         Entry::Handoff(_)
         | Entry::Thought(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
         | Entry::Child(_)
-        | Entry::Notice(_)
         | Entry::Wake(_) => None,
     };
     whole.into_iter().collect()
@@ -2414,23 +2419,35 @@ fn user_bubble(
     let reach = Reach::new(MESSAGE_GROUP);
     let moves = offer.and_then(MenuMoves::of_prompt);
     let more = more("user", ix, &reach, copy_text, moves, message.arrived(), cx);
+    let said = (bubble.into_any_element(), switcher);
+    own_row(format!("user-{ix}").into(), reach, said, more, room)
+}
+
+/// The row of something the person said, on their side, with the `more` that
+/// shows once it is reached for: left of it, or on a phone's page on a
+/// [`reach_line`], under the `switcher`.
+fn own_row(
+    id: SharedString,
+    reach: Reach,
+    (said, switcher): (AnyElement, Option<AnyElement>),
+    more: OnReach,
+    room: Room,
+) -> AnyElement {
     let row = match room {
         Room::Sides => h_flex()
             .justify_end()
             .items_center()
             .gap_2()
             .child(more)
-            .child(bubble),
+            .child(said),
         Room::Page => v_flex()
             .items_end()
-            .child(bubble)
+            .child(said)
             .children(switcher)
             .mb(-REACH_LINE_IN_GAP)
             .child(reach_line(more)),
     };
-    reach
-        .row(format!("user-{ix}"), row.w_full())
-        .into_any_element()
+    reach.row(id, row.w_full()).into_any_element()
 }
 
 /// Builds the row for a user message, a reply, or a compaction:

@@ -38,8 +38,8 @@ use chrono::{DateTime, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
-    NotificationCard, NotificationId, NotificationInfo, NotificationItem, NotificationSubject,
-    NotificationUrgency, Presentation, ToolFamily,
+    NotificationAnswer, NotificationCard, NotificationId, NotificationInfo, NotificationItem,
+    NotificationSubject, NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
@@ -943,6 +943,15 @@ pub struct Notice {
     absorbed: bool,
 }
 
+/// What the person answered, as a [`Notice`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerText<'a> {
+    /// Each question with its answer, in plain text.
+    Each(&'a [NotificationAnswer]),
+    /// All of it in Markdown, from a rho before 3.39.
+    Whole(&'a str),
+}
+
 impl Notice {
     /// A plain notice, routine: its first line is its title, and the rest,
     /// such as a provider's diagnostic under "provider diagnostic:", its
@@ -972,11 +981,13 @@ impl Notice {
     /// from a rho that sends none, as its tone reads.
     fn card(
         title: String,
-        [markdown, plain]: [String; 2],
+        texts: [String; 2],
+        shown: Option<&NotificationCard>,
         tone: CardTone,
         notification: Option<Box<NotificationInfo>>,
         arrived: Option<DateTime<Utc>>,
     ) -> Self {
+        let bodies = Self::bodies(texts, shown, notification.as_deref());
         let tone = NoticeTone::from_wire(tone);
         let urgency = notification.as_ref().map_or_else(
             || Urgency::of_tone(tone),
@@ -986,7 +997,7 @@ impl Notice {
             tone,
             urgency,
             title,
-            description: [markdown, plain].into_iter().find(|body| !body.is_empty()),
+            description: bodies.into_iter().find(|body| !body.is_empty()),
             arrived,
             card: true,
             notification,
@@ -994,12 +1005,36 @@ impl Notice {
         }
     }
 
-    /// What a card with these `texts` says. Over a card without a subtitle,
-    /// rho's text has a line of who sent it to whom, by their IDs, which tells
-    /// a reader nothing: the typed card, `shown`, has the body alone.
-    fn bodies(texts: [String; 2], shown: Option<&NotificationCard>) -> [String; 2] {
+    /// What a card with these `texts` says. Rho's text begins with a line of
+    /// the card's subtitle, or of who sent it to whom, by their IDs. The
+    /// latter tells a reader nothing: the typed card, `shown`, has the body
+    /// alone. So does the former of an answer, the ID of a surface.
+    ///
+    /// The body for an answer to a question the session asked itself is what
+    /// the model reads, JSON: it is the answers, or nothing from a rho that
+    /// doesn't say them.
+    fn bodies(
+        texts: [String; 2],
+        shown: Option<&NotificationCard>,
+        info: Option<&NotificationInfo>,
+    ) -> [String; 2] {
+        let answer = info.filter(|info| matches!(info.subject, NotificationSubject::Answer));
+        if let Some(info) = answer.filter(|info| is_own_question(info)) {
+            // The title is the question of one alone.
+            let several = info.answers.len() > 1;
+            let answers = info.answers.iter().map(|answer| {
+                let reply = escaped(&answer.reply);
+                match answer.question.as_ref().filter(|_| several) {
+                    Some(question) => format!("**{}**\\\n{reply}", escaped(question)),
+                    None => reply,
+                }
+            });
+            return [answers.collect::<Vec<_>>().join("\n\n"), String::new()];
+        }
         match shown {
-            Some(shown) if shown.subtitle.is_none() => [shown.markdown_body(), String::new()],
+            Some(shown) if answer.is_some() || shown.subtitle.is_none() => {
+                [shown.markdown_body(), String::new()]
+            }
             _ => texts,
         }
     }
@@ -1032,9 +1067,28 @@ impl Notice {
         )
     }
 
+    /// Whether it is part of the conversation, not news of something else.
+    pub fn is_said(&self) -> bool {
+        self.ends_bot_approval() || self.is_answer()
+    }
+
     /// Whether it says what the person answered, such as on a surface.
     pub fn is_answer(&self) -> bool {
-        matches!(self.subject(), Some(NotificationSubject::Answer))
+        self.answered().is_some()
+    }
+
+    /// What the person answered, if it says so. Another session's answer, or
+    /// one of nobody knows who, is news.
+    pub fn answered(&self) -> Option<AnswerText<'_>> {
+        let info = (self.notification.as_ref())
+            .filter(|info| matches!(info.subject, NotificationSubject::Answer))?;
+        if !info.answers.is_empty() {
+            // How it was settled, if not by the person.
+            let by_person = info.resolution.is_none();
+            return by_person.then_some(AnswerText::Each(&info.answers));
+        }
+        let text = || self.description().unwrap_or(&self.title);
+        (!is_own_question(info)).then(|| AnswerText::Whole(text()))
     }
 
     /// The session of the work it says was started, and the linked machine
@@ -1106,6 +1160,25 @@ impl Notice {
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
     }
+}
+
+/// Whether an answer's card is to a question the session asked itself: that
+/// is finished work, and an answer on a surface is routine.
+fn is_own_question(info: &NotificationInfo) -> bool {
+    info.urgency == NotificationUrgency::Notable
+}
+
+/// `text` as Markdown that shows it as it is.
+fn escaped(text: &str) -> String {
+    let mut markdown = String::with_capacity(text.len());
+    for letter in text.trim().chars() {
+        // At the end of a line a backslash breaks it.
+        if letter.is_ascii_punctuation() || letter == '\n' {
+            markdown.push('\\');
+        }
+        markdown.push(letter);
+    }
+    markdown
 }
 
 /// A compaction that finished: the model's context before and after it.
@@ -2641,8 +2714,8 @@ impl Session {
                 tone,
                 display,
             } => {
-                let bodies = Notice::bodies([markdown, plain], display.as_deref());
-                let mut card = Notice::card(title, bodies, tone, notification, arrived);
+                let (texts, shown) = ([markdown, plain], display.as_deref());
+                let mut card = Notice::card(title, texts, shown, tone, notification, arrived);
                 // rho gives a card the same id wherever it sends it again,
                 // as a catch-up after a reattach may.
                 if self.has_card(&card) {

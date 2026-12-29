@@ -3,7 +3,7 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        tree_start, tree_turn, Answers, Delivered, FakeCard, FakeSubject, Script, CARDS,
+        tree_start, tree_turn, Answers, Delivered, FakeCard, FakeSubject, Script, ANSWERED, CARDS,
     },
     Entry, Origin, RhoNotice, SessionId,
 };
@@ -173,6 +173,21 @@ fn news_that_came_together_is_one_line() {
         // Rho no longer has its output.
         assert!(window.try_find("messages-open-session").is_none());
     });
+}
+
+/// News that came as a turn began stays once its steps fold, also after an
+/// answer that came with it.
+#[test]
+fn news_after_an_answer_stays_as_the_steps_fold() {
+    let (mut ui, id) = open_first("told-after-answer");
+    let turn = [
+        Delivered::Prompt("Go on."),
+        Delivered::Card(&ANSWERED),
+        Delivered::Card(card("n-pr-2040")),
+        Delivered::Tool("cargo test"),
+    ];
+    let lines = told(&mut ui, &id, &turn, "Noted.");
+    assert!(matches!(&*lines, [(2, _)]), "{lines:?}");
 }
 
 /// The news of a job, one of two that a card tells of, opens its own story and

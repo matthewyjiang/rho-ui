@@ -172,7 +172,7 @@ pub use rho_install::{
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.
 pub use rho_protocol::display::{
-    NotificationId, NotificationItem, NotificationOutcome, NotificationSubject,
+    NotificationAnswer, NotificationId, NotificationItem, NotificationOutcome, NotificationSubject,
 };
 /// What [`Daemon::reload_hooks`] did, as rho-protocol has it.
 pub use rho_protocol::methods::HooksReloadOutcome;
@@ -383,9 +383,9 @@ pub use runtime::{
 };
 pub use server::{LinkedError, LinkedTarget, ServerLink, ServerTarget};
 pub use session::{
-    said_about, said_with, speaks, Asked, Attached, CallLink, Checkout, ChildCall, ChildResult,
-    Compaction, ContextSize, Continuity, Cursor, CutShort, Deferred, Delay, Earlier, Entry,
-    FetchedOutput, Handoff, HandoffAsk, HandoffMove, HandoffSide, HandoffState, HistoryPage,
+    said_about, said_with, speaks, AnswerText, Asked, Attached, CallLink, Checkout, ChildCall,
+    ChildResult, Compaction, ContextSize, Continuity, Cursor, CutShort, Deferred, Delay, Earlier,
+    Entry, FetchedOutput, Handoff, HandoffAsk, HandoffMove, HandoffSide, HandoffState, HistoryPage,
     Message, ModelChange, Notice, NoticeTone, Origin, OutputKind, OutputRef, PendingSteer,
     PermissionModeChange, PlanItem, PlanStatus, Post, Recovery, RetryReason, RhoNotice, RunState,
     Said, SentMessage, Session, SessionSetup, SessionUpdate, Side, SteerId, Switch, ToolCall,

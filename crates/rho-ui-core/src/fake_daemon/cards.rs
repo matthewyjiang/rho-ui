@@ -6,9 +6,9 @@
 
 use rho_protocol::{
     display::{
-        NotificationCard, NotificationDelivery, NotificationId, NotificationInfo, NotificationItem,
-        NotificationOutcome, NotificationPreview, NotificationSubject, NotificationTone,
-        NotificationUrgency, NotificationVisibility,
+        NotificationAnswer, NotificationCard, NotificationDelivery, NotificationId,
+        NotificationInfo, NotificationItem, NotificationOutcome, NotificationPreview,
+        NotificationSubject, NotificationTone, NotificationUrgency, NotificationVisibility,
     },
     methods::{DaemonId, SessionId},
     CardTone, PullRequestId, SessionEvent,
@@ -42,8 +42,9 @@ pub enum FakeSubject {
     /// How work the bot asked its person for ended: with this session, on
     /// the linked machine of this id if not on the bot's own.
     BotApproval(&'static str, Option<&'static str>),
-    /// What the person answered on a surface.
-    Answer,
+    /// What the person answered on a surface: each question, if it had one,
+    /// and the answer. None from a rho that says it as text alone.
+    Answer(&'static [(Option<&'static str>, &'static str)]),
 }
 
 impl FakeSubject {
@@ -82,7 +83,7 @@ impl FakeSubject {
                 machine: machine
                     .map(|id| DaemonId::try_from(id.to_owned()).expect("a daemon's id")),
             },
-            Self::Answer => NotificationSubject::Answer,
+            Self::Answer(_) => NotificationSubject::Answer,
         }
     }
 
@@ -119,7 +120,7 @@ impl FakeSubject {
                 ("Rho", "you", None, Some(why))
             }
             Self::BotApproval(..) => ("Rho", "you", None, None),
-            Self::Answer => ("user", "session", None, Some("on surface plan")),
+            Self::Answer(_) => ("user", "session", None, Some("on surface plan")),
         }
     }
 }
@@ -324,7 +325,7 @@ pub const REPORTED: FakeCard = FakeCard {
 pub const ANSWERED: FakeCard = FakeCard {
     id: "n-answer",
     title: "Which color? Blue",
-    subject: FakeSubject::Answer,
+    subject: FakeSubject::Answer(&[]),
     items: &[(
         NotificationOutcome::Update,
         NotificationUrgency::Routine,
@@ -416,12 +417,15 @@ impl FakeCard {
                 NotificationItem::new(outcome, urgency, tone, subject, text)
             })
             .collect();
-        Box::new(NotificationInfo::new(
-            NotificationId::new(self.id),
-            self.urgency(),
-            subject,
-            items,
-        ))
+        let mut info =
+            NotificationInfo::new(NotificationId::new(self.id), self.urgency(), subject, items);
+        if let FakeSubject::Answer(answers) = self.subject {
+            let answer = |&(question, reply): &(Option<&str>, &str)| {
+                NotificationAnswer::new(question.map(str::to_owned), reply)
+            };
+            info.answers = answers.iter().map(answer).collect();
+        }
+        Box::new(info)
     }
 
     /// What the card asks of the reader: what its most urgent item does,

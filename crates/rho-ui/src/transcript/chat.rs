@@ -95,7 +95,7 @@ enum Ending<'a> {
 }
 
 /// Whether someone wrote `entry` in the chat, or answered so on a surface.
-fn is_from_person(entry: &Entry) -> bool {
+pub(super) fn is_from_person(entry: &Entry) -> bool {
     match entry {
         Entry::User(message) => message.origin().is_none() || message.asked().is_some(),
         Entry::Notice(notice) => notice.is_answer(),
@@ -388,7 +388,7 @@ impl Transcript {
             entry @ Entry::User(_) if !is_from_person(entry) => ChatRow::Detail,
             // A handoff may take a while, and offers Retry if it fails.
             Entry::User(_) | Entry::Surface(_) | Entry::Handoff(_) => ChatRow::Said,
-            Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
+            Entry::Notice(notice) if notice.is_said() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
             Entry::Tool(tool) if tool.sent().is_some() => ChatRow::Said,
@@ -513,7 +513,8 @@ impl Transcript {
     }
 
     /// What was said beyond this session at `place`, if it is that: messages
-    /// from Discord, what a bot sent or didn't, and messages that didn't arrive.
+    /// from Discord, what a bot sent or didn't, messages that didn't arrive,
+    /// and what the person answered.
     pub(super) fn render_said(
         &self,
         place: Place,
@@ -546,6 +547,9 @@ impl Transcript {
             }
             Entry::Notice(notice) if notice.ends_bot_approval() => {
                 Some(self.render_work_ended(ix, notice, &handlers.open, cx))
+            }
+            Entry::Notice(notice) => {
+                self.render_answered(ix, notice, &handlers.copy_text, window, cx)
             }
             _ => None,
         }
@@ -827,7 +831,7 @@ impl Transcript {
     }
 
     /// The Markdown of entry `ix`, whole.
-    fn written(&self, ix: usize, cx: &App) -> gpui_kit::Div {
+    pub(super) fn written(&self, ix: usize, cx: &App) -> gpui_kit::Div {
         let parts = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
         v_flex()
             .gap(space::SIBLING)

@@ -133,7 +133,7 @@ fn the_private_chat_keeps_the_last_line_inside_the_reply() {
     });
 }
 
-fn show_details(ui: &mut Harness) {
+pub(super) fn show_details(ui: &mut Harness) {
     ui.click("session-menu");
     click_menu_item(ui, "Show details");
     ui.settle();

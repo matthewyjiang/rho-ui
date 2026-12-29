@@ -354,12 +354,15 @@ impl SessionView {
         )
     }
 
-    /// Who speaks here: this session, and the other or the news, which opens.
+    /// Who speaks here: this session and the other, or the news alone, which
+    /// nobody speaks for. The other or the news opens.
     fn render_between(&self, about: &About, cx: &Context<'_, Self>) -> impl IntoElement {
         let links = self.transcript.links();
         let theme = cx.theme();
-        let own = self.session.id();
-        let own_name = self.party(own, cx).name;
+        let own = (!matches!(about, About::News { .. })).then(|| {
+            let own = self.session.id();
+            (own, self.party(own, cx).name)
+        });
         let (mark_of, name) = self.speaker(about, "messages-other", cx);
         let opens = match about {
             About::Session(_) => Some("Open session"),
@@ -403,10 +406,27 @@ impl SessionView {
                 .pr(space::GROUP)
                 .into_any_element(),
         };
+        let label = match &own {
+            Some((_, own_name)) => format!("{own_name} and {name}").into(),
+            None => name,
+        };
+        let own = own.map(|(own, own_name)| {
+            h_flex()
+                .min_w_0()
+                .gap(space::SIBLING)
+                .child(mark("messages-own".to_owned(), own, MARK, links, cx))
+                .child(div().min_w_0().truncate().child(own_name))
+                .child(
+                    Icon::new(Lucide::ArrowLeftRight)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground),
+                )
+        });
         h_flex()
             .id("messages-between")
             .test_support()
-            .aria_label(format!("{own_name} and {name}"))
+            .aria_label(label)
             .max_w_full()
             .min_w_0()
             .p(space::PART)
@@ -418,14 +438,7 @@ impl SessionView {
             .bg(theme.popover)
             .shadow_md()
             .text_sm()
-            .child(mark("messages-own".to_owned(), own, MARK, links, cx))
-            .child(div().min_w_0().truncate().child(own_name))
-            .child(
-                Icon::new(Lucide::ArrowLeftRight)
-                    .xsmall()
-                    .flex_shrink_0()
-                    .text_color(theme.muted_foreground),
-            )
+            .children(own)
             .child(other)
     }
 
@@ -544,7 +557,9 @@ impl SessionView {
             }
             Side::Theirs => {
                 let (avatar, name) = self.speaker(&messages.about, &mark_id, cx);
-                (At::Start, Bubbles::Outline, (avatar, Some(name)))
+                // The heading names the news.
+                let name = matches!(messages.about, About::Session(_)).then_some(name);
+                (At::Start, Bubbles::Outline, (avatar, name))
             }
         };
         let name =

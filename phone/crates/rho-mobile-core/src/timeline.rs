@@ -321,7 +321,7 @@ pub struct Turn {
     /// None for a turn with no work.
     pub working: Option<RowSpan>,
     /// The rows of `working` that show though it folds, as compactions,
-    /// handoffs, children's cards and surfaces do: those
+    /// handoffs, children's cards, answers and surfaces do: those
     /// `Timeline::folds_in_working` keeps out.
     pub pinned: Vec<u32>,
     /// How long it worked, by the daemon's times, once it ended
