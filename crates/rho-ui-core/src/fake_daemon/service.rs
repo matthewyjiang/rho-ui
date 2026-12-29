@@ -1580,6 +1580,11 @@ impl Service for Fake {
             features.insert(DaemonFeature::EndedBackground);
         }
         state.host.methods.add_features(&mut features);
+        if state.host.shells.kept.is_some()
+            && features.contains(&DaemonFeature::HostShellForeground)
+        {
+            features.insert(DaemonFeature::HostKeptShells);
+        }
         if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
             features.insert(DaemonFeature::DaemonUpdateCheck);
         }

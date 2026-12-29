@@ -448,6 +448,94 @@ fn input_refused_as_full_goes_again_in_order() {
     });
 }
 
+/// Only the bytes applied before a disconnect count. Bytes waiting on the
+/// old reader replay, but its input never follows it to the next connection.
+#[cfg(unix)]
+#[test]
+fn a_kept_shell_resumes_at_the_screen_not_the_reader() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    fake.enable_kept_shells();
+    block_on(within(SHELL_WAIT, "resume a kept shell", async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let (mut shell, window) = shells
+            .open_kept(work.path(), "xterm", (80, 24), Vec::new())
+            .await
+            .unwrap();
+        let id = window.unwrap().id;
+        fake.print_shell(&id, b"first");
+        assert_eq!(shell.output.recv_at().await, Some((0, b"first".to_vec())));
+        shell.input.write(b"k");
+        poll_until(SHELL_WAIT, "the first key", || {
+            fake.shell_input(&id) == b"k"
+        })
+        .await;
+        fake.refuse_shell_input(usize::MAX);
+        shell.input.write(b"pending");
+        poll_until(SHELL_WAIT, "the refused key", || {
+            fake.remaining_shell_refusals() < usize::MAX
+        })
+        .await;
+        fake.print_shell(&id, b"second");
+        fake.crash();
+        assert!(shell.ended.wait().await.is_err());
+        fake.refuse_shell_input(0);
+        fake.print_shell(&id, b"third");
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        assert_eq!(shells.list().await.unwrap()[0].shell.id, id);
+        let (mut resumed, window) = shells.attach(id.clone(), 5).await.unwrap();
+        assert_eq!(window.next, 16);
+        assert_eq!(
+            resumed.output.recv_at().await,
+            Some((5, b"secondthird".to_vec()))
+        );
+        shell.input.write(b"old");
+        resumed.input.write(b"n");
+        poll_until(SHELL_WAIT, "the second key", || {
+            fake.shell_input(&id) == b"kn"
+        })
+        .await;
+        shells.end(id).await.unwrap();
+        assert_eq!(
+            shells.list().await.unwrap(),
+            Vec::<rho_ui_core::ListedShell>::new()
+        );
+    }));
+}
+
+/// A jump can happen before attachment or while a read waits. Neither
+/// should leave the reader waiting for bytes that no longer exist.
+#[cfg(unix)]
+#[test]
+fn a_kept_shell_exposes_gaps_in_absolute_offsets() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    fake.enable_kept_shells();
+    block_on(within(SHELL_WAIT, "read past a gap", async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let (shell, window) = shells
+            .open_kept(work.path(), "xterm", (80, 24), Vec::new())
+            .await
+            .unwrap();
+        drop(shell);
+        let id = window.unwrap().id;
+        fake.skip_shell_output(&id, 100);
+        fake.print_shell(&id, b"one");
+        let (mut attached, window) = shells.attach(id.clone(), 0).await.unwrap();
+        assert_eq!(window.first, 100);
+        assert_eq!(
+            attached.output.recv_at().await,
+            Some((100, b"one".to_vec()))
+        );
+        fake.skip_shell_output(&id, 200);
+        fake.print_shell(&id, b"two");
+        assert_eq!(
+            attached.output.recv_at().await,
+            Some((303, b"two".to_vec()))
+        );
+    }));
+}
+
 /// A machine runs `MAX_SHELLS` terminals at once, so they leave the
 /// connection's host streams room for file reads and the like: one more
 /// says so and never reaches the daemon, until one of them goes, which

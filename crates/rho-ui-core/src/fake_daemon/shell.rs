@@ -3,7 +3,9 @@
 //! so the app's terminal runs as it would against rho. The program is the
 //! one a test names ([`super::FakeDaemon::set_shell`]), `sh` until then,
 //! started without the login shell's `-l`, so it reads no files of the
-//! user's.
+//! user's. Kept shells instead run a test script (see [`super::FakeDaemon::enable_kept_shells`]).
+
+mod kept;
 
 use std::{
     collections::HashMap,
@@ -14,10 +16,12 @@ use std::{
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rho_protocol::{
-    Caller, ConnectionId, ErrorCode, HostShellForegroundParams, HostShellForegroundResponse,
-    HostShellInputParams, HostShellInputResponse, HostShellOpenParams, HostShellOpenResponse,
-    HostShellResizeParams, HostShellResizeResponse, HostStreamId, HostStreamWriter, RpcError,
-    ShellInputLimit, ShellService, StreamPacing, HOST_SHELL_INPUT_MAX_BYTES,
+    Caller, ConnectionId, ErrorCode, HostShellAttachParams, HostShellAttachResponse,
+    HostShellEndParams, HostShellEndResponse, HostShellForegroundParams,
+    HostShellForegroundResponse, HostShellInputParams, HostShellInputResponse, HostShellListParams,
+    HostShellListResponse, HostShellOpenParams, HostShellOpenResponse, HostShellResizeParams,
+    HostShellResizeResponse, HostStreamId, HostStreamWriter, RpcError, ShellInputLimit,
+    ShellService, StreamPacing, HOST_SHELL_INPUT_MAX_BYTES,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -45,6 +49,7 @@ pub(super) enum TakeOutput {
 /// The fake's terminals: the program they run, and those running.
 #[derive(Debug)]
 pub(super) struct FakeShells {
+    pub(super) kept: Option<kept::Shells>,
     /// What a terminal runs.
     pub(super) program: PathBuf,
     /// Each running shell, by its connection and stream.
@@ -58,6 +63,7 @@ pub(super) struct FakeShells {
 impl Default for FakeShells {
     fn default() -> Self {
         Self {
+            kept: None,
             program: PathBuf::from(if cfg!(windows) { "cmd.exe" } else { "sh" }),
             running: Arc::default(),
             refuse_input: 0,
@@ -69,7 +75,7 @@ impl Default for FakeShells {
 impl FakeShells {
     /// How many shells run.
     pub(super) fn running(&self) -> usize {
-        lock(&self.running).len()
+        lock(&self.running).len() + self.kept.as_ref().map_or(0, kept::Shells::len)
     }
 }
 
@@ -158,6 +164,11 @@ impl ShellService for Fake {
         caller: Caller,
         params: HostShellOpenParams,
     ) -> Result<HostShellOpenResponse, RpcError> {
+        if params.keep {
+            if let Some(kept) = &mut self.lock().host.shells.kept {
+                return kept.open(caller, params);
+            }
+        }
         let cwd = path(&params.cwd);
         if !cwd.is_absolute() {
             return Err(RpcError::new(
@@ -243,6 +254,50 @@ impl ShellService for Fake {
         Ok(HostShellOpenResponse::new(shell))
     }
 
+    async fn attach(
+        &self,
+        caller: Caller,
+        params: HostShellAttachParams,
+    ) -> Result<HostShellAttachResponse, RpcError> {
+        self.lock()
+            .host
+            .shells
+            .kept
+            .as_mut()
+            .ok_or_else(kept::unsupported)?
+            .attach(caller, &params)
+    }
+
+    async fn list(
+        &self,
+        _: Caller,
+        _: HostShellListParams,
+    ) -> Result<HostShellListResponse, RpcError> {
+        Ok(self
+            .lock()
+            .host
+            .shells
+            .kept
+            .as_ref()
+            .ok_or_else(kept::unsupported)?
+            .list())
+    }
+
+    async fn end(
+        &self,
+        _: Caller,
+        params: HostShellEndParams,
+    ) -> Result<HostShellEndResponse, RpcError> {
+        self.lock()
+            .host
+            .shells
+            .kept
+            .as_mut()
+            .ok_or_else(kept::unsupported)?
+            .end(&params.id);
+        Ok(HostShellEndResponse::new())
+    }
+
     fn input(
         &self,
         caller: &Caller,
@@ -264,6 +319,10 @@ impl ShellService for Fake {
                     .with_data(serde_json::to_value(limit).expect("a limit is plain JSON")),
             );
         }
+        if let Some(shell) = kept::attached(shells, caller, &params.shell) {
+            shell.input.extend(bytes);
+            return Ok(HostShellInputResponse::default());
+        }
         let running = lock(&shells.running);
         let shell = running
             .get(&(caller.connection, params.shell.clone()))
@@ -278,7 +337,12 @@ impl ShellService for Fake {
         caller: &Caller,
         params: HostShellResizeParams,
     ) -> Result<HostShellResizeResponse, RpcError> {
-        let state = self.lock();
+        let mut state = self.lock();
+        if let Some(shell) = kept::attached(&mut state.host.shells, caller, &params.shell) {
+            shell.info.columns = params.columns.get();
+            shell.info.rows = params.rows.get();
+            return Ok(HostShellResizeResponse::default());
+        }
         let running = lock(&state.host.shells.running);
         let shell = running
             .get(&(caller.connection, params.shell.clone()))
@@ -294,6 +358,9 @@ impl ShellService for Fake {
         caller: &Caller,
         params: HostShellForegroundParams,
     ) -> Result<HostShellForegroundResponse, RpcError> {
+        if kept::attached(&mut self.lock().host.shells, caller, &params.shell).is_some() {
+            return Ok(HostShellForegroundResponse::new(None));
+        }
         let running = Arc::clone(&self.lock().host.shells.running);
         let leader = {
             let running = lock(&running);
