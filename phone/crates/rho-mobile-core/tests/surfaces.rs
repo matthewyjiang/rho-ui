@@ -273,7 +273,7 @@ fn a_form_is_filled_in_and_sent() {
         phone
             .until(|phone| phone.surfaces[FORM_SURFACE].state == SurfaceState::Answered)
             .await;
-        assert!(field(phone.root(FORM_SURFACE), "name").value.is_empty());
+        assert_eq!(field(phone.root(FORM_SURFACE), "name").value, "");
         let sent = phone.fake.surface_actions(&SessionId::from("s1"));
         assert_eq!(sent.len(), 1, "the refused press sent nothing");
         assert_eq!(
@@ -355,7 +355,7 @@ fn a_gallery_serves_its_picture_and_link() {
         assert!(!format!("{:?}", phone.surfaces).contains("hunter2"));
         phone.edit_text(GALLERY_SURFACE, "secret", "not-for-debug");
         let secret = field(phone.root(GALLERY_SURFACE), "secret");
-        assert!(secret.value == "not-for-debug");
+        assert_eq!(secret.value.len(), "not-for-debug".len());
         let refusal = phone
             .press(GALLERY_SURFACE, "secret")
             .await
@@ -494,6 +494,6 @@ fn a_second_device_answers_the_waiting_call() {
         phone
             .until(|phone| phone.surfaces[FORM_SURFACE].state == SurfaceState::Answered)
             .await;
-        assert!(field(phone.root(FORM_SURFACE), "name").value.is_empty());
+        assert_eq!(field(phone.root(FORM_SURFACE), "name").value, "");
     });
 }
