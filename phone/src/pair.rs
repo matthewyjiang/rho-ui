@@ -1,3 +1,4 @@
+mod machine;
 use crate::{
     design::{self, BODY, Icon, SMALL, icon, ink, quiet},
     live::{Live, LiveMachine},
@@ -43,6 +44,7 @@ enum Step {
 #[derive(Clone, Copy)]
 pub(crate) struct Pair {
     showing: Signal<bool>,
+    pub machine: machine::Page,
     expected: Signal<Option<String>>,
     step: Signal<Step>,
     owner: Owner,
@@ -52,6 +54,7 @@ impl Pair {
     pub fn new() -> Self {
         Self {
             showing: signal(false),
+            machine: machine::Page::new(),
             expected: signal(None),
             step: signal(Step::Ready),
             owner: Owner::current(),
@@ -100,6 +103,7 @@ impl Pair {
                         )
                         .child(
                             text("Pair a machine")
+                                .flex_1()
                                 .text_size(BODY)
                                 .text_color(|| theme().primary),
                         ),
@@ -109,40 +113,23 @@ impl Pair {
 
     fn row(self, machine: LiveMachine) -> impl IntoElement {
         use ConnectionState::*;
-        let (label, glyph, color, again) = match machine.state {
+        let (label, glyph, color) = match machine.state {
             Connected => (
                 "Connected",
                 asset!("rows/circle-check.svg"),
                 design::added(),
-                false,
             ),
-            Connecting => (
-                "Connecting",
-                asset!("rows/circle-dashed.svg"),
-                quiet(),
-                false,
-            ),
-            Stalled | Reconnecting => (
-                "Reconnecting",
-                asset!("rows/circle-dashed.svg"),
-                quiet(),
-                false,
-            ),
-            Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet(), false),
+            Connecting => ("Connecting", asset!("rows/circle-dashed.svg"), quiet()),
+            Stalled | Reconnecting => ("Reconnecting", asset!("rows/circle-dashed.svg"), quiet()),
+            Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet()),
             Failed {
                 failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
             } => (
                 "Pair again",
                 asset!("rows/info.svg"),
                 AdaptiveColor::rgb(0xa35a00, 0xffbd68),
-                true,
             ),
-            Failed { .. } => (
-                "Failed",
-                asset!("icons/circle-x.svg"),
-                design::removed(),
-                false,
-            ),
+            Failed { .. } => ("Failed", asset!("icons/circle-x.svg"), design::removed()),
         };
         let saved = machine.saved;
         let row = view()
@@ -169,17 +156,11 @@ impl Pair {
                             .child(text(label).text_size(SMALL).text_color(color)),
                     ),
             )
-            .children(again.then(|| icon(Icon::Folded, 18., quiet)));
-        if again {
-            view().child(
-                button()
-                    .accessibility_label(format!("{}, Pair again", saved.label))
-                    .on_press(move || self.show(Some(saved.address.clone())))
-                    .child(row),
-            )
-        } else {
-            row
-        }
+            .child(icon(Icon::Folded, 18., quiet));
+        button()
+            .accessibility_label(format!("{}, {label}", saved.label))
+            .on_press(move || self.machine.show(saved.id.clone()))
+            .child(row)
     }
 
     pub fn page(self, live: Live, done: impl Fn() + Copy + 'static) -> impl IntoElement {
@@ -217,6 +198,7 @@ impl Pair {
                         live.add(machine, token);
                         if current && self.showing.get() {
                             self.showing.set(false);
+                            self.machine.close();
                             done();
                         }
                         self.step.set(Step::Ready);

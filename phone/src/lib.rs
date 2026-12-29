@@ -151,6 +151,13 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         }
         page.set(None);
     };
+    let removed = move |id: &str| {
+        sessions.with(|map| map.retain(|(_, machine, _), _| machine != id));
+        if matches!(filter.get(),Some(search::Filter::Machine{id: ref selected,..}) if selected==id)
+        {
+            filter.set(None);
+        }
+    };
     nav_stack()
         .flex_1()
         .child(
@@ -251,6 +258,8 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .child(terminal::page(client, machine, session, folder, leave))
             },
         ))
+        .child(pair.machine.detail(live, pair, removed))
+        .child(pair.machine.devices(live, removed))
         .child(pair.page(live, move || {
             query.set(String::new());
             filter.set(None);

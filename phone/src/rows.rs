@@ -373,7 +373,7 @@ fn status(
         )
 }
 
-fn age(updated: i64, now: std::time::SystemTime) -> String {
+pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
     let now = now
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
