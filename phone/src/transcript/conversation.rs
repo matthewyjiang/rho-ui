@@ -207,6 +207,7 @@ impl Panel {
                         .unwrap_or_default()
                         .to_uppercase()
                         .to_string();
+                    let reveals = signal(Default::default());
                     let rows = list(
                         move || messages.with(Vec::len),
                         move |at| {
@@ -215,7 +216,7 @@ impl Panel {
                                 computed(move || messages.with(|all| all.get(at.index()).cloned()));
                             dynamic(move || {
                                 part.get()
-                                    .map(|part| bubble_row(part, at.index() == 0, &initial))
+                                    .map(|part| bubble_row(part, at.index(), &initial, reveals))
                             })
                         },
                     )
@@ -267,9 +268,16 @@ impl Panel {
     }
 }
 
-fn bubble_row(part: ConversationMessage, first: bool, initial: &str) -> impl IntoElement + use<> {
+fn bubble_row(
+    part: ConversationMessage,
+    index: usize,
+    initial: &str,
+    reveals: bubble::Reveals,
+) -> impl IntoElement + use<> {
     let mut row = view().gap(SIBLING).pb(GROUP);
-    if first && let Some(at) = part.at {
+    if index == 0
+        && let Some(at) = part.at
+    {
         let at: chrono::DateTime<chrono::Local> = at.into();
         let day = if at.date_naive() == chrono::Local::now().date_naive() {
             "Today".into()
@@ -284,6 +292,7 @@ fn bubble_row(part: ConversationMessage, first: bool, initial: &str) -> impl Int
             ),
         );
     }
+    let key = bubble::Reveal::Copy(0, index);
     let body = super::reply(part.text.clone());
     match part.speaker {
         Speaker::Rho => row.child(body),
@@ -301,6 +310,8 @@ fn bubble_row(part: ConversationMessage, first: bool, initial: &str) -> impl Int
                         .rounded(PART),
                 )
                 .child(view().flex_1().child(bubble::message(
+                    reveals,
+                    key,
                     Side::Theirs,
                     body,
                     part.text,
@@ -309,7 +320,15 @@ fn bubble_row(part: ConversationMessage, first: bool, initial: &str) -> impl Int
                 ))),
         ),
         our => row
-            .child(bubble::message(Side::Mine, body, part.text, part.at, None))
+            .child(bubble::message(
+                reveals,
+                key,
+                Side::Mine,
+                body,
+                part.text,
+                part.at,
+                None,
+            ))
             .children(match our {
                 Speaker::Attempt(status) => Some(
                     view()
