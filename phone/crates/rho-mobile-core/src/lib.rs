@@ -46,7 +46,9 @@ pub use bot::{
 pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::terminal::{Replies, ShellForeground, Terminal};
-pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
+pub use client::{
+    Client, Focus, InputReply, Machine, PromptKey, PushOwnership, UndoMove, WriteLease,
+};
 pub use devices::{PairedDevice, PairedDevices, PairingCode};
 pub use event::{ClientError, ClientEvent, ConnectionState, DetachReason, ListState, Resume};
 pub use handoff::{tokens_text, HandoffMode, HandoffModel, HandoffRow, HandoffStage};

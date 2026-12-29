@@ -290,6 +290,10 @@ impl Sessions {
         by_machine
     }
 
+    pub(crate) fn mark(&self, key: &SessionKey) -> Option<SessionMark> {
+        self.list.row(key)?.mark
+    }
+
     /// Show the move only once every machine in the family can take it.
     pub(crate) fn show_marks(&mut self, machine: &str, marks: &[(SessionId, NewSessionMark)]) {
         let now = u64::try_from(now_unix()).unwrap_or(0);
