@@ -18,15 +18,16 @@ mod markdown;
 mod read;
 mod tree;
 
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{collections::HashSet, ffi::OsStr, path::Path, sync::Arc};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Position, Rope},
+    input::{default_context_menu, Editor, EditorState, Position, Rope},
     list::ListItem,
+    native_menu::NativeMenu,
     resizable::{resizable_panel, v_resizable},
     spinner::Spinner,
     tooltip::Tooltip,
@@ -50,11 +51,14 @@ use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
     links::TabLinks,
-    message, message_with_action, RefreshAt,
+    message, message_with_action,
+    quoted_lines::{self, Line, Of},
+    RefreshAt,
 };
 use crate::decoded::{self, Shape};
 use crate::design::space;
 use crate::{
+    composer::{self, ComposerState, Quoted, Quotes},
     design::{IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, ReadError},
@@ -67,6 +71,7 @@ use crate::{
     web_gaps::Gap,
     words::size,
     workspaces::{tilde, Workspaces},
+    AddToPrompt,
 };
 
 /// What the file list shows.
@@ -540,6 +545,44 @@ impl FilesSurface {
         }
     }
 
+    /// The lines selected in the editor, by whole lines as a message quotes
+    /// them.
+    fn selected_in(&self, open: &OpenFile, cx: &gpui_kit::App) -> Option<Quoted> {
+        let editor = self.editor.as_ref()?.0.read(cx);
+        let range = editor.selected_range();
+        if range.is_empty() || open.shown.is_none() {
+            return None;
+        }
+        let text = editor.value();
+        let first = text[..range.start].matches('\n').count();
+        // A line selected with its end isn't the next one too.
+        let selected = &text[range];
+        let selected = selected.strip_suffix('\n').unwrap_or(selected);
+        let last = first + selected.matches('\n').count();
+        let lines: Vec<_> = (text.split('\n').enumerate())
+            .skip(first)
+            .take(last - first + 1)
+            .map(|(ix, text)| Line {
+                number: ix + 1,
+                is_removed: false,
+                text,
+            })
+            .collect();
+        self.place_of(open, cx).quote(&lines)
+    }
+
+    fn place_of<'a>(&self, open: &'a OpenFile, cx: &gpui_kit::App) -> quoted_lines::Place<'a> {
+        quoted_lines::Place {
+            path: &open.path,
+            of: if self.edit(cx).is_some() {
+                Of::Unsaved
+            } else {
+                Of::File
+            },
+            language: language(&open.path),
+        }
+    }
+
     /// The open file's path and the text its preview shows, for UI tests.
     #[cfg(test)]
     pub(super) fn open_file_text(&self, cx: &gpui_kit::App) -> Option<(String, String)> {
@@ -845,12 +888,13 @@ impl FilesSurface {
                 if shown.is_some() {
                     return replace_text(editor, &text, unstyle, window, cx);
                 }
-                editor.set_highlighter(language(&open.path), cx);
+                editor.set_highlighter(language(&open.path).to_owned(), cx);
                 editor.set_tab_size(indent_of(&text), cx);
                 unstyle(editor, window, cx);
                 editor.set_value(text, window, cx);
             });
             open.holds = Some(editor.read(cx).text().clone());
+            composer::offer_anew(&cx.entity(), window, cx);
         }
         if !waits && matches!(latest, Shown::Read(_)) {
             let now = open.now.as_ref().and_then(Now::text).cloned();
@@ -864,6 +908,7 @@ impl FilesSurface {
         let text = div().id("files-text").test_support().size_full().child(
             Editor::new(editor)
                 .readonly(read_only.is_some())
+                .context_menu(context_menu(cx.weak_entity()))
                 .bordered(false)
                 .h_full()
                 .aria_label(open.path.clone()),
@@ -1021,9 +1066,10 @@ impl FilesSurface {
         let cut = cut.map(|cut| Self::render_cut(open, cut, cx));
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let header = Self::render_header(open, edit, home.as_deref(), window, cx);
+        let text = format!("{}-{}", open.path, open.source);
+        let root = composer::follow(v_flex().relative(), self, &text, window, cx);
         Some(
-            v_flex()
-                .size_full()
+            root.size_full()
                 .child(header)
                 .children(failed)
                 .children(notice)
@@ -1031,6 +1077,29 @@ impl FilesSurface {
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),
         )
+    }
+}
+
+/// The editor's own menu, and **Add to prompt** for what is selected.
+fn context_menu(
+    files: WeakEntity<FilesSurface>,
+) -> impl Fn(NativeMenu, &mut Window, &mut gpui_kit::App) -> NativeMenu {
+    move |menu, _, cx| {
+        let Some(files) = files.upgrade() else {
+            return menu;
+        };
+        let files = files.read(cx);
+        let Some((editor, _)) = &files.editor else {
+            return menu;
+        };
+        let editor = editor.read(cx);
+        let menu = default_context_menu(menu, editor.context_menu_capabilities());
+        if files.composer(cx).is_none() {
+            return menu;
+        }
+        let is_empty = editor.selected_range().is_empty();
+        menu.separator()
+            .menu_with_disabled("Add to prompt", is_empty, Box::new(AddToPrompt))
     }
 }
 
@@ -1209,13 +1278,43 @@ fn replace_text(
     editor.set_scroll_offset(point(scrolled.x, y), cx);
 }
 
+impl Quotes for FilesSurface {
+    fn composer(&self, cx: &gpui_kit::App) -> Option<Entity<ComposerState>> {
+        self.links.composer(cx)
+    }
+
+    fn quoted(&self, window: &mut Window, cx: &mut gpui_kit::App) -> Option<Quoted> {
+        let open = self.open.as_ref()?;
+        if open.difference.is_some() {
+            return None;
+        }
+        let Some(preview) = open.markdown.as_ref().filter(|_| !open.source) else {
+            return self.selected_in(open, cx);
+        };
+        if !TextSelection::has_selection(window, cx) {
+            return None;
+        }
+        let text = preview.read(cx).selected_text(cx);
+        self.place_of(open, cx).quote_text(&text)
+    }
+
+    fn deselect(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        TextSelection::clear(window, cx);
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| {
+                let cursor = editor.cursor();
+                editor.set_selected_range(cursor..cursor, cx);
+            });
+        }
+    }
+}
+
 /// The token a syntax is found by: the file's extension,
 /// else its name, as for a `Makefile`.
-fn language(path: &str) -> String {
+fn language(path: &str) -> &str {
     let path = Path::new(path);
-    path.extension()
-        .or_else(|| path.file_name())
-        .map_or_default(|token| token.to_string_lossy().into_owned())
+    let token = path.extension().or_else(|| path.file_name());
+    token.and_then(OsStr::to_str).unwrap_or_default()
 }
 
 impl OpenFile {

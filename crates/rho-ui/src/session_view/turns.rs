@@ -120,7 +120,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.dismiss_quote(cx);
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript
             .go_to(Goal::Turn(id), entries, &self.surfaces, cx);

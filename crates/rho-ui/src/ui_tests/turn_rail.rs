@@ -316,7 +316,6 @@ fn a_selection_out_of_view_changes_nothing_on_the_rail() {
             assert_landed(ui, turn);
             see(ui);
         }
-        ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt")));
         seen
     };
     let to_top = |ui: &mut Harness| {

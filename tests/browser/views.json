@@ -35,6 +35,7 @@
   "files": { "from": "side-chat", "open": ["panel-surfaces", "Files"], "shows": "files-entry-tally.py" },
   "file": { "from": "files", "open": ["files-entry-tally.py"], "shows": "files-text" },
   "file-menu": { "from": "file", "open": [], "menu": "files-entry-tally.py", "shows": "popup-menu" },
+  "file-text-menu": { "from": "file", "open": [], "menu": "files-text", "shows": "popup-menu" },
 
   "session-row-menu": { "from": "start", "open": [], "menu": "session-local-tally", "shows": "popup-menu" },
   "commands": { "from": "start", "open": ["show-commands"], "shows": "command" },
