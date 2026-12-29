@@ -312,6 +312,7 @@ impl Draft {
                     }
                 })
                 .text_size(BODY)
+                .my_4()
                 .text_color(ink)
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex_1(),
