@@ -338,7 +338,8 @@ impl Open {
                 let Some(t) = t else { return };
                 match event {
                     TimelineChanged { change, .. } => {
-                        self.arrivals.update(|a| a.changed(t, &change));
+                        let direct = self.messaging.get_untracked() == Messaging::Direct;
+                        self.arrivals.update(|a| a.changed(t, &change, direct));
                         t.rows.truncate(change.rows_from as usize);
                         t.rows.extend(change.rows);
                         t.turns.truncate(change.turns_from as usize);

@@ -49,7 +49,12 @@ impl Arrivals {
         }
     }
 
-    pub fn changed(&mut self, before: &SessionTimeline, change: &rho_mobile_core::TimelineChange) {
+    pub fn changed(
+        &mut self,
+        before: &SessionTimeline,
+        change: &rho_mobile_core::TimelineChange,
+        direct: bool,
+    ) {
         if let Some(from) = change.truncated_entry {
             self.truncate(from);
             return;
@@ -83,7 +88,7 @@ impl Arrivals {
                     self.arrived(entry, false);
                 }
             }
-        } else if before.bot_chat.is_none() {
+        } else if direct && before.bot_chat.is_none() {
             let added = before.rows.len().saturating_sub(change.rows_from as usize);
             for (entry, sent) in change.rows.iter().skip(added).filter_map(message) {
                 self.arrived(entry, sent);
