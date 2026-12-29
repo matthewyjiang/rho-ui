@@ -124,6 +124,10 @@ fn larger_text_files_need_uploads_and_scans_fit_from_files_or_paste() {
         item.inline().unwrap().as_ref(),
         rho_mobile_core::OutgoingAttachment::Resource { text: body, .. } if body == text
     ));
+    let named = PickedFile::new("Küste 2?#.txt", "text/plain", b"hello".to_vec().into());
+    assert!(
+        matches!(super::prepare(Source::Files, &named), Ok(super::Item::File(f)) if f.name == named.name)
+    );
     let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
     assert!(matches!(
         super::prepare(Source::Files, &notes),

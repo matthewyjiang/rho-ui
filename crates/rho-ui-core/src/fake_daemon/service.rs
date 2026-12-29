@@ -1535,7 +1535,10 @@ impl Service for Fake {
         }
         features.extend(ALWAYS_NAMED);
         features.extend(state.keeps_order().then_some(DaemonFeature::CustomOrder));
-        if state.uploads.is_some() {
+        if let Some(uploads) = &state.uploads {
+            if uploads.names {
+                features.insert(DaemonFeature::UploadNames);
+            }
             features.extend([
                 DaemonFeature::SessionUploads,
                 DaemonFeature::PromptRetries,

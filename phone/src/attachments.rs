@@ -97,8 +97,11 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
             return Ok(Item::File(file.clone()));
         };
         let name = &file.name;
-        if name.is_empty() || name.contains(['?', '#']) || name.contains(char::is_control) {
+        if name.is_empty() || name.contains(char::is_control) {
             return Err("rename this file".into());
+        }
+        if name.contains(['?', '#']) {
+            return Ok(Item::File(file.clone()));
         }
         return Ok(Item::Inline {
             attachment: Arc::new(OutgoingAttachment::Resource {

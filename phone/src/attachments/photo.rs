@@ -9,6 +9,7 @@ use rho_mobile_core::{OutgoingAttachment, attachment_limits};
 
 // Match the desktop attachment preview (pictures::MAX_SIDE) after decoding pixels.
 pub(super) const MAX_SIDE: u32 = 4096;
+const DECODED_LIMIT: u64 = 80 << 20;
 const UNREADABLE: &str = "unreadable picture";
 const ANIMATED: &str = "animation unsupported";
 
@@ -19,7 +20,27 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
     let format = image::guess_format(bytes).map_err(|_| UNREADABLE)?;
     let input = Cursor::new(bytes);
     let pixels = match format {
-        ImageFormat::Jpeg => upright(JpegDecoder::new(input).map_err(|_| UNREADABLE)?)?,
+        ImageFormat::Jpeg => {
+            let decoder = JpegDecoder::new(input).map_err(|_| UNREADABLE)?;
+            #[cfg(target_os = "ios")]
+            let scaled;
+            #[cfg(target_os = "ios")]
+            let decoder = {
+                let (w, h) = decoder.dimensions();
+                if u64::from(w) * u64::from(h) > DECODED_LIMIT / 4 {
+                    use nsh_core::{picker::PickRequest, prelude::DevicePixels};
+                    let mut request = PickRequest::new(false, 1);
+                    request.max_dimension = Some(DevicePixels(MAX_SIDE as i32));
+                    scaled = nsh_platform_ios::prepare_image(bytes.to_vec(), "photo.jpg", &request)
+                        .ok_or(UNREADABLE)?;
+                    check_size(&scaled.data, limit)?;
+                    JpegDecoder::new(Cursor::new(scaled.data.as_ref())).map_err(|_| UNREADABLE)?
+                } else {
+                    decoder
+                }
+            };
+            upright(decoder)?
+        }
         ImageFormat::Png => {
             let decoder =
                 PngDecoder::with_limits(input, Limits::default()).map_err(|_| UNREADABLE)?;
@@ -87,7 +108,6 @@ fn upright(mut decoder: impl ImageDecoder) -> Result<DynamicImage, String> {
 
 fn check_dimensions(decoder: &mut impl ImageDecoder) -> Result<(), String> {
     // Same decoded buffer budget as the conversation viewer, including RGBA expansion.
-    const LIMIT: u64 = 80 << 20;
     let (w, h) = decoder.dimensions();
     let pixels = u64::from(w) * u64::from(h);
     let bytes_per_pixel = decoder
@@ -95,7 +115,7 @@ fn check_dimensions(decoder: &mut impl ImageDecoder) -> Result<(), String> {
         .checked_div(pixels)
         .ok_or(UNREADABLE)?
         .max(4);
-    let max_pixels = LIMIT / bytes_per_pixel;
+    let max_pixels = DECODED_LIMIT / bytes_per_pixel;
     if pixels > max_pixels {
         return Err(format!(
             "{} MP · limit {} MP",
@@ -104,7 +124,7 @@ fn check_dimensions(decoder: &mut impl ImageDecoder) -> Result<(), String> {
         ));
     }
     let mut limits = Limits::default();
-    limits.max_alloc = Some(LIMIT);
+    limits.max_alloc = Some(DECODED_LIMIT);
     decoder.set_limits(limits).map_err(|_| UNREADABLE.into())
 }
 fn check_size(bytes: &[u8], limit: u64) -> Result<(), String> {

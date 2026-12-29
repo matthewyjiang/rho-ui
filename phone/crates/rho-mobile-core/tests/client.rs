@@ -2274,6 +2274,48 @@ async fn withdraw(fake: &FakeDaemon) {
         .expect("take back");
 }
 
+/// A staged upload's echo shows the picked name, not a temp name or escaped URI.
+#[test]
+fn an_uploaded_prompt_shows_the_picked_name() {
+    use rho_mobile_core::UploadPart;
+
+    let machine = Machine1::start(Script::default());
+    machine.fake.enable_named_uploads();
+    let client = Client::new();
+    client.connect(&machine.machine(TOKEN)).unwrap();
+    block_on(async {
+        connected(&client).await;
+        client.attach("devbox", "s1").await.unwrap();
+        replaced(&client, "s1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0");
+        std::fs::write(&path, b"fixture").unwrap();
+        let part = UploadPart::File {
+            path,
+            name: "Küste 2.pdf".into(),
+        };
+        assert!(client
+            .upload(
+                "devbox",
+                "s1",
+                "report",
+                vec![part],
+                None,
+                std::future::pending(),
+                |_| {}
+            )
+            .await
+            .is_ok());
+        idle_reply(&client, "s1").await;
+        let timeline = client.timeline("devbox", "s1").unwrap();
+        assert!(timeline.rows.iter().any(|row| matches!(
+            row,
+            TimelineRow::User { text, files, .. }
+                if text == "report" && files.as_slice() == ["Küste 2.pdf"]
+        )));
+    });
+}
+
 /// Lose the reply after Rho accepts the file and steer. Only a kept steer
 /// has a receipt; neither kind is safe to resend to find out.
 #[test]
@@ -2282,9 +2324,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
 
     let dir = tempfile::tempdir().unwrap();
     let paths = ["a", "b"].map(|name| {
-        let folder = dir.path().join(name);
-        std::fs::create_dir(&folder).unwrap();
-        let path = folder.join("coast-guide.pdf");
+        let path = dir.path().join(name);
         std::fs::write(&path, name.as_bytes()).unwrap();
         path
     });
@@ -2294,8 +2334,10 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
             ..Script::default()
         });
-        machine.fake.enable_uploads();
-        if !kept {
+        if kept {
+            machine.fake.enable_named_uploads();
+        } else {
+            machine.fake.enable_uploads();
             machine.fake.keep_no_steers();
         }
         let client = Client::new();
@@ -2327,7 +2369,14 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 "devbox",
                 "s1",
                 "wait",
-                paths.iter().cloned().map(UploadPart::File).collect(),
+                paths
+                    .iter()
+                    .cloned()
+                    .map(|path| UploadPart::File {
+                        path,
+                        name: "coast-guide.pdf".into(),
+                    })
+                    .collect(),
                 Some(turn),
                 std::future::pending(),
                 |_| {},
@@ -2362,8 +2411,15 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             else {
                 panic!("expected two files")
             };
-            assert!(first.uri().ends_with("/0.pdf"));
-            assert!(second.uri().ends_with("/1.pdf"));
+            if kept {
+                assert_eq!(first.name(), "coast-guide.pdf");
+                assert_eq!(second.name(), "coast-guide.pdf");
+                assert!(first.uri().ends_with("/0/coast-guide.pdf"));
+                assert!(second.uri().ends_with("/1/coast-guide.pdf"));
+            } else {
+                assert!(first.uri().ends_with("/0.pdf"));
+                assert!(second.uri().ends_with("/1.pdf"));
+            }
             assert_eq!(machine.fake.steers("s1").len(), 1);
         });
     }
@@ -2388,7 +2444,10 @@ fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
                 "devbox",
                 "s1",
                 "look",
-                vec![UploadPart::File(file.to_path_buf())],
+                vec![UploadPart::File {
+                    path: file.to_path_buf(),
+                    name: "notes.bin".into(),
+                }],
                 None,
                 std::future::pending(),
                 |_| {},

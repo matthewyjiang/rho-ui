@@ -16,9 +16,10 @@ use futures::{
 };
 use rho_protocol::{
     methods::{
-        UploadAbort, UploadAbortParams, UploadBegin, UploadBeginParams, UploadChunk, UploadDigest,
-        UploadFile, UploadFinish, UploadFinishParams, UploadId, UploadLimit, UploadWrite,
-        UploadWriteParams, UploadedAttachment, UPLOAD_CHUNK_MAX_BYTES,
+        DaemonFeature, NamedUploadBegin, NamedUploadBeginParams, NamedUploadFile, UploadAbort,
+        UploadAbortParams, UploadChunk, UploadDigest, UploadFile, UploadFinish, UploadFinishParams,
+        UploadId, UploadLimit, UploadWrite, UploadWriteParams, UploadedAttachment,
+        UPLOAD_CHUNK_MAX_BYTES,
     },
     Client, ClientError, ErrorCode, SessionId,
 };
@@ -30,6 +31,7 @@ use crate::exec::spawn_io;
 /// A file read a part at a time, so no more than one part is in memory.
 pub(crate) trait Slices: Sync {
     fn descriptor(&self) -> UploadFile;
+    fn name(&self) -> &str;
 
     /// The `len` bytes from `offset`, or an error when the file has
     /// changed or can't be read.
@@ -86,15 +88,25 @@ async fn send(
     sources: &[impl Slices],
     progress: &mut impl FnMut(UploadProgress),
 ) -> Result<Vec<UploadedAttachment>, RemoteSendError> {
-    let files: Vec<_> = sources.iter().map(Slices::descriptor).collect();
-    let manifest = UploadBeginParams {
-        session,
-        files: files.clone(),
-    };
+    let names = client
+        .daemon_features()
+        .contains(&DaemonFeature::UploadNames);
+    let files: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let UploadFile { bytes, extension } = source.descriptor();
+            let name = source.name();
+            let mut file = NamedUploadFile::new(bytes);
+            file.extension = extension;
+            file.name = (names && name.len() <= 255).then(|| name.to_owned());
+            file
+        })
+        .collect();
+    let manifest = NamedUploadBeginParams::new(session, files.clone());
     manifest.total_bytes()?;
     let (mut batch, upload, chunk) = begin(client, manifest).await?;
     let mut sha256 = Vec::with_capacity(files.len());
-    for ((file, source), UploadFile { bytes, .. }) in (0..).zip(sources).zip(&files) {
+    for ((file, source), NamedUploadFile { bytes, .. }) in (0..).zip(sources).zip(&files) {
         let mut hash = Sha256::new();
         let mut offset = 0;
         progress(UploadProgress {
@@ -152,12 +164,12 @@ async fn send(
 /// so a task of its own waits for that, and the batch it then drops ends.
 async fn begin(
     client: &Arc<Client>,
-    manifest: UploadBeginParams,
+    manifest: NamedUploadBeginParams,
 ) -> Result<(Batch, UploadId, u32), RemoteSendError> {
     let (answer, answered) = oneshot::channel();
     let client = Arc::clone(client);
     spawn_io(async move {
-        let begun = client.request::<UploadBegin>(&manifest).await;
+        let begun = client.request::<NamedUploadBegin>(&manifest).await;
         let _ = answer.send(begun.map(|begun| {
             let batch = Batch {
                 client: Arc::downgrade(&client),

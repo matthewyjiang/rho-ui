@@ -69,12 +69,12 @@ fn stage(root: &Path, items: Vec<Item>) -> io::Result<(TempDir, fs::File, Vec<Up
         parts.push(match item {
             Item::Inline { attachment, .. } => UploadPart::Inline(attachment.as_ref().clone()),
             Item::File(file) => {
-                let mut path = dir.path().join(i.to_string());
-                if let Some(extension) = Path::new(&file.name).extension() {
-                    path.set_extension(extension);
-                }
+                let path = dir.path().join(i.to_string());
                 fs::write(&path, &file.data)?;
-                UploadPart::File(path)
+                UploadPart::File {
+                    path,
+                    name: file.name,
+                }
             }
         });
     }
@@ -275,12 +275,27 @@ mod tests {
             "application/octet-stream",
             vec![0, 1, 2].into(),
         ));
-        let (batch, lock, parts) = stage(root, vec![file.clone()]).unwrap();
-        let [UploadPart::File(path)] = parts.as_slice() else {
+        let other = Item::File(PickedFile::new(
+            "notes.bin",
+            "application/octet-stream",
+            vec![3, 4, 5].into(),
+        ));
+        let (batch, lock, parts) = stage(root, vec![file.clone(), other]).unwrap();
+        clear_staging(root);
+        let [
+            UploadPart::File { path, name },
+            UploadPart::File {
+                path: second,
+                name: other,
+            },
+        ] = parts.as_slice()
+        else {
             panic!("not staged")
         };
-        clear_staging(root);
-        assert!(path.exists());
+        assert_eq!(name, "notes.bin");
+        assert_eq!(other, name);
+        assert_eq!(fs::read(path).unwrap(), [0, 1, 2]);
+        assert_eq!(fs::read(second).unwrap(), [3, 4, 5]);
         drop(lock);
         drop(batch);
         assert!(!path.exists());

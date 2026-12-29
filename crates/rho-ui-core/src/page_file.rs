@@ -182,6 +182,10 @@ impl Upload {
 }
 
 impl Slices for Upload {
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+
     fn descriptor(&self) -> UploadFile {
         let extension = upload_extension(Path::new(&self.0.name));
         UploadFile {

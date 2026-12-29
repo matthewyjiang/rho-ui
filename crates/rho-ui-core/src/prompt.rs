@@ -203,6 +203,19 @@ impl std::fmt::Debug for AttachedFile {
     }
 }
 
+fn uri_path(uri: &str) -> Option<&str> {
+    let (uri, suffix) = uri.split_once(['?', '#']).unwrap_or((uri, ""));
+    // Desktop file URLs can contain raw delimiters in a directory name.
+    if suffix.contains(['/', '\\']) {
+        return None;
+    }
+    match uri.split_once("://") {
+        Some((_, rest)) => Some(rest.split_once('/')?.1),
+        None if uri.contains(':') && !uri.contains(":\\") => None,
+        None => Some(uri),
+    }
+}
+
 impl AttachedFile {
     pub(crate) fn uploaded(file: rho_protocol::methods::UploadedAttachment) -> Self {
         Self {
@@ -296,11 +309,15 @@ impl AttachedFile {
 
     /// Its name: the last part of its path.
     pub fn name(&self) -> &str {
-        self.uri
-            .rsplit('/')
+        let path = match &self.body {
+            FileBody::Selected(source) => return source.name().unwrap_or_default(),
+            FileBody::Remote(path) => path.as_ref(),
+            _ => uri_path(&self.uri).unwrap_or_default(),
+        };
+        path.rsplit(['/', '\\'])
             .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&self.uri)
+            .filter(|name| !name.trim().is_empty() && !name.contains(char::is_control))
+            .unwrap_or_default()
     }
 
     /// Whether a daemon that can't read this path needs its bytes uploaded: it goes
@@ -660,6 +677,23 @@ mod tests {
             assert!(
                 matches!(&prompt.to_wire()[0], ContentBlock::ResourceLink { description: Some(body), .. } if body == &note)
             );
+        }
+    }
+
+    /// A query is not a filename, but the same characters in a native path are.
+    #[test]
+    fn only_native_names_keep_uri_delimiters() {
+        let uri = "file:///somewhere/K%C3%BCste%202%3F%23.pdf";
+        assert_eq!(
+            AttachedFile::on_daemon(uri.into(), "/folder/Küste 2?#.pdf").name(),
+            "Küste 2?#.pdf"
+        );
+        for (uri, name) in [
+            ("file:///notes.txt?private", "notes.txt"),
+            ("https://host/path#private/tail", ""),
+            ("https://host", ""),
+        ] {
+            assert_eq!(AttachedFile::resource(uri.into(), "").name(), name);
         }
     }
 

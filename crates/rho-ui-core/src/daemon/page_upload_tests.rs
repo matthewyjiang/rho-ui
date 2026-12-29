@@ -38,6 +38,10 @@ impl Picked {
 }
 
 impl Slices for Picked {
+    fn name(&self) -> &str {
+        "guide.pdf"
+    }
+
     fn descriptor(&self) -> UploadFile {
         UploadFile {
             bytes: u64::try_from(self.len).expect("a short file"),
@@ -93,6 +97,28 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
         smol::future::or(held, timeout).await,
         "{what} took over 10 s"
     );
+}
+
+/// A page must omit the new field entirely until the peer advertises it.
+#[test]
+fn page_names_follow_the_connection() {
+    for named in [false, true] {
+        let fake = FakeDaemon::start(Script::default());
+        if named {
+            fake.enable_named_uploads();
+        } else {
+            fake.enable_uploads();
+        }
+        block_on(async {
+            let (daemon, _events) = Daemon::connect(fake.target()).await.unwrap();
+            let files = upload_to(&daemon, &[Picked::of(1)], pending(), |_| {})
+                .await
+                .unwrap();
+            assert!(files[0]
+                .uri
+                .ends_with(if named { "/guide.pdf" } else { "/0" }));
+        });
+    }
 }
 
 /// Empty, exact and uneven last parts all arrive whole and in order.

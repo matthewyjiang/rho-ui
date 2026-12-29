@@ -20,19 +20,19 @@ fn picked(path: &Path) -> Attachment {
 #[test]
 fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("private-source.pdf");
+    let path = dir.path().join("Küste 2.pdf");
     fs::write(&path, b"binary\0").unwrap();
     let inline = Attachment::File(AttachedFile::resource("docs:notes".to_owned(), "notes"));
     let original = Prompt::new(
         "review".to_owned(),
         vec![picked(&path), inline.clone(), picked(&path)],
     );
-    assert!(!format!("{original:?}").contains("private-source"));
+    assert!(!format!("{original:?}").contains("Küste"));
     let fake = FakeDaemon::start(Script {
         mesh: super::MeshMethods::Served,
         ..Script::default()
     });
-    fake.enable_uploads();
+    fake.enable_named_uploads();
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
         let mut session = new_session(&daemon).await;
@@ -76,11 +76,12 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
             panic!("three attachments")
         };
         assert_eq!(middle, &inline);
-        assert_eq!(first.uri(), "file:///C:/Rho%20UI/1/0.pdf");
-        assert_eq!(last.uri(), "file:///C:/Rho%20UI/1/1.pdf");
+        assert_eq!(first.name(), "Küste 2.pdf");
+        assert_eq!(first.uri(), "file:///C:/Rho%20UI/1/0/K%C3%BCste%202.pdf");
+        assert_eq!(last.uri(), "file:///C:/Rho%20UI/1/1/K%C3%BCste%202.pdf");
         assert_eq!(
             first.path().as_deref(),
-            Some(Path::new(r"C:\Rho UI\1\0.pdf"))
+            Some(Path::new(r"C:\Rho UI\1\0\Küste 2.pdf"))
         );
         let replay = Prompt::new(String::new(), user.attachments().to_vec());
         assert!(matches!(

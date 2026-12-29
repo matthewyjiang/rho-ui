@@ -20,7 +20,12 @@ pub enum UploadPart {
     /// A picture or text resource sent with the message.
     Inline(OutgoingAttachment),
     /// A private staged original, kept available until upload finishes.
-    File(PathBuf),
+    File {
+        /// Local source of the bytes.
+        path: PathBuf,
+        /// Original basename from the picker.
+        name: String,
+    },
 }
 
 /// A receipt to look up, never a request to retry.
@@ -60,8 +65,8 @@ fn read_parts(text: &str, parts: Vec<UploadPart>) -> Result<Prompt, UploadError>
         attachments.push(match part {
             UploadPart::Inline(inline) => outgoing::attachment_for(inline)
                 .map_err(|error| UploadError::Refused(error.to_string()))?,
-            UploadPart::File(path) => {
-                let file = SelectedFile::read(&path).map_err(|_| {
+            UploadPart::File { path, name } => {
+                let file = SelectedFile::read_staged(&path, name).map_err(|_| {
                     UploadError::Refused("Couldn't read file. Attach it again.".into())
                 })?;
                 Attachment::File(file.linked())
