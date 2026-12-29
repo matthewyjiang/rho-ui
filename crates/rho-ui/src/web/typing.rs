@@ -113,13 +113,17 @@ fn hear_typing(cx: &App) {
     };
     let app = cx.to_async();
     listen_to(&page, "beforeinput", move |_: web_sys::Event| {
-        app.update(|cx| {
-            let window = cx.windows().first().copied();
-            if let Some((window, app)) = window.zip(page_app(cx)) {
-                let _ = window.update(cx, |_, window, cx| {
-                    app.update(cx, |app, cx| app.drop_restore(window, cx));
-                });
-            }
+        let app = app.clone();
+        // Not amid an update, as in `keep_ended_words`.
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                let window = cx.windows().first().copied();
+                if let Some((window, app)) = window.zip(page_app(cx)) {
+                    let _ = window.update(cx, |_, window, cx| {
+                        app.update(cx, |app, cx| app.drop_restore(window, cx));
+                    });
+                }
+            });
         });
     });
 }
