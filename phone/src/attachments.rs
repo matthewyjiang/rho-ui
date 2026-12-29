@@ -90,6 +90,11 @@ impl Attachments {
             owner: Owner::current(),
         }
     }
+    #[cfg(test)]
+    pub(crate) async fn add_photo(self) {
+        let file = PickedFile::new("map.jpg", "image/jpeg", photo::tagged_photo().into());
+        self.receive(Source::Library, vec![file]).await;
+    }
     pub fn loading(self) -> bool {
         self.loading.get()
     }

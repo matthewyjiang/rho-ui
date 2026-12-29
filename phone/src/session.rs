@@ -496,8 +496,13 @@ mod tests {
         assert!(changed.turn.is_none());
     }
 
+    #[derive(Clone, PartialEq, Props)]
+    struct Lost {
+        photo: bool,
+    }
     #[component]
-    fn LostAnswer() -> impl IntoElement {
+    fn LostAnswer(props: Lost) -> impl IntoElement {
+        let photo = props.photo;
         let open = Open::new(
             signal_with(Arc::new(Client::new()), SignalEquals::Never),
             "desk".into(),
@@ -519,26 +524,32 @@ mod tests {
                 .prompt("desk", "atlas", "flaky", vec![], &PromptKey::new())
                 .await
                 .unwrap();
-            let key = PromptKey::new();
+            if photo {
+                open.attachments.add_photo().await;
+            }
+            let send = Arc::new(Submission::new(
+                message.into(),
+                open.attachments.snapshot(),
+                None,
+            ));
             client
-                .steer("desk", "atlas", message, vec![], &key, None)
+                .steer("desk", "atlas", message, send.payload(), &send.key, None)
                 .await
                 .unwrap();
             // The server took it. Deliver only the lost-reply outcome to the app.
-            let send = Arc::new(Submission {
-                text: message.into(),
-                attachments: vec![],
-                key,
-                turn: None,
-            });
             open.retry.set(Some(send.clone()));
             open.sending.set(Some(0));
-            open.draft.set("Later".into());
+            open.draft.set(if photo { message } else { "Later" }.into());
             open.finished(&send, true, Err(ClientError::Closed));
         });
         view()
             .child(text(move || open.draft.get()))
             .child(text(move || open.error.get()))
+            .child(crate::composer::composer(
+                open,
+                element_ref(),
+                Owner::current(),
+            ))
             .child(
                 nsh_base::button()
                     .test_id("reopen")
@@ -565,6 +576,9 @@ mod tests {
                         .with(|t| t.as_ref().is_some_and(|t| t.composing.waiting == [message]))
                 {
                     assert_eq!(machine.with(|m| m.steer_texts("atlas")), [message]);
+                    if photo {
+                        assert!(open.draft.get().is_empty() && open.attachments.is_empty());
+                    }
                     "Confirmed"
                 } else {
                     ""
@@ -576,12 +590,31 @@ mod tests {
     /// to newer typing: Send would give the combined draft a fresh key.
     #[test]
     fn an_uncertain_steer_does_not_become_part_of_the_next_message() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<LostAnswer>())).unwrap();
+        let mut app = Headless::start(EngineConfig::new(Root::new::<LostAnswer>(|| Lost {
+            photo: false,
+        })))
+        .unwrap();
         app.wait_for("text:Disconnected")?;
         assert!(app.screen().matches("text:Later")?);
         app.press("id:reopen")?;
         app.wait_for("text:Confirmed")?;
         assert!(app.screen().matches("text:Later")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_photo_awaiting_receipt_cannot_be_edited_and_sent_again() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::new::<LostAnswer>(|| Lost {
+            photo: true,
+        })))
+        .unwrap();
+        app.wait_for("text:Disconnected")?;
+        app.wait_for("label:Remove attachment 1")?;
+        let _ = app.type_text("id:composer", "Later");
+        assert!(!app.screen().matches("text:Later")?);
+        app.press("id:reopen")?;
+        app.wait_for("text:Confirmed")?;
+        assert_eq!(app.screen().count("label:Remove attachment 1")?, 0);
         Ok(())
     }
 
