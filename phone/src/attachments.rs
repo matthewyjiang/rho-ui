@@ -66,7 +66,7 @@ fn unsupported_picture(bytes: &[u8]) -> bool {
     };
     let size = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
     let brands = rest.get(..size.saturating_sub(8)).unwrap_or(rest);
-    brands.chunks_exact(4).any(|brand| {
+    brands.as_chunks::<4>().0.iter().any(|brand| {
         matches!(
             brand,
             b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"avif" | b"avis"
