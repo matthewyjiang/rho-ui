@@ -313,7 +313,7 @@ impl Open {
                 self.error.set(String::new());
                 self.first.set(0);
                 self.chat_first.set(0);
-                self.arrivals.update(|a| a.replayed());
+                self.arrivals.update(|a| a.truncate(0));
                 // The daemon can reuse input IDs after a restart.
                 self.replay.update(|n| *n += 1);
                 self.inputs.set(timeline.inputs.clone());

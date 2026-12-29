@@ -26,13 +26,13 @@ enum Jump {
     #[default]
     Following,
     Away,
-    Reply,
+    Reply { first: u32 },
 }
 
 impl Arrivals {
-    pub fn replayed(&mut self) {
-        self.pending.clear();
-        if self.jump == Jump::Reply {
+    pub fn truncate(&mut self, from: u32) {
+        self.pending.retain(|entry| *entry < from);
+        if matches!(self.jump, Jump::Reply { first } if first >= from) {
             self.jump = Jump::Away;
         }
     }
@@ -41,13 +41,17 @@ impl Arrivals {
         if self.jump == Jump::Following {
             self.pending.push(entry);
         } else if !sent {
-            self.jump = Jump::Reply;
+            let first = match self.jump {
+                Jump::Reply { first } => first.min(entry),
+                _ => entry,
+            };
+            self.jump = Jump::Reply { first };
         }
     }
 
     pub fn changed(&mut self, before: &SessionTimeline, change: &rho_mobile_core::TimelineChange) {
         if let Some(from) = change.truncated_entry {
-            self.pending.retain(|entry| *entry < from);
+            self.truncate(from);
             return;
         }
         if let Some(chat) = &change.bot_chat {
@@ -354,7 +358,7 @@ fn jump(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
             if state == Jump::Following {
                 return None;
             }
-            let reply = state == Jump::Reply;
+            let reply = matches!(state, Jump::Reply { .. });
             let color = move || if reply { theme().primary } else { ink() };
             Some(
                 button()
@@ -978,6 +982,25 @@ mod tests {
             )
             .child(
                 button()
+                    .test_id("discard")
+                    .on_press(move || {
+                        open.apply(ClientEvent::TimelineChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            change: TimelineChange {
+                                rows_from: 81,
+                                rows: vec![],
+                                truncated_entry: Some(81),
+                                turns_from: 0,
+                                turns: vec![],
+                                bot_chat: chat(true, false),
+                            },
+                        })
+                    })
+                    .child(text("Discard")),
+            )
+            .child(
+                button()
                     .test_id("post")
                     .on_press(move || change(81, reply(81, "Note to self"), chat(true, true)))
                     .child(text("Post")),
@@ -1085,6 +1108,19 @@ mod tests {
         }
         assert!(transcript.len() > 1);
         Ok(())
+    }
+
+    #[test]
+    fn discarding_the_only_unread_reply_clears_the_notice() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        app.wait_for("text:Earlier")?;
+        app.scroll("id:transcript", px(-10000.))?;
+        app.press("id:sent")?;
+        app.wait_for("label:Jump to latest")?;
+        app.press("id:reply")?;
+        app.wait_for("text:New reply")?;
+        app.press("id:discard")?;
+        app.wait_for("label:Jump to latest")
     }
 
     #[test]
