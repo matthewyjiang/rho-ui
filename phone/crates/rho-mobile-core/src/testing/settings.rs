@@ -292,3 +292,53 @@ fn leaving_hands_the_waiting_switch_to_the_daemon() {
         until(&client, |s| s.model == to).await;
     });
 }
+
+/// A refusal is not a reason to change mode, or to show the requested runtime.
+#[test]
+fn a_refused_handoff_can_be_retried_in_the_same_mode() {
+    run(async {
+        let fake = FakeMachine::start();
+        let client = open(&fake, "old").await;
+        until(&client, |s| !s.others.is_empty()).await;
+        let before = read(&client);
+        let to = before
+            .others
+            .iter()
+            .find(|r| r.runtime == crate::Runtime::ClaudeCode)
+            .unwrap()
+            .models[0]
+            .clone();
+        let switch = |confirmed_from| {
+            client
+                .change_setting(
+                    "desk",
+                    "old",
+                    Setting::Model {
+                        to: to.clone(),
+                        confirmed_from,
+                    },
+                )
+                .unwrap()
+        };
+        let id = rho_ui_core::SessionId::from("old");
+        fake.daemon.script_handoff(
+            &id,
+            rho_ui_core::fake_daemon::NextHandoff::Refused("Save the summary first".into()),
+        );
+        assert_eq!(switch(None), Some(before.model.clone()));
+        switch(Some(before.model.clone()));
+        until(&client, |s| s.error.is_some()).await;
+        let refused = read(&client);
+        assert!(refused.error.unwrap().contains("Save the summary first"));
+        assert_eq!(refused.model, before.model);
+        assert_eq!(refused.mode, before.mode);
+        switch(Some(before.model));
+        until(&client, |s| {
+            s.runtime == crate::Runtime::ClaudeCode && s.switching.is_none()
+        })
+        .await;
+        let after = read(&client);
+        assert_eq!(after.model, to);
+        assert_eq!(after.others, []);
+    });
+}
