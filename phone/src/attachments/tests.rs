@@ -288,6 +288,8 @@ fn unsupported_photos_do_not_bypass_metadata_removal() {
         b"II*\0\x08\0\0\0".as_slice(),
         b"\0\0\0\x18ftypheic",
         b"BM\0\0\0\0",
+        b"\0\0\0\x18ftyphevc",
+        b"\0\0\0\x0cjP  \r\n\x87\n",
     ] {
         let file = PickedFile::new("map.bin", "application/octet-stream", data.to_vec().into());
         assert!(super::prepare(Source::Files, &file).is_err());

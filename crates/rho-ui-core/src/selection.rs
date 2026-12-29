@@ -217,10 +217,11 @@ fn change_time(file: &File) -> io::Result<i64> {
 }
 
 impl Source {
-    pub(crate) fn name(&self) -> Option<&str> {
+    pub(crate) fn name(&self) -> &str {
         self.staged_name
             .as_deref()
             .or_else(|| self.path.file_name()?.to_str())
+            .unwrap_or_default()
     }
 
     pub(crate) fn uri(&self) -> String {
@@ -271,7 +272,8 @@ impl UploadSource for Upload {
     }
 
     fn name(&self) -> Option<&str> {
-        self.0.name()
+        let name = self.0.name();
+        (!name.is_empty()).then_some(name)
     }
 
     async fn open(self) -> io::Result<Reader> {

@@ -188,6 +188,7 @@ pub struct AttachedFile {
 #[derive(Clone, PartialEq, Eq)]
 enum FileBody {
     Inline(Arc<str>),
+    Local(Option<Arc<str>>),
     Link,
     /// Where the daemon's machine has it, as the daemon echoes a file sent
     /// before, in that OS's spelling.
@@ -242,7 +243,7 @@ impl AttachedFile {
     pub fn with_text(path: &Path, text: impl Into<Arc<str>>) -> Self {
         Self {
             uri: platform::file_uri(path),
-            body: FileBody::Inline(text.into()),
+            body: FileBody::Local(Some(text.into())),
         }
     }
 
@@ -250,7 +251,15 @@ impl AttachedFile {
     pub fn linked(path: &Path) -> Self {
         Self {
             uri: platform::file_uri(path),
-            body: FileBody::Link,
+            body: FileBody::Local(None),
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn from_page(uri: String, text: String) -> Self {
+        Self {
+            uri,
+            body: FileBody::Local(Some(text.into())),
         }
     }
 
@@ -310,9 +319,10 @@ impl AttachedFile {
     /// Its name: the last part of its path.
     pub fn name(&self) -> &str {
         let path = match &self.body {
-            FileBody::Selected(source) => return source.name().unwrap_or_default(),
+            FileBody::Selected(source) => return source.name(),
             FileBody::Remote(path) => path.as_ref(),
-            _ => uri_path(&self.uri).unwrap_or_default(),
+            FileBody::Local(_) => &self.uri,
+            FileBody::Link | FileBody::Inline(_) => uri_path(&self.uri).unwrap_or_default(),
         };
         path.rsplit(['/', '\\'])
             .next()
@@ -326,15 +336,15 @@ impl AttachedFile {
         match self.body {
             FileBody::Selected(_) => true,
             // A page links no file of its own: this one is the daemon's.
-            FileBody::Link => cfg!(not(target_family = "wasm")),
-            FileBody::Inline(_) | FileBody::Remote(_) => false,
+            FileBody::Link | FileBody::Local(None) => cfg!(not(target_family = "wasm")),
+            FileBody::Inline(_) | FileBody::Local(Some(_)) | FileBody::Remote(_) => false,
         }
     }
 
     /// Its text when it goes whole; `None` when it goes as a link.
     pub fn text(&self) -> Option<&str> {
         match &self.body {
-            FileBody::Inline(text) => Some(text),
+            FileBody::Local(Some(text)) | FileBody::Inline(text) => Some(text),
             _ => None,
         }
     }
@@ -683,6 +693,8 @@ mod tests {
     /// A query is not a filename, but the same characters in a native path are.
     #[test]
     fn only_native_names_keep_uri_delimiters() {
+        let local = AttachedFile::with_text(std::path::Path::new("/dir#1/Küste 2?#.txt"), "body");
+        assert_eq!(local.name(), "Küste 2?#.txt");
         let uri = "file:///somewhere/K%C3%BCste%202%3F%23.pdf";
         assert_eq!(
             AttachedFile::on_daemon(uri.into(), "/folder/Küste 2?#.pdf").name(),
@@ -694,6 +706,7 @@ mod tests {
             ("https://host", ""),
         ] {
             assert_eq!(AttachedFile::resource(uri.into(), "").name(), name);
+            assert_eq!(AttachedFile::from_link(uri, None).name(), name);
         }
     }
 

@@ -113,7 +113,7 @@ impl SelectedFile {
 
     /// The file sent whole as `text`.
     pub fn with_text(self, text: String) -> AttachedFile {
-        AttachedFile::resource(self.source.uri(), text)
+        AttachedFile::from_page(self.source.uri(), text)
     }
 
     /// The file uploaded on Send.
@@ -151,6 +151,10 @@ impl Drop for Source {
 }
 
 impl Source {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn new(name: &str, kind: Kind) -> Self {
         static GIVEN: AtomicU64 = AtomicU64::new(0);
         Self {
@@ -183,7 +187,7 @@ impl Upload {
 
 impl Slices for Upload {
     fn name(&self) -> &str {
-        &self.0.name
+        self.0.name()
     }
 
     fn descriptor(&self) -> UploadFile {

@@ -83,8 +83,18 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
     {
         if matches!(
             file.data.get(4..12),
-            Some(b"ftypheic" | b"ftypheix" | b"ftypmif1" | b"ftypmsf1")
-        ) {
+            Some(
+                b"ftypheic"
+                    | b"ftypheix"
+                    | b"ftyphevc"
+                    | b"ftyphevx"
+                    | b"ftypmif1"
+                    | b"ftypmsf1"
+                    | b"ftypavif"
+                    | b"ftypavis"
+            )
+        ) || file.data.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n")
+        {
             return Err("unsupported picture".into());
         }
         let Some(text) = std::str::from_utf8(&file.data)

@@ -127,7 +127,17 @@ impl Client {
         };
         let check = || {
             if self.machine_pairing(machine) != Some(link.pairing)
-                || self.session_settings(machine, session).as_ref() != Some(&settings)
+                || !self
+                    .session_settings(machine, session)
+                    .is_some_and(|current| {
+                        current.runtime == settings.runtime
+                            && current.mode == settings.mode
+                            && current.model.provider == settings.model.provider
+                            && current.model.model == settings.model.model
+                            && current.reasoning == settings.reasoning
+                            && current.switching == settings.switching
+                            && current.waiting == settings.waiting
+                    })
             {
                 return Err(changed());
             }
