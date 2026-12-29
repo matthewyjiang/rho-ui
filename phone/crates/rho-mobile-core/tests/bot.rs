@@ -648,7 +648,7 @@ fn only_the_prompt_shows_when_the_bot_sends_nothing_live_and_on_replay() {
             "Updated",
         );
         daemon.deliver_messages(&id, &[news.clone(), Delivered::Prompt("Ready?")], "Ready");
-        daemon.deliver_messages(&id, &[news.clone()], "Note to self");
+        daemon.deliver_messages(&id, std::slice::from_ref(&news), "Note to self");
         daemon.deliver_messages(&id, &[news], "");
         daemon.deliver_messages(
             &id,
