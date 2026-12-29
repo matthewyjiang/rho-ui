@@ -43,24 +43,28 @@ fn goal(enabled: bool, permission: Permission, token: Option<&str>) -> Goal {
 #[derive(Default)]
 struct Delivery {
     active: bool,
-    settled: Option<Goal>,
+    attempt: u64,
+    sent: Option<Goal>,
 }
 
 impl Delivery {
-    fn start(&mut self, next: &Goal) -> bool {
-        if self.settled.as_ref() != Some(next) {
-            self.settled = None;
+    fn start(&mut self, next: &Goal) -> Option<u64> {
+        if self.sent.as_ref() != Some(next) {
+            self.sent = None;
         }
-        if self.active || self.settled.is_some() || *next == Goal::Wait {
-            return false;
+        if self.active || self.sent.is_some() || *next == Goal::Wait {
+            return None;
         }
         self.active = true;
-        true
+        self.attempt += 1;
+        self.sent = Some(next.clone());
+        Some(self.attempt)
     }
 
-    fn finish(&mut self, sent: Goal) {
-        self.active = false;
-        self.settled = Some(sent);
+    fn retry(&mut self, attempt: u64) {
+        if self.attempt == attempt {
+            self.sent = None;
+        }
     }
 }
 
@@ -75,22 +79,29 @@ mod tests {
         let mut delivery = Delivery::default();
         let allowed = goal(true, Permission::Granted, Some("first"));
         let denied = goal(true, Permission::Denied, Some("first"));
-        assert!(!delivery.start(&goal(true, Permission::Unknown, Some("first"))));
-        assert!(delivery.start(&allowed));
-        assert!(!delivery.start(&denied));
-        delivery.finish(allowed.clone());
+        assert!(
+            delivery
+                .start(&goal(true, Permission::Unknown, Some("first")))
+                .is_none()
+        );
+        delivery.start(&allowed).unwrap();
+        assert!(delivery.start(&denied).is_none());
+        delivery.active = false;
         assert!(matches!(denied, Goal::Stop));
-        assert!(delivery.start(&denied));
-        delivery.finish(denied);
-        assert!(delivery.start(&allowed));
+        delivery.start(&denied).unwrap();
+        delivery.active = false;
+        delivery.start(&allowed).unwrap();
         let renewed = goal(true, Permission::Granted, Some("next"));
-        assert!(!delivery.start(&renewed));
-        delivery.finish(allowed);
-        assert!(delivery.start(&renewed));
-        delivery.finish(renewed.clone());
-        assert!(!delivery.start(&renewed));
-        assert!(!delivery.start(&Goal::Wait));
-        assert!(delivery.start(&renewed));
+        assert!(delivery.start(&renewed).is_none());
+        delivery.active = false;
+        let failed = delivery.start(&renewed).unwrap();
+        assert!(delivery.start(&Goal::Wait).is_none());
+        assert!(delivery.start(&renewed).is_none());
+        delivery.active = false;
+        delivery.start(&renewed).unwrap();
+        delivery.active = false;
+        delivery.retry(failed);
+        assert!(delivery.start(&renewed).is_none());
     }
 }
 
@@ -156,14 +167,9 @@ pub(crate) fn row(
                 .checked(saved.push_on)
                 .disabled(registration.asking.get())
                 .on_change(move |next: &bool| {
-                    problem.set(
-                        registration
-                            .toggle(live, &saved, pairing, *next)
-                            .err()
-                            .map(|()| "Couldn’t save notifications."),
-                    );
+                    registration.toggle(live, saved.clone(), pairing, *next, problem);
                 })
-                .flex_row()
+                .flex_row_reverse()
                 .justify_between()
                 .min_h(px(60.))
                 .items_center()
@@ -172,13 +178,13 @@ pub(crate) fn row(
                     s.w(px(44.))
                         .p(px(2.))
                         .rounded_full()
-                        .bg(|| theme().muted)
+                        .bg(|| theme().input)
                         .checked(|s| s.bg(|| theme().primary))
                 })
                 .thumb_style(|s| {
                     s.size(px(20.))
                         .rounded_full()
-                        .bg(|| theme().background)
+                        .bg(|| theme().primary_foreground)
                         .shadow_sm()
                         .checked(|s| s.translate_x(px(20.)))
                 })

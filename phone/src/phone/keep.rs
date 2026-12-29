@@ -128,6 +128,9 @@ pub(crate) fn change(
     }
     match change {
         Change::Enable(on) => machine.push_on = on,
+        Change::Receipt(super::Receipt::Idle) if !machine.ownership(&token).cleanup_due => {
+            return Ok(());
+        }
         Change::Receipt(receipt) => machine.receipt(&token, receipt),
     }
     write(path, &serde_json::to_vec(&rows).map_err(|_| KeepError)?)

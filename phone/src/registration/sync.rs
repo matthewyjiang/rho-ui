@@ -67,11 +67,7 @@ impl Registration {
             {
                 spawn(async move {
                     while push::register().await.is_err() {
-                        let (resume, wait) = async_channel::bounded(1);
-                        set_timeout(Duration::from_secs(30), move || {
-                            let _ = resume.try_send(());
-                        });
-                        let _ = wait.recv().await;
+                        timer(Duration::from_secs(30)).await;
                     }
                 });
             }
@@ -100,7 +96,7 @@ impl Registration {
                     } else {
                         Goal::Wait
                     };
-                if self
+                if let Some(attempt) = self
                     .deliveries
                     .with(|all| all.entry(pairing).or_default().start(&next))
                 {
@@ -109,20 +105,18 @@ impl Registration {
                             let result = write(live, &row.saved, pairing, &next).await;
                             self.deliveries.with(|all| {
                                 if let Some(delivery) = all.get_mut(&pairing) {
-                                    delivery.finish(next.clone());
+                                    delivery.active = false;
                                 }
                             });
                             self.wake.update(|n| *n += 1);
                             if result == Err(Failure::Retry) {
                                 set_timeout(Duration::from_secs(30), move || {
                                     self.deliveries.with(|all| {
-                                        if let Some(delivery) = all.get_mut(&pairing)
-                                            && delivery.settled.as_ref() == Some(&next)
-                                        {
-                                            delivery.settled = None;
-                                            self.wake.update(|n| *n += 1);
+                                        if let Some(delivery) = all.get_mut(&pairing) {
+                                            delivery.retry(attempt);
                                         }
                                     });
+                                    self.wake.update(|n| *n += 1);
                                 });
                             }
                         })
@@ -135,31 +129,43 @@ impl Registration {
     pub(super) fn toggle(
         self,
         live: Live,
-        machine: &SavedMachine,
+        machine: SavedMachine,
         pairing: u64,
         enabled: bool,
-    ) -> Result<(), ()> {
-        if live.client.get().machine_pairing(&machine.id) != Some(pairing) {
-            return Err(());
-        }
-        save(machine, Change::Enable(enabled)).map_err(|_| ())?;
-        live.machines().update(|rows| {
-            if let Some(row) = rows.iter_mut().find(|m| m.saved.id == machine.id) {
-                row.saved.push_on = enabled;
-            }
-        });
-        if enabled && self.permission.get() == Permission::Unknown && !self.asking.get() {
+        problem: Signal<Option<&'static str>>,
+    ) {
+        problem.set(None);
+        let ask = enabled && self.permission.get() == Permission::Unknown;
+        if ask {
             self.asking.set(true);
-            self.owner.run(|| {
-                spawn(async move {
-                    if let Some(permission) = apple::permission(true).await {
-                        self.permission.set(permission);
-                    }
-                    self.asking.set(false);
-                })
-            });
         }
-        Ok(())
+        self.owner.run(|| {
+            spawn(async move {
+                let permission = if ask {
+                    let answer = apple::permission(true).await;
+                    self.asking.set(false);
+                    answer
+                } else {
+                    Some(self.permission.get())
+                };
+                if live.client.get().machine_pairing(&machine.id) != Some(pairing) {
+                    return;
+                }
+                if permission.is_none_or(|p| ask && p == Permission::Unknown) {
+                    problem.set(Some("Couldn’t request notifications. Try again."));
+                    return;
+                }
+                if save(&machine, Change::Enable(enabled)).is_err() {
+                    problem.set(Some("Couldn’t save notifications."));
+                    return;
+                }
+                live.machines().update(|rows| {
+                    if let Some(row) = rows.iter_mut().find(|m| m.saved.id == machine.id) {
+                        row.saved.push_on = enabled;
+                    }
+                });
+            })
+        });
     }
 }
 
