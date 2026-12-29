@@ -192,6 +192,7 @@ fn own_setup(
         let setup = tokio::task::spawn_blocking(|| Setup::at(rho_home?)).await;
         if let Ok(json) = serde_json::to_string(&setup.ok().flatten()) {
             let _ = socket.send(Message::Text(json.into())).await;
+            socket::close(socket).await;
         }
     })
 }
