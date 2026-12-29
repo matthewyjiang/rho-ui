@@ -83,7 +83,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 rho-protocol = { version = "1.39.0", features = ["push-seal"] }
-rho-ui-core = { path = "../crates/rho-ui-core", default-features = false }
+rho-ui-core = { path = "../crates/rho-ui-core", default-features = false, features = ["project-icons"] }
 bot-mascot-core = { path = "../vendor/bot-mascot-core" }
 bot-mascot-render = { path = "../vendor/bot-mascot-render" }
 uniffi = "=0.33.0"

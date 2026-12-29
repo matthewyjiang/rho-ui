@@ -8,7 +8,7 @@
 //! read succeeds. The saved sessions say how
 //! recently each was used, which dates the projects in the new-session
 //! picker. Each read also finds the project's own icon
-//! ([`crate::project_icon`]), whose bytes are read again only when it
+//! ([`rho_ui_core::project_icon`]), whose bytes are read again only when it
 //! changed.
 //!
 //! The repositories that a folder in none holds are here too, for the title
@@ -25,13 +25,16 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
-use rho_ui_core::{platform, Daemon, GitFolderRepo, Host, Shells};
+use rho_ui_core::{
+    platform,
+    project_icon::{self, ProjectIcon, Spotted},
+    Daemon, GitFolderRepo, Host, Shells,
+};
 
 use crate::{
     badge::Mark,
     folders::{NoHost, PathStyle, FORGES_RHO, HOST_RHO, SHELL_RHO, WRITE_RHO},
     machines::{MachineId, Place},
-    project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Head, Repo},
     sidebar::Extent,
 };
@@ -837,7 +840,7 @@ impl Workspaces {
             }
             match fetch
                 .iter_mut()
-                .find(|(_, known, theirs)| *known == root.path && theirs.file == spotted.file)
+                .find(|(_, known, theirs)| *known == root.path && theirs.file() == spotted.file())
             {
                 Some((theirs, _, _)) => theirs.push(ix),
                 None => fetch.push((vec![ix], root.path.clone(), spotted)),

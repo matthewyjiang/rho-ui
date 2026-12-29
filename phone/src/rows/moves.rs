@@ -1,5 +1,5 @@
 //! The held row may move or be recycled while its sheet is open.
-use super::{Live, project_mark};
+use super::{Live, session_mark};
 use crate::design::{BODY, GROUP, PART, SIBLING, SMALL, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme, toast};
 use nsh_core::{AccessibilityActionDef, prelude::*};
@@ -14,7 +14,7 @@ type Key = (String, String);
 
 #[derive(Clone, Copy)]
 pub(super) struct Actions {
-    live: Live,
+    pub(super) live: Live,
     owner: Owner,
     held: Signal<Option<Key>>,
     saving: Signal<bool>,
@@ -216,6 +216,7 @@ impl Actions {
     }
 
     fn panel(self, row: ListRow) -> View {
+        let mark = session_mark(self.live, &row);
         let key = (row.machine, row.id);
         let choice = |step| {
             let key = key.clone();
@@ -307,7 +308,7 @@ impl Actions {
                     .border_b_1()
                     .border_color(|| theme().border)
                     .gap(GROUP)
-                    .children(row.projects.first().map(|p| project_mark(p)))
+                    .children(mark)
                     .child(
                         text(row.title)
                             .flex_1()

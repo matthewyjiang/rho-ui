@@ -204,7 +204,8 @@ impl Client {
     ///
     /// If the machine isn't connected, or its daemon doesn't answer.
     pub async fn start_choices(&self, machine: &str) -> Result<StartChoices, ClientError> {
-        choices::read(&self.daemon(machine)?).await
+        let (daemon, icons) = self.project_host(machine)?;
+        choices::read(&daemon, &icons).await
     }
 
     /// `folder` of `machine` and its subfolders, or with `None`, the
@@ -220,7 +221,7 @@ impl Client {
         machine: &str,
         folder: Option<String>,
     ) -> Result<Folders, ClientError> {
-        let daemon = self.daemon(machine)?;
+        let (daemon, icons) = self.project_host(machine)?;
         let host = daemon.host().ok_or_else(too_old)?;
         let folder = match folder {
             Some(folder) => PathBuf::from(folder),
@@ -239,7 +240,7 @@ impl Client {
         subfolders.sort_by_cached_key(|subfolder| subfolder.name.to_lowercase());
         Ok(Folders {
             path: path_text(&real),
-            project: choices::project_of(host, &real).await,
+            project: choices::project_of(host, &icons, &real).await,
             subfolders,
         })
     }

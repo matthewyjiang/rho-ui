@@ -1,11 +1,6 @@
-//! A project's icon drawn for its badge: off the UI thread, as a GPUI
-//! [`Asset`], at the badge's size in device pixels. An SVG reaches no file
-//! or URL, and a PNG or ICO is decoded only up to [`MAX_SIDE`] pixels a
-//! side.
+//! Decode repository images without resolving files or URLs.
 
 use std::{
-    future::Future,
-    hash::{Hash, Hasher},
     io::Cursor,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -13,7 +8,6 @@ use std::{
     },
 };
 
-use gpui_kit::{swap_rgba_pa_to_bgra, App, Asset, RenderImage, SharedString};
 use image::{imageops::FilterType, ImageFormat, ImageReader, RgbaImage};
 use regex::{Captures, Regex};
 use resvg::{tiny_skia, usvg};
@@ -24,12 +18,14 @@ use super::{Format, IconFile};
 /// app icon (1024 px, Apple's). A PNG of that side decoded in 117 ms to
 /// 64 MiB and shrank to a badge in 67 ms, off the UI thread. A PNG under
 /// [`super::MAX_BYTES`] can say it is far larger, as one of a single color.
-const MAX_SIDE: u32 = 4096;
+pub const MAX_SIDE: u32 = 4096;
 
 /// The theme an icon is drawn for, which an SVG may draw differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Scheme {
+pub enum Scheme {
+    /// Light background.
     Light,
+    /// Dark background.
     Dark,
 }
 
@@ -43,77 +39,22 @@ impl Scheme {
     }
 }
 
-/// An icon drawn `side` device pixels square at most. Keyed by the file's
-/// bytes, so the same icon in many badges is drawn once, and by the theme
-/// only for an icon drawn differently for each.
-#[derive(Clone)]
-pub(crate) struct Drawing {
-    file: Arc<IconFile>,
-    side: u32,
-    scheme: Option<Scheme>,
-}
-
-impl Drawing {
-    pub(crate) fn new(file: Arc<IconFile>, side: u32, scheme: Scheme) -> Self {
-        let scheme = file.themed.then_some(scheme);
-        Self { file, side, scheme }
-    }
-
-    fn draw(&self) -> Result<Arc<RenderImage>, Undrawn> {
-        let bytes = &self.file.bytes;
-        let image = match self.file.format {
-            Format::Svg => draw_svg(bytes, self.side, self.scheme),
-            Format::Ico => decode_ico(bytes, self.side).map(|image| fit(&image, self.side)),
-            Format::Png => decode(bytes, ImageFormat::Png).map(|image| fit(&image, self.side)),
-        };
-        let file = self.file.file;
-        let mut pixels = image.map_err(|error| match error {
-            Decode::TooLarge(width, height) => Undrawn::TooLarge(
-                format!("{file} is {width}×{height} px; project icons are drawn from up to {MAX_SIDE} px a side")
-                    .into(),
-            ),
-            Decode::Embeds(pixels) => Undrawn::TooLarge(
-                format!("{file} holds images of {pixels} px in all; project icons are drawn from up to {MAX_SIDE}×{MAX_SIDE}")
-                    .into(),
-            ),
-            Decode::Broken => Undrawn::Broken,
-        })?;
-        if self.file.format != Format::Svg {
-            // GPUI draws BGRA.
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
+impl IconFile {
+    /// Draw straight-alpha RGBA pixels to fit a square of `side` device
+    /// pixels, keeping the aspect ratio. Run off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for broken images and images outside the pixel limits.
+    pub fn decode(&self, side: u32, scheme: Scheme) -> Result<RgbaImage, Decode> {
+        if !(1..=MAX_SIDE).contains(&side) {
+            return Err(Decode::Broken);
         }
-        Ok(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-    }
-}
-
-impl Hash for Drawing {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.file.hash, self.side, self.scheme).hash(state);
-    }
-}
-
-/// Why an icon read doesn't draw.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Undrawn {
-    /// An image over [`MAX_SIDE`] pixels a side: its badge says so.
-    TooLarge(SharedString),
-    /// Not an image of its kind: its badge shows the initials, as T3
-    /// Code's does.
-    Broken,
-}
-
-impl Asset for Drawing {
-    type Source = Self;
-    type Output = Result<Arc<RenderImage>, Undrawn>;
-
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "the future must be 'static, which an async fn holding the App isn't"
-    )]
-    fn load(drawing: Self, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move { drawing.draw() }
+        match self.format {
+            Format::Svg => draw_svg(&self.bytes, side, self.themed.then_some(scheme)),
+            Format::Ico => decode_ico(&self.bytes, side).map(|image| fit(&image, side)),
+            Format::Png => decode(&self.bytes, ImageFormat::Png).map(|image| fit(&image, side)),
+        }
     }
 }
 
@@ -133,11 +74,12 @@ fn fit(image: &RgbaImage, side: u32) -> RgbaImage {
 
 /// Why an image doesn't decode.
 #[derive(Debug)]
-enum Decode {
+pub enum Decode {
     /// Its width and height, over [`MAX_SIDE`].
     TooLarge(u32, u32),
     /// An SVG's images, over [`MAX_SIDE`] squared pixels in all.
     Embeds(u64),
+    /// Invalid or unsupported image or badge size.
     Broken,
 }
 
@@ -213,7 +155,7 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
 /// `<use>`s reaches after 99 ms and 177 MB.
 static ONE_SVG: Mutex<()> = Mutex::new(());
 
-/// The SVG `bytes` drawn to fit `side` pixels square, in BGRA, as `scheme`
+/// The SVG `bytes` drawn to fit `side` pixels square, in RGBA, as `scheme`
 /// shows it if it has `prefers-color-scheme` styles, reaching no file or
 /// URL: GPUI's own SVG renderer draws any image file an `<image>` names,
 /// from this machine.
@@ -259,9 +201,20 @@ fn draw_svg(bytes: &[u8], side: u32, scheme: Option<Scheme>) -> Result<RgbaImage
     );
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut pixels = pixmap.take();
-    // As GPUI's own SVG renderer does: tiny-skia's alpha is premultiplied.
+    // Undo tiny-skia’s premultiplication with the same truncation as GPUI.
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        swap_rgba_pa_to_bgra(pixel);
+        if pixel[3] > 0 {
+            let alpha = f32::from(pixel[3]) / 255.;
+            #[expect(
+                clippy::as_conversions,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "unpremultiplication truncates to a byte"
+            )]
+            for channel in &mut pixel[..3] {
+                *channel = (f32::from(*channel) / alpha) as u8;
+            }
+        }
     }
     RgbaImage::from_raw(width, height, pixels).ok_or(Decode::Broken)
 }
@@ -442,6 +395,24 @@ mod tests {
             })
     }
 
+    /// Clients draw straight RGBA: a translucent red SVG must not arrive
+    /// blue (desktop channel order) or darkened (premultiplied alpha).
+    #[test]
+    fn a_translucent_icon_keeps_its_color() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="red" opacity="0.5"/></svg>"#;
+        let file = IconFile::new(
+            "favicon.svg",
+            crate::project_icon::Stamp::default(),
+            svg.to_vec(),
+        );
+        let image = file.decode(8, Scheme::Dark).unwrap();
+        assert_eq!(image.dimensions(), (8, 4));
+        assert!(matches!(
+            image.get_pixel(4, 2).0,
+            [254..=255, 0, 0, 127..=128]
+        ));
+    }
+
     /// An SVG's `prefers-color-scheme` styles, which usvg ignores, are
     /// resolved for the theme, in a `<style media>` and in `@media`
     /// blocks, nested rules and comments included; other styles stay.
@@ -553,12 +524,10 @@ mod tests {
         RgbaImage::new(MAX_SIDE + 1, 1)
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .unwrap();
-        let file = Arc::new(IconFile::new(
-            "favicon.png",
-            crate::project_icon::Stamp::default(),
-            png,
+        let file = IconFile::new("favicon.png", crate::project_icon::Stamp::default(), png);
+        assert!(matches!(
+            file.decode(56, Scheme::Light),
+            Err(Decode::TooLarge(_, 1))
         ));
-        let drawing = Drawing::new(file, 56, Scheme::Light);
-        assert!(matches!(drawing.draw(), Err(Undrawn::TooLarge(_))));
     }
 }

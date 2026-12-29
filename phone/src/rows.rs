@@ -297,7 +297,7 @@ fn session(
         .font_weight(FontWeight::MEDIUM)
         .text_color(TITLE)
         .truncate();
-    let mark = record.projects.first().map(|name| project_mark(name));
+    let mark = session_mark(actions.live, &record);
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
@@ -395,7 +395,45 @@ fn session(
         )
 }
 
-pub(crate) fn project_mark(name: &str) -> impl IntoElement {
+fn session_mark(live: Live, record: &ListRow) -> Option<impl IntoElement + use<>> {
+    record.projects.first().map(|name| {
+        project_mark(
+            live,
+            name,
+            record
+                .first_project_root
+                .as_deref()
+                .map(|root| (record.machine.as_str(), root)),
+        )
+    })
+}
+
+pub(crate) fn project_mark(
+    live: Live,
+    name: &str,
+    project: Option<(&str, &str)>,
+) -> impl IntoElement + use<> {
+    let client = live.client.get();
+    let scheme = if dark() {
+        rho_mobile_core::IconScheme::Dark
+    } else {
+        rho_mobile_core::IconScheme::Light
+    };
+    let badge = project.and_then(|(machine, root)| client.project_badge(machine, root, scheme));
+    let art = signal(badge.as_ref().and_then(|badge| badge.current()));
+    if let Some(badge) = badge {
+        spawn(badge.watch(move |pixels| art.set(pixels)));
+    }
+    let name = name.to_owned();
+    dynamic(move || {
+        project_tile(
+            &name,
+            art.get().map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)),
+        )
+    })
+}
+
+fn project_tile(name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {
     let tile = view()
         .size(scale(px(18.0)))
         .flex_shrink_0()
@@ -404,6 +442,13 @@ pub(crate) fn project_mark(name: &str) -> impl IntoElement {
         .rounded(scale(PART))
         .border(px(1.))
         .border_color(|| theme().border);
+    if let Some(src) = art {
+        return tile.child(
+            image(src)
+                .size(scale(px(16.0)))
+                .object_fit(nsh_core::ResizeMode::Contain),
+        );
+    }
     let mut words = name
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty());

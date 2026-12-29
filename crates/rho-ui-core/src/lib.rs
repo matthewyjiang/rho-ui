@@ -43,6 +43,8 @@ pub mod platform;
 mod pr_set;
 pub mod presentation;
 mod process_log;
+#[cfg(feature = "project-icons")]
+pub mod project_icon;
 mod prompt;
 mod queue;
 #[cfg(local)]

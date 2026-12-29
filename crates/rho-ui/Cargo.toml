@@ -26,14 +26,12 @@ ratex-layout = "0.1.15"
 ratex-parser = "0.1.15"
 ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
 ratex-types = "0.1.15"
-# Draws a project's own SVG icon (see src/project_icon.rs), with what GPUI
-# already builds. `raster-images` draws the PNG data URLs icons embed; it
-# is named here, as GPUI's copy is not always this one.
-resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# The XML parser used to recognize SVG in src/decoded.rs.
+resvg = { version = "0.49", default-features = false }
 # The terminal surface's emulator: Ghostty's libghostty-vt 1.0.1, built
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }
-rho-ui-core = { path = "../rho-ui-core" }
+rho-ui-core = { path = "../rho-ui-core", features = ["project-icons"] }
 # The Machines page's graph (`settings_view/machines/graph.rs`).
 rho-ui-widgets = { path = "../rho-ui-widgets" }
 # Shows a Windows verbatim path (`\\?\C:\...`) as its plain form (see

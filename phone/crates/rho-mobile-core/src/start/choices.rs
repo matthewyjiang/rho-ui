@@ -15,7 +15,7 @@ use rho_ui_core::{
 };
 
 use super::{host_error, path_text, subfolders};
-use crate::event::ClientError;
+use crate::{client::icons::Icons, event::ClientError};
 
 /// What a new session or lead on a machine may start with.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -84,7 +84,7 @@ pub struct ModelPick {
 }
 
 /// Reads what `daemon`'s machine offers.
-pub(super) async fn read(daemon: &Daemon) -> Result<StartChoices, ClientError> {
+pub(super) async fn read(daemon: &Daemon, icons: &Icons) -> Result<StartChoices, ClientError> {
     let saved = async { Ok::<_, ClientError>(daemon.list_sessions().await?.sessions) };
     let runtimes = async {
         let (models, default, mode) = match daemon.agent_settings().await {
@@ -117,7 +117,7 @@ pub(super) async fn read(daemon: &Daemon) -> Result<StartChoices, ClientError> {
     let rho_home = Path::new(info.rho_home.as_str());
     // Folders the daemon won't read as repositories still offer
     // themselves; a connection gone fails it all, to be read again.
-    let projects = match projects(host, rho_home, &saved).await {
+    let projects = match projects(host, icons, rho_home, &saved).await {
         Err(ClientError::Daemon { .. }) => folders_of(&saved, Some(rho_home)),
         read => read?,
     };
@@ -219,6 +219,7 @@ pub(crate) fn pick(choice: &ModelChoice) -> ModelPick {
 // the projects its machines' sessions worked in instead.
 async fn projects(
     host: &Host,
+    icons: &Icons,
     rho_home: &Path,
     saved: &[SessionSummary],
 ) -> Result<Vec<Project>, ClientError> {
@@ -238,7 +239,7 @@ async fn projects(
         .filter(|folder| !folders.contains(folder))
         .collect();
     folders.extend(found);
-    let read = host.repos(&folders, Vec::new()).await.map_err(host_error)?;
+    let read = icons.repos(host, &folders).await.map_err(host_error)?;
     let mut projects: BTreeMap<PathBuf, Project> = BTreeMap::new();
     for (folder, read) in folders.iter().zip(read) {
         let path = PathBuf::from(read.project.as_str());
@@ -287,9 +288,9 @@ fn offered(project: &Path, rho_home: &Path) -> bool {
 /// The project choosing `folder` starts in, as rho-ui adds a folder: for
 /// one in a git repository, its main checkout; the folder itself where it
 /// can't be read as one.
-pub(super) async fn project_of(host: &Host, folder: &Path) -> Project {
-    let read = host
-        .repos(&[folder.to_path_buf()], Vec::new())
+pub(super) async fn project_of(host: &Host, icons: &Icons, folder: &Path) -> Project {
+    let read = icons
+        .repos(host, &[folder.to_path_buf()])
         .await
         .unwrap_or_default();
     let (path, git) = read.into_iter().next().map_or_else(
