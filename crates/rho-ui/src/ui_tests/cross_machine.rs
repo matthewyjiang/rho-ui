@@ -5,7 +5,7 @@
 use rho_ui_core::{AwayReason, DaemonId, DaemonIdentity, LinkState};
 
 use super::*;
-use crate::{store::Key, time};
+use crate::{failure, store::Key, time};
 
 /// This machine's daemon, where the lead runs.
 fn workstation() -> DaemonId {
@@ -241,8 +241,8 @@ fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
 
 /// A session a message links that isn't listed may be on a machine that is
 /// away, and the notice says so. A link that names its machine is told of that
-/// one alone, away or not. A notice of the same words would replace the one
-/// before.
+/// one alone, away or not. A notice of the same words replaces the one
+/// before, so saying what each should have said adds none.
 #[test]
 fn a_mention_of_a_machine_that_is_away_says_so() {
     let mut ui = open_with_the_mac_away("mention-away", asleep(ago(3600)));
@@ -277,9 +277,16 @@ fn a_mention_of_a_machine_that_is_away_says_so() {
             view.update(cx, |view, cx| view.open_url(url.to_owned(), cx));
         });
     };
-    for (told, id) in ["gone", "mac:gone", "here:gone"].into_iter().enumerate() {
+    let links = [
+        ("gone", "It isn't in the session list: it may have been deleted, or be on a machine that isn't connected (mac)."),
+        ("mac:gone", "Not connected to mac"),
+        ("here:gone", "It isn't in the session list: it may have been deleted."),
+    ];
+    for (told, (id, why)) in links.into_iter().enumerate() {
         follow(&mut ui, &format!("rho:session/{id}"));
         assert_eq!(link_menu::notices(&mut ui), told + 1, "{id}");
+        ui.act(|window, cx| failure::tell("Couldn't open the session", why, window, cx));
+        assert_eq!(link_menu::notices(&mut ui), told + 1, "{id} says: {why}");
     }
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("said");

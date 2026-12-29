@@ -1013,6 +1013,10 @@ fn a_waiting_link_yields_to_someone_who_goes_on() {
                 let button = ui.bounds_of("sidebar-filter");
                 let field = point(button.left() - px(60.), button.center().y);
                 link_menu::press(&mut ui, field, MouseButton::Left);
+                ui.act(|window, cx| {
+                    let search = app.read(cx).sidebar_search(cx);
+                    assert!(search.is_focused(window), "the press is in the search");
+                });
             }
             Goes::InSidebar => {
                 ui.click("toggle-sidebar");
