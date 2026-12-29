@@ -56,19 +56,19 @@ fn scrolls(text: &Entity<TextViewState>, cx: &App) -> bool {
 }
 
 /// The columns of the widest table in `markdown`, by the line under its header,
-/// which an HTML table doesn't have.
+/// which an HTML table doesn't have. One shown as code is no table.
 fn most_columns(markdown: &str) -> usize {
+    let mut in_code = false;
     let columns = |line: &str| {
-        let is_rule = line.contains('-')
-            && line
-                .chars()
-                .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '>'));
-        let cells = line.split('|').filter(|cell| cell.contains('-'));
-        if is_rule {
-            cells.count()
-        } else {
-            0
+        let line = line.trim_start_matches([' ', '>']);
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_code = !in_code;
         }
+        let is_rule = line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+        if in_code || !is_rule {
+            return 0;
+        }
+        line.split('|').filter(|cell| cell.contains('-')).count()
     };
     markdown.lines().map(columns).max().unwrap_or(0)
 }
@@ -122,5 +122,25 @@ fn reveal(scroll: &ScrollHandle, window: &mut Window) {
         let x = at.x + table.center().x - text.center().x;
         scroll.set_offset(point(x.clamp(-scroll.max_offset().x, Pixels::ZERO), at.y));
         window.request_animation_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_columns;
+
+    /// A small table doesn't scroll for a wide one that only shows as code.
+    #[test]
+    fn counts_the_columns_of_tables_alone() {
+        let wide = "| a | b | c | d |\n|---|:-:|---|---|\n| 1 | 2 | 3 | 4 |";
+        let small = "a | b\n--- | ---\n1 | 2";
+        for (markdown, columns) in [
+            (format!("{small}\n\n{wide}"), 4),
+            (format!("```md\n{wide}\n```\n\n{small}"), 2),
+            (format!("> {}", wide.replace('\n', "\n> ")), 4),
+            ("Text\n\n---\n\n- item".to_owned(), 1),
+        ] {
+            assert_eq!(most_columns(&markdown), columns, "{markdown}");
+        }
     }
 }
