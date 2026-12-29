@@ -813,7 +813,11 @@ mod tests {
         Ok(app)
     }
 
-    fn wait_for_request(app: &mut Headless, machine: &FakeMachine, stage: rho_mobile_core::Answers) {
+    fn wait_for_request(
+        app: &mut Headless,
+        machine: &FakeMachine,
+        stage: rho_mobile_core::Answers,
+    ) {
         let start = std::time::Instant::now();
         while !machine.waiting(stage) {
             assert!(
