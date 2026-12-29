@@ -980,7 +980,7 @@ impl TimelineRow {
                 names,
             )),
             Some(Entry::Child(child)) => events::child(at, child),
-            Some(Entry::Wake(wake)) => events::wake(at, wake, entries, explained(above, entries)),
+            Some(Entry::Wake(wake)) => events::wake(at, wake, entries, above),
             Some(Entry::Surface(shown)) => Self::Surface {
                 entry: at,
                 surface: shown.surface().to_owned(),

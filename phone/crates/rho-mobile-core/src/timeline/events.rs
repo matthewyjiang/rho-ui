@@ -1,6 +1,6 @@
 //! Agent cards and the wake that delivers their results.
 
-use rho_ui_core::{CallLink, ChildCall, Entry, RunEnd, Wake};
+use rho_ui_core::{CallLink, ChildCall, Entry, Row, RunEnd, Wake};
 
 use super::{index, TimelineRow, ToolState};
 
@@ -20,7 +20,7 @@ pub(super) fn child(entry: u32, child: &ChildCall) -> TimelineRow {
     }
 }
 
-pub(super) fn wake(entry: u32, wake: &Wake, entries: &[Entry], explained: bool) -> TimelineRow {
+pub(super) fn wake(entry: u32, wake: &Wake, entries: &[Entry], above: &[Row]) -> TimelineRow {
     let labels: Vec<_> = wake
         .children(entries)
         .map(|child| child.label().to_owned())
@@ -28,7 +28,7 @@ pub(super) fn wake(entry: u32, wake: &Wake, entries: &[Entry], explained: bool) 
     TimelineRow::Wake {
         entry,
         returned: index(labels.len()),
-        explained: explained && labels.is_empty(),
+        explained: labels.is_empty() && super::explained(above, entries),
         labels,
     }
 }
