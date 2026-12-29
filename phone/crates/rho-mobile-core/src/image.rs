@@ -173,7 +173,14 @@ pub(crate) fn file_names(message: &UserMessage) -> Vec<String> {
             let Attachment::File(file) = attachment else {
                 return None;
             };
-            let uri = file.uri().split(['?', '#']).next()?;
+            let (uri, suffix) = file
+                .uri()
+                .split_once(['?', '#'])
+                .unwrap_or((file.uri(), ""));
+            // Desktop file URLs can contain raw delimiters in a directory name.
+            if suffix.contains(['/', '\\']) {
+                return None;
+            }
             let path = match uri.split_once("://") {
                 Some((_, rest)) => rest.split_once('/')?.1,
                 None if uri.contains(':') && !uri.contains(":\\") => return None,

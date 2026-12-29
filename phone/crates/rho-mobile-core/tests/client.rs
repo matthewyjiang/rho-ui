@@ -618,8 +618,12 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
                 mime_type: "image/png".to_owned(),
             },
             OutgoingAttachment::Resource {
-                uri: "file:///tmp/notes.md?key=a/b#part".to_owned(),
+                uri: "file:///tmp/notes.md?key=a#part".to_owned(),
                 text: "# Notes\n".to_owned(),
+            },
+            OutgoingAttachment::Resource {
+                uri: "file:///tmp/private#archive/report.txt".to_owned(),
+                text: "Report".to_owned(),
             },
         ];
         client
@@ -681,12 +685,14 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
                 _ => None,
             })
             .expect("the echo found above");
-        let [Attachment::Image(image), Attachment::File(file)] = message.attachments() else {
-            panic!("an image and a file: {:?}", message.attachments());
+        let [Attachment::Image(image), Attachment::File(file), Attachment::File(_)] =
+            message.attachments()
+        else {
+            panic!("expected an image and two files");
         };
         assert_eq!(image.bytes(), PLOT);
         assert_eq!(image.format(), ImageFormat::Png);
-        assert_eq!(file.uri(), "file:///tmp/notes.md?key=a/b#part");
+        assert_eq!(file.uri(), "file:///tmp/notes.md?key=a#part");
         assert_eq!(file.text(), Some("# Notes\n"));
     });
 }

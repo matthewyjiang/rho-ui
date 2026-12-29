@@ -202,15 +202,23 @@ pub(crate) fn draw(
             files,
             reaction,
         } => {
-            if images.is_empty() && files.is_empty() {
-                message(
+            if images.is_empty() && !text.is_empty() {
+                let caption = message(
                     Side::Mine,
                     transcript::personal(text.clone()),
                     text,
                     at,
                     reaction.map(|r| r.shown),
-                )
-                .into_element()
+                );
+                if files.is_empty() {
+                    caption.into_element()
+                } else {
+                    view()
+                        .gap(SIBLING)
+                        .child(transcript::file_chips(files, true))
+                        .child(caption)
+                        .into_element()
+                }
             } else {
                 view()
                     .child(plain(TimelineRow::User {
