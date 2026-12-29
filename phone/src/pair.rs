@@ -1,12 +1,17 @@
 mod machine;
+mod scan;
 use crate::{
     design::{self, BODY, Icon, SMALL, icon, ink, quiet},
     live::{Live, LiveMachine},
     machines,
 };
 use nsh_base::{button, nav_page, theme};
-use nsh_core::prelude::*;
+use nsh_core::{
+    platform::{Lifecycle, Os},
+    prelude::*,
+};
 use rho_mobile_core::{BridgeRefusal, ConnectionFailure, ConnectionState, PairFailure};
+use scan::Scan;
 
 pub(crate) fn unreadable(retry: impl Fn() + 'static) -> impl IntoElement {
     view()
@@ -37,6 +42,9 @@ pub(crate) fn unreadable(retry: impl Fn() + 'static) -> impl IntoElement {
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
     Ready,
+    Scanning,
+    Denied,
+    Manual,
     Pairing,
     Failed(&'static str),
 }
@@ -47,6 +55,7 @@ pub(crate) struct Pair {
     pub machine: machine::Page,
     expected: Signal<Option<String>>,
     step: Signal<Step>,
+    scan: Stored<Option<Spawned<()>>>,
     owner: Owner,
 }
 
@@ -57,6 +66,7 @@ impl Pair {
             machine: machine::Page::new(),
             expected: signal(None),
             step: signal(Step::Ready),
+            scan: stored(None),
             owner: Owner::current(),
         }
     }
@@ -152,7 +162,21 @@ impl Pair {
     }
 
     pub fn page(self, live: Live, done: impl Fn() + Copy + 'static) -> impl IntoElement {
-        let back = move || self.showing.set(false);
+        let cancel = move || {
+            if let Some(task) = self.scan.replace(None) {
+                task.cancel();
+                self.step.set(Step::Ready);
+            }
+        };
+        effect(move || {
+            if lifecycle() == Lifecycle::Background {
+                cancel();
+            }
+        });
+        let back = move || {
+            self.showing.set(false);
+            cancel();
+        };
         when(
             move || self.showing.get(),
             move || {
@@ -161,16 +185,57 @@ impl Pair {
                         .flex_1()
                         .bg(design::chrome)
                         .pt_safe_area()
-                        .pb(move || safe_area().bottom)
+                        .pb(|| keyboard_height().max(safe_area().bottom))
                         .child(crate::header("Pair a machine".into(), back, None))
                         .child(dynamic(move || {
-                            panel(self.step.get(), false, move || self.paste(live, done))
+                            let step = self.step.get();
+                            if step == Step::Manual {
+                                return manual(move |code| self.submit(live, done, code))
+                                    .into_element();
+                            }
+                            panel(step, false, move || self.start(live, done))
+                                .child(when(
+                                    move || {
+                                        os() != Os::Android
+                                            && !matches!(step, Step::Pairing | Step::Scanning)
+                                    },
+                                    move || enter(move || self.step.set(Step::Manual)),
+                                ))
+                                .into_element()
                         })),
                 )
             },
         )
     }
-    fn paste(self, live: Live, done: impl Fn() + 'static) {
+    fn start(self, live: Live, done: impl Fn() + Copy + 'static) {
+        if !self.showing.get() || matches!(self.step.get(), Step::Scanning | Step::Pairing) {
+            return;
+        }
+        self.step.set(Step::Scanning);
+        let task = self.owner.run(move || {
+            spawn(async move {
+                let result = scan::read().await;
+                self.scan.replace(None);
+                if !self.showing.get() {
+                    return;
+                }
+                if lifecycle() == Lifecycle::Background {
+                    self.step.set(Step::Ready);
+                    return;
+                }
+                match result {
+                    Scan::Code(code) => self.submit(live, done, code),
+                    Scan::Manual => self.step.set(Step::Manual),
+                    Scan::Cancel => self.step.set(Step::Ready),
+                    Scan::Denied => self.step.set(Step::Denied),
+                    Scan::Unavailable => self.step.set(Step::Failed("Camera unavailable.")),
+                }
+            })
+        });
+        self.scan.replace(Some(task));
+    }
+
+    fn submit(self, live: Live, done: impl Fn() + 'static, code: String) {
         if !self.showing.get() || self.step.get() == Step::Pairing {
             return;
         }
@@ -180,7 +245,7 @@ impl Pair {
         // Keep the redemption alive if the user swipes back before it finishes.
         self.owner.run(move || {
             spawn(async move {
-                let result = redeem(live, &before, target.as_deref(), clipboard_text().await).await;
+                let result = redeem(live, &before, target.as_deref(), code).await;
                 let current = self.expected.get() == target;
                 match result {
                     Ok((machine, token)) => {
@@ -222,9 +287,28 @@ fn connection(state: &ConnectionState) -> (&'static str, ImageAsset, AdaptiveCol
     }
 }
 
-fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> impl IntoElement {
+fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::element::View {
     let center = view().flex_1().items_center().justify_center().gap_4();
     let (center, line) = match step {
+        Step::Denied => {
+            return center
+                .child(text("Camera access is off").text_size(BODY).text_color(ink))
+                .child(
+                    button()
+                        .accessibility_label("Open Settings")
+                        .min_h(px(48.))
+                        .justify_center()
+                        .on_press(|| {
+                            drop(open_app_settings());
+                        })
+                        .child(
+                            text("Open Settings")
+                                .text_size(BODY)
+                                .text_color(|| theme().primary),
+                        ),
+                );
+        }
+        Step::Manual | Step::Scanning => return center,
         Step::Pairing => (
             center.child(
                 image(asset!("rows/circle-dashed.svg"))
@@ -254,10 +338,18 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> impl IntoElemen
     if step == Step::Pairing {
         return body;
     }
+    use nsh_core::element::ImageSrc;
     let (title, glyph) = if empty {
-        ("Pair a machine", asset!("icons/plus.svg"))
+        ("Pair a machine", ImageSrc::from(asset!("icons/plus.svg")))
+    } else if os() != Os::Ios {
+        ("Paste code", ImageSrc::from(asset!("icons/clip.svg")))
     } else {
-        ("Paste code", asset!("icons/clip.svg"))
+        (
+            "Scan code",
+            ImageSrc::svg_markup(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M7 7h3v3H7zm7 0h3v3h-3zM7 14h3v3H7zm7 0h3v3"/></svg>"#,
+            ),
+        )
     };
     body.child(
         button()
@@ -283,6 +375,113 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> impl IntoElemen
                     .text_color(|| theme().primary_foreground),
             ),
     )
+}
+
+fn enter(press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .accessibility_label("Enter code")
+        .mx_4()
+        .mb_4()
+        .min_h(px(54.))
+        .rounded(px(18.))
+        .bg(design::chrome)
+        .flex_row()
+        .gap_2()
+        .items_center()
+        .justify_center()
+        .active(|s| s.opacity(0.65))
+        .on_press(press)
+        .child(
+            image(asset!("icons/clip.svg"))
+                .size(px(20.))
+                .tint_color(ink),
+        )
+        .child(
+            text("Enter code")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(BODY)
+                .text_color(ink),
+        )
+}
+
+fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
+    let code = signal(String::new());
+    let editor = element_ref();
+    request_animation_frame(move |_| editor.focus());
+    let send = move || {
+        if !code.get().trim().is_empty() {
+            submit(code.get());
+        }
+    };
+    view()
+        .p_4()
+        .gap_4()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .bg(design::chrome)
+                .rounded(design::GROUP)
+                .px(design::GROUP)
+                .child(
+                    nsh_base::input()
+                        .element_ref(&editor)
+                        .test_id("pair-code")
+                        .label("Pairing code")
+                        .placeholder("Pairing code")
+                        .placeholder_color(|| color(quiet()))
+                        .masked(true)
+                        .auto_capitalize(AutoCapitalize::None)
+                        .text_size(BODY)
+                        .text_color(ink)
+                        .h(px(54.))
+                        .flex_1()
+                        .value(move || code.get())
+                        .on_change(move |v: &str| code.set(v.into()))
+                        .on_submit(move |_: &str| send()),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Paste")
+                        .min_h(px(48.))
+                        .min_w(px(48.))
+                        .justify_center()
+                        .items_center()
+                        .on_press(move || {
+                            let before = code.get();
+                            spawn(async move {
+                                let pasted = clipboard_text().await;
+                                if !pasted.trim().is_empty() && code.get() == before {
+                                    code.set(pasted);
+                                }
+                            });
+                        })
+                        .child(
+                            text("Paste")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(BODY)
+                                .text_color(|| theme().primary),
+                        ),
+                ),
+        )
+        .child(
+            button()
+                .accessibility_label("Pair")
+                .min_h(px(54.))
+                .rounded(px(18.))
+                .bg(design::chrome)
+                .items_center()
+                .justify_center()
+                .active(|s| s.opacity(0.65))
+                .disabled(move || code.get().trim().is_empty())
+                .on_press(send)
+                .child(
+                    text("Pair")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(BODY)
+                        .text_color(ink),
+                ),
+        )
 }
 
 async fn redeem(
@@ -356,6 +555,60 @@ mod tests {
         app.wait_for("label:Pair a machine")
     }
 
+    use super::{Lifecycle, Os, scan::Scan};
+
+    fn phone(root: Root) -> Headless {
+        let mut config =
+            EngineConfig::new(root.capabilities_json(r#"{"host":["scan"],"clipboard":true}"#));
+        config.environment.os = Os::Ios;
+        Headless::start(config).unwrap()
+    }
+
+    fn scan(app: &mut Headless, result: Scan) -> Result<(), String> {
+        app.host().handle("scan", move |call| {
+            call.reply(Ok(match &result {
+                Scan::Code(code) => code.clone().into(),
+                Scan::Denied => nsh_core::JsonValue::Null,
+                _ => unreachable!(),
+            }))
+        });
+        app.press("label:Scan code")
+    }
+
+    #[test]
+    fn cancel_a_scan_before_its_code_arrives_then_type_instead() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("atlas", "Survey the ridge");
+        let mut app = phone(Root::of::<crate::App>());
+        app.wait_for("label:Pair a machine")?;
+        app.press("label:Pair a machine")?;
+        let late = desk.pairing_code("desk");
+        let (send, receive) = std::sync::mpsc::channel();
+        app.host()
+            .handle("scan", move |call| send.send(call).unwrap());
+        app.press("label:Scan code")?;
+        app.press("label:Back")?;
+        app.wait_for("label:Pair a machine")?;
+
+        app.press("label:Pair a machine")?;
+        receive.try_recv().unwrap().reply(Ok(late.into()));
+        app.press("label:Scan code")?;
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.set_environment("active", |e| e.lifecycle = Lifecycle::Active)?;
+        receive
+            .try_recv()
+            .unwrap()
+            .reply(Ok(desk.pairing_code("desk").into()));
+        scan(&mut app, Scan::Denied)?;
+        app.wait_for("label:Open Settings")?;
+        app.press("label:Enter code")?;
+        app.type_text("id:pair-code", &desk.pairing_code("desk"))?;
+        app.press("label:Pair")?;
+        app.wait_for("label:Survey the ridge")?;
+        assert_eq!(desk.paired().len(), 1);
+        Ok(())
+    }
+
     #[component]
     fn Retry() -> impl IntoElement {
         let live = crate::live::Live::start(Vec::new());
@@ -368,10 +621,6 @@ mod tests {
                         nsh_base::button()
                             .accessibility_label("Switch machine")
                             .on_press(move || {
-                                // Switch pages before the first clipboard read returns.
-                                pair.show(None);
-                                pair.paste(live, || {});
-                                pair.showing.set(false);
                                 pair.show(Some("another machine".into()));
                             })
                             .child(text("Switch machine")),
@@ -382,14 +631,12 @@ mod tests {
     }
 
     #[test]
-    fn retry_uses_the_machine_selected_while_the_first_paste_was_pending() -> Result<(), String> {
+    fn retry_checks_the_scanned_address_against_the_selected_machine() -> Result<(), String> {
         let other = FakeMachine::start();
-        let mut app = Headless::start(EngineConfig::new(Root::of::<Retry>())).unwrap();
+        let mut app = phone(Root::of::<Retry>());
         app.wait_for("label:Switch machine")?;
         app.press("label:Switch machine")?;
-        app.wait_for("label:Paste code")?;
-        app.set_clipboard(Some(other.pairing_code("desk")));
-        app.press("label:Paste code")?;
+        scan(&mut app, Scan::Code(other.pairing_code("desk")))?;
         app.wait_for("text:Use a pairing code for this machine.")?;
         assert!(other.paired().is_empty());
         Ok(())
@@ -399,29 +646,33 @@ mod tests {
     fn paste_into_home_then_pair_again_from_settings() -> Result<(), String> {
         let desk = FakeMachine::start();
         desk.save_session("atlas", "Survey the ridge");
-        let mut app = Headless::start(EngineConfig::new(Root::of::<crate::App>())).unwrap();
+        let mut app = phone(Root::of::<crate::App>());
         app.wait_for("label:Pair a machine")?;
         app.press("label:Pair a machine")?;
-        app.wait_for("label:Paste code")?;
-        app.set_clipboard(Some("Not a code".into()));
-        app.press("label:Paste code")?;
+        scan(&mut app, Scan::Code("https://example.invalid/".into()))?;
         app.wait_for("text:Not a pairing code.")?;
         app.set_clipboard(Some(desk.pairing_code("desk")));
         desk.expire_codes();
-        app.press("label:Paste code")?;
+        app.press("label:Enter code")?;
+        app.press("label:Paste")?;
+        app.press("label:Pair")?;
         app.wait_for("text:This code expired. Make a new one.")?;
         let code = desk.pairing_code("desk");
-        app.set_clipboard(Some(code));
-        app.press("label:Paste code")?;
+        app.set_clipboard(Some(code.clone()));
+        scan(&mut app, Scan::Code(code))?;
         app.wait_for("label:Survey the ridge")?;
         assert_eq!(desk.paired().len(), 1);
         app.press("label:Settings")?;
         app.wait_for("text:Connected")?;
         app.press("label:Pair a machine")?;
-        app.press("label:Paste code")?;
+        app.press("label:Enter code")?;
+        app.press("label:Paste")?;
+        app.press("label:Pair")?;
         app.wait_for("text:This code was already used. Make a new one.")?;
         app.set_clipboard(Some(desk.pairing("studio")));
-        app.press("label:Paste code")?;
+        app.press("label:Enter code")?;
+        app.press("label:Paste")?;
+        app.press("label:Pair")?;
         app.wait_for("label:Survey the ridge")?;
         app.press("label:Settings")?;
         app.wait_for("text:Machines · 1")?;

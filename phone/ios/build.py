@@ -33,7 +33,12 @@ libs = OUT / 'native-libs.txt'
 subprocess.run(['cargo', 'rustc', *args, '--release', '--', '--print', f'native-static-libs={libs}'], check=True)
 archive = target / TARGET / 'release/librho_nsh.a'
 response = OUT / 'rho-link.rsp'
-response.write_text(f'"{archive}"\n' + libs.read_text())
+scanner = OUT / 'PairScanner.o'
+iphone = root if LINUX else subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+resources = ['-resource-dir', sdk / 'Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift'] if LINUX else []
+subprocess.run(['swiftc', *resources, '-sdk', iphone, '-target', 'arm64-apple-ios26.0', '-swift-version', '6',
+                '-parse-as-library', '-O', '-emit-object', 'Rho/PairScanner.swift', '-o', scanner], check=True)
+response.write_text(f'"{archive}"\n"{scanner}"\n-L"{iphone}/usr/lib/swift"\n' + libs.read_text())
 
 assets = OUT / 'nsh/assets/@nsh-app-nsh'
 if assets.exists():
