@@ -375,6 +375,23 @@ fn layout(node: &mut Node) {
     }
 }
 
+pub(crate) fn leave(open: Open) {
+    let page = open.surfaces.page;
+    let Some((id, call)) = page.get_untracked() else {
+        return;
+    };
+    dismiss_keyboard();
+    let (machine, session) = open.target.get_untracked();
+    if let Some(surface) = open
+        .client
+        .get_untracked()
+        .leave_surface(&machine, &session, &id, &call)
+    {
+        open.surfaces.changed(surface);
+    }
+    page.set(None);
+}
+
 pub(crate) fn screen(open: Open) -> impl IntoElement {
     let page = open.surfaces.page;
     let (id, call) = page.get_untracked().expect("form opened");
@@ -386,20 +403,7 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         focus: signal(None),
         expanded: signal(HashMap::new()),
     };
-    let leaving = form.clone();
-    let back = move || {
-        dismiss_keyboard();
-        let (machine, session) = open.target.get_untracked();
-        if let Some(surface) = open.client.get_untracked().leave_surface(
-            &machine,
-            &session,
-            &leaving.id,
-            &leaving.call,
-        ) {
-            open.surfaces.changed(surface);
-        }
-        page.set(None);
-    };
+    let back = move || leave(open);
     let heading = untracked(|| form.card())
         .as_deref()
         .and_then(title)
@@ -468,7 +472,7 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
     });
     nav_page()
         .header_visible(false)
-        .on_dismiss(back.clone())
+        .on_dismiss(back)
         .child(
             view()
                 .flex_1()

@@ -11,6 +11,8 @@ mod surfaces;
 
 mod live;
 mod machines;
+#[cfg(any(test, target_os = "ios"))]
+mod notifications;
 mod pair;
 #[cfg(target_os = "ios")]
 mod phone;
@@ -29,6 +31,8 @@ use nsh_core::prelude::*;
 /// The app's UI set (`nsh.json` `"rust"`).
 #[native_module("app-nsh/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(target_os = "ios")]
+    notifications::install(registry);
     registry.register::<App>();
     registry.assets(assets!());
 }
@@ -77,10 +81,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let filter = signal(None::<search::Filter>);
     let closing = stored(None::<Spawned<()>>);
     let opening = signal(false);
-    let open = move |row: rho_mobile_core::ListRow| {
-        if row.heard_only || page.get().is_some() || opening.get() {
-            return;
-        }
+    let visit = move |machine: String,
+                      id: String,
+                      title: String,
+                      bot: Option<rho_mobile_core::ListBotKind>| {
         opening.set(true);
         dismiss_keyboard();
         owner.run(|| {
@@ -90,18 +94,17 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 }
                 opening.set(false);
                 let client = live.client.get();
-                let machine = row.machine;
                 let Some(pairing) = client.machine_pairing(&machine) else {
                     return;
                 };
                 use rho_mobile_core::ListBotKind;
-                let Ok(id) = (match row.bot {
+                let Ok(id) = (match bot {
                     Some(ListBotKind::Chat { id, .. }) => client.open_bot(&machine, id).await,
                     Some(ListBotKind::Channel {
                         open_channel_id: Some(channel),
                         owner,
                     }) => client.open_bot_channel(&machine, &channel, owner).await,
-                    _ => Ok(row.id),
+                    _ => Ok(id),
                 }) else {
                     return;
                 };
@@ -116,10 +119,15 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 });
                 client.on_screen(&machine, &id);
                 live.open.set(Some(open));
-                page.set(Some(Page::Session(signal(row.title), open)));
+                page.set(Some(Page::Session(signal(title), open)));
                 open.attach().await;
             });
         });
+    };
+    let open = move |row: rho_mobile_core::ListRow| {
+        if !row.heard_only && page.get().is_none() && !opening.get() {
+            visit(row.machine, row.id, row.title, row.bot);
+        }
     };
     let draft = draft::Draft::new(live);
     let new = move || {
@@ -166,6 +174,28 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             filter.set(None);
         }
     };
+    #[cfg(any(test, target_os = "ios"))]
+    notifications::listen(live, move |destination| {
+        pair.dismiss();
+        shell.set(false);
+        if let Some(open) = live.open.get_untracked() {
+            if destination
+                .as_ref()
+                .is_some_and(|d| open.matches(&d.machine, &d.session))
+            {
+                return;
+            }
+            surfaces::page::leave(open);
+        }
+        dismiss_keyboard();
+        back();
+        if let Some(d) = destination {
+            visit(d.machine, d.session, d.title, None);
+        } else {
+            filter.set(None);
+            query.set(String::new());
+        }
+    });
     nav_stack()
         .flex_1()
         .child(
