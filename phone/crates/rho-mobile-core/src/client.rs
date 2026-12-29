@@ -2519,13 +2519,6 @@ impl MachineLink {
             return false;
         }
         state.suspending = true;
-        let LinkState {
-            events, sessions, ..
-        } = &mut *state;
-        for (id, open) in sessions {
-            open.surfaces.background();
-            note_surfaces(events, &self.id, id, open);
-        }
         drop(state);
         self.touch();
         true

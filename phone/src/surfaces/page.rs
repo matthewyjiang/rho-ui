@@ -564,7 +564,8 @@ mod tests {
     }
 
     #[test]
-    fn back_clears_obscured_input_on_a_hidden_tab() -> Result<(), String> {
+    fn back_restores_an_obscured_field_on_a_hidden_tab_but_backgrounding_keeps_the_edit()
+    -> Result<(), String> {
         let desk = rho_mobile_core::FakeMachine::start();
         desk.save_session("atlas", "Release");
         let mut app = crate::tests::phone(&desk, None);
@@ -578,8 +579,19 @@ mod tests {
         app.press(entry)?;
         app.wait_for("label:Obscured")?;
         app.type_text("label:Short text", "draft")?;
-        app.type_text("label:Obscured", "x")
+        let masked = "label:Obscured";
+        let initial = app.screen().input_field_text(masked)?.map(str::len);
+        app.type_text(masked, "x")
             .map_err(|_| "masked input failed".to_owned())?;
+        let edited = app.screen().input_field_text(masked)?.map(str::len);
+        assert_ne!(edited, initial);
+        app.set_environment("background", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Background
+        })?;
+        app.set_environment("foreground", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Active
+        })?;
+        assert_eq!(app.screen().input_field_text(masked)?.map(str::len), edited);
         app.press("text:Media")?;
         app.wait_for_gone("label:Obscured", std::time::Duration::from_secs(5))?;
         app.press("label:Back")?;
@@ -589,19 +601,10 @@ mod tests {
         app.press("text:Inputs")?;
         app.wait_for("label:Obscured")?;
         assert_eq!(app.screen().input_text("label:Short text")?, Some("draft"));
-        assert!(matches!(
-            app.screen().input_field_text("label:Obscured")?,
-            Some("")
-        ));
-        app.type_text("label:Obscured", "x")
-            .map_err(|_| "masked input failed".to_owned())?;
-        app.set_environment("background", |e| {
-            e.lifecycle = nsh_core::platform::Lifecycle::Background
-        })?;
-        app.wait_until("cleared", std::time::Duration::from_secs(5), |s| {
-            matches!(s.input_field_text("label:Obscured"), Ok(Some("")))
-        })?;
-        assert_eq!(app.screen().input_text("label:Short text")?, Some("draft"));
+        assert_eq!(
+            app.screen().input_field_text(masked)?.map(str::len),
+            initial
+        );
         Ok(())
     }
 }

@@ -718,15 +718,6 @@ impl Surfaces {
         let revision = NEXT.fetch_add(1, Ordering::Relaxed);
         self.revisions.insert(surface.to_owned(), revision);
         let tree = self.store.tree(surface);
-        if let Some(tree) = &tree {
-            for node in tree.root.descendants() {
-                if let Node::Field(field) = node {
-                    if !field.value.is_empty() {
-                        self.remember_obscured(surface, field);
-                    }
-                }
-            }
-        }
         let parts = self.parts(surface, tree.as_ref());
         let state = if parts.is_empty() {
             self.state(surface)
@@ -832,15 +823,8 @@ impl Surfaces {
     fn clear_obscured(&mut self, surface: &str) {
         if let Some(places) = self.obscured.remove(surface) {
             for place in places {
-                self.store
-                    .write(surface, &place, Value::String(String::new()));
+                self.store.discard_edit(surface, &place);
             }
-        }
-    }
-
-    pub(crate) fn background(&mut self) {
-        for surface in self.obscured.keys().cloned().collect::<Vec<_>>() {
-            self.clear_obscured(&surface);
         }
     }
 
