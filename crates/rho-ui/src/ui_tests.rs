@@ -803,7 +803,8 @@ impl Harness {
         self.wait_within(WAIT, what, ready);
     }
 
-    /// [`Self::wait_until`] with its own limit, for a real model's turns.
+    /// [`Self::wait_until`] with its own limit, for a real model's turns or a
+    /// panel's real program.
     fn wait_within(
         &mut self,
         limit: Duration,

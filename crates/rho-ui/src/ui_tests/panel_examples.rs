@@ -10,8 +10,9 @@ use super::{
 };
 use crate::panels::{self, folder, Panel, Panels};
 
-/// How long a view may take whose program really runs: as long as the program
-/// itself may, since the first Python on a machine can take over 10 s to start.
+/// How long a panel's real program may take to show its data: its own limit,
+/// then [`WAIT`]. The first Python on a machine can take over 10 s to start. An
+/// act here runs after that one.
 pub(super) fn program_wait() -> Duration {
     PanelCall::Show.deadline() + WAIT
 }
