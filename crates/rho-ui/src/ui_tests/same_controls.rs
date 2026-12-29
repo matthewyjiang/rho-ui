@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
     rc::Rc,
+    time::Duration,
 };
 
 use futures::FutureExt as _;
@@ -15,7 +16,7 @@ use rho_ui_core::fake_daemon::FakeDaemon;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{scale_window, Harness, Machines, WAIT};
+use super::{panel_examples::program_wait, scale_window, Harness, Machines, WAIT};
 use crate::{
     app::LaunchDir,
     panels::{folder, program, Host, Panels},
@@ -148,7 +149,7 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &P
     let presses = view.open.iter().map(|id| (id, MouseButton::Left));
     let menu = view.menu.iter().map(|id| (id, MouseButton::Right));
     for (id, button) in presses.chain(menu) {
-        wait_for(ui, name, id, None);
+        wait_for(ui, WAIT, name, id, None);
         ui.act(|window, cx| {
             let at = usable(window, id, None).expect("it was there");
             window.pointer_move(at, None, cx);
@@ -159,7 +160,8 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &P
     }
     // Off what it pressed, whose hover may or may not outlast a menu.
     ui.act(|window, cx| window.pointer_move(Point::default(), None, cx));
-    wait_for(ui, name, &view.shows, within);
+    let limit = if view.panel { program_wait() } else { WAIT };
+    wait_for(ui, limit, name, &view.shows, within);
     let controls = json!(settled(ui)).to_string();
     std::fs::write(out.join(format!("{name}.json")), controls).expect("write the view");
 }
@@ -192,8 +194,8 @@ fn usable(window: &Window, id: &str, within: Option<&str>) -> Option<Point<Pixel
         .map(|bounds| bounds.center())
 }
 
-fn wait_for(ui: &mut Harness, view: &str, id: &str, within: Option<&str>) {
-    ui.wait_until(&format!("{view} to show {id}"), |window, _, _| {
+fn wait_for(ui: &mut Harness, limit: Duration, view: &str, id: &str, within: Option<&str>) {
+    ui.wait_within(limit, &format!("{view} to show {id}"), |window, _, _| {
         usable(window, id, within).is_some()
     });
 }

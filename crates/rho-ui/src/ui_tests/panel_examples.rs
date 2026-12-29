@@ -1,6 +1,7 @@
 //! The example panels, copied as the guide says and run with their own
 //! programs. The guide's pictures are of them.
 
+use rho_ui_core::panel::PanelCall;
 use serde_json::json;
 
 use super::{
@@ -8,6 +9,12 @@ use super::{
     *,
 };
 use crate::panels::{self, folder, Panel, Panels};
+
+/// How long a view may take whose program really runs: as long as the program
+/// itself may, since the first Python on a machine can take over 10 s to start.
+pub(super) fn program_wait() -> Duration {
+    PanelCall::Show.deadline() + WAIT
+}
 
 /// The app with the panel that `row` opens on screen, a copy of the example
 /// `name` in the folder `panels`.
@@ -40,7 +47,9 @@ fn open(name: &str, row: &'static str, panels: &Path) -> (Harness, Entity<Panel>
 /// The view, once it is drawn with nothing wrong. It is a picture of the
 /// gallery `RHO_UI_SHOTS=1` asks for, as `panel-example-` and `step`.
 fn view(ui: &mut Harness, step: &str) -> image::RgbaImage {
-    ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+    ui.wait_within(program_wait(), "the view", |window, _, _| {
+        is_visible(window, "panel-view")
+    });
     let view = drawn(ui);
     for trouble in ["panel-trouble", "panel-old", "panel-failed"] {
         assert_eq!(ui.label(trouble), None);
@@ -63,7 +72,7 @@ fn view(ui: &mut Harness, step: &str) -> image::RgbaImage {
 fn changed(ui: &mut Harness, before: &image::RgbaImage) -> image::RgbaImage {
     let mut now = image::RgbaImage::default();
     ui.poll(
-        WAIT,
+        program_wait(),
         "the view to change",
         |ui| {
             now = drawn(ui);
@@ -90,7 +99,7 @@ fn the_starter_works_as_it_is_copied() {
                 }),
             );
             let panel = panel.clone();
-            ui.wait_until("what was added", move |_, cx, _| {
+            ui.wait_within(program_wait(), "what was added", move |_, cx, _| {
                 let todos = panel.read(cx).data().and_then(serde_json::Value::as_array);
                 todos.is_some_and(|todos| todos.iter().any(|todo| todo["title"] == title))
             });

@@ -169,7 +169,7 @@ fn a_program_is_found_on_the_login_path() {
     // Until the daemon is connected, the program isn't found.
     let mut shown = None;
     ui.poll(
-        WAIT,
+        panel_examples::program_wait(),
         "the program's answer",
         |ui| {
             let answer = shown.get_or_insert_with(|| {
