@@ -681,7 +681,7 @@ impl Client {
         let handed_off = open.transcript.handed_off();
         drop(state);
         if handed_off {
-            link.read_models(&self.inner);
+            link.read_models(&self.inner, settings::ModelRead::List);
         }
         Ok(())
     }
@@ -2094,9 +2094,10 @@ struct LinkState {
     /// What the machine lists that names its sessions' handoffs. Empty
     /// until a session with one is open ([`MachineLink::read_models`]).
     listed: Arc<Listed>,
-    /// The connection `listed` was last asked on, once it was.
+    /// The connection with a list request in flight.
     listed_on: Option<u64>,
     models_ready: Option<u64>,
+    probe: Option<(u64, settings::Probe)>,
     /// A subscription ended without a recovery action. Its absence is not
     /// permission for a loose write. Only a new replay can lift the block.
     detached: HashSet<String>,
@@ -2127,6 +2128,7 @@ impl LinkState {
             listed: Arc::default(),
             listed_on: None,
             models_ready: None,
+            probe: None,
             detached: HashSet::new(),
             suspending: false,
             suspend_close_sent: false,
@@ -2661,8 +2663,7 @@ impl MachineLink {
             );
             open.notify_settings(events, &self.id, session);
         }
-        let handed_off =
-            open.transcript.handed_off() || (fresh && open.session.engine().external().is_some());
+        let need_models = open.transcript.handed_off() || fresh;
         if fresh {
             state.detached.remove(session);
             self.touch();
@@ -2671,8 +2672,8 @@ impl MachineLink {
         if changed {
             inner.feed(self, session);
         }
-        if handed_off {
-            self.read_models(inner);
+        if need_models {
+            self.read_models(inner, settings::ModelRead::List);
         }
     }
 
@@ -3212,17 +3213,25 @@ impl MachineLink {
         }
     }
 
-    /// Reads what the machine lists that names a handoff's models, once on
-    /// each connection that shows a handoff: a session's own options
-    /// name neither the models of another runtime nor, on an agent's, its
-    /// own but by ID.
-    /// The rows it names change once it is read; until then, and if it
-    /// can't be, they name models as the session's options do, or by ID.
-    fn read_models(self: &Arc<Self>, inner: &Inner) {
+    /// The picker and handoff rows share a list per connection. A runtime
+    /// with models listed on demand gets one refresh when the picker opens.
+    fn read_models(self: &Arc<Self>, inner: &Inner, read: settings::ModelRead) {
+        let refresh = read == settings::ModelRead::Refresh;
         let (daemon, generation) = {
             let mut state = self.state();
-            if state.listed_on == Some(state.generation) {
+            if state.listed_on == Some(state.generation)
+                || (read == settings::ModelRead::List
+                    && state.models_ready == Some(state.generation))
+            {
                 return;
+            }
+            if refresh {
+                if state.probe.is_some_and(|(on, _)| on == state.generation)
+                    || state.models_ready != Some(state.generation)
+                {
+                    return;
+                }
+                state.probe = Some((state.generation, settings::Probe::Asking));
             }
             let Some(daemon) = state.daemon.clone() else {
                 return;
@@ -3232,28 +3241,33 @@ impl MachineLink {
         };
         let link = Arc::clone(self);
         inner.spawn(async move {
+            if refresh {
+                let _ = daemon.refresh_models().await;
+            }
             let read = Listed::read(&daemon).await;
             let mut state = link.state();
             if state.generation != generation {
                 return;
             }
-            let Ok(read) = read else {
-                state.listed_on = None;
+            state.listed_on = None;
+            if refresh {
+                state.probe = Some((generation, settings::Probe::Asked));
+            }
+            if let Ok(read) = read {
+                state.listed = Arc::new(read);
+                state.models_ready = Some(generation);
+            } else if !refresh {
                 return;
-            };
-            state.models_ready = Some(generation);
+            }
             let LinkState {
                 events,
                 sessions,
                 listed,
                 ..
             } = &mut *state;
-            *listed = Arc::new(read);
             for (id, open) in sessions.iter_mut() {
                 open.listed = Arc::clone(listed);
-                if open.session.engine().external().is_some() {
-                    open.notify_settings(events, &link.id, id);
-                }
+                open.notify_settings(events, &link.id, id);
                 note_changes(events, &link.id, id, open);
             }
         });

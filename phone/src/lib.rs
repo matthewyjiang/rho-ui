@@ -489,6 +489,10 @@ fn model(open: session::Open) -> impl IntoElement {
     let model = move || {
         if let Some(name) = open.settings.with(|settings| {
             let s = settings.as_ref()?;
+            if let Some(next) = &s.switching {
+                let when = if s.waiting { " after turn" } else { "…" };
+                return Some(format!("{} → {}{when}", s.model.label, next.label));
+            }
             Some(match s.reasoning {
                 Some(level) => format!("{} · {}", s.model.label, level.label()),
                 None => s.model.label.clone(),
@@ -508,10 +512,32 @@ fn model(open: session::Open) -> impl IntoElement {
             .join(" · ")
         })
     };
-    text(model)
-        .text_size(SMALL)
-        .text_color(quiet)
-        .number_of_lines(1)
+    let waiting = move || {
+        open.settings
+            .with(|s| s.as_ref().is_some_and(|s| s.waiting))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .child(
+            text(model)
+                .text_size(SMALL)
+                .flex_1()
+                .text_color(move || if waiting() { theme().primary } else { quiet() })
+                .number_of_lines(1),
+        )
+        .child(when(waiting, move || {
+            button()
+                .min_w(px(48.))
+                .min_h(px(44.))
+                .items_center()
+                .justify_center()
+                .accessibility_label("Cancel switch")
+                .on_press(move || {
+                    open.choose(rho_mobile_core::Setting::CancelSwitch);
+                })
+                .child(icon(Icon::Failed, 18., || theme().primary))
+        }))
 }
 
 fn panel(
@@ -656,8 +682,10 @@ mod tests {
         app.wait_for("text:Terminal 2")?;
         app.press("id:terminal-grid")?;
         app.wait_for("id:terminal-keys")?;
+        // Ctrl-U must erase the comment marker or the shell ignores `exit`.
+        app.press_char("#")?;
         app.press("label:Ctrl")?;
-        app.press_char("c")?;
+        app.press_char("u")?;
         for c in ["e", "x", "i", "t"] {
             app.press_char(c)?;
         }
@@ -926,6 +954,16 @@ mod tests {
             app.screen().layout(&selector)?.unwrap().bounds.top(),
             before
         );
-        Ok(())
+        app.wait_for("label:Jump to latest")?;
+        assert!(!app.screen().matches("text:New reply")?);
+        machine.deliver("old", "Found the walker.");
+        app.wait_for("text:New reply")?;
+        assert_eq!(
+            app.screen().layout(&selector)?.unwrap().bounds.top(),
+            before
+        );
+        app.press("label:New reply, jump to latest")?;
+        app.wait_for_gone("id:jump-latest", Duration::from_secs(5))?;
+        app.wait_for("text:Found the walker.")
     }
 }
