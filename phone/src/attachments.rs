@@ -337,7 +337,8 @@ impl Attachments {
                                         .w(px(124.))
                                         .h(px(56.))
                                         .justify_center()
-                                        .px(SIBLING)
+                                        .pl(SIBLING)
+                                        .pr(px(20.) + SIBLING)
                                         .rounded(px(10.))
                                         .bg(|| theme().background)
                                         .child(
