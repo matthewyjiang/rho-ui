@@ -128,6 +128,16 @@ pub(crate) enum Shape {
     Alone,
 }
 
+/// Where the folder is drawn, of what an approval lets through there.
+#[derive(Clone, Copy, Default)]
+enum FolderPlace {
+    #[default]
+    Above,
+    /// Once the page was short, where a long path's lines would push a command
+    /// out of view. It stays there as a phone's keyboard comes and goes.
+    Below,
+}
+
 /// The narrowest a card's text box gets beside its buttons, in rems: 192
 /// px at 100%, room for a short reason or a pasted key's first characters.
 /// An approval's row wraps the box under its buttons sooner.
@@ -235,6 +245,7 @@ pub(crate) struct InputCard {
     /// The folder a command to approve runs in, or that of the session the
     /// request acts on, with home as `~`.
     folder: Option<SharedString>,
+    folder_place: FolderPlace,
     /// What the session's Rho calls its machine.
     machine: Option<SharedString>,
     control: control::ControlParts,
@@ -294,6 +305,7 @@ impl InputCard {
         let (body, subscriptions) = Self::build_body(request.form(), window, cx);
         let mut card = Self {
             folder: folder(&request, home),
+            folder_place: FolderPlace::default(),
             prose: prose(&request).map(|text| cx.new(|cx| TextViewState::markdown(text, cx))),
             request,
             queue,
@@ -1027,7 +1039,13 @@ impl InputCard {
         )
     }
 
-    /// What an approval lets through, such as a command, under the folder it
+    fn place_folder(&mut self, window: &Window) {
+        if window_fit::is_short(window) {
+            self.folder_place = FolderPlace::Below;
+        }
+    }
+
+    /// What an approval lets through, such as a command, with the folder it
     /// runs in: whole, as the user must read it to answer.
     fn render_subject(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let subject = self.request.subject()?;
@@ -1040,13 +1058,13 @@ impl InputCard {
                 "approval-subject-text",
                 subject.text.clone(),
             ));
-        Some(
-            v_flex()
-                .gap(space::PART)
-                .children(self.render_folder(cx))
-                .child(text)
-                .into_any_element(),
-        )
+        let folder = self.render_folder(cx);
+        let parts = v_flex().gap(space::PART);
+        let parts = match self.folder_place {
+            FolderPlace::Above => parts.children(folder).child(text),
+            FolderPlace::Below => parts.child(text).children(folder),
+        };
+        Some(parts.into_any_element())
     }
 
     /// The work the bot asks to start: who asked, where it runs and how, a
@@ -1632,6 +1650,7 @@ enum Emphasis {
 
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.place_folder(window);
         let minimized = self.minimized();
         let (questions, mut actions) = match &self.body {
             _ if minimized => (None, None),
