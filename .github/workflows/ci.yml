@@ -511,8 +511,11 @@ jobs:
   # The web build, opened in Chromium in front of a fake daemon, which
   # fails on any panic or error in the console (tests/browser). The lint job
   # only compiles it.
+  # Not on a push: the merge queue or the pull request ran these tests, and
+  # the dispatched runs, as macos-batch's, run them on main.
   browser-build:
     name: web page build
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
