@@ -236,11 +236,14 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             visit(row.machine, row.id, row.title, row.bot);
         }
     };
-    let browser = agents::Browser::new(move |row| {
-        if !row.heard_only {
-            visit(row.machine, row.id, row.title, row.bot);
-        }
-    });
+    let browser = agents::Browser::new(
+        move |row| {
+            if !row.heard_only {
+                visit(row.machine, row.id, row.title, row.bot);
+            }
+        },
+        move || pending.set(None),
+    );
     provide_context(browser);
     let draft = draft::Draft::new(live);
     let new = move || {
@@ -933,7 +936,7 @@ mod tests {
         Ok(app)
     }
 
-    fn wait_for_request(
+    pub(super) fn wait_for_request(
         app: &mut Headless,
         machine: &FakeMachine,
         stage: rho_mobile_core::Answers,

@@ -13,13 +13,19 @@ use rho_mobile_core::{AgentItem, AgentPart, AgentsListing, InboxActivity, ListRo
 pub(crate) struct Browser {
     target: Signal<Option<(String, String)>>,
     open: Stored<Box<dyn Fn(ListRow)>>,
+    cancel_pending: Stored<Box<dyn Fn()>>,
 }
 impl Browser {
-    pub fn new(open: impl Fn(ListRow) + 'static) -> Self {
+    pub fn new(open: impl Fn(ListRow) + 'static, cancel_pending: impl Fn() + 'static) -> Self {
         Self {
             target: signal(None),
+            cancel_pending: stored(Box::new(cancel_pending) as Box<dyn Fn()>),
             open: stored(Box::new(open) as Box<dyn Fn(ListRow)>),
         }
+    }
+    fn present(self, key: (String, String)) {
+        self.cancel_pending.with(|cancel| cancel());
+        self.target.set(Some(key));
     }
     pub fn dismiss(self) {
         self.target.set(None);
@@ -107,7 +113,7 @@ pub fn activity(
                 if let Some(row) = &request {
                     browser.visit(row.clone())
                 } else {
-                    browser.target.set(Some(key.clone()))
+                    browser.present(key.clone())
                 }
             })
             .child(tree())
@@ -152,7 +158,7 @@ pub fn header(open: Open) -> impl IntoElement {
                         .items_center()
                         .on_press(move || {
                             dismiss_keyboard();
-                            browser.target.set(Some(open.target.get()));
+                            browser.present(open.target.get());
                         })
                         .child(tree())
                         .child(
@@ -341,6 +347,34 @@ mod tests {
     use crate::tests::phone;
     use rho_mobile_core::FakeMachine;
 
+    /// A late bot response must not move Home's sheet onto the bot conversation.
+    #[test]
+    fn home_sheet_supersedes_a_slow_bot() -> Result<(), String> {
+        use rho_mobile_core::Answers;
+        let desk = FakeMachine::two_bots();
+        desk.save_lead("maps", "Ship offline maps");
+        for (id, title) in [("tiles", "Tile cache"), ("routes", "Route export")] {
+            desk.start_session("maps", id, title, "pr-worker");
+            desk.ask(id, title);
+        }
+        let mut app = phone(&desk, None);
+        app.wait_for("label:2 need you")?;
+        app.wait_for("label:Pine")?;
+        desk.hold(Answers::BotCalls);
+        app.press("label:Pine")?;
+        crate::tests::wait_for_request(&mut app, &desk, Answers::BotCalls);
+        app.press("label:2 need you")?;
+        app.wait_for("label:Done")?;
+        desk.release(Answers::BotCalls);
+        desk.start_session("maps", "legend", "Map legend", "pr-worker");
+        desk.ask("legend", "Use metric units?");
+        app.wait_for("label:Use metric units?")?;
+        app.press("label:Use metric units?")?;
+        app.wait_for("id:request")?;
+        app.press("label:Back")?;
+        app.wait_for("label:Ship offline maps")
+    }
+
     /// Filtering by project must keep the shortcut to the sole waiting child.
     #[test]
     fn project_request() -> Result<(), String> {
@@ -368,7 +402,6 @@ mod tests {
     #[test]
     fn back_while_attaching() -> Result<(), String> {
         use rho_mobile_core::Answers;
-        use std::time::{Duration, Instant};
         let desk = FakeMachine::start();
         desk.save_lead("maps", "Ship offline maps");
         desk.start_session("maps", "tiles", "Tile cache", "pr-worker");
@@ -381,14 +414,7 @@ mod tests {
         app.wait_for("label:Tile cache")?;
         app.press("label:Tile cache")?;
         app.wait_for("text:Tile cache")?;
-        let start = Instant::now();
-        while !desk.waiting(Answers::Attaches) {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "waiting for child attach"
-            );
-            app.next_batch(Duration::from_millis(10));
-        }
+        crate::tests::wait_for_request(&mut app, &desk, Answers::Attaches);
         app.press("label:Back")?;
         let returned = app.wait_for("id:agents");
         desk.release(Answers::Attaches);
