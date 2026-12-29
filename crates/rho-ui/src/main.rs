@@ -774,7 +774,9 @@ fn open_app(
     custom.load(cx);
     // pele takes about 100 ms to load: started now, it's ready for the
     // first diagram. Tests load it when they draw one, so the load doesn't
-    // slow the tests that time animations.
+    // slow the tests that time animations. A page has one thread, which draws
+    // the window first: there the first diagram loads it.
+    #[cfg(not(target_family = "wasm"))]
     pele::start();
     settings.apply(cx);
     #[cfg(not(target_family = "wasm"))]

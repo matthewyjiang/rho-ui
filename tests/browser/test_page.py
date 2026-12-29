@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 from PIL import Image
@@ -356,31 +356,51 @@ def test_an_address_opens_its_session(page, machine):
     at("old", "Answer 19")
 
 
-def test_the_fonts_are_asked_for_at_once(page):
+def test_the_fonts_and_the_settings_are_asked_for_at_once(page):
     """Each would cost a round trip of its own, before anything shows."""
-    asked = []
-    page.context.route("**/fonts/*", asked.append)
+    fonts, sockets = [], []
+    page.context.route("**/fonts/*", fonts.append)
+    page.tab.on("websocket", lambda socket: sockets.append(urlsplit(socket.url).path))
     page.tab.reload()
-    page.wait("all nine, with none answered", lambda: len(asked) == 9)
-    for font in asked:
+    page.wait("all nine and the settings, with no font answered", lambda: len(fonts) == 9 and "/state" in sockets)
+    for font in fonts:
         font.continue_()
     page.wait("the page to open", lambda: page.find("toggle-sidebar"))
 
 
+def test_only_a_diagram_has_the_page_load_what_draws_it(page, daemon):
+    """It loads on the page's one thread, so it would put off what the page
+    first shows."""
+    page.tab.add_init_script("""globalThis.loads = 0;
+        globalThis.Function = new Proxy(Function, { construct(made, code) {
+            if (code.at(-1).includes("return pele;")) loads++;
+            return new made(...code);
+        } })""")
+    page.reload()
+    open_session(page)
+    assert page.tab.evaluate("loads") == 0
+    daemon.reply(json.dumps("```mermaid\nflowchart LR\n  A --> B\n```"))
+    page.wait_drawn("diagram-0")
+    assert page.tab.evaluate("loads") == 1
+
+
 def reload_without_fonts(page):
     """Loads the page again, and holds back its fonts, which the app waits for
-    to ask for its settings and open. Gives the sockets to Rho that answered,
-    and what lets the fonts through."""
-    held, answered = [], []
+    to open, once its settings are in. Gives the sockets to Rho that
+    answered, and what lets the fonts through."""
+    held, answered, settings = [], [], []
 
     def heard(socket):
         if "/socket?" in socket.url:
             socket.once("framereceived", lambda _: answered.append(socket))
+        if "/state?" in socket.url:
+            socket.on("framereceived", settings.append)
 
     page.tab.on("websocket", heard)
     page.context.route("**/fonts/*", held.append)
     page.tab.reload()
     page.wait("the fonts to be asked for", lambda: len(held) == 9)
+    page.wait("the settings and the database", lambda: len(settings) >= 2)
     return answered, lambda: [font.continue_() for font in held]
 
 

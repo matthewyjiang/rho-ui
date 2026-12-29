@@ -196,17 +196,15 @@ pub enum SharedNews {
 }
 
 /// When the server is done with the shared state; see [`SharedState::done`].
-/// A browser holds its writer as long as the page is open, so there it
-/// resolves only once the server refused a new connection, and nothing is
-/// saved any more.
 #[derive(Debug)]
 pub struct StateDone(oneshot::Receiver<()>);
 
 impl StateDone {
-    /// Waits until the server has applied every change and closed, or
-    /// refused a new connection.
-    pub async fn wait(self) {
-        let _ = self.0.await;
+    /// Waits until the server has applied every change and closed, which
+    /// gives true, or refused a new connection, after which nothing is saved
+    /// any more.
+    pub async fn wait(self) -> bool {
+        self.0.await.is_ok()
     }
 }
 

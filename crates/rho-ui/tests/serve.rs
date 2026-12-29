@@ -1857,7 +1857,7 @@ async fn an_old_and_a_new_page_both_save(mut old: SharedState, server: &Server, 
     let new = server.target().open_state().await.expect("a new page");
     new.writer.write(settings(&scaled(110), &scaled(125)));
     drop(new.writer);
-    new.done.wait().await;
+    assert!(new.done.wait().await, "all is saved, and nothing refused");
     let saved = std::fs::read_to_string(file).expect("settings");
     assert_eq!(saved, scaled(125), "the new page's change");
 }
