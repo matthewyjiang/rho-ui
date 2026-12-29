@@ -5177,16 +5177,7 @@ fn images_reach_the_app_whole() {
         replaced(&client, "pics").await;
         // Another client prompts with an image, as rho-ui's desktop does.
         let other = machine.other_client().await;
-        let prompt = Prompt::new(
-            "pictures".to_owned(),
-            vec![
-                Attachment::Image(Image::new(ImageFormat::Png, PLOT.to_vec())),
-                Attachment::File(rho_ui_core::AttachedFile::on_daemon(
-                    "file:///C:/uploads/K%C3%BCste%202.pdf".into(),
-                    r"C:\uploads\Küste 2.pdf",
-                )),
-            ],
-        );
+        let prompt = pictures_with_uploaded_file();
         other
             .prompt(
                 &SessionId::from("pics"),
@@ -5268,6 +5259,19 @@ fn images_reach_the_app_whole() {
             "another image than the row's"
         );
     });
+}
+
+fn pictures_with_uploaded_file() -> Prompt {
+    Prompt::new(
+        "pictures".to_owned(),
+        vec![
+            Attachment::Image(Image::new(ImageFormat::Png, PLOT.to_vec())),
+            Attachment::File(rho_ui_core::AttachedFile::on_daemon(
+                "file:///C:/uploads/K%C3%BCste%202.pdf".into(),
+                r"C:\uploads\Küste 2.pdf",
+            )),
+        ],
+    )
 }
 
 /// The reply's files read whole from the session's machine: by a relative
