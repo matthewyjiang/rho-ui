@@ -391,7 +391,18 @@ fn header(
                 .on_press(back)
                 .child(icon(Icon::Back, 23., ink)),
         )
-        .child(bot_chat::heading(session, title))
+        .child(if session.is_some() {
+            bot_chat::heading(session, title).into_element()
+        } else {
+            text(title)
+                .flex_1()
+                .py(SIBLING)
+                .text_size(BODY)
+                .text_color(ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(2)
+                .into_element()
+        })
         .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }
