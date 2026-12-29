@@ -29,16 +29,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    canvas, div, rems, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    LongPressEvent, MouseButton, ParentElement as _, Pixels, Rems, Render, Role, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TouchPhase, Window,
 };
 use rho_ui_core::PullRequestId;
 
 use super::group::{split, Group};
 use crate::{
-    composer::{self, offer_selected, ComposerState, Quoted, Quotes},
+    composer::{self, ComposerState, Quoted, Quotes},
     design::space,
     held_menu::{HeldMenu, HeldMenuExt as _},
     highlight,
@@ -345,12 +345,7 @@ impl ChangesView {
         if focused {
             window.focus(&self.state.focus_handle(cx), cx);
         }
-        // What was offered may have other numbers now, or be gone.
-        let this = cx.entity();
-        let is_offered = |it: Entity<ComposerState>| it.read(cx).is_offered_by(this.entity_id());
-        if self.composer(cx).is_some_and(is_offered) {
-            window.defer(cx, move |window, cx| offer_selected(&this, window, cx));
-        }
+        composer::offer_anew(&cx.entity(), window, cx);
     }
 
     /// The text at the top of the view: a line, or a file's path; and the
@@ -400,6 +395,24 @@ impl Pointer {
         self.is_down = true;
         self.selected.clone_from(&self.over);
     }
+
+    /// Follows what Kit's hover doesn't tell.
+    fn listen(this: &Rc<RefCell<Self>>, window: &mut Window) {
+        // Another letter comes under it as it rests.
+        let pointer = Rc::clone(this);
+        window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+            if phase.capture() {
+                pointer.borrow_mut().over = None;
+            }
+        });
+        // A finger's selection has none.
+        let pointer = Rc::clone(this);
+        window.on_mouse_event(move |event: &LongPressEvent, phase, _, _| {
+            if phase.capture() && event.phase == TouchPhase::Started {
+                pointer.borrow_mut().selected = None;
+            }
+        });
+    }
 }
 
 impl Quotes for ChangesView {
@@ -429,7 +442,7 @@ impl Quotes for ChangesView {
         }
         let at = self.pointer.borrow().selected.clone();
         let file = if let Some(at) = &at {
-            file_at(state.files(), at.path())
+            file_at(state.files(), at.path()).filter(|file| has_text(file, trimmed))
         } else {
             // A finger's selection.
             let mut files = state.files().iter().filter(|file| has_text(file, trimmed));
@@ -900,8 +913,8 @@ impl Render for ChangesView {
         let is_on_disk = matches!(*self.files, Files::OnDisk(_));
         let pointer = Rc::clone(&self.pointer);
         let (pressed, released) = (Rc::clone(&pointer), Rc::clone(&pointer));
-        let released_out = Rc::clone(&pointer);
-        let view = composer::follow(view.relative(), self, window, cx);
+        let (released_out, listening) = (Rc::clone(&pointer), Rc::clone(&pointer));
+        let view = composer::follow(view.relative(), self, "", window, cx);
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
         let header = Rc::new(Header {
@@ -918,6 +931,13 @@ impl Render for ChangesView {
             .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
                 released_out.borrow_mut().is_down = false;
             })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| Pointer::listen(&listening, window),
+                )
+                .absolute(),
+            )
             // Runs before the rows inside are laid out and placed, but after
             // the header pinned over them is made.
             .on_prepaint(move |_, _, _| {

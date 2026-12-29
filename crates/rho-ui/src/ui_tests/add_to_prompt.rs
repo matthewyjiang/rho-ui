@@ -11,8 +11,8 @@ use crate::local::test::git;
 
 const OFFER: &str = "composer-offer";
 const SAVED: &str = "one\ntwo\nthree\nfour\nfive\nsix\n";
-/// `three` went, and two lines came.
-const NOW: &str = "one\ntwo\n3a\n3b\nfour\nfive\nsix\n";
+/// `three` went to the end, and two lines came in its place.
+const NOW: &str = "one\ntwo\n3a\n3é\nfour\nfive\nsix\nthree\n";
 
 /// A session in a repository whose `src/a.rs` changed from [`SAVED`] to
 /// [`NOW`], its right panel open.
@@ -57,21 +57,23 @@ fn show_changes(ui: &mut Harness) {
     ui.settle();
 }
 
-/// Drags over the numbers of lines `from` to `to` of `side`, as Kit's labels
-/// for them name both.
+/// Where the number of line `line` of `side` is, as Kit's label for it names
+/// both.
+fn number(ui: &mut Harness, side: &str, line: usize) -> gpui_kit::Point<Pixels> {
+    let label = format!("select {side} line {line}");
+    let mut at = None;
+    ui.act(|window, _| {
+        let elements = window.elements();
+        let mut numbers = elements.iter().filter(|it| it.visible());
+        let number = numbers.find(|it| it.label().is_some_and(|it| it.to_lowercase() == label));
+        at = number.map(|it| it.bounds().center());
+    });
+    at.expect("the line's number")
+}
+
+/// Drags over the numbers of lines `from` to `to` of `side`.
 fn drag_lines(ui: &mut Harness, side: &str, from: usize, to: usize) {
-    let mut at = |line| {
-        let label = format!("select {side} line {line}");
-        let mut at = None;
-        ui.act(|window, _| {
-            let elements = window.elements();
-            let mut numbers = elements.iter().filter(|it| it.visible());
-            let number = numbers.find(|it| it.label().is_some_and(|it| it.to_lowercase() == label));
-            at = number.map(|it| it.bounds().center());
-        });
-        at.expect("the line's number")
-    };
-    let (from, to) = (at(from), at(to));
+    let (from, to) = (number(ui, side, from), number(ui, side, to));
     ui.act(|window, cx| {
         window.pointer_move(from, None, cx);
         window.drag(from, to, cx);
@@ -96,6 +98,20 @@ fn message(ui: &mut Harness) -> String {
     })
 }
 
+/// Presses `keys`, each let go: Kit's `press` lets go of none.
+fn press(ui: &mut Harness, keys: &[&'static str]) {
+    for key in keys {
+        ui.act(|window, cx| {
+            window.press(key, cx);
+            let up = KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("a key"),
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+    ui.settle();
+}
+
 /// Lines of a change go in the message one selection after another, by click
 /// and by key, with nothing sent, and only while they are on screen.
 #[test]
@@ -113,7 +129,7 @@ fn lines_of_a_change_go_in_the_message() {
     wait(&mut ui, "composer-quote-2");
     ui.shot("added");
     let (new, old) = (
-        "> src/a.rs:3-4\n> ```rust\n> 3a\n> 3b\n> ```\n\n",
+        "> src/a.rs:3-4\n> ```rust\n> 3a\n> 3é\n> ```\n\n",
         "> src/a.rs, removed line 3\n> ```diff\n> -three\n> ```\n\n",
     );
     assert_eq!(message(&mut ui), format!("{new}{old}why?"));
@@ -130,6 +146,44 @@ fn lines_of_a_change_go_in_the_message() {
     assert_eq!(message(&mut ui), format!("{old}why?"));
 }
 
+/// A word is quoted by the line it was selected in, of a line removed and one
+/// that reads the same.
+#[test]
+fn a_word_of_a_change_is_quoted_by_its_line() {
+    let (_dir, mut ui) = open("add-word");
+    show_changes(&mut ui);
+    let numbers = number(&mut ui, "original", 1);
+    let letters = numbers.x + px(75.);
+    for (side, line, quoted) in [
+        (
+            "original",
+            3,
+            "> src/a.rs, removed line 3\n> ```diff\n> -three\n> ```",
+        ),
+        ("modified", 8, "> src/a.rs:8\n> ```rust\n> three\n> ```"),
+    ] {
+        let at = gpui_kit::point(letters, number(&mut ui, side, line).y);
+        ui.act(|window, cx| {
+            window.pointer_move(at, None, cx);
+            for click_count in [1, 2] {
+                let (button, position) = (MouseButton::Left, at);
+                let down = gpui_kit::MouseDownEvent {
+                    button,
+                    position,
+                    click_count,
+                    ..Default::default()
+                };
+                window.dispatch_event(down.to_platform_input(), cx);
+                window.pointer_up(at, button, cx);
+            }
+        });
+        wait(&mut ui, OFFER);
+        ui.click(OFFER);
+        wait_gone(&mut ui, OFFER);
+        assert!(message(&mut ui).ends_with(quoted), "{}", message(&mut ui));
+    }
+}
+
 /// What is typed never runs under the offer: it makes way for the cursor.
 #[test]
 fn the_offer_makes_way_for_the_cursor() {
@@ -138,24 +192,31 @@ fn the_offer_makes_way_for_the_cursor() {
     drag_lines(&mut ui, "modified", 3, 4);
     wait(&mut ui, OFFER);
     ui.focus_composer();
-    let mut typed = 0;
-    for _ in 0..40 {
+    for typed in 0..40 {
         ui.act(|window, cx| window.input("word ", cx));
-        ui.settle();
-        typed += 5;
-        let offer = ui.bounds_of(OFFER);
-        let app = ui.app.clone();
-        let cursor = ui.cx.update(|cx| {
-            let view = app.read(cx).active_session().expect("a session is open");
-            view.read(cx).composer_text_end(typed, cx)
-        });
-        let cursor = cursor.expect("the text is drawn");
-        assert!(
-            !offer.intersects(&cursor)
-                && (offer.bottom() <= cursor.top() || cursor.right() < offer.left()),
-            "after {typed} letters the cursor is at {cursor:?}, the offer at {offer:?}"
-        );
+        assert_clear(&mut ui, &format!("{typed} words"));
     }
+    // The end of a line that wraps is drawn on it, not on the next.
+    press(&mut ui, &["home", "up", "up", "up", "up", "end"]);
+    assert_clear(&mut ui, "the first line's end");
+}
+
+/// The offer isn't over the cursor, or over the text before it.
+fn assert_clear(ui: &mut Harness, after: &str) {
+    ui.settle();
+    let offer = ui.bounds_of(OFFER);
+    let app = ui.app.clone();
+    let cursor = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).composer_cursor(cx)
+    });
+    let cursor = cursor.expect("the cursor is drawn");
+    assert!(
+        offer.bottom() <= cursor.top()
+            || offer.top() >= cursor.bottom()
+            || cursor.right() < offer.left(),
+        "after {after} the cursor is at {cursor:?}, the offer at {offer:?}"
+    );
 }
 
 /// Text selected in a file by the keyboard goes in by whole lines, and says
@@ -175,31 +236,18 @@ fn lines_of_a_file_go_in_the_message() {
         let editor = app.read(cx).file_editor(cx).expect("a file's text");
         editor.update(cx, |editor, cx| editor.focus(window, cx));
     });
-    let press = |ui: &mut Harness, keys: &[&'static str]| {
-        for key in keys {
-            ui.act(|window, cx| {
-                window.press(key, cx);
-                // Kit's `press` lets go of no key.
-                let up = KeyUpEvent {
-                    keystroke: Keystroke::parse(key).expect("a key"),
-                };
-                window.dispatch_event(up.to_platform_input(), cx);
-            });
-        }
-        ui.settle();
-    };
-    press(&mut ui, &["down", "right", "shift-down"]);
+    press(&mut ui, &["down", "down", "shift-down", "shift-end"]);
     wait(&mut ui, OFFER);
     ui.act(|window, cx| window.press("secondary-shift-l", cx));
     wait(&mut ui, "composer-quote-1");
-    let saved = "> src/a.rs:2-3\n> ```rs\n> two\n> 3a\n> ```\n\n";
+    let saved = "> src/a.rs:3-4\n> ```rs\n> 3a\n> 3é\n> ```\n\n";
     assert_eq!(message(&mut ui), saved.trim_end());
 
     ui.act(|window, cx| {
         let editor = app.read(cx).file_editor(cx).expect("a file's text");
         editor.update(cx, |editor, cx| editor.focus(window, cx));
     });
-    press(&mut ui, &["up", "up", "up", "home"]);
+    press(&mut ui, &["up", "up", "up", "up", "home"]);
     ui.act(|window, cx| window.input("zero ", cx));
     press(&mut ui, &["shift-home"]);
     wait(&mut ui, OFFER);

@@ -9,7 +9,7 @@ use crate::composer::{ComposerState, Quoted, Quotes};
 
 impl Quotes for SessionView {
     fn composer(&self, _: &App) -> Option<Entity<ComposerState>> {
-        self.has_composer().then(|| self.composer.clone())
+        self.has_prompt().then(|| self.composer.clone())
     }
 
     fn quoted(&self, window: &mut Window, cx: &mut App) -> Option<Quoted> {

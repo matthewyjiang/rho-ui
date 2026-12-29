@@ -40,7 +40,7 @@ mod suggestion;
 mod unsent;
 
 pub(crate) use mcp::McpLink;
-pub(crate) use quotes::{add_to_prompt, follow, offer_selected, render_bar, Quoted, Quotes};
+pub(crate) use quotes::{add_to_prompt, follow, offer_anew, render_bar, Quoted, Quotes};
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -1643,7 +1643,7 @@ impl Composer {
         let most = window.viewport_size().height * self.page_share;
         let room = most - touch_size(FOOTER_HEIGHT, window) - around;
         let added = state.added();
-        if added == 0 {
+        if added == 0 && !state.has_chips() {
             return (rows_in(room), Added::Whole);
         }
         let gives_way = window_fit::is_low(window) || self.page_share < PAGE_SHARE;
@@ -2119,12 +2119,8 @@ impl RenderOnce for Composer {
                 }
             })
             .children(menu)
-            .child(
-                v_flex()
-                    .w_full()
-                    .child(added)
-                    .child(over_footer(text_box, footer, room)),
-            );
+            .child(added)
+            .child(over_footer(text_box, footer, room));
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }
 }

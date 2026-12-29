@@ -56,16 +56,10 @@ impl Place<'_> {
             name.push_str(&span(run));
         }
         let code: usize = lines.iter().map(|line| line.text.len() + 1).sum();
-        let is_elsewhere = self.of != Of::Unsaved && !lines.iter().any(|line| line.is_removed);
-        if is_elsewhere && code > MOST_CODE {
+        let has_removed = lines.iter().any(|line| line.is_removed);
+        if !has_removed && self.is_too_long(code) {
             let labels: Vec<_> = runs.iter().map(|run| self.label(run)).collect();
-            let [has, most] =
-                [code, MOST_CODE].map(|it| size(u64::try_from(it).unwrap_or(u64::MAX)));
-            let why = format!(
-                "The lines of {name} are {has}, over the {most} a quote holds. \
-                 The message says where they are, for the agent to read them."
-            );
-            return Some(Quoted::lines(name, labels.join("\n")).leaving_out(why));
+            return Some(left_out(name, labels.join("\n"), code));
         }
         let blocks: Vec<_> = runs
             .iter()
@@ -106,8 +100,17 @@ impl Place<'_> {
         let name = self.file_name().to_owned();
         let place = self.place(self.path);
         let text = text.trim_matches('\n');
+        if self.is_too_long(text.len()) {
+            return Some(left_out(name, place, text.len()));
+        }
         let quoted = format!("{place}\n{}", fenced(self.language, text));
         (!text.trim().is_empty()).then(|| Quoted::lines(name, quoted))
+    }
+
+    /// Whether `code` bytes of it are too many, and the agent has another way
+    /// to read them.
+    fn is_too_long(&self, code: usize) -> bool {
+        self.of != Of::Unsaved && code > MOST_CODE
     }
 
     fn file_name(&self) -> &str {
@@ -138,6 +141,16 @@ impl Place<'_> {
     }
 }
 
+/// Quotes only the `place` of `code` bytes in the file `name`.
+fn left_out(name: String, place: String, code: usize) -> Quoted {
+    let [has, most] = [code, MOST_CODE].map(|it| size(u64::try_from(it).unwrap_or(u64::MAX)));
+    let why = format!(
+        "What you selected in {name} is {has}, over the {most} a quote holds. \
+         The message says where it is, for the agent to read it."
+    );
+    Quoted::lines(name, place).leaving_out(why)
+}
+
 /// `lines` as the stretches of the file they are.
 fn runs<'a, 'b>(lines: &'b [Line<'a>]) -> Vec<&'b [Line<'a>]> {
     // The last line of each kind, and how many of the other came since a
@@ -156,7 +169,11 @@ fn runs<'a, 'b>(lines: &'b [Line<'a>]) -> Vec<&'b [Line<'a>]> {
             } else {
                 (last, 1)
             };
-            before.is_none_or(|before| next.number <= before + most)
+            let goes_on = before.is_none_or(|before| next.number <= before + most);
+            if !goes_on {
+                (last, last_removed, since) = (None, None, 0);
+            }
+            goes_on
         })
         .collect()
 }
@@ -241,7 +258,7 @@ mod tests {
             of: Of::PullRequest("acme/widgets#12"),
             ..RUST
         };
-        let cases: [(Place<'_>, &[Line<'_>], &str, &str); 8] = [
+        let cases: [(Place<'_>, &[Line<'_>], &str, &str); 9] = [
             (
                 RUST,
                 &[there(7, "a")],
@@ -265,6 +282,19 @@ mod tests {
                 &[there(7, "a"), removed(3, "b"), there(8, "c")],
                 "a.rs:7-8",
                 "src/a.rs:7-8, with the removed lines marked -\n```diff\n a\n-b\n c\n```",
+            ),
+            // The change after a gap goes with the lines around it.
+            (
+                RUST,
+                &[
+                    removed(5, "a"),
+                    there(5, "b"),
+                    there(97, "c"),
+                    removed(98, "d"),
+                ],
+                "a.rs:5, 97",
+                "src/a.rs:5, with the removed lines marked -\n```diff\n-a\n b\n```\n\n\
+                 src/a.rs:97, with the removed lines marked -\n```diff\n c\n-d\n```",
             ),
             // Apart in the file, as from one part of a change to the next.
             (
@@ -313,10 +343,12 @@ mod tests {
     /// way to read it.
     #[test]
     fn long_code_stays_in_its_file() {
-        let long = "x".repeat(MOST_CODE);
+        let long = "x".repeat(MOST_CODE + 1);
         let quoted = RUST.quote(&[there(1, &long)]).expect("it isn't blank");
         assert_eq!(quoted.text(), "src/a.rs:1");
         assert!(quoted.left_out().is_some_and(|why| why.contains("64 KB")));
+        let quoted = RUST.quote_text(&long).expect("it isn't blank");
+        assert_eq!(quoted.text(), "src/a.rs");
         let unsaved = Place {
             of: Of::Unsaved,
             ..RUST

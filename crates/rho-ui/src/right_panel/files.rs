@@ -554,9 +554,11 @@ impl FilesSurface {
             return None;
         }
         let text = editor.value();
-        let line_at = |offset: usize| text[..offset].matches('\n').count();
+        let first = text[..range.start].matches('\n').count();
         // A line selected with its end isn't the next one too.
-        let (first, last) = (line_at(range.start), line_at(range.end - 1));
+        let selected = &text[range];
+        let selected = selected.strip_suffix('\n').unwrap_or(selected);
+        let last = first + selected.matches('\n').count();
         let lines: Vec<_> = (text.split('\n').enumerate())
             .skip(first)
             .take(last - first + 1)
@@ -892,6 +894,7 @@ impl FilesSurface {
                 editor.set_value(text, window, cx);
             });
             open.holds = Some(editor.read(cx).text().clone());
+            composer::offer_anew(&cx.entity(), window, cx);
         }
         if !waits && matches!(latest, Shown::Read(_)) {
             let now = open.now.as_ref().and_then(Now::text).cloned();
@@ -1063,7 +1066,8 @@ impl FilesSurface {
         let cut = cut.map(|cut| Self::render_cut(open, cut, cx));
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let header = Self::render_header(open, edit, home.as_deref(), window, cx);
-        let root = composer::follow(v_flex().relative(), self, window, cx);
+        let text = format!("{}-{}", open.path, open.source);
+        let root = composer::follow(v_flex().relative(), self, &text, window, cx);
         Some(
             root.size_full()
                 .child(header)

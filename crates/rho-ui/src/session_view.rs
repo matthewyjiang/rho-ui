@@ -5217,6 +5217,12 @@ impl SessionView {
         input.range_to_bounds(&(end..end))
     }
 
+    /// Where the composer's cursor is drawn, for UI tests.
+    pub(crate) fn composer_cursor(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let input = self.composer.read(cx).input().read(cx);
+        Some(input.prepaint_caret_geometry()?.cursor_bounds())
+    }
+
     /// The session state behind this view, for UI tests.
     pub(crate) fn session(&self) -> &Session {
         &self.session

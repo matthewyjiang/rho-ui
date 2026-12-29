@@ -184,6 +184,7 @@ pub(super) struct Offer {
 }
 
 type Take = dyn Fn(&mut Window, &mut App) -> Option<Quoted>;
+type Add = dyn Fn(&mut Window, &mut App);
 
 /// A quote in the message.
 pub(super) struct Quote {
@@ -257,7 +258,9 @@ impl ComposerState {
     /// Adds `quoted`, whose name was at `from`, after any quoted already.
     fn quote(&mut self, quoted: Quoted, from: Bounds<Pixels>, cx: &mut Context<'_, Self>) {
         self.next_id += 1;
-        self.refusal = quoted.left_out.clone().map(Into::into);
+        if let Some(why) = &quoted.left_out {
+            self.refusal = Some(why.clone().into());
+        }
         self.quotes.push(Quote {
             id: self.next_id,
             quoted,
@@ -270,15 +273,15 @@ impl ComposerState {
     /// Moves the offer over the text if the cursor is at `chip`, where it is
     /// drawn.
     fn clear_cursor(&mut self, chip: Bounds<Pixels>, cx: &mut Context<'_, Self>) {
-        let input = self.input.read(cx);
-        let cursor = input.cursor();
-        let is_under = input
-            .range_to_bounds(&(cursor..cursor))
-            .is_some_and(|cursor| {
-                cursor.right() >= chip.left()
-                    && cursor.top() < chip.bottom()
-                    && cursor.bottom() > chip.top()
-            });
+        // As it is drawn: at the end of a line that wraps, its place in the
+        // text is the next line's start too.
+        let caret = self.input.read(cx).prepaint_caret_geometry();
+        let is_under = caret.is_some_and(|caret| {
+            let cursor = caret.cursor_bounds();
+            cursor.right() >= chip.left()
+                && cursor.top() < chip.bottom()
+                && cursor.bottom() > chip.top()
+        });
         if let Some(offer) = self.offer.as_mut().filter(|offer| !offer.is_gone) {
             if is_under && !offer.is_aside {
                 offer.is_aside = true;
@@ -316,6 +319,21 @@ pub(crate) fn offer_selected<T: Quotes>(from: &Entity<T>, window: &mut Window, c
     });
 }
 
+/// Offers anew what `from` offers, as its text was replaced: it may be
+/// elsewhere now, or gone.
+pub(crate) fn offer_anew<T: Quotes>(from: &Entity<T>, window: &Window, cx: &mut App) {
+    window.defer(
+        cx,
+        deferred(from.downgrade(), |from, window, cx| {
+            let id = from.entity_id();
+            let composer = from.read(cx).composer(cx);
+            if composer.is_some_and(|composer| composer.read(cx).is_offered_by(id)) {
+                offer_selected(from, window, cx);
+            }
+        }),
+    );
+}
+
 /// [`offer_selected`], unless something else is offered.
 fn offer_back<T: Quotes>(from: &Entity<T>, window: &mut Window, cx: &mut App) {
     let composer = from.read(cx).composer(cx);
@@ -349,18 +367,20 @@ struct Followed {
 }
 
 /// Has the message box offer what is selected in `from`, once the pointer or
-/// the key that selected it is let go, and only while `from` is drawn. `root`
-/// is all of `from`, and `relative`.
+/// the key that selected it is let go, and only while `from` is drawn and
+/// shows the same `text`. `root` is all of `from`, and `relative`.
 pub(crate) fn follow<T: Quotes>(
     root: Div,
     from: &T,
+    text: &str,
     window: &mut Window,
     cx: &mut Context<'_, T>,
 ) -> Div {
     let id = cx.entity_id();
     let composer = from.composer(cx).map(|composer| composer.downgrade());
     let from = cx.weak_entity();
-    let followed = window.use_keyed_state(("quotes", id), cx, |window, cx| {
+    let key = SharedString::from(format!("quotes-{id}-{text}"));
+    let followed = window.use_keyed_state(key, cx, |window, cx| {
         // It may come back in sight with its selection.
         window.defer(cx, deferred(from.clone(), offer_back));
         cx.on_release(move |followed: &mut Followed, cx| {
@@ -476,31 +496,10 @@ fn render_name(kind: Kind, name: SharedString, most: Rems) -> Div {
 
 impl Offer {
     /// The chip that adds it, which `add` does.
-    fn render(
-        &self,
-        id: &'static str,
-        most: Rems,
-        window: &Window,
-        cx: &App,
-        add: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> AnyElement {
+    fn render(&self, id: &'static str, most: Rems, cx: &App, add: Rc<Add>) -> Div {
         let at = Rc::clone(&self.at);
         let name = render_name(self.kind, self.name.clone(), most)
             .on_prepaint(move |bounds, _, _| at.set(bounds));
-        let add = Rc::new(add);
-        // On a phone's page a finger's height adds it, which the text's line
-        // has no room to draw.
-        let reach = (Room::of(window) == Room::Page).then(|| {
-            let add = Rc::clone(&add);
-            let reach = SharedString::from(format!("{id}-reach"));
-            move |chip: Div| {
-                chip.id(reach)
-                    .min_h(FINGER)
-                    .occlude()
-                    .on_click(move |_, window, cx| add(window, cx))
-                    .into_any_element()
-            }
-        });
         let button = Button::new(id)
             .custom(ghost_on_secondary(cx))
             .with_size(TOOL)
@@ -514,16 +513,25 @@ impl Offer {
             .tooltip_with_action("Add to prompt", &AddToPrompt, Some("RhoApp"))
             .child(name)
             .on_click(move |_, window, cx| add(window, cx));
-        let chip = h_flex()
+        h_flex()
             .flex_shrink_0()
             .child(div().rounded(cx.theme().radius).bg(fill(cx)).child(button))
             // The press leaves it selected, for the click.
-            .keep_text_selection("offer-keeps");
-        match reach {
-            Some(reach) => reach(chip),
-            None => chip.into_any_element(),
-        }
+            .keep_text_selection("offer-keeps")
     }
+}
+
+/// `chip`, which `add` adds wherever a finger's height around it is tapped on
+/// a phone's page: the text's line has no room to draw that.
+fn within_reach(chip: Div, id: &'static str, window: &Window, add: Rc<Add>) -> AnyElement {
+    if Room::of(window) != Room::Page {
+        return chip.into_any_element();
+    }
+    chip.id(id)
+        .min_h(FINGER)
+        .occlude()
+        .on_click(move |_, window, cx| add(window, cx))
+        .into_any_element()
 }
 
 impl Quote {
@@ -603,9 +611,9 @@ impl Composer {
             Room::Page => NAME_ON_PAGE,
         };
         let (state, placed) = (self.state.clone(), self.state.downgrade());
-        let chip = offer.render("composer-offer", most, window, cx, move |window, cx| {
-            add_to_prompt(&state, window, cx);
-        });
+        let add: Rc<Add> = Rc::new(move |window, cx| add_to_prompt(&state, window, cx));
+        let chip = offer.render("composer-offer", most, cx, Rc::clone(&add));
+        let chip = within_reach(chip, "composer-offer-reach", window, add);
         let ground = cx.theme().secondary;
         Some(
             h_flex()
@@ -639,25 +647,24 @@ impl Composer {
     /// with a gap under them.
     pub(super) fn render_chips(&self, room: ForQuotes, window: &Window, cx: &App) -> Grow {
         let state = self.state.read(cx);
-        let quotes = match room {
-            ForQuotes::Enough => state.quotes.as_slice(),
-            ForQuotes::None => &[],
-        };
-        let mut chips: Vec<_> = quotes
-            .iter()
-            .map(|quote| quote.render(&self.state, window, cx))
-            .collect();
-        chips.extend(state.aside().map(|offer| {
+        let quotes = state.quotes.iter();
+        let quotes = quotes.map(|quote| quote.render(&self.state, window, cx));
+        let offer = state.aside().map(|offer| {
             let state = self.state.clone();
-            let add = move |window: &mut Window, cx: &mut App| add_to_prompt(&state, window, cx);
-            offer.render("composer-offer", NAME, window, cx, add)
-        }));
-        let row = (!chips.is_empty()).then(|| {
+            let add = Rc::new(move |window: &mut Window, cx: &mut App| {
+                add_to_prompt(&state, window, cx);
+            });
+            let chip = offer.render("composer-offer", NAME, cx, add);
+            chip.into_any_element()
+        });
+        let shows = matches!(room, ForQuotes::Enough) && state.has_chips();
+        let row = shows.then(|| {
             h_flex()
                 .flex_wrap()
                 .gap(space::PART)
                 .pb(space::SIBLING)
-                .children(chips)
+                .children(quotes)
+                .children(offer)
         });
         Grow::new("composer-quotes", row)
     }
@@ -670,12 +677,14 @@ pub(crate) fn render_bar(composer: &Entity<ComposerState>, window: &Window, cx: 
     let theme = cx.theme();
     let bar = state.live_offer().map(|offer| {
         let composer = composer.clone();
-        let chip = offer.render("panel-offer", NAME, window, cx, move |window, cx| {
+        let add: Rc<Add> = Rc::new(move |window, cx| {
             if PanelLayout::is_over(cx) {
                 PanelLayout::toggle(cx);
             }
             add_to_prompt(&composer, window, cx);
         });
+        let chip = offer.render("panel-offer", NAME, cx, Rc::clone(&add));
+        let chip = within_reach(chip, "panel-offer-reach", window, add);
         h_flex()
             .w_full()
             .px_3()
