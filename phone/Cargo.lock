@@ -3060,7 +3060,7 @@ dependencies = [
  "nsh-engine",
  "rustc-hash 2.1.4",
  "serde_json",
- "skrifa",
+ "skrifa 0.50.0",
  "tokio",
 ]
 
