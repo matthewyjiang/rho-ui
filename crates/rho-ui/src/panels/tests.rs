@@ -229,11 +229,11 @@ fn a_failure_says_what_is_known_of_it() {
         block_on(program::answer(command, &it, deadline)).unwrap_err()
     };
     let words = "import sys\nprint('no\\nlogin\\n \\n', file=sys.stderr)\nsys.exit(-1)";
-    assert_eq!(answer(words, WAIT), "login");
+    assert_eq!(answer(words, it.deadline()), "login");
     let unknown = "It isn't known whether this was done.";
     if cfg!(unix) {
         let killed = "import os\nos.kill(os.getpid(), 9)";
-        assert!(answer(killed, WAIT).ends_with(unknown));
+        assert!(answer(killed, it.deadline()).ends_with(unknown));
     }
     let late = answer("import time\ntime.sleep(60)", Duration::from_millis(1));
     assert!(late.ends_with(unknown));
