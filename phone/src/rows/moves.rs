@@ -349,11 +349,20 @@ mod tests {
         machine.save_session("atlas", "Chart routes");
         let mut app = phone(&machine, None);
         app.wait_for("label:Chart routes")?;
+        app.drag(
+            "label:Chart routes",
+            nsh_core::geometry::point(nsh_core::prelude::px(0.), nsh_core::prelude::px(-60.)),
+            Default::default(),
+        )?;
+        assert!(!app.screen().matches("label:Pin")?);
         app.long_press("label:Chart routes")?;
         app.wait_for("label:Snooze for 1 hour")?;
+        assert!(!app.screen().matches("id:composer")?);
         app.press("label:Snooze for 1 hour")?;
         app.wait_for("label:Undo")?;
         assert!(!app.screen().matches("label:Chart routes")?);
+        app.press("label:Snoozed")?;
+        app.wait_for("text:1 hour")?;
         app.press("label:Undo")?;
         app.wait_for("text:Restored")?;
         app.press("label:Chart routes")?;

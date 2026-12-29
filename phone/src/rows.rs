@@ -259,6 +259,31 @@ fn session(
         .truncate();
     let mark = record.projects.first().map(|name| project_mark(name));
     if compact {
+        let trailing = if let Some(wakes) = record
+            .wakes
+            .filter(|&wake| wake > unix(now.get_untracked()))
+        {
+            view()
+                .flex_row()
+                .items_center()
+                .gap(PART)
+                .child(
+                    image(asset!("rows/snooze.svg"))
+                        .size(scale(SMALL))
+                        .tint_color(quiet),
+                )
+                .child(
+                    text(move || {
+                        now.get();
+                        remaining(wakes - unix(std::time::SystemTime::now()))
+                    })
+                    .text_size(SMALL)
+                    .text_color(quiet),
+                )
+                .into_element()
+        } else {
+            status(record.status.as_ref(), record.updated, now).into_element()
+        };
         return row
             .min_h(scale(px(44.0)))
             .flex_row()
@@ -266,7 +291,7 @@ fn session(
             .gap(scale(SIBLING))
             .children(mark.map(|badge| view().opacity(0.4).child(badge)))
             .child(title.flex_1())
-            .child(status(record.status.as_ref(), record.updated, now));
+            .child(trailing);
     }
     let machine = asset!("rows/laptop.svg");
     row.min_h(scale(px(60.0)))
@@ -399,12 +424,27 @@ pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {
     now
 }
 
-pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
-    let now = now
-        .duration_since(std::time::UNIX_EPOCH)
+fn remaining(seconds: i64) -> String {
+    let minutes = (seconds.max(0) + 59) / 60;
+    match minutes {
+        0 => "now".into(),
+        1 => "1 minute".into(),
+        60 => "1 hour".into(),
+        1440 => "1 day".into(),
+        n if n % 60 == 0 => format!("{} hours", n / 60),
+        n if n > 60 => format!("{}h {}m", n / 60, n % 60),
+        n => format!("{n} minutes"),
+    }
+}
+
+fn unix(now: std::time::SystemTime) -> i64 {
+    now.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
-    let seconds = now.saturating_sub(updated);
+        .as_secs() as i64
+}
+
+pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
+    let seconds = unix(now).saturating_sub(updated);
     match seconds {
         ..60 => "now".into(),
         60..3600 => format!("{}m", seconds / 60),
