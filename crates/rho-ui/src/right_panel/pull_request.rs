@@ -81,7 +81,7 @@ use crate::{
     settings_view::AddForge,
     time,
     updates::UpdateRho,
-    web_link,
+    web_link, wide_tables,
     workspaces::Workspaces,
 };
 
@@ -750,17 +750,9 @@ impl PullRequestSurface {
             on_link: Arc::clone(&on_link),
             data: pictures::DataImages::Refused,
         };
-        let mut table = StyleRefinement::default();
-        table.overflow.x = Some(gpui_kit::Overflow::Scroll);
         let view = crate::decoded::text_view(state)
             // Those that no plugin draws, inside other HTML.
             .image_source(crate::decoded::none_in_text)
-            .style(TextViewStyle {
-                table,
-                // Kit paints px_3 but measures a fixed 12 px per side unless set.
-                table_cell: StyleRefinement::default().px_3(),
-                ..TextViewStyle::default()
-            })
             .markdown_extensions(
                 self.diagrams
                     .extensions()
@@ -772,6 +764,12 @@ impl PullRequestSurface {
                 let on_link = Arc::clone(&on_link);
                 move |url, event, window, cx| on_link(url, event, window, cx)
             });
+        let style = TextViewStyle {
+            // Kit paints px_3 but measures a fixed 12 px per side unless set.
+            table_cell: StyleRefinement::default().px_3(),
+            ..TextViewStyle::default()
+        };
+        let view = wide_tables::scrolling(view, style);
         Some(div().text_sm().child(view).into_any_element())
     }
 

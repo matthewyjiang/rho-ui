@@ -25,8 +25,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     canvas, div, fill, font, linear_color_stop, linear_gradient, point, size, AnyElement, App,
-    Bounds, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
+    Bounds, ContentMask, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
     StyledText, TextRun, Window,
 };
@@ -70,24 +70,53 @@ pub(crate) fn scrolls(id: &'static str, scroll: &ScrollHandle, content: impl Int
 }
 
 /// Shades an edge of what `scroll` moves, over it, while more is beyond that
-/// edge. A tint, as a fade to the background doesn't show between two rows.
-pub(crate) fn more_beyond(scroll: &ScrollHandle, cx: &App) -> impl IntoElement {
-    let (scroll, tint) = (scroll.clone(), cx.theme().foreground.opacity(0.2));
-    let paint = move |area: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-        let high = space::SIBLING.to_pixels(window.rem_size());
-        let above = -scroll.offset().y;
-        let below = scroll.max_offset().y - above;
+/// edge ([`shade_edges`]).
+pub(crate) fn more_beyond(scroll: &ScrollHandle) -> impl IntoElement {
+    let scroll = scroll.clone();
+    canvas(
+        |_, _, _| (),
+        move |area, (), window, cx| shade_edges(&scroll, area, Pixels::ZERO, window, cx),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Paints a shade on each edge of `area`, whose corners are `round`, that
+/// `scroll` has more beyond. A tint, as a fade to the background doesn't show
+/// between two rows or columns.
+pub(crate) fn shade_edges(
+    scroll: &ScrollHandle,
+    area: Bounds<Pixels>,
+    round: Pixels,
+    window: &mut Window,
+    cx: &App,
+) {
+    let tint = cx.theme().foreground.opacity(0.2);
+    let deep = space::SIBLING.to_pixels(window.rem_size());
+    let (above, left) = (-scroll.offset().y, -scroll.offset().x);
+    let (below, right) = (scroll.max_offset().y - above, scroll.max_offset().x - left);
+    let (width, height) = (area.size.width, area.size.height);
+    let (row, column) = (size(width, deep), size(deep, height));
+    let to_bottom = area.origin + point(Pixels::ZERO, height - deep);
+    let to_right = area.origin + point(width - deep, Pixels::ZERO);
+    for (hidden, across, angle, at, strip) in [
+        (above, height, 0., area.origin, row),
+        (right, width, 90., to_right, column),
+        (below, height, 180., to_bottom, row),
+        (left, width, 270., area.origin, column),
+    ] {
         // Less than a pixel is rounding.
-        for (hidden, top, angle) in [(above, area.top(), 0.), (below, area.bottom() - high, 180.)] {
-            if hidden.as_f32() > 1. {
-                let edge = Bounds::new(point(area.left(), top), size(area.size.width, high));
-                let from = linear_color_stop(tint.opacity(0.), 0.);
-                let shade = linear_gradient(angle, from, linear_color_stop(tint, 1.));
-                window.paint_quad(fill(edge, shade));
-            }
+        if hidden.as_f32() > 1. {
+            let from = linear_color_stop(tint.opacity(0.), (1. - deep / across).max(0.));
+            let shade = linear_gradient(angle, from, linear_color_stop(tint, 1.));
+            // As large as `area` to have its corners, and drawn at the edge
+            // alone, as a gradient's clear part is dithered too.
+            let bounds = Bounds::new(at, strip);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(fill(area, shade).corner_radii(round));
+            });
         }
-    };
-    canvas(|_, _, _| (), paint).absolute().inset_0()
+    }
 }
 
 /// A pane's edge to its first control's frame: the sidebar, its rail and

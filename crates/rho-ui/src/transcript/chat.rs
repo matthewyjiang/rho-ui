@@ -44,6 +44,7 @@ use crate::{
     emoji,
     link::{Link, OpenHandler},
     on_reach::{OnReach, Reach},
+    wide_tables,
     window_fit::Room,
     words::counted,
 };
@@ -774,15 +775,15 @@ impl Transcript {
         v_flex()
             .gap(space::SIBLING)
             .children(parts.iter().enumerate().map(|(n, part)| {
-                message_text(
+                let view = message_text(
                     &part.text,
-                    message_style(small_text(cx), cx),
                     ix,
                     self.shown_videos(ix, n),
                     &self.pictures,
                     &self.links,
                     &self.find,
-                )
+                );
+                wide_tables::draw_in_bubble(view, &part.text, message_style(small_text(cx), cx), cx)
             }))
     }
 
