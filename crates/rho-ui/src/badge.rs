@@ -66,7 +66,9 @@ impl Badge {
     fn face(&self, window: &mut Window, cx: &mut App) -> Face {
         let file = match &self.mark.icon {
             None => return Face::Initials(None),
-            Some(icon @ ProjectIcon::TooBig { .. }) => return Face::Initials(icon.too_big()),
+            Some(ProjectIcon::TooBig { file, size }) => {
+                return Face::Initials(Some(crate::project_icon::too_big_bytes(file, *size)))
+            }
             Some(ProjectIcon::Read(file)) => Arc::clone(file),
         };
         // Inside the tile's border.

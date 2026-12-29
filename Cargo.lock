@@ -9054,6 +9054,7 @@ dependencies = [
  "portable-pty",
  "rcgen",
  "regex",
+ "resvg 0.49.0",
  "rho-a2ui",
  "rho-protocol",
  "rho-ui-core",

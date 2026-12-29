@@ -38,6 +38,8 @@ local = ["dep:tempfile"]
 # A daemon on another machine over ssh: `DaemonTarget::Ssh`,
 # `RhoInstall::Ssh` and `Link::Ssh`, through russh in this process.
 ssh = ["dep:gethostname", "dep:ring", "dep:russh"]
+# Repository badges, for clients that draw them.
+project-icons = ["dep:resvg", "dep:image", "image/gif", "image/ico", "image/png", "image/webp"]
 # `fake_daemon`: a scripted daemon for tests, this crate's and rho-ui's; it
 # runs a terminal's shell under a real pseudo-terminal (`portable-pty`).
 # `fake_sshd`, with `ssh`: an ssh server in the test's process, for the ssh
@@ -73,6 +75,8 @@ dunce = "1"
 # The fake daemon's browser draws its page at a person's viewport, a JPEG
 # as Chrome's screencast sends (`fake_daemon/browser.rs`). rho-ui's version.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+# Project SVGs, including embedded rasters, with the desktop app's fonts.
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"], optional = true }
 # Reads a WebSocket bridge's address (`bridge.rs`). Already in the lock.
 url = "2"
 # Highlights what a search matched, with the pattern rho's grep used.
