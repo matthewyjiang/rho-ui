@@ -76,6 +76,7 @@ impl Draft {
     }
 
     fn reset(self) {
+        self.attachments.clear();
         self.destination.set(None);
         self.settings.set(None);
         self.worktree.set(false);
@@ -182,7 +183,6 @@ impl Draft {
                             } else {
                                 send.text.clone()
                             };
-                            self.attachments.clear();
                             self.text.set(String::new());
                             self.reset();
                             if !self.abandoned.get() {

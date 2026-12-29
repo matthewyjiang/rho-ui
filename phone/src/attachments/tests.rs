@@ -108,6 +108,13 @@ fn photos_from_library_camera_files_and_paste_reach_rho_upright_without_exif() -
 #[test]
 fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
     use image::{ImageEncoder, codecs::png::PngEncoder};
+    let text = "P1: fix the crash";
+    let file = PickedFile::new("todo.txt", "text/plain", text.as_bytes().to_vec().into());
+    let item = super::prepare(Source::Files, &file).unwrap();
+    assert!(matches!(
+        item.attachment.as_ref(),
+        rho_mobile_core::OutgoingAttachment::Resource { text: body, .. } if body == text
+    ));
     let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
     assert_eq!(
         super::prepare(Source::Files, &notes).err().as_deref(),

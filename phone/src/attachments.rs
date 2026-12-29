@@ -32,13 +32,18 @@ fn over(size: u64, limit: u64) -> String {
 }
 
 fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
+    use ::image::ImageFormat::{Gif, Jpeg, Png, WebP};
+
     let limits = attachment_limits();
     if file.status != PickedStatus::Read {
         return Err(over(file.len, limits.image_bytes));
     }
     if matches!(source, Source::Files)
         && !file.mime.starts_with("image/")
-        && ::image::guess_format(&file.data).is_err()
+        && !matches!(
+            ::image::guess_format(&file.data),
+            Ok(Gif | Jpeg | Png | WebP)
+        )
     {
         let text = std::str::from_utf8(&file.data)
             .ok()
