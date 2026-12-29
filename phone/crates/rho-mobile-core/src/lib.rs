@@ -43,6 +43,7 @@ pub use bot::{
     BotFace, BotFolderSummary, BotLevel, BotListing, BotPartKind, BotRemovalSummary, BotSummary,
     BotVisibleChannelSummary, MachineBotEntry,
 };
+pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::terminal::{Replies, ShellForeground, Terminal};
 pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
@@ -59,6 +60,8 @@ pub use pairing::{pair, pairing_address, pairing_needs_client_id, PairFailure, P
 pub use push::{PushEnvironment, PushRegistration};
 #[cfg(feature = "test-support")]
 pub use rho_ui_core::fake_daemon::Answers;
+#[cfg(feature = "test-support")]
+pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 /// rho-ui-core's own, which the app sees as they are (`event.rs`,
 /// `session_list.rs`, `start.rs`, `surface.rs`, `timeline.rs`).
 pub use rho_ui_core::{
