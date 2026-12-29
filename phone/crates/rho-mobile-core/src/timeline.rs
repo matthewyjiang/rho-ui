@@ -98,7 +98,7 @@ pub enum BotChatRow {
         text: String,
         /// The images attached to it.
         images: Vec<ImageRef>,
-        #[doc = "Attached file names in message order."]
+        /// Attached file names in message order.
         files: Vec<String>,
         /// The bot's reaction on this message, capped for display.
         reaction: Option<BotReaction>,
@@ -399,7 +399,7 @@ pub enum TimelineRow {
         text: String,
         /// The images attached to it, in order.
         images: Vec<ImageRef>,
-        #[doc = "Attached file names in message order."]
+        /// Attached file names in message order.
         files: Vec<String>,
         /// Who wrote it, when the person did not: rho-ui's desktop draws
         /// such a message as a row on its rail, not as a bubble. None for
@@ -415,6 +415,8 @@ pub enum TimelineRow {
         to: Option<String>,
         /// What the call sent or tried to send.
         text: String,
+        /// Recipient title on the call card, even if no longer listed.
+        recipient_name: Option<String>,
         /// Whether Rho confirmed delivery.
         delivered: bool,
     },
@@ -558,6 +560,8 @@ pub enum WorkStep {
 /// A tool call, as its step shows it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ToolStep {
+    /// Named destination of an unfinished or cancelled session message.
+    pub recipient: Option<crate::MessageContact>,
     /// The entry it is.
     pub entry: u32,
     /// The call in one line, such as `read_file(README.md)` or the command
@@ -992,6 +996,7 @@ impl TimelineRow {
                     entry: at,
                     to: to.map(|id| id.as_str().to_owned()),
                     text: step.said().unwrap_or_default().to_owned(),
+                    recipient_name: crate::client::conversation::name(tool),
                     delivered,
                 }
             }
@@ -1151,6 +1156,18 @@ impl ToolStep {
         Self {
             entry: index(ix),
             line,
+            recipient: tool
+                .intended_recipient()
+                .filter(|_| {
+                    matches!(
+                        tool.status(),
+                        ToolStatus::Pending | ToolStatus::Running | ToolStatus::Cancelled
+                    )
+                })
+                .map(|id| crate::MessageContact {
+                    id: id.as_str().to_owned(),
+                    name: crate::client::conversation::name(tool),
+                }),
             title: presentation::full_title(tool).map(str::to_owned),
             lead: Lead::of(tool),
             status: ToolState::of(tool.status()),

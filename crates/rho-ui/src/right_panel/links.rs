@@ -9,6 +9,7 @@ use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, WeakEntity, Windo
 
 use super::RightPanel;
 use crate::{
+    composer::{ComposerState, Quotes as _},
     link_menu::{self, Press},
     machines::SessionKey,
     path_links::{LinksEvent, PathLinks},
@@ -18,7 +19,7 @@ use crate::{
 
 /// A tab's way to the view of its `session`: opens links and files' menus
 /// as a message there does.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct TabLinks {
     panel: WeakEntity<RightPanel>,
     session: SessionKey,
@@ -34,6 +35,19 @@ impl TabLinks {
     pub(super) fn view(&self, cx: &App) -> Option<Entity<SessionView>> {
         let panel = self.panel.upgrade()?;
         panel.read(cx).sets.get(&self.session)?.view.upgrade()
+    }
+
+    /// The message what is selected in the tab can go in, if one can be
+    /// written.
+    pub(super) fn composer(&self, cx: &App) -> Option<Entity<ComposerState>> {
+        self.view(cx)?.read(cx).composer(cx)
+    }
+
+    /// The path to the file at `path` in `folder` as the session's agent has
+    /// it: from the session's folder, or absolute outside it.
+    pub(super) fn path_in(&self, folder: &Path, path: &str, cx: &App) -> Option<String> {
+        let file = self.links(cx)?.read(cx).file_in(folder, path);
+        Some(file.located.target().path.clone())
     }
 
     /// `menu` with what a link to the file at `path` in `folder` offers

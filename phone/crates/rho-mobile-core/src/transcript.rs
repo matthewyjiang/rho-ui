@@ -77,6 +77,10 @@ struct RowsChange {
 }
 
 impl Transcript {
+    pub(crate) fn ordinary(&self) -> Option<&Timeline> {
+        self.chat.is_none().then_some(&self.timeline)
+    }
+
     pub(crate) fn earlier(&self) -> Option<u64> {
         self.earlier
     }

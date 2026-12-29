@@ -137,7 +137,6 @@ impl SessionView {
         let Some((part, _)) = remaining.nth(next) else {
             return;
         };
-        self.dismiss_quote(cx);
         self.close_messages(window, cx);
         let in_dialog = self.surfaces.reveal(&part, window, cx);
         let takes_keyboard = by == By::Button && !in_dialog;

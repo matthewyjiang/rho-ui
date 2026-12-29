@@ -1,5 +1,5 @@
 use crate::{
-    bubble::{Side, message},
+    bubble::{Reveal, Reveals, Side, message},
     design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet},
     session::Open,
     transcript::{self, line, reply},
@@ -191,6 +191,7 @@ pub(crate) fn draw(
     open: Open,
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
+    reveals: Reveals,
 ) -> Option<AnyElement> {
     let plain = |row| transcript::draw(row, None, open, showing, steps);
     Some(match row {
@@ -202,15 +203,25 @@ pub(crate) fn draw(
             files,
             reaction,
         } => {
-            if images.is_empty() && files.is_empty() {
-                message(
+            if images.is_empty() && !text.is_empty() {
+                let caption = message(
+                    reveals,
+                    Reveal::Copy(entry, 0),
                     Side::Mine,
                     transcript::personal(text.clone()),
                     text,
                     at,
                     reaction.map(|r| r.shown),
-                )
-                .into_element()
+                );
+                if files.is_empty() {
+                    caption.into_element()
+                } else {
+                    view()
+                        .gap(SIBLING)
+                        .child(transcript::file_chips(files, true))
+                        .child(caption)
+                        .into_element()
+                }
             } else {
                 view()
                     .child(plain(TimelineRow::User {
@@ -232,7 +243,11 @@ pub(crate) fn draw(
             }
         }
         BotChatRow::Post {
-            at, text, mentions, ..
+            entry,
+            at,
+            text,
+            mentions,
+            ..
         } => {
             let copy = if mentions.is_empty() {
                 text.clone()
@@ -247,7 +262,16 @@ pub(crate) fn draw(
                         .text_size(SMALL)
                 }))
                 .child(reply(text));
-            message(Side::Theirs, content, copy, at, None).into_element()
+            message(
+                reveals,
+                Reveal::Copy(entry, 0),
+                Side::Theirs,
+                content,
+                copy,
+                at,
+                None,
+            )
+            .into_element()
         }
         BotChatRow::Detail {
             row: TimelineRow::Surface { surface, call, .. },
@@ -263,9 +287,10 @@ pub(crate) fn draw(
             older_left_out,
             approval,
             reaction,
-            ..
+            entry,
         } => {
-            let expanded = signal(false);
+            let key = Reveal::Earlier(entry);
+            let expanded = computed(move || reveals.with(|open| open.contains(&key)));
             let n = messages.len();
             view()
                 .gap(GROUP)
@@ -275,7 +300,7 @@ pub(crate) fn draw(
                         .flex_row()
                         .items_center()
                         .gap(SIBLING)
-                        .on_press(move || expanded.update(|v| *v = !*v))
+                        .on_press(move || key.toggle(reveals))
                         .child(dynamic(move || {
                             icon(
                                 if expanded.get() {
@@ -307,13 +332,16 @@ pub(crate) fn draw(
                 ))
                 .child(dynamic(move || {
                     let skip = if expanded.get() { 0 } else { folded as usize };
-                    view().gap(GROUP).children(
-                        messages
-                            .iter()
-                            .enumerate()
-                            .skip(skip)
-                            .map(|(i, m)| discord(m, reaction.as_ref().filter(|_| i + 1 == n))),
-                    )
+                    view()
+                        .gap(GROUP)
+                        .children(messages.iter().enumerate().skip(skip).map(|(i, m)| {
+                            discord(
+                                reveals,
+                                Reveal::Copy(entry, i),
+                                m,
+                                reaction.as_ref().filter(|_| i + 1 == n),
+                            )
+                        }))
                 }))
                 .children(approval.map(|label| line(Icon::Mark, label)))
                 .into_element()
@@ -336,9 +364,16 @@ pub(crate) fn failure(label: String) -> AnyElement {
         .into_element()
 }
 
-fn discord(m: &DiscordChatLine, reaction: Option<&BotReaction>) -> AnyElement {
+fn discord(
+    reveals: Reveals,
+    key: Reveal,
+    m: &DiscordChatLine,
+    reaction: Option<&BotReaction>,
+) -> AnyElement {
     let side = if m.owner { Side::Mine } else { Side::Theirs };
     let bubble = message(
+        reveals,
+        key,
         side,
         text(m.text.clone()).text_size(BODY).text_color(ink),
         m.text.clone(),
@@ -517,6 +552,31 @@ mod tests {
                         mentions: String::new(),
                         arrived: false,
                     },
+                    BotChatRow::Person {
+                        entry: 4,
+                        at: None,
+                        images: vec![],
+                        files: vec![],
+                        reaction: None,
+                        text: "[Launch](other-app://weather)".into(),
+                    },
+                    BotChatRow::Discord {
+                        entry: 5,
+                        folded: 1,
+                        older_left_out: false,
+                        approval: None,
+                        reaction: None,
+                        messages: ["Sunrise", "Sunset"]
+                            .map(|text| super::DiscordChatLine {
+                                owner: true,
+                                name: String::new(),
+                                text: text.into(),
+                                bot: false,
+                                avatar_url: None,
+                                member_avatar_url: None,
+                            })
+                            .into(),
+                    },
                     BotChatRow::Ending {
                         entry: 2,
                         text: "Stopped".into(),
@@ -543,6 +603,15 @@ mod tests {
         }));
         view()
             .flex_1()
+            .child(text("Approve").on_press(move || {
+                open.timeline.update(|t| {
+                    for row in &mut t.as_mut().unwrap().bot_chat.as_mut().unwrap().rows {
+                        if let BotChatRow::Discord { approval, .. } = row {
+                            *approval = Some("Approved".into());
+                        }
+                    }
+                })
+            }))
             .child(super::details(open))
             .child(crate::transcript::transcript(open, element_ref()))
     }
@@ -644,7 +713,24 @@ mod tests {
         assert!(!app.screen().matches("text:Copy")?);
         app.press("text:Forecast >> nth=1")?;
         assert!(!app.screen().matches("text:Copy")?);
+        app.press("text:Launch >> nth=1")?;
         assert_eq!(app.screen().opened_urls(), ["https://example.org/weather"]);
+        Ok(())
+    }
+
+    #[test]
+    fn approval_keeps_earlier_messages_and_copy_open() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
+        app.wait_for("text:1 earlier message")?;
+        app.press("text:1 earlier message")?;
+        app.wait_for("text:Sunrise")?;
+        app.press("text:Sunset")?;
+        app.wait_for("text:Copy")?;
+        app.press("text:Approve")?;
+        app.wait_for("text:Approved")?;
+        assert!(app.screen().matches("text:Sunrise")?);
+        app.press("text:Copy")?;
+        assert_eq!(app.screen().clipboard(), Some("Sunset"));
         Ok(())
     }
 

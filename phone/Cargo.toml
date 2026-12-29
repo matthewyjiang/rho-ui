@@ -31,6 +31,10 @@ nsh-platform-macos = { version = "0.11.1", default-features = false, features = 
 nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["svg", "net"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+async-channel = "2"
+rho-protocol.workspace = true
+zeroize = "1"
+nsh-extra = { version = "=0.11.1", features = ["push"] }
 nsh-platform-ios = { version = "=0.11.1", default-features = false }
 block2 = "0.6"
 core-foundation = "0.10"
@@ -50,6 +54,10 @@ name = "phone"
 path = "src/phone/model.rs"
 
 [dev-dependencies]
+async-channel = "2"
+rho-protocol.workspace = true
+zeroize = "1"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 rho-mobile-core = { path = "crates/rho-mobile-core", features = ["test-support"] }
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }
@@ -68,6 +76,7 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
+rho-protocol = { version = "1.39.0", features = ["push-seal"] }
 rho-ui-core = { path = "../crates/rho-ui-core", default-features = false }
 bot-mascot-core = { path = "../vendor/bot-mascot-core" }
 bot-mascot-render = { path = "../vendor/bot-mascot-render" }

@@ -43,6 +43,8 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
                             .top(move || safe_area().top)
                             .left(px(8.))
                             .size(px(48.))
+                            .rounded_full()
+                            .bg(AdaptiveColor::rgb(0x111215, 0x111215).opacity(0.65))
                             .items_center()
                             .justify_center()
                             .accessibility_label("Close")

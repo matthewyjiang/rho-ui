@@ -618,8 +618,12 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
                 mime_type: "image/png".to_owned(),
             },
             OutgoingAttachment::Resource {
-                uri: "file:///tmp/notes.md?key=a/b#part".to_owned(),
+                uri: "file:///tmp/notes.md?key=a#part".to_owned(),
                 text: "# Notes\n".to_owned(),
+            },
+            OutgoingAttachment::Resource {
+                uri: "file:///tmp/private#archive/report.txt".to_owned(),
+                text: "Report".to_owned(),
             },
         ];
         client
@@ -681,12 +685,14 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
                 _ => None,
             })
             .expect("the echo found above");
-        let [Attachment::Image(image), Attachment::File(file)] = message.attachments() else {
-            panic!("an image and a file: {:?}", message.attachments());
+        let [Attachment::Image(image), Attachment::File(file), Attachment::File(_)] =
+            message.attachments()
+        else {
+            panic!("expected an image and two files");
         };
         assert_eq!(image.bytes(), PLOT);
         assert_eq!(image.format(), ImageFormat::Png);
-        assert_eq!(file.uri(), "file:///tmp/notes.md?key=a/b#part");
+        assert_eq!(file.uri(), "file:///tmp/notes.md?key=a#part");
         assert_eq!(file.text(), Some("# Notes\n"));
     });
 }
@@ -4873,10 +4879,11 @@ fn a_snooze_shelves_a_session_and_restore_brings_it_back() {
             ]
         );
 
-        client
-            .move_session("devbox", "fresh", snooze(Snooze::Hour))
+        let undo = client
+            .move_with_undo("devbox", "fresh", snooze(Snooze::Hour), None)
             .await
-            .expect("the daemon keeps the snooze");
+            .expect("the daemon keeps the snooze")
+            .expect("undo");
         let mark = machine.fake.mark("fresh");
         assert!(
             matches!(mark, Some(SessionMark::Snoozed { .. })),
@@ -4896,6 +4903,28 @@ fn a_snooze_shelves_a_session_and_restore_brings_it_back() {
         let row = list.rows.iter().find(|row| row.id == "fresh");
         assert!(row.is_some_and(|row| row.wakes.is_some()));
 
+        // A different snooze still offers Restore. Undo must leave it alone.
+        let Some(SessionMark::Snoozed { until }) = mark else {
+            unreachable!()
+        };
+        let later = until + 3600;
+        machine
+            .fake
+            .set_mark("fresh", &NewSessionMark::Snoozed { until: later });
+        listed(&client, "newer snooze", |list| {
+            list.rows
+                .iter()
+                .any(|r| r.id == "fresh" && r.wakes == i64::try_from(later).ok())
+        })
+        .await;
+        assert!(client
+            .move_with_undo("devbox", "fresh", undo.step, Some(undo))
+            .await
+            .is_err());
+        assert_eq!(
+            machine.fake.mark("fresh"),
+            Some(SessionMark::Snoozed { until: later })
+        );
         client
             .move_session("devbox", "fresh", Restore)
             .await
@@ -5171,13 +5200,7 @@ fn images_reach_the_app_whole() {
         replaced(&client, "pics").await;
         // Another client prompts with an image, as rho-ui's desktop does.
         let other = machine.other_client().await;
-        let prompt = Prompt::new(
-            "pictures".to_owned(),
-            vec![Attachment::Image(Image::new(
-                ImageFormat::Png,
-                PLOT.to_vec(),
-            ))],
-        );
+        let prompt = pictures_with_uploaded_file();
         other
             .prompt(
                 &SessionId::from("pics"),
@@ -5198,7 +5221,13 @@ fn images_reach_the_app_whole() {
             .rows
             .iter()
             .find_map(|row| match row {
-                TimelineRow::User { entry, images, .. } if !images.is_empty() => {
+                TimelineRow::User {
+                    entry,
+                    images,
+                    files,
+                    ..
+                } if !images.is_empty() => {
+                    assert_eq!(files.as_slice(), ["Küste 2.pdf"]);
                     Some((*entry, images.clone()))
                 }
                 _ => None,
@@ -5253,6 +5282,19 @@ fn images_reach_the_app_whole() {
             "another image than the row's"
         );
     });
+}
+
+fn pictures_with_uploaded_file() -> Prompt {
+    Prompt::new(
+        "pictures".to_owned(),
+        vec![
+            Attachment::Image(Image::new(ImageFormat::Png, PLOT.to_vec())),
+            Attachment::File(rho_ui_core::AttachedFile::on_daemon(
+                "file:///C:/uploads/K%C3%BCste%202.pdf".into(),
+                r"C:\uploads\Küste 2.pdf",
+            )),
+        ],
+    )
 }
 
 /// The reply's files read whole from the session's machine: by a relative

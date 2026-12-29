@@ -582,7 +582,7 @@ fn a_field_the_view_keeps_has_the_last_letter() {
         const typed = ({ value }) => { kept.set(value); plain.set(value); act(\"typed\", value); };
         export default () => {
             act(\"starts\", [kept(), plain()]);
-            return <Panel><Input value={kept()} onChange={typed} onFocus={() => act(\"in\")} /></Panel>;
+            return <Panel><Input autoFocus value={kept()} onChange={typed} onFocus={() => act(\"in\")} /></Panel>;
         };";
     alone(|| {
         let (mut ui, mut program) = open("panel-typed", view, Ok(json!(1)));
@@ -597,18 +597,7 @@ fn a_field_the_view_keeps_has_the_last_letter() {
             });
         };
         let types = |ui: &mut Harness, program: &Program| {
-            ui.poll(
-                WAIT,
-                "the field to have the keyboard",
-                |ui| {
-                    ui.act(|window, cx| window.press("tab", cx));
-                    let asked = program.asked.borrow();
-                    asked
-                        .iter()
-                        .any(|call| matches!(call, PanelCall::Act { name, .. } if name == "in"))
-                },
-                Harness::labels_seen,
-            );
+            hears(ui, program, "in", Value::Null);
             ui.act(|window, cx| window.press("end", cx));
         };
         // Types the last letter, and leaves no time for more.

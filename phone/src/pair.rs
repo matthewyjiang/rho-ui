@@ -1,3 +1,4 @@
+mod machine;
 use crate::{
     design::{self, BODY, Icon, SMALL, icon, ink, quiet},
     live::{Live, LiveMachine},
@@ -43,6 +44,7 @@ enum Step {
 #[derive(Clone, Copy)]
 pub(crate) struct Pair {
     showing: Signal<bool>,
+    pub machine: machine::Page,
     expected: Signal<Option<String>>,
     step: Signal<Step>,
     owner: Owner,
@@ -52,10 +54,17 @@ impl Pair {
     pub fn new() -> Self {
         Self {
             showing: signal(false),
+            machine: machine::Page::new(),
             expected: signal(None),
             step: signal(Step::Ready),
             owner: Owner::current(),
         }
+    }
+
+    #[cfg(any(test, target_os = "ios"))]
+    pub(crate) fn dismiss(self) {
+        self.machine.close();
+        self.showing.set(false);
     }
 
     fn show(self, address: Option<String>) {
@@ -100,6 +109,7 @@ impl Pair {
                         )
                         .child(
                             text("Pair a machine")
+                                .flex_1()
                                 .text_size(BODY)
                                 .text_color(|| theme().primary),
                         ),
@@ -108,42 +118,7 @@ impl Pair {
     }
 
     fn row(self, machine: LiveMachine) -> impl IntoElement {
-        use ConnectionState::*;
-        let (label, glyph, color, again) = match machine.state {
-            Connected => (
-                "Connected",
-                asset!("rows/circle-check.svg"),
-                design::added(),
-                false,
-            ),
-            Connecting => (
-                "Connecting",
-                asset!("rows/circle-dashed.svg"),
-                quiet(),
-                false,
-            ),
-            Stalled | Reconnecting => (
-                "Reconnecting",
-                asset!("rows/circle-dashed.svg"),
-                quiet(),
-                false,
-            ),
-            Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet(), false),
-            Failed {
-                failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
-            } => (
-                "Pair again",
-                asset!("rows/info.svg"),
-                AdaptiveColor::rgb(0xa35a00, 0xffbd68),
-                true,
-            ),
-            Failed { .. } => (
-                "Failed",
-                asset!("icons/circle-x.svg"),
-                design::removed(),
-                false,
-            ),
-        };
+        let (label, glyph, color) = connection(&machine.state);
         let saved = machine.saved;
         let row = view()
             .flex_row()
@@ -169,17 +144,11 @@ impl Pair {
                             .child(text(label).text_size(SMALL).text_color(color)),
                     ),
             )
-            .children(again.then(|| icon(Icon::Folded, 18., quiet)));
-        if again {
-            view().child(
-                button()
-                    .accessibility_label(format!("{}, Pair again", saved.label))
-                    .on_press(move || self.show(Some(saved.address.clone())))
-                    .child(row),
-            )
-        } else {
-            row
-        }
+            .child(icon(Icon::Folded, 18., quiet));
+        button()
+            .accessibility_label(format!("{}, {label}", saved.label))
+            .on_press(move || self.machine.show(saved.id.clone()))
+            .child(row)
     }
 
     pub fn page(self, live: Live, done: impl Fn() + Copy + 'static) -> impl IntoElement {
@@ -206,17 +175,19 @@ impl Pair {
             return;
         }
         let target = self.expected.get();
+        let before = live.machines().get();
         self.step.set(Step::Pairing);
         // Keep the redemption alive if the user swipes back before it finishes.
         self.owner.run(move || {
             spawn(async move {
-                let result = redeem(target.as_deref(), clipboard_text().await).await;
+                let result = redeem(live, &before, target.as_deref(), clipboard_text().await).await;
                 let current = self.expected.get() == target;
                 match result {
                     Ok((machine, token)) => {
                         live.add(machine, token);
                         if current && self.showing.get() {
                             self.showing.set(false);
+                            self.machine.close();
                             done();
                         }
                         self.step.set(Step::Ready);
@@ -226,6 +197,28 @@ impl Pair {
                 }
             })
         });
+    }
+}
+
+fn connection(state: &ConnectionState) -> (&'static str, ImageAsset, AdaptiveColor) {
+    use ConnectionState::*;
+    match state {
+        Connected => (
+            "Connected",
+            asset!("rows/circle-check.svg"),
+            design::added(),
+        ),
+        Connecting => ("Connecting", asset!("rows/circle-dashed.svg"), quiet()),
+        Stalled | Reconnecting => ("Reconnecting", asset!("rows/circle-dashed.svg"), quiet()),
+        Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet()),
+        Failed {
+            failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
+        } => (
+            "Pair again",
+            asset!("rows/info.svg"),
+            AdaptiveColor::rgb(0xa35a00, 0xffbd68),
+        ),
+        Failed { .. } => ("Failed", asset!("icons/circle-x.svg"), design::removed()),
     }
 }
 
@@ -293,6 +286,8 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> impl IntoElemen
 }
 
 async fn redeem(
+    live: Live,
+    before: &[LiveMachine],
     expected: Option<&str>,
     code: String,
 ) -> Result<(machines::SavedMachine, String), &'static str> {
@@ -305,6 +300,14 @@ async fn redeem(
     let paired = rho_mobile_core::pair(code, "iPhone".into(), client)
         .await
         .map_err(problem)?;
+    // Redemption outlives the sheet, not a removal during the network call.
+    if let Some(previous) = before.iter().find(|m| m.saved.address == paired.address)
+        && !live
+            .machines()
+            .with(|rows| rows.iter().any(|m| m.saved.id == previous.saved.id))
+    {
+        return Err("Machine removed.");
+    }
     let saved = machines::keep(&paired).map_err(|_| "Couldn't save the machine.")?;
     Ok((saved, paired.token))
 }

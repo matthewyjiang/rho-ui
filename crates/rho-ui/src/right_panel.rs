@@ -45,6 +45,7 @@
 
 mod agents;
 mod browser;
+mod changed_files;
 mod context;
 mod diff;
 mod files;
@@ -56,6 +57,7 @@ mod links;
 mod note;
 mod panel;
 mod pull_request;
+mod quoted_lines;
 mod report_read;
 mod tab_mark;
 mod tabs;
@@ -81,8 +83,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity,
-    FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, SessionId};
 
@@ -117,6 +120,7 @@ pub(crate) use self::terminal::{Direction, PaneCommand};
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     bot::Seat,
+    composer::{self, Quotes as _},
     confirm::{Confirmation, Stakes},
     design::{space, Touch as _, CHROME, PANE_INSET, TOOL},
     failure,
@@ -736,6 +740,9 @@ pub(crate) struct RightPanel {
     /// The session on screen, if any, with the subscription that redraws
     /// the panel as it changes.
     session: Option<(SessionKey, Subscription)>,
+    /// The message box whose offer shows at the panel's foot, and what redraws
+    /// the panel as that changes.
+    offers: Option<(EntityId, Subscription)>,
     /// The tab under the pointer, which shows × in place of its icon.
     hovered: Option<TabKey>,
     /// What the Pull request and Agents surfaces read PRs through.
@@ -791,6 +798,7 @@ impl RightPanel {
             unsaved,
             sets: HashMap::new(),
             session: None,
+            offers: None,
             hovered: None,
             prs,
             sidebar,
@@ -1199,7 +1207,7 @@ impl RightPanel {
     fn open(
         &mut self,
         surface: Surface,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<TabKey> {
         if surface == Surface::SideChat {
@@ -1222,7 +1230,7 @@ impl RightPanel {
     fn tab_for(
         &mut self,
         surface: Surface,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<TabKey> {
         let session = self.on_screen()?.clone();
@@ -1257,7 +1265,7 @@ impl RightPanel {
     pub(crate) fn show_pull_request(
         &mut self,
         link: &PrLink,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(key) = self.tab_for(Surface::PullRequest, window, cx) else {
@@ -1274,7 +1282,7 @@ impl RightPanel {
     pub(crate) fn show_request(
         &mut self,
         request: &PanelRequest,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match request {
@@ -1300,7 +1308,7 @@ impl RightPanel {
     /// if it wasn't.
     fn in_browser(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
         act: impl FnOnce(&mut BrowserSurface, &mut Context<'_, BrowserSurface>),
     ) {
@@ -1316,7 +1324,7 @@ impl RightPanel {
     /// Shows the Context surface of the session on screen, as its
     /// composer's context ring asks: its tab opens if it wasn't, and reads
     /// the context again if it was, as the ring is the way to ask.
-    fn show_context(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_context(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // A new tab reads as it opens.
         let opened = self
             .set()
@@ -1335,7 +1343,7 @@ impl RightPanel {
     /// Shows `located`, a file of the session on screen, in its Files
     /// surface, opening its tab if it wasn't: the file, at its line, and
     /// its row in the tree behind it.
-    fn show_file(&mut self, located: &Located, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_file(&mut self, located: &Located, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(key) = self.tab_for(Surface::Files, window, cx) else {
             return;
         };
@@ -1353,7 +1361,7 @@ impl RightPanel {
         session: &SessionKey,
         place: &Place,
         key: TabKey,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Tab {
         let workspaces = self.workspaces.clone();
@@ -1361,7 +1369,9 @@ impl RightPanel {
         let links = TabLinks::new(cx.weak_entity(), session.clone());
         match key.surface {
             Surface::Background => Tab::Background,
-            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, cx))),
+            Surface::Diff => {
+                Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, window, cx)))
+            }
             Surface::Files => {
                 let unsaved = self.unsaved.clone();
                 Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, unsaved, place, links, cx)))
@@ -1818,6 +1828,15 @@ impl RightPanel {
     pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Diff(diff) => Some(diff.read(cx).place(cx)),
+            _ => None,
+        })
+    }
+
+    /// The file the Diff surface marks in its list, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn diff_marked(&self, cx: &App) -> Option<String> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Diff(diff) => diff.read(cx).marked(cx),
             _ => None,
         })
     }
@@ -2403,6 +2422,29 @@ fn failed_read(
         .into_any_element()
 }
 
+impl RightPanel {
+    /// What is selected in the tab on screen, to add to the message that is
+    /// under the panel. A side chat has its own in sight.
+    fn render_offer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        if !PanelLayout::is_over(cx) || self.side_chat().is_some() {
+            self.offers = None;
+            return None;
+        }
+        let view = self.set()?.view.upgrade()?;
+        let composer = view.read(cx).composer(cx)?;
+        let id = composer.entity_id();
+        if self.offers.as_ref().is_none_or(|(of, _)| *of != id) {
+            let redraws = cx.observe(&composer, |_, _, cx| cx.notify());
+            self.offers = Some((id, redraws));
+        }
+        Some(composer::render_bar(&composer, window, cx))
+    }
+}
+
 impl Render for RightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         cx.defer_in(window, Self::sync_tab);
@@ -2435,6 +2477,7 @@ impl Render for RightPanel {
             })
             .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_offer(window, cx))
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the panel sits in. Over the page, its width is the
             // window's to say.

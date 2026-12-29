@@ -2,7 +2,7 @@
 title: Keyboard shortcuts
 ---
 
-On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lists them. A browser [keeps some](./browser#keyboard).
+On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. A browser [keeps some](./browser#keyboard).
 
 ## App
 
@@ -31,7 +31,8 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
 | <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
-| <kbd>Escape</kbd> | Close the completion menu, cancel an unchanged edit, or stop the turn |
+| <kbd>Escape</kbd> | Close the menu, cancel an unchanged edit, or stop the turn |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | [Add the selection](./files-and-changes#add-to-prompt) |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
 ## Approvals, plans and questions
@@ -58,7 +59,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll it, from the composer too, unless the text there scrolls |
 | <kbd>Alt</kbd>+<kbd>Up</kbd>, <kbd>Alt</kbd>+<kbd>Down</kbd> | Go to the previous or next turn |
 | <kbd>Alt</kbd>+<kbd>U</kbd>, or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> on macOS | Next [waiting question](./replies) |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> go through the matches, <kbd>Escape</kbd> closes. With no session open, it goes to **Filter sessions** |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> go through matches, <kbd>Escape</kbd> closes. With no session open: **Filter sessions** |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search conversations |
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom; <kbd>Ctrl</kbd>+<kbd>C</kbd> copies the image; <kbd>Escape</kbd> closes it.

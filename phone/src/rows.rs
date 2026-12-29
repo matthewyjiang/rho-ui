@@ -1,5 +1,7 @@
 //! The sidebar below the home header. Search never changes the saved folds.
 
+mod moves;
+
 use crate::design::{BODY, Icon, PART, SIBLING, SMALL, added, icon, quiet, removed};
 use crate::{live::Live, search::Filter};
 use nsh_base::{button, theme};
@@ -28,14 +30,7 @@ pub fn rows(
 ) -> impl IntoElement {
     let live = use_context::<Live>().unwrap();
     let folded = signal(false);
-    let now = signal(std::time::SystemTime::now());
-    effect(move || {
-        if lifecycle() == nsh_core::platform::Lifecycle::Active {
-            let refresh = move || now.set(std::time::SystemTime::now());
-            refresh();
-            set_interval(std::time::Duration::from_secs(60), refresh);
-        }
-    });
+    let now = minute_clock();
     let lines = computed(move || {
         let filter = filter.get();
         let searching = !query.get().is_empty();
@@ -119,7 +114,8 @@ pub fn rows(
             lines
         })
     });
-    list(
+    let actions = moves::Actions::new(live);
+    let list = list(
         move || lines.with(Vec::len),
         move |at| {
             dynamic(move || {
@@ -161,7 +157,7 @@ pub fn rows(
                                     move || open(row.clone()),
                                 ));
                             } else {
-                                cell = cell.child(session(row, label, compact, open, now));
+                                cell = cell.child(session(row, label, compact, open, now, actions));
                             }
                         }
                     }
@@ -173,10 +169,15 @@ pub fn rows(
     )
     .keys(move || lines.with(|lines| lines.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()))
     .estimated_item_size(scale(px(60.)))
-    .content_padding_bottom(move || keyboard_height() + controls.get())
+    .content_padding_bottom(move || keyboard_height() + controls.get() + actions.height.get())
     .flex_1()
     .test_id("home-list")
-    .on_scroll(move |event: &ScrollEvent| scrolled.set(event.offset.y > Points::ZERO))
+    .on_scroll(move |event: &ScrollEvent| scrolled.set(event.offset.y > Points::ZERO));
+    view()
+        .flex_1()
+        .child(list)
+        .child(actions.sheet())
+        .child(actions.feedback(controls))
 }
 
 fn scale(size: Points) -> Points {
@@ -242,11 +243,13 @@ fn session(
     compact: bool,
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
+    actions: moves::Actions,
 ) -> impl IntoElement {
     let title = record.title.clone();
     let target = record.clone();
-    let row = button()
-        .accessibility_label(title.clone())
+    let row = actions
+        .row(&record)
+        .label(title.clone())
         .on_press(move || open(target.clone()))
         .px(px(16.0));
     let title = text(title)
@@ -256,6 +259,27 @@ fn session(
         .truncate();
     let mark = record.projects.first().map(|name| project_mark(name));
     if compact {
+        let mounted = std::time::SystemTime::now();
+        let trailing = dynamic(move || {
+            let Some(wakes) = record.wakes else {
+                return status(record.status.as_ref(), record.updated, now).into_element();
+            };
+            let seconds = wakes - unix(now.get().max(mounted));
+            if seconds <= 0 {
+                return status(record.status.as_ref(), record.updated, now).into_element();
+            }
+            view()
+                .flex_row()
+                .items_center()
+                .gap(PART)
+                .child(
+                    image(asset!("rows/snooze.svg"))
+                        .size(scale(SMALL))
+                        .tint_color(quiet),
+                )
+                .child(text(remaining(seconds)).text_size(SMALL).text_color(quiet))
+                .into_element()
+        });
         return row
             .min_h(scale(px(44.0)))
             .flex_row()
@@ -263,14 +287,25 @@ fn session(
             .gap(scale(SIBLING))
             .children(mark.map(|badge| view().opacity(0.4).child(badge)))
             .child(title.flex_1())
-            .child(status(record.status.as_ref(), record.updated, now));
+            .child(trailing);
     }
     let machine = asset!("rows/laptop.svg");
     row.min_h(scale(px(60.0)))
         .flex_col()
         .justify_center()
         .gap(scale(PART))
-        .child(title)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(PART)
+                .children(record.pinned.then(|| {
+                    image(asset!("rows/pin.svg"))
+                        .size(scale(BODY))
+                        .tint_color(|| theme().primary)
+                }))
+                .child(title.flex_1()),
+        )
         .child(
             view()
                 .flex_row()
@@ -373,12 +408,38 @@ fn status(
         )
 }
 
-fn age(updated: i64, now: std::time::SystemTime) -> String {
-    let now = now
-        .duration_since(std::time::UNIX_EPOCH)
+pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {
+    let now = signal(std::time::SystemTime::now());
+    effect(move || {
+        if lifecycle() == nsh_core::platform::Lifecycle::Active {
+            let refresh = move || now.set(std::time::SystemTime::now());
+            refresh();
+            set_interval(std::time::Duration::from_secs(60), refresh);
+        }
+    });
+    now
+}
+
+fn remaining(seconds: i64) -> String {
+    let minutes = (seconds.max(0) + 59) / 60;
+    match minutes {
+        1 => "1 minute".into(),
+        60 => "1 hour".into(),
+        1440 => "1 day".into(),
+        n if n % 60 == 0 => format!("{} hours", n / 60),
+        n if n > 60 => format!("{}h {}m", n / 60, n % 60),
+        n => format!("{n} minutes"),
+    }
+}
+
+fn unix(now: std::time::SystemTime) -> i64 {
+    now.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
-    let seconds = now.saturating_sub(updated);
+        .as_secs() as i64
+}
+
+pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
+    let seconds = unix(now).saturating_sub(updated);
     match seconds {
         ..60 => "now".into(),
         60..3600 => format!("{}m", seconds / 60),

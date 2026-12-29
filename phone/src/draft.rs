@@ -120,7 +120,7 @@ impl Draft {
                     s.reasoning = s.reasoning.filter(|level| s.levels.contains(level));
                     s.model = to;
                 }
-                Setting::CancelSwitch => (),
+                Setting::OpenPicker | Setting::LoadModels | Setting::CancelSwitch => (),
             }
         });
         None
@@ -402,6 +402,10 @@ fn picker(choices: &StartChoices) -> Option<SessionSettings> {
             levels: vec![],
         });
     Some(SessionSettings {
+        runtime: Runtime::Rho,
+        summarizes: false,
+        others: Vec::new(),
+        fixed: None,
         mode: choices.mode,
         modes: rho.modes.clone(),
         levels: model.levels.clone(),

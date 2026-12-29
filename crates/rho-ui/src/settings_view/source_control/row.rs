@@ -43,7 +43,10 @@ impl Offer {
                 draft: ForgeDraft::from_entry(entry).map(Box::new),
             };
         }
-        match listed.map(|forge| forge.source) {
+        match listed
+            .filter(|forge| super::is_gh(forge))
+            .map(|forge| forge.source)
+        {
             Some(ForgeSource::BuiltIn) => Self::OwnGh,
             Some(ForgeSource::SignedIn) => Self::Add,
             _ => Self::Nothing,
@@ -132,8 +135,8 @@ fn ask_to_remove(target: &Where, entry: &TableEntry, window: &mut Window, cx: &m
 fn removal(host: &str, place: &str) -> SharedString {
     if takes_adapter(host) {
         format!(
-            "Rho on {place} stops finding pull requests for branches on {host}. Linked ones keep \
-             working only if gh is signed in to {host} there."
+            "Rho on {place} goes back to its built-in forge for {host}, if it has one. Otherwise, \
+             only linked pull requests work, and only if gh is signed in to {host} there."
         )
     } else {
         format!("Rho on {place} goes back to the gh it finds by itself.")

@@ -178,6 +178,37 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Write release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # A patch release can be on a side branch, not an ancestor of this tag.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name')
+          previous=$(printf '%s\n' "$releases" "$TAG" | sort -Vu |
+            awk -v tag="$TAG" '$0 == tag {print last} {last=$0}')
+          : "${previous:?No previous release}"
+          echo "## What's Changed" > notes.md
+          git log --first-parent --reverse --format='%H %ae %s' "$previous..$TAG" | while read -r sha email title; do
+            link="$url/commit/$sha"
+            if [[ $title =~ ^(.*)' (#'([0-9]+)')'$ ]]; then
+              title=${BASH_REMATCH[1]}
+              link="$url/pull/${BASH_REMATCH[2]}"
+            fi
+            credit=
+            if [[ $email =~ ^([0-9]+\+)?([[:alnum:]-]+)@users\.noreply\.github\.com$ &&
+                  ${BASH_REMATCH[2]} != "$GITHUB_REPOSITORY_OWNER" ]]; then
+              credit=" by @${BASH_REMATCH[2]}"
+            fi
+            printf '* %s%s in %s\n' "$title" "$credit" "$link"
+          done >> notes.md
+          printf '\n**Full Changelog**: %s/compare/%s...%s\n' "$url" "$previous" "$TAG" >> notes.md
       - uses: actions/download-artifact@v8
         with:
           pattern: rho-ui-*
@@ -193,7 +224,7 @@ jobs:
           draft=()
           case "$TAG" in *-*) draft=(--draft) ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "rho-ui $TAG" --generate-notes "${draft[@]}" -- *
+            --title "rho-ui $TAG" --notes-file ../notes.md "${draft[@]}" -- *
 
   # Installs the published release with the install scripts, as a user
   # would, so a build the scripts can't install fails here: the tag's

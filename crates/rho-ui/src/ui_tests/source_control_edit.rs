@@ -334,9 +334,25 @@ fn a_row_offers_what_its_forge_takes() {
         (HOST, json!({"command": ["/nonexistent/rho-forge-gitea"]})),
         ("odd.example.com", json!({"gh": "gh", "command": ["other"]})),
     ];
-    let mut ui = open_page("source-control-rows", vec![signed_in, broken], &entries);
+    let codeberg = ListedForge::new(
+        "codeberg.org",
+        "Forgejo",
+        ForgeKind::Adapter {
+            program: HostPath::new("tea"),
+        },
+        ForgeSource::BuiltIn,
+        ForgeState::Missing,
+    );
+    let rows = vec![signed_in, broken, codeberg];
+    let mut ui = open_page("source-control-rows", rows, &entries);
     // Tall enough to draw every forge.
     scale_window(&mut ui, 100, (1024., 1500.));
+    wait_status(&mut ui, "codeberg.org", "Not found");
+    ui.act(|window, _| {
+        assert!(window
+            .try_find("source-control-codeberg.org-menu")
+            .is_none());
+    });
     wait_status(&mut ui, "gitlab.com", "Not working");
     wait_status(&mut ui, HOST, "Not found");
     wait_status(&mut ui, "odd.example.com", "Not in use");

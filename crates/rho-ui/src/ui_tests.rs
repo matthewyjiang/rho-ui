@@ -78,6 +78,7 @@ use crate::{
 };
 
 mod add_setup;
+mod add_to_prompt;
 mod agent_results;
 mod agent_sign_in;
 mod agents;
@@ -97,6 +98,7 @@ mod bridge;
 mod bridge_keys;
 mod browser;
 mod browser_notifications;
+mod changed_files;
 mod claude_children;
 mod claude_leads;
 mod clicked_line;
@@ -2455,19 +2457,19 @@ fn a_sent_message_can_be_selected_copied_and_quoted() {
     ui.shot("selected");
     assert_eq!(copied.as_deref(), Some("list files"));
 
-    ui.wait_until("the add to prompt button", |window, _, _| {
-        is_visible(window, "add-to-prompt")
+    ui.wait_until("its offer", |window, _, _| {
+        is_visible(window, "composer-offer")
     });
-    ui.click("add-to-prompt");
+    ui.click("composer-offer");
     ui.wait_until("the quote above the composer", |window, _, _| {
-        is_visible(window, "composer-quote-1") && !is_visible(window, "add-to-prompt")
+        is_visible(window, "composer-quote-1") && !is_visible(window, "composer-offer")
     });
     assert_eq!(
         ui.composer_text(),
         "",
         "the quote stays out of the text box"
     );
-    // The button put the keyboard in the composer.
+    // The click put the keyboard in the composer.
     ui.act(|window, cx| window.input("explain", cx));
     ui.shot("quoted");
     let app = ui.app.clone();
@@ -4483,8 +4485,8 @@ fn a_tool_call_can_be_selected_and_copied() {
     let copied = ui.select_and_copy(first);
     ui.shot("output");
     assert_eq!(copied.as_deref(), Some("src/0.rs:0: match"));
-    ui.wait_until("the add to prompt button", |window, _, _| {
-        is_visible(window, "add-to-prompt")
+    ui.wait_until("its offer", |window, _, _| {
+        is_visible(window, "composer-offer")
     });
 
     // Across the search's line, which would open it on a click.

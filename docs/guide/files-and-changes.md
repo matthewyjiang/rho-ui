@@ -14,3 +14,10 @@ Files and Changes read the session's folder on its machine when a turn ends, whe
 - **A folder outside any repository** shows the changes of the repositories in it, grouped, up to two folders down. Hidden folders and symlinks are passed over. All of them share the 8 MiB, in order of name.
 - **Files lists only the session's folder.** A file in an added directory, or one `.gitignore` excludes, still opens from a [file link](./file-links), but the tree has no row for it, unless it holds unsaved text.
 - **A side chat's turns don't refresh them.** The session's turns do.
+
+## Add to prompt
+
+Lines you add to a message from Files or Changes carry their path and line numbers.
+
+- **Lines a change removed** are marked as removed, since the agent can't find them in the file. Unsaved text is marked as unsaved.
+- **Over 64 KB**, only the path and line numbers go in, and the agent reads the rest from the file. Removed and unsaved lines always go in whole.

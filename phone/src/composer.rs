@@ -242,16 +242,7 @@ pub(crate) fn compose(
         .child(dynamic(move || {
             let status = settings.with(|s| {
                 let s = s.as_ref()?;
-                s.error.clone().or_else(|| {
-                    s.switching.as_ref().map(|target| {
-                        let when = if s.waiting {
-                            "After this turn"
-                        } else {
-                            "Switching"
-                        };
-                        format!("{when} · {}", target.label)
-                    })
-                })
+                s.error.clone()
             });
             status.map(|message| {
                 text(message)

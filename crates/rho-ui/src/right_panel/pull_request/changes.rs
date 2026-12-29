@@ -1,54 +1,41 @@
-//! The Changes tab of a pull request: its files ([`files`]) and their diff
-//! ([`ChangesView`]), read when the tab first shows
+//! The Changes tab of a pull request: its files and their diff
+//! ([`ChangedFiles`]), read when the tab first shows
 //! ([`PullRequests::read_changes`]) and kept with the PR's tab. New commits
 //! change nothing on screen: a line says they came, over Refresh. What it
 //! doesn't show, it says.
-//!
-//! The list stands beside the diff where there is room, and else opens in
-//! its place from the line that sums the changes up.
 
-mod files;
 mod found;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     diff::{DiffLinePosition, DiffSide},
     h_flex,
-    list::{List, ListState},
     spinner::Spinner,
-    v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Rems, Render, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::PullRequestId;
 
 pub(super) use self::found::grouped;
-use self::{
-    files::FileList,
-    found::{Found, Parsed},
-};
+use self::found::{Found, Parsed};
 use crate::{
     design::{space, TOOL},
     machines::MachineId,
     pull_requests::{site_name, PullRequests},
     right_panel::{
-        diff::{line_counts, AtFile, ChangesView, LineGone, PATCH_LIMIT},
-        failed_read, message, message_with_action,
+        changed_files::{ChangedFiles, Picked},
+        diff::{line_counts, LineGone, PATCH_LIMIT},
+        failed_read,
+        links::TabLinks,
+        message, message_with_action,
     },
 };
-
-/// The narrowest tab with the list beside the diff: 25 rem are left for the
-/// diff, as wide as the panel opens.
-const WIDE: Rems = rems(42.);
-
-/// How wide the list is there.
-const LIST: Rems = rems(17.);
 
 /// What is said of a thread whose line the changes don't have.
 const LINE_GONE: &str = "That line isn't in these changes any more.";
@@ -68,6 +55,7 @@ pub(super) struct About {
     /// The other repositories it changes.
     pub(super) others: Vec<String>,
     pub(super) inset: Rems,
+    pub(super) links: TabLinks,
 }
 
 /// What the tab shows.
@@ -126,26 +114,18 @@ pub(super) struct Changes {
     prs: Entity<PullRequests>,
     id: PullRequestId,
     about: About,
-    view: Entity<ChangesView>,
-    list: Entity<ListState<FileList>>,
+    files: Entity<ChangedFiles>,
     status: Status,
     newer: Newer,
     /// The place to go to once the changes are read.
     sought: Option<CodePlace>,
     /// Why it isn't at the place last sought.
     astray: Option<SharedString>,
-    /// Whether the list shows in the diff's place, where it is narrow.
-    is_listing: bool,
-    is_wide: bool,
-    /// The file the list marks: the one the diff starts in.
-    marked: Option<SharedString>,
-    /// Whether the list has yet to mark it.
-    is_unmarked: bool,
     /// The read under way; a newer one replaces it.
     load: Option<Task<()>>,
     /// The machine and the connection the last read was asked on.
     asked_on: Option<(MachineId, u64)>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Changes {
@@ -156,35 +136,31 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let view = cx.new(|cx| ChangesView::of_pull_request(about.inset, cx));
-        let files = FileList::new(cx.weak_entity());
-        let list = cx.new(|cx| ListState::new(files, window, cx));
+        let files = cx.new(|cx| {
+            ChangedFiles::of_pull_request(&id, about.inset, about.links.clone(), window, cx)
+        });
         let subscriptions = [
-            cx.subscribe(&view, |this, _, AtFile(path), cx| {
-                this.marked = Some(path.clone());
-                this.is_unmarked = true;
+            cx.subscribe(&files, |this, _, Picked, cx| {
+                this.astray = None;
                 cx.notify();
             }),
-            cx.subscribe(&view, |this, _, LineGone, cx| {
+            cx.subscribe(&files, |this, _, LineGone, cx| {
                 this.astray = Some(LINE_GONE.into());
                 cx.notify();
             }),
+            // The line over them opens their list.
+            cx.observe(&files, |_, _, cx| cx.notify()),
             cx.observe(&prs, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             prs,
             id,
             about,
-            view,
-            list,
+            files,
             status: Status::Loading,
             newer: Newer::No,
             sought: None,
             astray: None,
-            is_listing: false,
-            is_wide: false,
-            marked: None,
-            is_unmarked: false,
             load: None,
             asked_on: None,
             _subscriptions: subscriptions,
@@ -198,7 +174,9 @@ impl Changes {
         if self.about == about {
             return;
         }
-        self.view.update(cx, |view, _| view.set_inset(about.inset));
+        let inset = about.inset;
+        self.files
+            .update(cx, |files, cx| files.set_inset(inset, cx));
         self.about = about;
         cx.notify();
     }
@@ -218,12 +196,11 @@ impl Changes {
             // It may be able to by now.
             self.status = Status::Loading;
         }
-        let repository = self.id.name.clone();
         let executor = cx.background_executor().clone();
         self.load = Some(cx.spawn(async move |this, cx| {
             let parsed = match read.await {
                 Ok(Some(changes)) => {
-                    let parse = async move { Parsed::of(&changes, &repository) };
+                    let parse = async move { Parsed::of(&changes) };
                     let parsed = executor.spawn(parse).await;
                     parsed.map(Some).map_err(SharedString::from)
                 }
@@ -260,26 +237,18 @@ impl Changes {
 
     /// Shows what was read. The same patch leaves the diff alone.
     fn show(&mut self, parsed: Parsed, cx: &mut Context<'_, Self>) {
-        let Parsed {
-            found,
-            group,
-            sections,
-        } = parsed;
+        let Parsed { found, group } = parsed;
         let same = matches!(&self.status, Status::Ready { found: old, .. }
-            if old.digest == found.digest);
+            if old.digest == found.digest && old.left_out == found.left_out);
         if !same {
             let groups = if group.files.is_empty() {
                 Vec::new()
             } else {
                 vec![group]
             };
-            self.view.update(cx, |view, cx| view.set_groups(groups, cx));
+            self.files
+                .update(cx, |files, cx| files.set(groups, &found.left_out, cx));
         }
-        self.list.update(cx, |list, cx| {
-            list.delegate_mut().set_sections(sections);
-            cx.notify();
-        });
-        self.is_unmarked = true;
         self.load = None;
         self.newer = Newer::No;
         self.status = Status::Ready {
@@ -342,59 +311,6 @@ impl Changes {
         }
     }
 
-    /// Has the list mark the file the diff starts in, in sight there.
-    fn mark(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(path) = self.marked.clone() else {
-            return;
-        };
-        self.is_unmarked = false;
-        self.list.update(cx, |list, cx| {
-            let row = list.delegate().row_of(&path);
-            list.set_selected_index(row, window, cx);
-            if let Some(row) = row {
-                list.scroll_to_item(row, ScrollStrategy::Nearest, window, cx);
-            }
-            cx.notify();
-        });
-    }
-
-    /// Shows the file at `path` in the diff, as the user picked it.
-    fn pick(&mut self, path: SharedString, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.astray = None;
-        self.is_listing = false;
-        self.view.update(cx, |view, cx| view.go_to(path, None, cx));
-        self.view.update(cx, |view, cx| view.focus(window, cx));
-        cx.notify();
-    }
-
-    /// Opens the list in the diff's place, or closes it.
-    fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.is_listing {
-            self.close_files(window, cx);
-            return;
-        }
-        self.is_listing = true;
-        self.is_unmarked = true;
-        self.list.update(cx, |list, cx| list.focus(window, cx));
-        cx.notify();
-    }
-
-    /// Whether the list shows in the diff's place.
-    fn is_listing(&self) -> bool {
-        self.is_listing && !self.is_wide
-    }
-
-    /// Back to the diff, where the list is in its place.
-    fn close_files(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Kit's list forgets its selection on Escape.
-        self.is_unmarked = true;
-        if self.is_listing() {
-            self.is_listing = false;
-            self.view.update(cx, |view, cx| view.focus(window, cx));
-        }
-        cx.notify();
-    }
-
     /// Goes to `place`, at once or once the changes are read. Where that
     /// isn't in them, it says so.
     pub(super) fn lead_to(&mut self, place: CodePlace, cx: &mut Context<'_, Self>) {
@@ -403,8 +319,8 @@ impl Changes {
             return;
         };
         let name = place.path.rsplit('/').next().unwrap_or(&place.path);
-        let view = self.view.read(cx);
-        let files = || view.groups().iter().flat_map(|group| &group.files);
+        let shown = self.files.read(cx);
+        let files = || shown.groups(cx).iter().flat_map(|group| &group.files);
         // A renamed file's thread may be at either of its names.
         let file = files()
             .find(|file| *file.path() == place.path)
@@ -426,8 +342,8 @@ impl Changes {
             Some(DiffLinePosition::new(path.clone(), side, line))
         });
         self.astray = place.is_outdated.then(|| LINE_GONE.into());
-        self.is_listing = false;
-        self.view.update(cx, |view, cx| view.go_to(path, line, cx));
+        self.files
+            .update(cx, |files, cx| files.go_to(path, line, cx));
         cx.notify();
     }
 
@@ -493,10 +409,8 @@ impl Changes {
             .collect()
     }
 
-    /// "32 files changed +2905 −717", which opens the list if that takes
-    /// the diff's place.
-    fn summary(&self, found: &Found, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = cx.theme();
+    /// "32 files changed +2905 −717".
+    fn summary(&self, found: &Found, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let files = match found.files {
             1 => "1 file changed".to_owned(),
             count => format!("{} files changed", grouped(count)),
@@ -510,52 +424,20 @@ impl Changes {
             files.clone()
         };
         let line = h_flex()
-            .w_full()
-            .gap(space::SIBLING)
-            .text_sm()
             .child(files)
             .when(is_whole, |this| this.child(line_counts(added, deleted, cx)));
-        let bar = div()
+        div()
             .flex_shrink_0()
             .border_b_1()
-            .border_color(theme.border);
-        let has_diff = !self.view.read(cx).groups().is_empty();
-        if self.is_wide || !has_diff {
-            return bar
-                .id("pull-request-files")
-                .test_support()
-                .aria_label(label)
-                .flex()
-                .items_center()
-                .h_10()
-                .px(self.about.inset)
-                .child(line)
-                .into_any_element();
-        }
-        let chevron = if self.is_listing {
-            Lucide::ChevronDown
-        } else {
-            Lucide::ChevronRight
-        };
-        bar.child(
-            Button::new("pull-request-files")
-                .ghost()
-                .w_full()
-                .h_10()
-                .px(self.about.inset)
-                .rounded(gpui_kit::Pixels::ZERO)
-                .accessibility_label(label)
-                .aria_expanded(self.is_listing)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)))
-                .child(
-                    line.child(
-                        Icon::new(chevron)
-                            .xsmall()
-                            .text_color(theme.muted_foreground),
-                    ),
-                ),
-        )
-        .into_any_element()
+            .border_color(cx.theme().border)
+            .child(ChangedFiles::summary(
+                &self.files,
+                "pull-request-files",
+                label,
+                line,
+                window,
+                cx,
+            ))
     }
 
     /// Opens the pull request's page, for what doesn't show here.
@@ -573,75 +455,26 @@ impl Changes {
 
     /// The files and their diff, or what there is of them.
     fn body(&self, found: &Found, cx: &Context<'_, Self>) -> AnyElement {
-        let has_diff = !self.view.read(cx).groups().is_empty();
-        let has_files = has_diff || !found.left_out.is_empty();
-        if !has_files {
-            return if found.files == 0 {
-                message("No changes", None)
-            } else {
-                // The line over it leads to the pull request's page.
-                message("No files to show", None)
-            };
-        }
-        let inset = self.about.inset;
-        let beside = has_diff && self.is_wide;
-        // The rows pad themselves by 8 px, for their background.
-        let list = List::new(&self.list)
-            .pl(rems(inset.0 - 0.5))
-            .pr(if beside {
-                rems(0.5)
-            } else {
-                rems(inset.0 - 0.5)
-            })
-            .pb_3();
-        let list = div()
-            .id("pull-request-file-list")
-            .test_support()
-            .h_full()
-            .child(list);
-        let diff = || div().flex_1().min_w_0().h_full().child(self.view.clone());
-        let body = h_flex().size_full().items_stretch();
-        if beside {
-            body.child(
-                list.flex_shrink_0()
-                    .w(LIST)
-                    .border_r_1()
-                    .border_color(cx.theme().border),
-            )
-            .child(diff())
-        } else if self.is_listing || !has_diff {
-            body.child(list.w_full())
+        if !self.files.read(cx).is_empty(cx) {
+            self.files.clone().into_any_element()
+        } else if found.files == 0 {
+            message("No changes", None)
         } else {
-            body.child(diff())
+            // The line over it leads to the pull request's page.
+            message("No files to show", None)
         }
-        .into_any_element()
-    }
-
-    /// `this`, as wide as the tab, which [`Self::is_wide`] goes by.
-    fn measured(&self, this: gpui_kit::Div, cx: &Context<'_, Self>) -> gpui_kit::Div {
-        let (view, was_wide) = (cx.weak_entity(), self.is_wide);
-        this.on_prepaint(move |bounds, window, _| {
-            let is_wide = bounds.size.width >= WIDE.to_pixels(window.rem_size());
-            if is_wide != was_wide {
-                window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.is_wide = is_wide;
-                        cx.notify();
-                    });
-                });
-            }
-        })
     }
 
     /// What it shows, for UI tests.
     #[cfg(test)]
     pub(super) fn seen(&self, cx: &App) -> SeenChanges {
-        let (top, folded) = self.view.read(cx).place(cx);
+        let files = self.files.read(cx);
+        let (top, folded) = files.diff_place(cx);
         SeenChanges {
-            listed: self.list.read(cx).delegate().paths(),
+            listed: files.listed(cx),
             top,
             folded,
-            marked: self.marked.as_ref().map(ToString::to_string),
+            marked: files.marked(cx),
         }
     }
 }
@@ -649,11 +482,7 @@ impl Changes {
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.follow(cx);
-        if self.is_unmarked {
-            self.mark(window, cx);
-        }
-        let tab = self
-            .measured(v_flex(), cx)
+        let tab = v_flex()
             .id("pull-request-changes")
             .test_support()
             .size_full();
@@ -678,7 +507,7 @@ impl Render for Changes {
             }
             Status::Ready { found, failed } => (found, failed.as_ref()),
         };
-        tab.child(self.summary(found, cx))
+        tab.child(self.summary(found, window, cx))
             .children(self.notices(found, failed, cx))
             .child(div().flex_1().min_h_0().child(self.body(found, cx)))
     }

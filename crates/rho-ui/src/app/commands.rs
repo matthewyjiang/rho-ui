@@ -10,12 +10,15 @@ use gpui_kit::component::{
     WindowExt as _,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, Context, ParentElement as _, SharedString, Styled as _, Window,
+    Action, App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _,
+    Window,
 };
 
 use super::{Pane, RhoApp};
+use crate::composer::Quotes as _;
 use crate::panels::Panels;
-use crate::right_panel::{OpenPanel, OpenSurface, Surface};
+use crate::right_panel::{OpenPanel, OpenSurface, PanelLayout, Surface};
+use crate::session_view::SessionView;
 use crate::title_bar::ProjectCard;
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextNeedsYou,
@@ -39,6 +42,35 @@ impl RhoApp {
                 Pane::Session(view) => view.read(cx).has_prompt(),
                 Pane::Empty => false,
             }
+    }
+
+    /// The view on screen whose message box offers what is selected.
+    fn offering(&self, cx: &App) -> Option<Entity<SessionView>> {
+        let session = match &self.pane {
+            Pane::Session(view) => Some(view.clone()),
+            Pane::Draft(_) | Pane::Empty => None,
+        };
+        let panel = self.panel.read(cx);
+        let side_chat = panel.side_chat().filter(|_| PanelLayout::get(cx));
+        let mut views = side_chat.into_iter().chain(session);
+        views.find(|view| {
+            let composer = view.read(cx).composer(cx);
+            composer.is_some_and(|composer| composer.read(cx).has_offer())
+        })
+    }
+
+    /// Adds what is selected to the message whose box offers it, brought in
+    /// sight.
+    pub(super) fn add_to_prompt(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.offering(cx) else {
+            return cx.propagate();
+        };
+        if self.panel.read(cx).side_chat().as_ref() != Some(&view) {
+            self.uncover(window, cx);
+        }
+        if let Some(composer) = view.read(cx).composer(cx) {
+            crate::composer::add_to_prompt(&composer, window, cx);
+        }
     }
 
     /// Opens the card of the title bar's projects for the keyboard, or

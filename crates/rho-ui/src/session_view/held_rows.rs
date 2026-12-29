@@ -52,16 +52,16 @@ pub(super) struct HeldRows {
     /// the frame after shows what it selected.
     drag: Option<Drag>,
     /// Whether Kit left the selection alone at the press under way, as one
-    /// on the "Add to prompt" button.
+    /// on the composer's offer to quote it.
     press_kept: bool,
 }
 
 /// Where the press that began the selection was, and where it is now.
 struct Ends {
-    anchor: End,
+    anchor: Entity<TextViewState>,
     /// Where the press that made the anchor was.
     began: Began,
-    cursor: End,
+    cursor: Entity<TextViewState>,
     reach: Reach,
     /// What was selected of the two ends' texts as the button was let go.
     /// It stays, or what is selected isn't certain any more.
@@ -140,25 +140,12 @@ fn pressed_in(cx: &App) -> Option<EntityId> {
     cx.try_global::<PressedIn>()?.0
 }
 
-/// An end of the selection: the text holding it, and where in the text.
-#[derive(Clone)]
-struct End {
-    text: Entity<TextViewState>,
-    offset: Point<Pixels>,
-}
-
-impl End {
-    fn position(&self, cx: &App) -> Point<Pixels> {
-        self.text.read(cx).bounds().origin + self.offset
-    }
-}
-
 impl Ends {
     /// What is selected of the two texts, but for white space: an empty table
     /// cell gives a space or nothing, by whether the table was painted.
     fn selected_now(&self, cx: &App) -> [String; 2] {
         [&self.anchor, &self.cursor].map(|end| {
-            let text = end.text.read(cx).selected_text();
+            let text = end.read(cx).selected_text();
             text.split_whitespace().collect()
         })
     }
@@ -206,11 +193,6 @@ impl HeldRows {
                 .as_ref()
                 .is_some_and(|ends| ends.reach != Reach::Nothing)
     }
-
-    /// Where the list is, for what must stay inside it.
-    pub(super) fn area(&self) -> Bounds<Pixels> {
-        self.area
-    }
 }
 
 fn is_selected(text: &Entity<TextViewState>, cx: &App) -> bool {
@@ -218,10 +200,10 @@ fn is_selected(text: &Entity<TextViewState>, cx: &App) -> bool {
 }
 
 impl SessionView {
-    /// The end a press or drag at `at` makes, as Kit's `endpoint` finds it:
-    /// in the smallest text there, else the last that starts above, else the
-    /// first. Also whether it is in that text.
-    fn end_at(&self, at: Point<Pixels>, cx: &App) -> Option<(End, bool)> {
+    /// The text that holds the end a press or drag at `at` makes, as Kit's
+    /// `endpoint` finds it: the smallest there, else the last that starts above,
+    /// else the first. Also whether it is in that text.
+    fn end_at(&self, at: Point<Pixels>, cx: &App) -> Option<(Entity<TextViewState>, bool)> {
         let entries = self.loading.drawn(&self.session)?;
         let rows = self.held_rows.borrow();
         let (mut inside, mut above, mut first) = (None, None, None);
@@ -255,12 +237,8 @@ impl SessionView {
                 }
             }
         }
-        let (text, bounds) = inside.or(above).or(first)?;
-        let end = End {
-            text: text.clone(),
-            offset: at - bounds.origin,
-        };
-        Some((end, inside.is_some()))
+        let (text, _) = inside.or(above).or(first)?;
+        Some((text.clone(), inside.is_some()))
     }
 
     /// Starts over at a Shift press, `drag`, if Kit did: it forgets an anchor
@@ -287,7 +265,7 @@ impl SessionView {
         // known here may still be there, and the next is no surer for it.
         let old = old.filter(|old| {
             matches!(old.began, Began::Elsewhere | Began::Moved)
-                || self.any_drawn(|text| *text == old.anchor.text)
+                || self.any_drawn(|text| *text == old.anchor)
         });
         let mut rows = self.held_rows.borrow_mut();
         // Kit starts over there, even with Shift.
@@ -303,8 +281,8 @@ impl SessionView {
             let began = match drag.began {
                 // A step's text is longer than what of it shows, so this may
                 // be a press on the line of the step after.
-                Began::Text if self.transcript.may_clip(&cursor.text) => Began::Blank,
-                Began::Blank if is_inside && !self.transcript.may_clip(&cursor.text) => Began::Text,
+                Began::Text if self.transcript.may_clip(&cursor) => Began::Blank,
+                Began::Blank if is_inside && !self.transcript.may_clip(&cursor) => Began::Text,
                 began => began,
             };
             let (anchor, began) =
@@ -325,6 +303,24 @@ impl SessionView {
         drop(rows);
         if is_blank && self.may_grow_at(drag.pointer) {
             self.leave_to_kit();
+        }
+    }
+
+    /// Offers what Select All selected, once its key is let go: any other key
+    /// leaves the offer there is.
+    pub(super) fn offer_all_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.offers_quote(cx.entity_id(), cx) {
+            self.offer_selected(window, cx);
+        }
+    }
+
+    /// Offers what is selected, if any of it is here: a side chat hears the same
+    /// fingers and keys.
+    fn offer_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let is_ours =
+            self.held_rows.borrow().is_let_go() && self.any_drawn(|text| is_selected(text, cx));
+        if is_ours && self.selects_text(window, cx) {
+            self.offer_quote(window, cx);
         }
     }
 
@@ -398,7 +394,7 @@ impl SessionView {
     fn may_grow_at(&self, at: Point<Pixels>) -> bool {
         let rows = self.held_rows.borrow();
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
-        let cursor = rows.ends.as_ref().map(|ends| &ends.cursor.text);
+        let cursor = rows.ends.as_ref().map(|ends| &ends.cursor);
         let above = rows.drawn.iter().rev();
         let mut above = above
             .skip_while(|(_, bounds)| bounds.top() > at.y)
@@ -455,7 +451,7 @@ impl SessionView {
             let drawn = rows.all_drawn().find(holds);
             drawn.or_else(|| self.transcript.item_of(text))
         };
-        let (anchor, cursor) = (item_of(&ends.anchor.text)?, item_of(&ends.cursor.text)?);
+        let (anchor, cursor) = (item_of(&ends.anchor)?, item_of(&ends.cursor)?);
         Some(anchor.min(cursor)..=anchor.max(cursor))
     }
 
@@ -545,7 +541,7 @@ impl SessionView {
         let texts: Vec<_> = texts
             .flat_map(|&item| self.transcript.texts_at(item, entries))
             .collect();
-        let place = |end: &End| texts.iter().position(|text| **text == end.text);
+        let place = |end: &Entity<TextViewState>| texts.iter().position(|&text| text == end);
         let (anchor, cursor) = (place(&ends.anchor)?, place(&ends.cursor)?);
         // Those after the anchor, up to the cursor's.
         let (span, between) = if anchor < cursor {
@@ -613,28 +609,6 @@ impl SessionView {
     pub(super) fn selects_text(&self, window: &mut Window, cx: &mut App) -> bool {
         self.runs_past_view(window, cx)
             || !TextSelection::selected_text(window, cx).trim().is_empty()
-    }
-
-    /// Where a selection's drag ended, if any of the selection is in view.
-    /// None for one that began elsewhere, whose end isn't in the transcript.
-    pub(super) fn selection_in_view(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<Point<Pixels>> {
-        if !TextSelection::has_selection(window, cx)
-            || !self.any_drawn(|text| is_selected(text, cx))
-        {
-            return None;
-        }
-        let rows = self.held_rows.borrow();
-        let ends = rows.ends.as_ref()?;
-        if ends.began == Began::Elsewhere {
-            return None;
-        }
-        let (anchor, cursor) = (ends.anchor.position(cx), ends.cursor.position(cx));
-        let (top, bottom) = (anchor.y.min(cursor.y), anchor.y.max(cursor.y));
-        (top < rows.area.bottom() && bottom > rows.area.top()).then_some(cursor)
     }
 }
 
@@ -824,22 +798,23 @@ impl Holding {
         });
     }
 
-    /// Forgets the ends, and takes "Add to prompt" back, once Kit dropped the
-    /// selection, as it does when the text selected is replaced: a path in it
+    /// Forgets the ends, and takes the composer's offer back, once Kit dropped
+    /// the selection, as it does when the text selected is replaced: a path in it
     /// became a link. One that changed since its drag ended goes too, once
     /// out of view.
     fn forget_dropped(&self, window: &mut Window, cx: &mut App) {
-        let is_due = |view: &SessionView| {
-            let rows = view.held_rows.borrow();
-            // Select All and the button have no ends.
-            rows.is_let_go() && (rows.ends.is_some() || view.offers_quote())
+        let is_due = |view: &Entity<SessionView>, cx: &App| {
+            let this = view.read(cx);
+            let rows = this.held_rows.borrow();
+            // Select All has no ends.
+            rows.is_let_go() && (rows.ends.is_some() || this.offers_quote(view.entity_id(), cx))
         };
-        let Some(view) = self.view.upgrade().filter(|view| is_due(view.read(cx))) else {
+        let Some(view) = self.view.upgrade().filter(|view| is_due(view, cx)) else {
             return;
         };
         window.defer(cx, move |window, cx| {
             // A press may have come since, with ends of its own.
-            if !is_due(view.read(cx)) {
+            if !is_due(&view, cx) {
                 return;
             }
             if view.read(cx).held_items().is_some() && TextSelection::has_selection(window, cx) {
@@ -862,7 +837,8 @@ impl Holding {
             }
             let has_selected = {
                 let rows = view.read(cx).held_rows.borrow();
-                rows.has_selected() || (rows.drag.is_none() && view.read(cx).offers_quote())
+                rows.has_selected()
+                    || (rows.drag.is_none() && view.read(cx).offers_quote(view.entity_id(), cx))
             };
             if has_selected && !TextSelection::has_selection(window, cx) {
                 view.update(cx, |this, cx| {
@@ -873,8 +849,8 @@ impl Holding {
         });
     }
 
-    /// Follows the presses and drags that Kit selects by, and tells the view
-    /// when its "Add to prompt" button is due.
+    /// Follows the presses and drags that Kit selects by, and has the composer
+    /// offer to quote what they select.
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let view = self.view.clone();
         let area = hitbox.id;
@@ -960,9 +936,7 @@ impl Holding {
                 let top = this.transcript.scroller().read(cx).logical_scroll_top();
                 if let Some(drag) = this.held_rows.borrow_mut().held_drag() {
                     drag.scrolled_from = Some((top.item_ix, top.offset_in_item));
-                    return;
                 }
-                this.hide_quote_while_scrolling(window, cx);
             });
         });
     }
@@ -991,7 +965,9 @@ impl Holding {
                 }
                 TouchPhase::Moved => view.read(cx).drag_to(event.position, cx),
                 _ => view.update(cx, |this, cx| {
-                    this.end_drag(window, cx);
+                    if this.end_drag(window, cx).is_some() {
+                        cx.defer_in(window, SessionView::offer_selected);
+                    }
                 }),
             }
         });
@@ -1007,8 +983,13 @@ impl Holding {
             }
         };
         let moved = handle_moved(self.view.clone());
-        window.on_mouse_event(move |_: &TouchDragEvent, phase, window, cx| {
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
             moved(phase, window, cx);
+            let is_let_go = matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled);
+            if let Some(view) = view.upgrade().filter(|_| phase.capture() && is_let_go) {
+                view.update(cx, |_, cx| cx.defer_in(window, SessionView::offer_selected));
+            }
         });
         let moved = handle_moved(self.view.clone());
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -1029,15 +1010,11 @@ impl Holding {
                 // One from another transcript or panel is not ours.
                 let is_ours = match this.end_drag(window, cx) {
                     Some(_) => pressed_in(cx) == Some(cx.entity_id()),
-                    // On the button or the edit menu, but not on the turn rail.
-                    None => {
-                        is_over
-                            && (this.offers_quote()
-                                || TextSelection::touch_selection(window, cx).is_some())
-                    }
+                    // On the edit menu, but not on the turn rail.
+                    None => is_over && TextSelection::touch_selection(window, cx).is_some(),
                 };
                 if is_ours && this.selects_text(window, cx) {
-                    this.offer_quote(Some(event.position), cx);
+                    this.offer_quote(window, cx);
                 }
             });
         });
