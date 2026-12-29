@@ -17,6 +17,7 @@ mod projects;
 #[derive(Clone, PartialEq)]
 struct Destination {
     machine: String,
+    pairing: u64,
     label: String,
     projects: Vec<Project>,
     supports_lead: bool,
@@ -137,6 +138,11 @@ impl Draft {
                 showing.set(true);
                 return;
             };
+            if self.live.client.get().machine_pairing(&target.machine) != Some(target.pairing) {
+                editor.blur();
+                showing.set(true);
+                return;
+            }
             if !self.live.machines().with(|rows| {
                 rows.iter()
                     .any(|r| r.saved.id == target.machine && r.state == ConnectionState::Connected)

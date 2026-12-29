@@ -46,8 +46,12 @@ impl Draft {
                 Some(((matched, project.is_some(), project.and_then(|p| p.used)), &row.saved, project, choices))
             }).max_by_key(|(rank, ..)| *rank);
             if let Some((_, machine, project, choices)) = best {
+                let Some(pairing) = self.live.client.get().machine_pairing(&machine.id) else {
+                    return;
+                };
                 self.select(
                     Destination {
+                        pairing,
                         machine: machine.id.clone(),
                         label: machine.label.clone(),
                         supports_lead: choices.home.is_some(),
@@ -69,16 +73,6 @@ impl Draft {
                 let machine = rows
                     .iter()
                     .find(|r| target.as_ref().is_some_and(|d| d.machine == r.saved.id));
-                if let Some(d) = &target
-                    && self.pending.with(Option::is_some)
-                    && (!self.busy.get()
-                        || machine.is_none_or(|row| row.state != ConnectionState::Connected))
-                {
-                    return view()
-                        .min_h(px(44.))
-                        .justify_center()
-                        .child(status(format!("Waiting for {}", d.label)));
-                }
                 let mut error = self.error.get();
                 if let Some(row) = machine.filter(|r| r.state != ConnectionState::Connected) {
                     error = format!("{} is offline", row.saved.label);
@@ -100,8 +94,20 @@ impl Draft {
                     .items_center()
                     .gap(SIBLING)
                     .active(|s| s.opacity(0.65))
-                    .disabled(move || self.locked())
+                    .disabled(self.busy)
                     .on_press(open);
+                if let Some(d) = &target
+                    && self.pending.with(Option::is_some)
+                    && (!self.busy.get()
+                        || machine.is_none_or(|row| row.state != ConnectionState::Connected))
+                {
+                    let waiting = format!("Waiting for {}", d.label);
+                    return row.child(
+                        pick.accessibility_label(waiting.clone())
+                            .child(status(waiting))
+                            .child(icon(Icon::Open, 14., quiet)),
+                    );
+                }
                 if !error.is_empty() {
                     return row.child(
                         pick.accessibility_label(error.clone())
@@ -196,6 +202,13 @@ impl Draft {
             )
     }
 
+    fn excluded(self, machine: &str) -> bool {
+        self.pending.with(Option::is_some)
+            && self
+                .destination
+                .with(|d| d.as_ref().is_some_and(|d| d.machine == machine))
+    }
+
     fn sheet(self, offers: Offers, showing: Signal<bool>) -> impl IntoElement {
         let query = signal(String::new());
         let folder = signal(None::<(String, Option<String>)>);
@@ -232,8 +245,16 @@ impl Draft {
             }) else {
                 return;
             };
+            let Some(pairing) = self.live.client.get().machine_pairing(&machine) else {
+                return;
+            };
+            if self.busy.get() || self.excluded(&machine) {
+                return;
+            }
+            self.pending.set(None);
             self.select(
                 Destination {
+                    pairing,
                     label,
                     machine,
                     projects,
@@ -362,6 +383,9 @@ impl Draft {
                 let mut projects = Vec::new();
                 for row in &rows {
                     let id = row.saved.id.clone();
+                    if self.excluded(&id) {
+                        continue;
+                    }
                     let Some(Ok(choices)) = map.get(&id) else {
                         continue;
                     };
