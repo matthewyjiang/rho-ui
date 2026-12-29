@@ -241,10 +241,7 @@ impl AttachedFile {
 
     /// The file at `path`, an absolute one, sent whole as `text`.
     pub fn with_text(path: &Path, text: impl Into<Arc<str>>) -> Self {
-        Self {
-            uri: platform::file_uri(path),
-            body: FileBody::Local(Some(text.into())),
-        }
+        Self::picked_text(platform::file_uri(path), text)
     }
 
     /// The file at `path`, an absolute one, sent as a link to it.
@@ -255,12 +252,21 @@ impl AttachedFile {
         }
     }
 
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn from_page(uri: String, text: String) -> Self {
+    /// A picked document or its saved copy. Unlike a resource, its URI
+    /// contains a literal filename, not a query or fragment.
+    pub fn picked_text(uri: String, text: impl Into<Arc<str>>) -> Self {
+        if !uri.contains(['?', '#']) {
+            return Self::resource(uri, text);
+        }
         Self {
             uri,
             body: FileBody::Local(Some(text.into())),
         }
+    }
+
+    /// Whether restoring this inline document needs a literal name.
+    pub fn has_literal_name(&self) -> bool {
+        matches!(self.body, FileBody::Local(Some(_)))
     }
 
     /// A resource of an MCP server, sent whole as `text` under its `uri`,

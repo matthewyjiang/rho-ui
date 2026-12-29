@@ -592,6 +592,10 @@ fn attached(kind: &str, name: String, data: Vec<u8>) -> Option<Attached> {
     let whole = match kind {
         "path" => return Some(Attached::ByPath(platform::path_from_bytes(&data))),
         "image" => Attachment::Image(Image::new(ImageFormat::from_mime_type(&name)?, data)),
+        "picked-text" => Attachment::File(AttachedFile::picked_text(
+            name,
+            String::from_utf8(data).ok()?,
+        )),
         "text" => Attachment::File(AttachedFile::resource(name, String::from_utf8(data).ok()?)),
         "daemon" => Attachment::File(AttachedFile::on_daemon(
             name,
@@ -611,7 +615,14 @@ fn columns(attached: &Attached) -> Option<(&'static str, &str, Cow<'_, [u8]>)> {
             ("image", image.format().mime_type(), image.bytes().into())
         }
         Attached::Whole(Attachment::File(file)) => match (file.text(), file.daemon_path()) {
-            (Some(text), _) => ("text", file.uri(), text.as_bytes().into()),
+            (Some(text), _) => {
+                let kind = if file.has_literal_name() {
+                    "picked-text"
+                } else {
+                    "text"
+                };
+                (kind, file.uri(), text.as_bytes().into())
+            }
             (None, Some(path)) => ("daemon", file.uri(), path.as_bytes().into()),
             (None, None) => return None,
         },
@@ -678,6 +689,34 @@ fn write_inputs(db: &StateDb, whose: &Whose) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved pick and a resource can have identical URIs but different names.
+    #[test]
+    fn only_picked_text_keeps_literal_query_and_fragment_characters() {
+        let uri = "file:///Küste 2?#.txt";
+        let plain = AttachedFile::with_text(std::path::Path::new("/notes.txt"), "notes");
+        for (file, kind, label) in [
+            (plain, "text", "notes.txt"),
+            (
+                AttachedFile::picked_text(uri.into(), "notes"),
+                "picked-text",
+                "Küste 2?#.txt",
+            ),
+            (
+                AttachedFile::resource(uri.into(), "notes"),
+                "text",
+                "Küste 2",
+            ),
+        ] {
+            let original = Attached::Whole(Attachment::File(file));
+            let (stored, name, data) = columns(&original).expect("stored text");
+            assert_eq!(stored, kind);
+            let restored =
+                attached(stored, name.to_owned(), data.into_owned()).expect("restored text");
+            assert_eq!(restored, original);
+            assert_eq!(restored.name().as_deref(), Some(label));
+        }
+    }
 
     /// Each kind of attachment, and a message that may have been sent, read
     /// back as written; one machine's going leaves the other's.

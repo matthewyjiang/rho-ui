@@ -113,7 +113,7 @@ impl SelectedFile {
 
     /// The file sent whole as `text`.
     pub fn with_text(self, text: String) -> AttachedFile {
-        AttachedFile::from_page(self.source.uri(), text)
+        AttachedFile::picked_text(self.source.uri(), text)
     }
 
     /// The file uploaded on Send.
