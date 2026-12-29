@@ -45,7 +45,7 @@ impl Draft {
     pub fn new(live: Live) -> Self {
         Self {
             live,
-            text: signal(String::new()),
+            text: signal(crate::saved::BoxId::New.restore()),
             attachments: crate::attachments::Attachments::new(),
             destination: signal(None),
             lead: signal(false),
@@ -192,6 +192,9 @@ impl Draft {
                             };
                             self.text.set(String::new());
                             self.reset();
+                            if crate::saved::BoxId::New.save("").is_err() {
+                                self.error.set("Couldn’t clear draft".into());
+                            }
                             if !self.abandoned.get() {
                                 started(open, title);
                             } else {
@@ -225,7 +228,7 @@ impl Draft {
             .child(self.projects(showing, editor))
             .child(composer::compose(
                 None,
-                (self.text, self.attachments),
+                (self.text, self.attachments, self.error),
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),

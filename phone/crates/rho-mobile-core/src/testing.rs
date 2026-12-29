@@ -405,6 +405,11 @@ fn short_temp_dir() {
 }
 
 impl FakeMachine {
+    /// Let the fake remember started prompts, not just queued messages.
+    pub fn retain_prompt_receipts(&self) {
+        self.daemon.enable_uploads();
+    }
+
     /// Pause at one stage of a start.
     pub fn hold(&self, stage: Answers) {
         self.daemon.hold(stage);

@@ -34,6 +34,18 @@ impl Submission {
             .map(|a| a.as_ref().clone())
             .collect()
     }
+
+    pub(crate) fn receipt<'a>(&self, kept: bool, draft: &'a str) -> Option<&'a str> {
+        if self.text.is_empty() {
+            return None;
+        }
+        if kept && self.attachments.is_empty() {
+            return Some(draft);
+        }
+        // An ordinary prompt stays in the editor. A replacement is a new draft.
+        ((kept || self.turn.is_none()) && self.text == draft).then_some("")
+    }
+
     fn matches(&self, text: &str, attachments: &[Arc<OutgoingAttachment>]) -> bool {
         self.text == text && self.attachments == attachments
     }
@@ -65,6 +77,14 @@ fn matching(waiting: &[String], text: &str) -> usize {
         .count()
 }
 
+pub(crate) fn joined(mut first: String, later: &str) -> String {
+    if !later.is_empty() {
+        first.push_str("\n\n");
+        first.push_str(later);
+    }
+    first
+}
+
 #[derive(Clone, Copy)]
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
@@ -84,6 +104,8 @@ pub struct Open {
     pub details: Signal<bool>,
     pub(crate) client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
+    pairing: Option<u64>,
+    untouched: Signal<bool>,
     retry: Signal<Option<Arc<Submission>>>,
     sending: Signal<Option<usize>>,
 }
@@ -97,11 +119,18 @@ impl PartialEq for Open {
 
 impl Open {
     pub fn new(client: Signal<Arc<Client>>, machine: String, id: String) -> Self {
+        let text = crate::saved::BoxId::Session {
+            machine: machine.clone(),
+            session: id.clone(),
+        }
+        .restore();
         Self {
+            untouched: signal(true),
+            pairing: client.get().machine_pairing(&machine),
             client,
             target: signal((machine, id)),
             timeline: signal(None),
-            draft: signal(String::new()),
+            draft: signal(text),
             attachments: crate::attachments::Attachments::new(),
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
@@ -228,6 +257,40 @@ impl Open {
             .then(|| send.text.clone())
     }
 
+    pub(crate) fn confirmed_after_restart(self, text: String) {
+        if self.untouched.get() {
+            self.draft.set(text);
+        }
+    }
+
+    pub(crate) fn edit(self, text: &str) {
+        // Kept steers own a separate bubble. Other sends lose the editor on edit.
+        if self.sending.with(Option::is_none) {
+            self.retry.set(None);
+        }
+        self.save(text);
+        self.draft.set(text.to_owned());
+    }
+
+    fn save(self, text: &str) {
+        self.untouched.set(false);
+        let (machine, session) = self.target.get();
+        if self.client.get().machine_pairing(&machine) != self.pairing {
+            return;
+        }
+        let target = crate::saved::BoxId::Session { machine, session };
+        let kept = self.sending.with(Option::is_some);
+        let saved = if let Some(send) = self.retry.get()
+            && let Some(later) = send.receipt(kept, text)
+        {
+            target.sending(&send.text, &send.key, later)
+        } else {
+            target.save(text)
+        };
+        if saved.is_err() {
+            self.error.set("Couldn’t save draft".into());
+        }
+    }
     fn received(self, send: &Submission) {
         if !self.attachments.loading()
             && send.matches(&self.draft.get(), &self.attachments.snapshot())
@@ -237,17 +300,11 @@ impl Open {
         }
     }
 
-    fn give_back(self, mut text: String) {
-        if text.is_empty() {
-            return;
+    fn give_back(self, text: String) {
+        if !text.is_empty() {
+            let restored = joined(text, &self.draft.get());
+            self.draft.set(restored);
         }
-        self.draft.update(|draft| {
-            if !draft.is_empty() {
-                text.push_str("\n\n");
-                text.push_str(draft);
-            }
-            *draft = text;
-        });
     }
     pub(crate) fn awaiting_attachments(self) -> bool {
         self.attachments.uncertain()
@@ -277,7 +334,10 @@ impl Open {
         if stop {
             spawn(async move {
                 match client.stop(&m, &id, turn).await {
-                    Ok(restored) => self.give_back(restored),
+                    Ok(restored) => {
+                        self.give_back(restored);
+                        self.save(&self.draft.get());
+                    }
                     Err(error) => self.failed(error),
                 }
                 self.busy.set(false);
@@ -313,6 +373,7 @@ impl Open {
                 self.draft.set(String::new());
             }
         }
+        self.save(&self.draft.get());
         spawn(async move {
             let attachments = send.payload();
             let result = if let Some(turn) = &send.turn {
@@ -336,6 +397,12 @@ impl Open {
     }
     fn finished(self, send: &Submission, kept: bool, result: Result<(), ClientError>) {
         self.busy.set(false);
+        if self.retry.with(Option::is_none) {
+            if let Err(error) = result {
+                self.failed(error);
+            }
+            return;
+        }
         if kept
             && matches!(
                 result,
@@ -359,6 +426,7 @@ impl Open {
                 if kept && send.attachments.is_empty() {
                     self.give_back(send.text.clone());
                 }
+                self.save(&self.draft.get());
                 self.failed(error);
             }
             Ok(()) => {
@@ -366,6 +434,7 @@ impl Open {
                 if !kept || !send.attachments.is_empty() {
                     self.received(send);
                 }
+                self.save(&self.draft.get());
             }
         }
     }
@@ -393,6 +462,7 @@ impl Open {
                     } else if !known && send.attachments.is_empty() {
                         self.give_back(send.text.clone());
                     }
+                    self.save(&self.draft.get());
                 }
                 Err(error) => self.failed(error),
             }
@@ -425,7 +495,13 @@ impl Open {
                 self.detached.set(true);
                 self.inputs.set(Vec::new());
                 self.error.set(match reason {
-                    DetachReason::Deleted => "Session deleted".into(),
+                    DetachReason::Deleted => {
+                        self.sending.set(None);
+                        self.retry.set(None);
+                        self.save("");
+                        self.draft.set(String::new());
+                        "Session deleted".into()
+                    }
                     DetachReason::Failed { message } => message,
                 });
             }
@@ -491,6 +567,29 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
+
+    /// Clearing and retyping makes a new draft, even if the text is identical.
+    #[test]
+    fn retyping_after_send_survives_confirmation() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Chart routes");
+        machine.hold_prompt_answers();
+        let mut app = crate::tests::phone(&machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.clear("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        machine.release_prompt_answers();
+        app.wait_until("answer", std::time::Duration::from_secs(5), |s| {
+            s.enabled("id:send").unwrap_or(false)
+        })?;
+        assert_eq!(machine.prompts("atlas"), 1);
+        assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+        Ok(())
+    }
 
     #[test]
     fn retry_after_the_turn_ends_is_still_the_same_steer() {

@@ -225,7 +225,17 @@ pub(crate) fn keep(
         } else {
             None
         };
-        let result = write(path, &bytes);
+        let save = || write(path, &bytes);
+        #[cfg(target_os = "ios")]
+        let save = || {
+            if previous.is_some() {
+                crate::saved::forget(&machine.id, alternate, || save().map_err(|_| ()))
+                    .map_err(|_| KeepError)
+            } else {
+                save()
+            }
+        };
+        let result = save();
         if let Some(key) = if result.is_ok() { after } else { push } {
             let _ = keys.replace(&machine.id, &key);
         }

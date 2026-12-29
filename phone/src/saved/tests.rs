@@ -1,0 +1,271 @@
+use super::*;
+
+fn has_key(path: &std::path::Path, key: &PromptKey) -> bool {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => panic!("could not check the receipt store"),
+    };
+    let key = serde_json::to_vec(key).unwrap();
+    bytes.windows(key.len()).any(|part| part == key)
+}
+
+#[test]
+fn reading_after_a_restart_is_private_to_the_pairing_and_tolerates_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drafts");
+    let restart = || Store::open(path.clone());
+    let target = |machine: &str| BoxId::Session {
+        machine: machine.into(),
+        session: "same".into(),
+    };
+    let a = target("a");
+    let b = target("b");
+    let store = restart();
+    store.replace(&a, "earlier").unwrap();
+    store.replace(&a, "latest").unwrap();
+    store.replace(&b, "separate").unwrap();
+    store.replace(&BoxId::New, "new").unwrap();
+    drop(store);
+    let store = restart();
+    assert!(store.text(&a) == "latest");
+    let first = PromptKey::new();
+    let second = PromptKey::new();
+    store.sending(&a, "latest", &first, "").unwrap();
+    store.sending(&b, "separate", &second, "").unwrap();
+    assert!(has_key(&path, &first) && has_key(&path, &second));
+    assert!(
+        store
+            .forget("a", false, || {
+                let staged =
+                    || serde_json::from_slice::<Rotation>(&fs::read(&path).unwrap()).unwrap();
+                assert!(staged().finish(Some(false)).iter().any(|d| d.target == a));
+                assert!(!staged().finish(Some(true)).iter().any(|d| d.target == a));
+                Err(())
+            })
+            .is_err()
+    );
+    assert!(has_key(&path, &first) && restart().text(&a) == "latest");
+    let other = BoxId::Session {
+        machine: "a".into(),
+        session: "another".into(),
+    };
+    store.replace(&other, "also private").unwrap();
+    let late = store.pending().into_iter().find(|d| d.target == a).unwrap();
+    store.forget("a", false, || Ok(())).unwrap();
+    assert!(store.confirm(&late).is_none());
+    assert!(restart().text(&other).is_empty());
+    assert!(!has_key(&path, &first) && has_key(&path, &second));
+    drop(store);
+    let store = restart();
+    assert!(store.text(&a).is_empty());
+    assert!(store.text(&b) == "separate");
+    assert!(store.text(&BoxId::New) == "new");
+    store.replace(&b, "").unwrap();
+    assert!(restart().text(&b).is_empty());
+    assert!(!has_key(&path, &second));
+    fs::write(&path, b"{").unwrap();
+    assert!(restart().text(&BoxId::New).is_empty());
+}
+
+fn target() -> BoxId {
+    BoxId::Session {
+        machine: "desk".into(),
+        session: "atlas".into(),
+    }
+}
+
+#[test]
+fn restart_while_sending_checks_the_original_key_without_resending() {
+    use rho_mobile_core::{ClientEvent, FakeMachine};
+    let machine = FakeMachine::start();
+    machine.save_session("atlas", "Map");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drafts");
+    let restart = || Store::open(path.clone());
+    let target = target();
+    let key = PromptKey::new();
+    let text = "Wait for the map";
+    restart().replace(&target, text).unwrap();
+    assert!(restart().text(&target) == text);
+    restart().sending(&target, text, &key, "").unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new();
+            let store = restart();
+            let draft = store.pending().pop().unwrap();
+            assert!(store.check(&client, &draft).await.is_none());
+            assert!(restart().text(&target) == text);
+            client.connect(&machine.machine("desk".into())).unwrap();
+            client.attach("desk", "atlas").await.unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::TimelineReplaced { .. }
+            ) {}
+            client
+                .prompt("desk", "atlas", "flaky", vec![], &PromptKey::new())
+                .await
+                .unwrap();
+            assert!(store.check(&client, &draft).await.is_none());
+            assert!(restart().text(&target) == text);
+            machine.hold_prompt_answers();
+            {
+                let mut send = Box::pin(client.steer("desk", "atlas", text, vec![], &key, None));
+                std::future::poll_fn(|cx| {
+                    assert!(send.as_mut().poll(cx).is_pending());
+                    if machine.steer_texts("atlas").is_empty() {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    } else {
+                        std::task::Poll::Ready(())
+                    }
+                })
+                .await;
+            }
+            drop(client);
+            machine.release_prompt_answers();
+            let client = Client::new();
+            client.connect(&machine.machine("desk".into())).unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::Connection {
+                    state: ConnectionState::Connected,
+                    ..
+                }
+            ) {}
+            let store = restart();
+            let draft = store.pending().pop().unwrap();
+            assert!(store.text(&target) == text);
+            assert!(
+                store
+                    .check(&client, &draft)
+                    .await
+                    .is_some_and(|s| s.is_empty())
+            );
+            assert!(restart().text(&target).is_empty());
+            assert!(!has_key(&path, &key));
+            store.sending(&target, text, &key, "later").unwrap();
+            let store = restart();
+            let draft = store.pending().pop().unwrap();
+            assert!(
+                store
+                    .check(&client, &draft)
+                    .await
+                    .is_some_and(|s| s == "later")
+            );
+            assert!(restart().text(&target) == "later");
+            assert!(!has_key(&path, &key));
+            store.sending(&target, text, &key, "").unwrap();
+            let store = restart();
+            let draft = store.pending().pop().unwrap();
+            store.replace(&target, "new typing").unwrap();
+            assert!(store.check(&client, &draft).await.is_none());
+            assert!(restart().text(&target) == "new typing");
+            assert!(!has_key(&path, &key));
+            assert!(machine.steer_texts("atlas").len() == 1);
+        });
+}
+
+#[test]
+fn damaged_receipt_keeps_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts");
+    let store = Store::open(file.clone());
+    store
+        .sending(&target(), "waiting", &PromptKey::new(), "")
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(json[0]["pending"]["key"].is_string());
+    json[0]["pending"]["key"] = serde_json::Value::Null;
+    fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(Store::open(file).text(&target()) == "waiting");
+}
+
+#[test]
+fn a_failed_write_does_not_hide_an_unconfirmed_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts");
+    let store = Store::open(file.clone());
+    store
+        .sending(&target(), "waiting", &PromptKey::new(), "")
+        .unwrap();
+    let tmp = file.with_extension("new");
+    fs::create_dir(&tmp).unwrap();
+    assert!(store.replace(&target(), "later").is_err());
+    assert!(store.text(&target()) == "waiting");
+    fs::remove_dir(tmp).unwrap();
+    store.replace(&target(), "later").unwrap();
+    assert!(Store::open(file).text(&target()) == "later");
+}
+
+#[test]
+fn restart_after_an_idle_prompt_started_but_before_its_answer() {
+    use crate::session::Submission;
+    use rho_mobile_core::{ClientEvent, FakeMachine};
+
+    let machine = FakeMachine::start();
+    machine.retain_prompt_receipts();
+    machine.save_session("atlas", "Map");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drafts");
+    let restart = || Store::open(path.clone());
+    let send = Submission::new("flaky".into(), vec![], None);
+    let later = send.receipt(false, &send.text).unwrap();
+    restart()
+        .sending(&target(), &send.text, &send.key, later)
+        .unwrap();
+    assert!(has_key(&path, &send.key));
+    assert!(send.receipt(false, "new typing").is_none());
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new();
+            client.connect(&machine.machine("desk".into())).unwrap();
+            client.attach("desk", "atlas").await.unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::TimelineReplaced { .. }
+            ) {}
+            machine.hold_prompt_answers();
+            {
+                let mut prompt =
+                    Box::pin(client.prompt("desk", "atlas", &send.text, vec![], &send.key));
+                std::future::poll_fn(|cx| {
+                    assert!(prompt.as_mut().poll(cx).is_pending());
+                    if machine.prompts("atlas") == 0 {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    } else {
+                        std::task::Poll::Ready(())
+                    }
+                })
+                .await;
+            }
+            drop(client);
+            machine.release_prompt_answers();
+            let store = restart();
+            assert!(store.text(&target()) == send.text);
+            let draft = store.pending().pop().unwrap();
+            let client = Client::new();
+            client.connect(&machine.machine("desk".into())).unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::Connection {
+                    state: ConnectionState::Connected,
+                    ..
+                }
+            ) {}
+            assert!(
+                store
+                    .check(&client, &draft)
+                    .await
+                    .is_some_and(|s| s.is_empty())
+            );
+            assert!(restart().text(&target()).is_empty());
+            assert!(!has_key(&path, &send.key));
+            assert!(machine.prompts("atlas") == 1);
+        });
+}
