@@ -479,6 +479,10 @@ fn a_steer_taken_back_elsewhere_while_the_link_was_down_stays_unsent() {
     ui.wait_until("the steer taken", |_, _, _| {
         remote.waiting(Answers::PromptAnswers) == 1
     });
+    // The list comes to the app after that.
+    ui.wait_for_session("the steer listed", |session| {
+        session.queue().messages.len() == 1
+    });
     let turn = ui.session().queue().messages[0].turn.clone();
     sshd.unreachable();
     sshd.cut();
