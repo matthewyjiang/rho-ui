@@ -961,6 +961,7 @@ async fn joined(client: &Client, before: &SessionTimeline) -> SessionTimeline {
     }
     timeline.turns.splice(..0, page.turns);
     timeline.earlier = page.earlier;
+    timeline.bot_chat = page.bot_chat;
     timeline.state = page.state;
     assert_eq!(
         timeline,
