@@ -106,6 +106,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
     view()
         .flex_1()
         .child(messages(open, handle, false))
+        .child(open.surfaces.waiting(open, handle))
         .child(crate::panel(
             open.details,
             "Details",
@@ -224,12 +225,8 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         },
                         _,
                     ) => return None,
-                    Item::Row(TimelineRow::Surface { surface, call, .. }, _)
-                        if !open
-                            .surfaces
-                            .with(|calls| calls.get(&surface) == Some(&call)) =>
-                    {
-                        return None;
+                    Item::Row(TimelineRow::Surface { surface, call, .. }, _) => {
+                        open.surfaces.row(open, &surface, &call)?
                     }
                     Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
                     Item::Activity(activity) => crate::bot_chat::activity(activity),
@@ -266,6 +263,11 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                 open.first.get()
             };
         start..start + count() as i64
+    })
+    .on_viewable_items_change(move |rows: &ViewableItems| {
+        if !details {
+            open.surfaces.visible.set(rows.viewable);
+        }
     })
     .on_load_more_at_start(move || open.earlier())
     .initial_scroll_at_end()

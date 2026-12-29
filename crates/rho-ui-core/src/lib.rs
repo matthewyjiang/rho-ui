@@ -11,6 +11,7 @@ mod child;
 mod completion;
 mod connection;
 mod daemon;
+pub mod discord;
 mod exec;
 #[cfg(all(feature = "test-support", local))]
 pub mod fake_bridge;

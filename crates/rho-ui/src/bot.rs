@@ -280,15 +280,6 @@ pub(crate) enum Seat {
     },
 }
 
-fn channel_url(channel: &BotChannel) -> Option<SharedString> {
-    let server = &channel.server.id;
-    let id = &channel.id;
-    let valid =
-        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    (valid(server) && valid(id))
-        .then(|| format!("https://discord.com/channels/{server}/{id}").into())
-}
-
 impl Bots {
     /// No machine's yet, but for those `db` remembers.
     pub(crate) fn new(db: StateDb) -> Self {
@@ -401,7 +392,9 @@ impl Bots {
             Seat::Channel {
                 id: id.to_owned().into(),
                 name: destination.map(|channel| format!("#{}", channel.name).into()),
-                url: destination.and_then(channel_url),
+                url: destination
+                    .and_then(rho_ui_core::discord::channel_url)
+                    .map(Into::into),
                 over: known && active.is_none(),
             }
         } else if is_chat {

@@ -128,10 +128,13 @@ impl Phone {
     }
 
     async fn press(&self, surface: &str, component: &str) -> Result<Vec<String>, ClientError> {
-        within(
-            self.client
-                .press_surface("devbox", self.session, surface, &control(component)),
-        )
+        within(self.client.press_surface(
+            "devbox",
+            self.session,
+            surface,
+            &control(component),
+            self.surfaces[surface].revision,
+        ))
         .await
     }
 
@@ -306,6 +309,7 @@ fn a_surface_shown_again_moves_to_the_later_call() {
             .expect("it is sent");
         phone.until(|phone| phone.replied("you sent deploy")).await;
         let (first, _) = drawn(&phone);
+        let old = phone.surfaces[FORM_SURFACE].revision;
 
         phone
             .prompt("widen", |phone| phone.surfaces[FORM_SURFACE].call != first)
@@ -316,6 +320,18 @@ fn a_surface_shown_again_moves_to_the_later_call() {
         assert_eq!(now.as_ref(), calls.last(), "the later one draws it");
         assert_eq!(field(phone.root(FORM_SURFACE), "name").placeholder, "web");
         assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Available);
+        let late = phone
+            .client
+            .press_surface(
+                "devbox",
+                phone.session,
+                FORM_SURFACE,
+                &control("cancel"),
+                old,
+            )
+            .await;
+        assert!(matches!(late, Err(ClientError::SurfaceRefused { .. })));
+        assert_eq!(phone.fake.surface_actions(&SessionId::from("s1")).len(), 1);
     });
 }
 
@@ -483,12 +499,23 @@ fn a_second_device_answers_the_waiting_call() {
             })
             .expect("connect");
         other.attach("devbox", phone.session).await.expect("attach");
+        let revision = loop {
+            if let ClientEvent::SurfaceChanged { surface, .. } = within(other.next_event()).await {
+                break surface.revision;
+            }
+        };
         while !matches!(
             within(other.next_event()).await,
             ClientEvent::TimelineReplaced { .. }
         ) {}
         other
-            .press_surface("devbox", phone.session, FORM_SURFACE, &control("cancel"))
+            .press_surface(
+                "devbox",
+                phone.session,
+                FORM_SURFACE,
+                &control("cancel"),
+                revision,
+            )
             .await
             .expect("answer");
         phone
