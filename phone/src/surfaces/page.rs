@@ -8,8 +8,7 @@ use crate::{
 use nsh_base::{button, nav_page, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Surface, SurfaceEdit, SurfaceField, SurfaceFieldKind, SurfaceNode as Node,
-    SurfaceTarget as Target,
+    Surface, SurfaceEdit, SurfaceField, SurfaceNode as Node, SurfaceTarget as Target,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -94,27 +93,6 @@ impl Form {
             editor.focus();
         } else {
             dismiss_keyboard();
-        }
-    }
-
-    fn clear_passwords(&self) {
-        if let Some(card) = self.card()
-            && let Some(root) = &card.root
-        {
-            visit(root, &mut |n| {
-                if let Node::Field(field) = n
-                    && field.kind == SurfaceFieldKind::Obscured
-                    && field.input.editable
-                    && !field.value.is_empty()
-                {
-                    self.edit(
-                        &field.input.target,
-                        SurfaceEdit::Text {
-                            text: String::new(),
-                        },
-                    );
-                }
-            });
         }
     }
 
@@ -411,7 +389,15 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
     let leaving = form.clone();
     let back = move || {
         dismiss_keyboard();
-        leaving.clear_passwords();
+        let (machine, session) = open.target.get_untracked();
+        if let Some(surface) = open.client.get_untracked().leave_surface(
+            &machine,
+            &session,
+            &leaving.id,
+            &leaving.call,
+        ) {
+            open.surfaces.changed(surface);
+        }
         page.set(None);
     };
     let heading = untracked(|| form.card())
@@ -575,5 +561,38 @@ mod tests {
         assert_eq!(app.screen().input_text("label:Service")?, Some("api"));
         app.press("label:Deploy")?;
         app.wait_for("text:Deploy a service · Answered")
+    }
+
+    #[test]
+    fn back_clears_obscured_input_on_a_hidden_tab() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("atlas", "Release");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "gallery")?;
+        app.press("id:send")?;
+        let entry = "label:Answer Component gallery";
+        app.wait_for(entry)?;
+        app.press(entry)?;
+        app.wait_for("label:Obscured")?;
+        app.type_text("label:Short text", "draft")?;
+        app.type_text("label:Obscured", "x")
+            .map_err(|_| "masked input failed".to_owned())?;
+        app.press("text:Media")?;
+        app.wait_for_gone("label:Obscured", std::time::Duration::from_secs(5))?;
+        app.press("label:Back")?;
+        app.wait_for(entry)?;
+        app.press(entry)?;
+        app.wait_for("text:Inputs")?;
+        app.press("text:Inputs")?;
+        app.wait_for("label:Obscured")?;
+        assert_eq!(app.screen().input_text("label:Short text")?, Some("draft"));
+        assert!(matches!(
+            app.screen().input_field_text("label:Obscured")?,
+            Some("")
+        ));
+        Ok(())
     }
 }

@@ -1064,6 +1064,24 @@ impl Client {
         Ok(changed.into_iter().find(|changed| changed.id == surface))
     }
 
+    /// Forget obscured edits on leaving this showing, including hidden fields.
+    /// A page being dismissed after a new call must not clear its successor.
+    pub fn leave_surface(
+        &self,
+        machine: &str,
+        session: &str,
+        surface: &str,
+        call: &str,
+    ) -> Option<Surface> {
+        let link = self.inner.machine(machine).ok()?;
+        let mut state = link.state();
+        let (events, open) = state.session(session)?;
+        open.surfaces.leave(surface, call);
+        note_surfaces(events, machine, session, open)
+            .into_iter()
+            .find(|s| s.id == surface)
+    }
+
     /// Presses button `target` of surface `surface` at the revision the user saw,
     /// and returns the links it opens, already checked. An event goes to
     /// the session: this returns once the daemon took it, and the surface's
@@ -2501,6 +2519,13 @@ impl MachineLink {
             return false;
         }
         state.suspending = true;
+        let LinkState {
+            events, sessions, ..
+        } = &mut *state;
+        for (id, open) in sessions {
+            open.surfaces.background();
+            note_surfaces(events, &self.id, id, open);
+        }
         drop(state);
         self.touch();
         true
