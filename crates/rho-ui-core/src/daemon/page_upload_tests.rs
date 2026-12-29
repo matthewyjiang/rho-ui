@@ -38,7 +38,7 @@ impl Picked {
 }
 
 impl Slices for Picked {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "guide.pdf"
     }
 
