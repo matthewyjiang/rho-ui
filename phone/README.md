@@ -6,6 +6,8 @@ With Rho 3.39 or later, a message sent during a turn stays with the session unti
 
 Result cards appear where the session sent them. Tap a button to reply. A waiting card above the message box takes you back to the question. Tap Answer to open a form. Use Next to move between fields. Back leaves the form without sending it. Unsent edits stay in memory while the app is open, except for passwords.
 
+Tap the pencil on Home to start a session. Pick a recent project or browse to a folder, then choose whether to work there or in a new worktree. For a goal that spans several projects on the same machine, tap New lead. Send opens the session with your first message.
+
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
 If the connection ends, so do its shells. The last output stays on screen. On iPhone, a short switch to another app keeps the connection open until iOS ends the background task.
