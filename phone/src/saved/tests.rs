@@ -183,7 +183,7 @@ fn interrupted_first_upload_retains_text_until_matching_acknowledgement() {
     restart().first(&target(), &send, true).unwrap();
     restart().settle(&target(), &send, true).unwrap();
     assert!(restart().text(&target()).is_empty());
-    restart().first(&target(), &send, true).unwrap();
+    restart().uploading(&target(), &send).unwrap();
     restart().replace(&target(), "Map").unwrap();
     restart().settle(&target(), &send, true).unwrap();
     assert_eq!(restart().text(&target()), "Map");

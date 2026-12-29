@@ -327,13 +327,16 @@ impl Draft {
                     .upload(&client, machine, &opened.session, &send.text, None)
                     .await;
                 if !self.attachments.uncertain() || sent {
-                    if receipt.settle(send, sent).is_err() {
-                        self.error.set("Couldn’t save draft".into());
+                    match receipt.settle(send, sent) {
+                        Err(()) if sent => {
+                            open.error.set("Couldn’t clear draft".into());
+                            open.draft.set(String::new());
+                        }
+                        Err(()) => self.error.set("Couldn’t save draft".into()),
+                        Ok(()) if sent && retry.is_some() => open.draft.set(receipt.restore()),
+                        Ok(()) => (),
                     }
                     self.pending.set(None);
-                }
-                if sent && retry.is_some() {
-                    open.draft.set(receipt.restore());
                 }
                 return Ok(sent.then_some(open));
             }

@@ -20,6 +20,10 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.sending(self, text, key, later))
     }
 
+    pub fn uploading(&self, send: &crate::session::Submission) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.uploading(self, send))
+    }
+
     pub fn first(&self, send: &crate::session::Submission, upload: bool) -> Result<(), ()> {
         store().map_or(Ok(()), |s| s.first(self, send, upload))
     }
@@ -227,6 +231,19 @@ impl Store {
             key: serde_json::to_value(key).map_err(|_| ())?,
         };
         self.write(target, later, Some(pending))
+    }
+
+    fn uploading(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
+        self.write(
+            target,
+            "",
+            Some(Pending {
+                live: true,
+                upload: true,
+                text: send.text.clone(),
+                key: serde_json::to_value(&send.key).map_err(|_| ())?,
+            }),
+        )
     }
 
     fn first(

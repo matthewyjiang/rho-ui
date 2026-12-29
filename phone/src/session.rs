@@ -106,7 +106,7 @@ pub struct Open {
     pub(crate) target: Signal<(String, String)>,
     pairing: Option<u64>,
     untouched: Signal<bool>,
-    upload_text: Signal<Option<String>>,
+    file_send: Signal<Option<Arc<Submission>>>,
     retry: Signal<Option<Arc<Submission>>>,
     sending: Signal<Option<usize>>,
 }
@@ -127,7 +127,7 @@ impl Open {
         .restore();
         Self {
             untouched: signal(true),
-            upload_text: signal(None),
+            file_send: signal(None),
             pairing: client.get().machine_pairing(&machine),
             client,
             target: signal((machine, id)),
@@ -266,7 +266,7 @@ impl Open {
     }
 
     pub(crate) fn edit(self, text: &str) {
-        self.upload_text.set(None);
+        self.file_send.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
             self.retry.set(None);
@@ -354,7 +354,20 @@ impl Open {
             }
             // A receipt lookup belongs to the original send, not today's editor contents.
             if !self.attachments.uncertain() {
-                self.upload_text.set(Some(text.clone()));
+                let send = Arc::new(Submission::new(text.clone(), vec![], None));
+                if self.client.get().machine_pairing(&m) != self.pairing
+                    || (crate::saved::BoxId::Session {
+                        machine: m.clone(),
+                        session: id.clone(),
+                    })
+                    .uploading(&send)
+                    .is_err()
+                {
+                    self.error.set("Couldn’t save draft".into());
+                    self.busy.set(false);
+                    return;
+                }
+                self.file_send.set(Some(send));
             }
             spawn(async move {
                 let accepted = self.attachments.upload(&client, &m, &id, &text, turn).await;
@@ -403,13 +416,19 @@ impl Open {
         if accepted {
             self.attachments.clear();
             self.retry.set(None);
-            if self.upload_text.get().as_ref() == Some(&self.draft.get()) {
-                self.save("");
-                self.draft.set(String::new());
+            if let Some(send) = self.file_send.get() {
+                let (machine, session) = self.target.get();
+                let receipt = crate::saved::BoxId::Session { machine, session };
+                if receipt.settle(&send, true).is_err() {
+                    self.error.set("Couldn’t clear draft".into());
+                }
+                if self.draft.get() == send.text {
+                    self.draft.set(String::new());
+                }
             }
         }
         if !self.attachments.uncertain() {
-            self.upload_text.set(None);
+            self.file_send.set(None);
         }
     }
 
@@ -617,7 +636,11 @@ mod tests {
             "atlas".into(),
         );
         open.edit("Map");
-        open.upload_text.set(Some(open.draft.get()));
+        open.file_send.set(Some(Arc::new(Submission::new(
+            open.draft.get(),
+            vec![],
+            None,
+        ))));
         view()
             .child(crate::composer::composer(
                 open,
