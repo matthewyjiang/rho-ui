@@ -153,7 +153,7 @@ impl Panel {
         work.steps.retain(|step| !is_message(step));
         if let [only] = work.steps.as_slice() {
             work.summary.text = match only {
-                WorkStep::Thought { line, .. } => line.clone(),
+                WorkStep::Thought { .. } => "Thought".to_owned(),
                 WorkStep::Tool(tool) => tool.line.clone(),
             };
         }
