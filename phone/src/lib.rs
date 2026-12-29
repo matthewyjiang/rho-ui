@@ -668,10 +668,10 @@ mod tests {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
         })?;
         wait_for_followers(&mut app, &machine, "atlas", 1);
-        assert_eq!(
-            app.screen().input_text("id:composer")?,
-            Some("wait\n\nMy draft")
-        );
+        app.wait_until("stopped steer in the draft", Duration::from_secs(5), |s| {
+            s.input_text("id:composer").ok().flatten() == Some("wait\n\nMy draft")
+        })?;
+        assert_eq!(app.screen().count("text:wait")?, 0);
         Ok(())
     }
 

@@ -120,6 +120,8 @@ pub enum Answers {
     /// `rho/session/cancel`, carried out once released, as by a daemon slow
     /// to stop a turn's work.
     Cancels,
+    /// A successful removal after publishing the changed queue.
+    QueueRemovals,
     /// Upload publication, after every chunk but before dispatch.
     Uploads,
     /// `rho/session/tree`, read as it is asked but answered once released,

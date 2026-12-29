@@ -903,6 +903,8 @@ impl Client {
     }
 
     /// Stops `session`'s running turn, if any. Returns unread text for the draft.
+    /// If the connection drops mid-removal, this waits for the session to
+    /// attach again, even when the reader has to reopen it first.
     ///
     /// # Errors
     ///
@@ -916,7 +918,7 @@ impl Client {
     ) -> Result<String, ClientError> {
         let link = self.inner.machine(machine)?;
         let mut changes = link.changes.subscribe();
-        let (daemon, _write) = link.daemon_for_write(machine)?;
+        let (daemon, write) = link.daemon_for_write(machine)?;
         let followed = link.state().writable(session)?;
         let shown = match shown {
             Some(turn) => turn,
@@ -971,22 +973,16 @@ impl Client {
             match daemon.remove_queued(&id, &turn).await {
                 Ok(rho_ui_core::Unqueued::Removed) => draft.append(message),
                 Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
-                    // A lost removal reply can leave the message on Rho.
-                    // Check the new attachment before putting it in the draft.
-                    if let Ok((_new, _lease)) = link
-                        .send_ready(machine, session, followed, &mut changes)
+                    // Back ends the follow, not the draft. Only the queue on
+                    // the next connection can settle an unanswered removal.
+                    let generation = write.generation;
+                    drop(daemon);
+                    drop(write);
+                    if link
+                        .removed_after_reconnect(session, turn_id, &turn, generation, &mut changes)
                         .await
                     {
-                        let mut state = link.state();
-                        if let Ok(open) = state.open(session) {
-                            let current = &open.session;
-                            if current.ended_turn() == Some(turn_id)
-                                && current.running_turn().is_none()
-                                && !current.queue().messages.iter().any(|m| m.turn == turn)
-                            {
-                                draft.append(message);
-                            }
-                        }
+                        draft.append(message);
                     }
                     break;
                 }
@@ -2025,6 +2021,7 @@ impl Drop for Unjoin {
 /// before the connection closes. Dropping it ends it.
 #[derive(uniffi::Object)]
 pub struct WriteLease {
+    generation: u64,
     link: Arc<MachineLink>,
 }
 
@@ -2227,6 +2224,39 @@ impl MachineLink {
         lock(&self.state)
     }
 
+    async fn removed_after_reconnect(
+        &self,
+        session: &str,
+        stopped: &rho_ui_core::TurnId,
+        queued: &rho_ui_core::TurnId,
+        generation: u64,
+        changes: &mut watch::Receiver<u64>,
+    ) -> bool {
+        loop {
+            {
+                let state = self.state();
+                if state.gone {
+                    return false;
+                }
+                if let Some(open) = state.sessions.get(session).filter(|open| {
+                    state.generation != generation
+                        && state.daemon.is_some()
+                        && !state.suspend_close_sent
+                        && open.attached_on == Some(state.generation)
+                        && open.caught_up()
+                }) {
+                    let current = &open.session;
+                    return current.ended_turn() == Some(stopped)
+                        && current.running_turn().is_none()
+                        && !current.queue().messages.iter().any(|m| &m.turn == queued);
+                }
+            }
+            if changes.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
+
     /// Wakes what waits on this machine's connection, sessions, or sends.
     fn touch(&self) {
         self.changes.send_modify(|change| *change += 1);
@@ -2292,6 +2322,7 @@ impl MachineLink {
                             return Ok((
                                 daemon,
                                 WriteLease {
+                                    generation,
                                     link: Arc::clone(self),
                                 },
                             ));
@@ -2637,6 +2668,7 @@ impl MachineLink {
             open.transcript.handed_off() || (fresh && open.session.engine().external().is_some());
         if fresh {
             state.detached.remove(session);
+            self.touch();
         }
         drop(state);
         if changed {
@@ -2827,6 +2859,7 @@ impl MachineLink {
         Ok((
             daemon,
             WriteLease {
+                generation: state.generation,
                 link: Arc::clone(self),
             },
         ))
