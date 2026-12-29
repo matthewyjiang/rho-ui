@@ -13,6 +13,8 @@ mod live;
 mod machines;
 #[cfg(any(test, target_os = "ios"))]
 mod notifications;
+#[cfg(any(test, target_os = "ios"))]
+mod registration;
 mod pair;
 #[cfg(target_os = "ios")]
 mod phone;

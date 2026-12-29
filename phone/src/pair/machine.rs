@@ -57,6 +57,10 @@ impl Page {
                             return pending();
                         }
                         let mut rows = view();
+                        #[cfg(target_os = "ios")]
+                        if let Some(row) = crate::registration::row(live, &m, self.problem) {
+                            rows = rows.child(row);
+                        }
                         match m.state {
                             ConnectionState::Connected => {
                                 rows = rows.child(

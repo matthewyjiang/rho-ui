@@ -31,13 +31,13 @@ pub struct PushRecord {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Receipt {
+pub(crate) enum Receipt {
     Idle,
     Attempted,
     Registered,
 }
 
-fn fingerprint(token: &str) -> String {
+pub(crate) fn fingerprint(token: &str) -> String {
     STANDARD.encode(Sha256::digest(token))
 }
 
@@ -56,6 +56,13 @@ impl SavedMachine {
                 Receipt::Attempted => record.redeemed,
                 Receipt::Registered => true,
             },
+        }
+    }
+
+    pub(crate) fn receipt(&mut self, token: &str, receipt: Receipt) {
+        self.record(token, false, true);
+        if let Some(record) = &mut self.push_record {
+            record.receipt = receipt;
         }
     }
 
