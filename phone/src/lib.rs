@@ -6,6 +6,7 @@ mod cards;
 mod composer;
 mod design;
 mod draft;
+mod images;
 mod surfaces;
 
 mod live;

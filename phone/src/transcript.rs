@@ -4,8 +4,8 @@
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    BotChatRow, HandoffStage, ImageRef, Lead, Origin, SessionTimeline, TimelineRow, ToolBody,
-    ToolFact, ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
+    BotChatRow, HandoffStage, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact,
+    ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
 };
 
 use crate::design::{
@@ -104,6 +104,7 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
 
 pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
     provide_context(markdown_parts());
+    let viewer = crate::images::viewer(open);
     view()
         .flex_1()
         .child(messages(open, handle, false))
@@ -118,6 +119,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
                     .child(messages(open, element_ref(), true))
             }),
         ))
+        .child(viewer)
 }
 
 fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> impl IntoElement {
@@ -338,6 +340,9 @@ pub(crate) fn draw(
             ..
         } => {
             let mut message = view().gap(SIBLING);
+            if !images.is_empty() {
+                message = message.child(crate::images::tiles(images, origin.is_none()));
+            }
             if let Some(origin) = origin {
                 let name = match origin {
                     Origin::Session { title, .. } => {
@@ -350,14 +355,6 @@ pub(crate) fn draw(
                 message = message.child(line(Icon::Send, name)).child(reply(text));
             } else if !text.is_empty() {
                 message = message.child(bubble(text));
-            }
-            for image in images {
-                let name = match image {
-                    ImageRef::Held { index, .. } => format!("Image {}", index + 1),
-                    ImageRef::File { src, .. } => src,
-                    ImageRef::Surface { surface, .. } => surface,
-                };
-                message = message.child(line(Icon::Read, name));
             }
             message.into_element()
         }
@@ -533,6 +530,7 @@ fn run(
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
 ) -> impl IntoElement {
+    let pictures = crate::images::tool_tiles(&work.steps);
     let count = work.steps.len();
     let mut label = if count == 1 {
         work.summary.text
@@ -547,7 +545,7 @@ fn run(
         .iter()
         .filter(|step| matches!(step, WorkStep::Tool(tool) if tool.status == ToolState::Failed))
         .count();
-    button()
+    let summary = button()
         .test_id("work-summary")
         .active(|s| s.opacity(0.6))
         .flex_row()
@@ -566,7 +564,8 @@ fn run(
                 .text_color(design::removed)
                 .text_size(SMALL)
         }))
-        .child(icon(Icon::Folded, 18.0, quiet))
+        .child(icon(Icon::Folded, 18.0, quiet));
+    view().gap(SIBLING).child(summary).children(pictures)
 }
 
 fn step(step: &WorkStep) -> AnyElement {
