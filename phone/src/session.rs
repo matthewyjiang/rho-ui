@@ -1,17 +1,54 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging, PromptKey,
-    RunningTurn, SessionTimeline, SessionWriter, TimelinePage, TurnState,
+    Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging,
+    OutgoingAttachment, PromptKey, RunningTurn, SessionTimeline, SessionWriter, TimelinePage,
+    TurnState,
 };
 use std::sync::Arc;
 
-type Submission = (String, PromptKey, Option<RunningTurn>);
+#[derive(Clone, PartialEq)]
+pub(crate) struct Submission {
+    pub text: String,
+    pub attachments: Vec<Arc<OutgoingAttachment>>,
+    pub key: PromptKey,
+    turn: Option<RunningTurn>,
+}
 
-fn submission(text: &str, turn: Option<RunningTurn>, retry: Option<Submission>) -> Submission {
-    // A prompt and a steer with the same key are unrelated to Rho.
+impl Submission {
+    pub fn new(
+        text: String,
+        attachments: Vec<Arc<OutgoingAttachment>>,
+        turn: Option<RunningTurn>,
+    ) -> Self {
+        Self {
+            text,
+            attachments,
+            key: PromptKey::new(),
+            turn,
+        }
+    }
+
+    pub fn payload(&self) -> Vec<OutgoingAttachment> {
+        self.attachments
+            .iter()
+            .map(|a| a.as_ref().clone())
+            .collect()
+    }
+    fn matches(&self, text: &str, attachments: &[Arc<OutgoingAttachment>]) -> bool {
+        self.text == text && self.attachments == attachments
+    }
+}
+
+// A prompt and a steer with the same key are unrelated to Rho.
+fn submission(
+    text: String,
+    attachments: Vec<Arc<OutgoingAttachment>>,
+    turn: Option<RunningTurn>,
+    retry: Option<Arc<Submission>>,
+) -> Arc<Submission> {
     retry
-        .filter(|(last, ..)| last == text)
-        .unwrap_or_else(|| (text.to_owned(), PromptKey::new(), turn))
+        .filter(|last| last.matches(&text, &attachments))
+        .unwrap_or_else(|| Arc::new(Submission::new(text, attachments, turn)))
 }
 
 // A queue listing contains a single-line preview. As on desktop it can
@@ -28,10 +65,11 @@ fn matching(waiting: &[String], text: &str) -> usize {
         .count()
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
     pub draft: Signal<String>,
+    pub attachments: crate::attachments::Attachments,
     pub messaging: Signal<Messaging>,
     pub settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     pub replay: Signal<u64>,
@@ -46,8 +84,15 @@ pub struct Open {
     pub details: Signal<bool>,
     pub(crate) client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
-    retry: Signal<Option<Submission>>,
-    sending: Signal<Option<(String, usize)>>,
+    retry: Signal<Option<Arc<Submission>>>,
+    sending: Signal<Option<usize>>,
+}
+
+impl PartialEq for Open {
+    fn eq(&self, other: &Self) -> bool {
+        // Each opening owns a fresh target signal, even for the same session.
+        self.target == other.target
+    }
 }
 
 impl Open {
@@ -57,6 +102,7 @@ impl Open {
             target: signal((machine, id)),
             timeline: signal(None),
             draft: signal(String::new()),
+            attachments: crate::attachments::Attachments::new(),
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
             replay: signal(0),
@@ -175,10 +221,20 @@ impl Open {
         });
     }
     pub(crate) fn unlisted(self, waiting: &[String]) -> Option<String> {
-        self.sending.with(|sending| {
-            let (text, before) = sending.as_ref()?;
-            (matching(waiting, text) <= *before).then(|| text.clone())
-        })
+        let before = self.sending.get()?;
+        let send = self.retry.get()?;
+        // Attachment sends are already visible in the locked composer.
+        (send.attachments.is_empty() && matching(waiting, &send.text) <= before)
+            .then(|| send.text.clone())
+    }
+
+    fn received(self, send: &Submission) {
+        if !self.attachments.loading()
+            && send.matches(&self.draft.get(), &self.attachments.snapshot())
+        {
+            self.draft.set(String::new());
+            self.attachments.clear();
+        }
     }
 
     fn give_back(self, mut text: String) {
@@ -193,8 +249,14 @@ impl Open {
             *draft = text;
         });
     }
+    pub(crate) fn awaiting_attachments(self) -> bool {
+        self.sending.with(Option::is_some)
+            && self
+                .retry
+                .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
+    }
     pub(crate) fn submit(self) {
-        if self.busy.get() || !self.writable() {
+        if self.busy.get() || self.attachments.loading() || !self.writable() {
             return;
         }
         if self.sending.with(Option::is_some) {
@@ -204,7 +266,7 @@ impl Open {
         let (m, id) = self.target.get();
         let client = self.client.get();
         let text = self.draft.get();
-        let stop = text.trim().is_empty();
+        let stop = text.trim().is_empty() && self.attachments.is_empty();
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
             TurnState::Running { turn } | TurnState::NeedsYou { turn } => Some(turn.clone()),
             _ => None,
@@ -221,34 +283,42 @@ impl Open {
             });
             return;
         }
-        let send = submission(&text, turn, self.retry.get());
+        let send = submission(text, self.attachments.snapshot(), turn, self.retry.get());
         self.retry.set(Some(send.clone()));
-        let (_, key, steer) = send;
-        // Rho lists the message before answering. Keep the original in
-        // the submission, not also in the field the person is editing.
-        let kept = steer.is_some() && client.keeps_steers(&m, &id);
+        let kept = send.turn.is_some() && client.keeps_steers(&m, &id);
         if kept {
             let before = self.timeline.with(|t| {
                 t.as_ref()
-                    .map_or(0, |t| matching(&t.composing.waiting, &text))
+                    .map_or(0, |t| matching(&t.composing.waiting, &send.text))
             });
-            self.sending.set(Some((text.clone(), before)));
-            self.draft.set(String::new());
+            self.sending.set(Some(before));
+            // Only text-only steers move into an optimistic queue bubble.
+            if send.attachments.is_empty() {
+                self.draft.set(String::new());
+            }
         }
         spawn(async move {
-            let result = if let Some(turn) = steer {
-                let result = client.steer(&m, &id, &text, vec![], &key, turn.key).await;
-                if matches!(result, Err(ClientError::Busy { .. })) {
-                    self.retry.set(None);
-                }
-                result
+            let attachments = send.payload();
+            let result = if let Some(turn) = &send.turn {
+                client
+                    .steer(
+                        &m,
+                        &id,
+                        &send.text,
+                        attachments,
+                        &send.key,
+                        turn.key.clone(),
+                    )
+                    .await
             } else {
-                client.prompt(&m, &id, &text, vec![], &key).await
+                client
+                    .prompt(&m, &id, &send.text, attachments, &send.key)
+                    .await
             };
-            self.finished(text, kept, result);
+            self.finished(&send, kept, result);
         });
     }
-    fn finished(self, text: String, kept: bool, result: Result<(), ClientError>) {
+    fn finished(self, send: &Submission, kept: bool, result: Result<(), ClientError>) {
         self.busy.set(false);
         if kept
             && matches!(
@@ -262,15 +332,23 @@ impl Open {
         self.sending.set(None);
         match result {
             Err(error) => {
-                if kept {
-                    self.give_back(text);
+                if matches!(
+                    error,
+                    ClientError::Busy { .. }
+                        | ClientError::Unsupported { .. }
+                        | ClientError::InvalidAttachment { .. }
+                ) {
+                    self.retry.set(None);
+                }
+                if kept && send.attachments.is_empty() {
+                    self.give_back(send.text.clone());
                 }
                 self.failed(error);
             }
             Ok(()) => {
                 self.retry.set(None);
-                if !kept && self.draft.get() == text {
-                    self.draft.set(String::new());
+                if !kept || !send.attachments.is_empty() {
+                    self.received(send);
                 }
             }
         }
@@ -279,19 +357,21 @@ impl Open {
         if self.busy.get() || self.sending.with(Option::is_none) {
             return;
         }
-        let Some((text, key, _)) = self.retry.get() else {
+        let Some(send) = self.retry.get() else {
             return;
         };
         let (m, id) = self.target.get();
         self.busy.set(true);
         spawn(async move {
-            match self.client.get().steer_known(&m, &id, &key).await {
+            match self.client.get().steer_known(&m, &id, &send.key).await {
                 Ok(known) => {
                     self.retry.set(None);
                     self.sending.set(None);
                     self.error.set(String::new());
-                    if !known {
-                        self.give_back(text);
+                    if known && !send.attachments.is_empty() {
+                        self.received(&send);
+                    } else if !known && send.attachments.is_empty() {
+                        self.give_back(send.text.clone());
                     }
                 }
                 Err(error) => self.failed(error),
@@ -400,15 +480,31 @@ mod tests {
             since: std::time::UNIX_EPOCH,
             delay: None,
         };
-        let first = submission("wait", Some(turn), None);
-        assert_eq!(submission("wait", None, Some(first.clone())), first);
-        let (_, key, turn) = submission("new message", None, Some(first.clone()));
-        assert_ne!(key, first.1);
-        assert!(turn.is_none());
+        let image = |byte| {
+            vec![Arc::new(OutgoingAttachment::Image {
+                bytes: vec![byte],
+                mime_type: "image/png".into(),
+            })]
+        };
+        let first = submission("wait".into(), image(1), Some(turn), None);
+        let retry =
+            |text: &str, byte| submission(text.into(), image(byte), None, Some(first.clone()));
+        let same = retry("wait", 1);
+        assert_eq!(same.key, first.key);
+        assert_eq!(same.turn, first.turn);
+        assert_ne!(retry("new message", 1).key, first.key);
+        let changed = retry("wait", 2);
+        assert_ne!(changed.key, first.key);
+        assert!(changed.turn.is_none());
     }
 
+    #[derive(Clone, PartialEq, Props)]
+    struct Lost {
+        photo: bool,
+    }
     #[component]
-    fn LostAnswer() -> impl IntoElement {
+    fn LostAnswer(props: Lost) -> impl IntoElement {
+        let photo = props.photo;
         let open = Open::new(
             signal_with(Arc::new(Client::new()), SignalEquals::Never),
             "desk".into(),
@@ -430,20 +526,32 @@ mod tests {
                 .prompt("desk", "atlas", "flaky", vec![], &PromptKey::new())
                 .await
                 .unwrap();
-            let key = PromptKey::new();
+            if photo {
+                open.attachments.add_photo().await;
+            }
+            let send = Arc::new(Submission::new(
+                message.into(),
+                open.attachments.snapshot(),
+                None,
+            ));
             client
-                .steer("desk", "atlas", message, vec![], &key, None)
+                .steer("desk", "atlas", message, send.payload(), &send.key, None)
                 .await
                 .unwrap();
             // The server took it. Deliver only the lost-reply outcome to the app.
-            open.retry.set(Some((message.into(), key, None)));
-            open.sending.set(Some((message.into(), 0)));
-            open.draft.set("Later".into());
-            open.finished(message.into(), true, Err(ClientError::Closed));
+            open.retry.set(Some(send.clone()));
+            open.sending.set(Some(0));
+            open.draft.set(if photo { message } else { "Later" }.into());
+            open.finished(&send, true, Err(ClientError::Closed));
         });
         view()
             .child(text(move || open.draft.get()))
             .child(text(move || open.error.get()))
+            .child(crate::composer::composer(
+                open,
+                element_ref(),
+                Owner::current(),
+            ))
             .child(
                 nsh_base::button()
                     .test_id("reopen")
@@ -470,6 +578,9 @@ mod tests {
                         .with(|t| t.as_ref().is_some_and(|t| t.composing.waiting == [message]))
                 {
                     assert_eq!(machine.with(|m| m.steer_texts("atlas")), [message]);
+                    if photo {
+                        assert!(open.draft.get().is_empty() && open.attachments.is_empty());
+                    }
                     "Confirmed"
                 } else {
                     ""
@@ -481,12 +592,32 @@ mod tests {
     /// to newer typing: Send would give the combined draft a fresh key.
     #[test]
     fn an_uncertain_steer_does_not_become_part_of_the_next_message() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<LostAnswer>())).unwrap();
+        let mut app = Headless::start(EngineConfig::new(Root::new::<LostAnswer>(|| Lost {
+            photo: false,
+        })))
+        .unwrap();
         app.wait_for("text:Disconnected")?;
         assert!(app.screen().matches("text:Later")?);
         app.press("id:reopen")?;
         app.wait_for("text:Confirmed")?;
         assert!(app.screen().matches("text:Later")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_photo_awaiting_receipt_cannot_be_edited_and_sent_again() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::new::<LostAnswer>(|| Lost {
+            photo: true,
+        })))
+        .unwrap();
+        app.wait_for("text:Disconnected")?;
+        app.wait_for("id:attachment")?;
+        assert_eq!(app.screen().count("label:Remove attachment 1")?, 0);
+        let _ = app.type_text("id:composer", "Later");
+        assert!(!app.screen().matches("text:Later")?);
+        app.press("id:reopen")?;
+        app.wait_for("text:Confirmed")?;
+        assert_eq!(app.screen().count("id:attachment")?, 0);
         Ok(())
     }
 

@@ -12,13 +12,15 @@ pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
 pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
     compose(
         Some(open),
-        open.draft,
+        (open.draft, open.attachments),
         open.settings,
         element_ref(),
-        move || (open.busy.get(), false),
+        move || (open.busy.get(), open.awaiting_attachments()),
         move |choice| open.choose(choice),
         move || {
-            let stop = open.running() && open.draft.with(|t| t.trim().is_empty());
+            let stop = open.running()
+                && open.attachments.is_empty()
+                && open.draft.with(|t| t.trim().is_empty());
             sessions.run(|| open.submit());
             if !stop {
                 list.scroll_to_end(false);
@@ -29,7 +31,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
 
 pub(crate) fn compose(
     open: Option<Open>,
-    draft: Signal<String>,
+    (draft, attachments): (Signal<String>, crate::attachments::Attachments),
     settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     editor: ElementRef,
     busy: impl Fn() -> (bool, bool) + Copy + 'static,
@@ -54,12 +56,15 @@ pub(crate) fn compose(
                 .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
         })
     };
-    let expanded = move || focused.get() && eligible();
+    let expanded =
+        move || (focused.get() && eligible()) || !attachments.is_empty() || attachments.loading();
+    let locked = move || busy().1 || (busy().0 && !attachments.is_empty());
+    let adding = move || busy().0 || locked() || attachments.loading();
     let sent = signal(None::<time::Instant>);
-    let empty = move || draft.with(|text| text.trim().is_empty());
+    let empty = move || attachments.is_empty() && draft.with(|text| text.trim().is_empty());
     let stop = move || running() && empty();
     let label = move || {
-        if starting() {
+        if starting() || attachments.loading() {
             "Opening"
         } else if stop() {
             "Stop"
@@ -91,11 +96,18 @@ pub(crate) fn compose(
         .border_1()
         .border_color(move || theme().input)
         .bg(move || theme().secondary)
+        .child(attachments.strip(locked))
         .child(
             input()
                 .element_ref(&editor)
                 .auto_focus(open.is_none())
-                .readonly(move || busy().1)
+                .readonly(locked)
+                .paste_max_size(rho_mobile_core::attachment_limits().image_bytes)
+                .on_paste(move |event: &PasteEvent| {
+                    if !adding() {
+                        attachments.paste(event);
+                    }
+                })
                 .multiline(true)
                 .on_focus(move || focus(true))
                 .on_blur(move || focus(false))
@@ -106,7 +118,7 @@ pub(crate) fn compose(
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
                 .test_id("composer")
-                .style_when(move || !expanded(), |s| s.flex_1())
+                .style_when(move || !expanded(), |s| s.flex_1().ml(px(44.)))
                 .h(move || height.get().max(px(24.0)).min(px(120.0)) + px(24.0))
                 .px(px(12.0))
                 .py(px(12.0))
@@ -117,16 +129,23 @@ pub(crate) fn compose(
             view()
                 .flex_row()
                 .items_center()
+                .style_when(expanded, |s| s.pl(px(44.)))
                 .child(when(eligible, move || {
                     crate::settings::picker(settings, focused, editor, choose)
                 }))
+                .child(when(
+                    move || expanded() && !focused.get(),
+                    || view().flex_1(),
+                ))
                 .child(
                     button()
                         .test_id("send")
                         // Blurring on press-down can wrap the draft and move Send before release.
                         .focusable(false)
                         .accessibility_label(move || Some(SharedString::from(label())))
-                        .disabled(move || busy().0 || (empty() && !running()))
+                        .disabled(move || {
+                            busy().0 || attachments.loading() || (empty() && !running())
+                        })
                         .active(|s| s.opacity(0.8))
                         .size(px(48.0))
                         .items_center()
@@ -150,13 +169,20 @@ pub(crate) fn compose(
                                 .when(!reduce_motion(), |v| {
                                     v.transition_colors().duration(crate::design::SWAP_MS)
                                 })
-                                .child(when(starting, || {
-                                    image(asset!("rows/circle-dashed.svg"))
-                                        .absolute()
-                                        .size(px(22.))
-                                        .tint_color(|| theme().primary_foreground)
-                                        .when(!reduce_motion(), |i| i.animate_spin())
-                                }))
+                                .child(when(
+                                    move || {
+                                        starting()
+                                            || attachments.loading()
+                                            || (busy().0 && !attachments.is_empty())
+                                    },
+                                    || {
+                                        image(asset!("rows/circle-dashed.svg"))
+                                            .absolute()
+                                            .size(px(22.))
+                                            .tint_color(|| theme().primary_foreground)
+                                            .when(!reduce_motion(), |i| i.animate_spin())
+                                    },
+                                ))
                                 .child(
                                     view()
                                         .absolute()
@@ -170,11 +196,17 @@ pub(crate) fn compose(
                                 )
                                 .child(
                                     view()
-                                        .opacity(
-                                            move || {
-                                                if stop() || starting() { 0.0_f32 } else { 1.0 }
-                                            },
-                                        )
+                                        .opacity(move || {
+                                            if stop()
+                                                || starting()
+                                                || attachments.loading()
+                                                || (busy().0 && !attachments.is_empty())
+                                            {
+                                                0.0_f32
+                                            } else {
+                                                1.0
+                                            }
+                                        })
                                         .when(!reduce_motion(), |v| {
                                             v.transition_opacity().duration(crate::design::SWAP_MS)
                                         })
@@ -188,6 +220,13 @@ pub(crate) fn compose(
                                 ),
                         ),
                 ),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(4.))
+                .bottom(px(6.))
+                .child(attachments.add(adding)),
         );
     view()
         .px_4()
@@ -213,5 +252,6 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
+        .child(attachments.warning())
         .child(card)
 }

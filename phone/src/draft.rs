@@ -3,14 +3,16 @@ use crate::{
     design::{BODY, Icon, SMALL, icon, ink, quiet},
     live::Live,
     search::Filter,
-    session::Open,
+    session::{Open, Submission},
 };
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Checkout, ClientError, ConnectionState, ModelPick, NewSession, Project, PromptKey, Runtime,
+    Checkout, ClientError, ConnectionState, ModelPick, NewSession, Project, Runtime,
     SessionSettings, Setting, StartChoices, StartSettings,
 };
+
+use std::sync::Arc;
 
 mod projects;
 
@@ -27,6 +29,7 @@ struct Destination {
 pub(crate) struct Draft {
     live: Live,
     text: Signal<String>,
+    pub attachments: crate::attachments::Attachments,
     destination: Signal<Option<Destination>>,
     lead: Signal<bool>,
     worktree: Signal<bool>,
@@ -34,7 +37,7 @@ pub(crate) struct Draft {
     busy: Signal<bool>,
     error: Signal<String>,
     abandoned: Signal<bool>,
-    pending: Signal<Option<(rho_mobile_core::Opened, PromptKey)>>,
+    pending: Signal<Option<(rho_mobile_core::Opened, Arc<Submission>)>>,
     filter: Signal<Option<Filter>>,
 }
 
@@ -43,6 +46,7 @@ impl Draft {
         Self {
             live,
             text: signal(String::new()),
+            attachments: crate::attachments::Attachments::new(),
             destination: signal(None),
             lead: signal(false),
             worktree: signal(false),
@@ -62,12 +66,17 @@ impl Draft {
     pub fn leave(self) {
         self.abandoned.set(true);
         self.live.open.set(None);
-        if !self.busy.get() && self.text.with(String::is_empty) {
+        if !self.locked()
+            && self.text.with(String::is_empty)
+            && self.attachments.is_empty()
+            && !self.attachments.loading()
+        {
             self.reset();
         }
     }
 
     fn reset(self) {
+        self.attachments.clear();
         self.destination.set(None);
         self.settings.set(None);
         self.worktree.set(false);
@@ -126,7 +135,7 @@ impl Draft {
         let editor = element_ref();
         let showing = signal(false);
         let send = move || {
-            if self.busy.get() {
+            if self.busy.get() || self.attachments.loading() {
                 return;
             }
             let Some(target) = self
@@ -153,13 +162,27 @@ impl Draft {
             self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());
+            let send = self.pending.get().map_or_else(
+                || {
+                    Arc::new(Submission::new(
+                        self.text.get(),
+                        self.attachments.snapshot(),
+                        None,
+                    ))
+                },
+                |(_, send)| send,
+            );
             owner.run(|| {
                 spawn(async move {
-                    let result = self.start(target).await;
+                    let result = self.start(target, &send).await;
                     self.busy.set(false);
                     match result {
                         Ok(Some(open)) => {
-                            let title = self.text.get();
+                            let title = if send.text.trim().is_empty() {
+                                "New session".into()
+                            } else {
+                                send.text.clone()
+                            };
                             self.text.set(String::new());
                             self.reset();
                             if !self.abandoned.get() {
@@ -181,7 +204,7 @@ impl Draft {
             .child(self.projects(showing, editor))
             .child(composer::compose(
                 None,
-                self.text,
+                (self.text, self.attachments),
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),
@@ -192,11 +215,14 @@ impl Draft {
 
     // This task belongs to the app, not the page. Back can abandon an open,
     // but once a prompt is on the wire we need its answer even off screen.
-    async fn start(self, target: Destination) -> Result<Option<Open>, ClientError> {
+    async fn start(
+        self,
+        target: Destination,
+        send: &Arc<Submission>,
+    ) -> Result<Option<Open>, ClientError> {
         let client = self.live.client.get();
         let machine = &target.machine;
         let _write = client.hold_write(machine)?;
-        let text = self.text.get();
         let settings = self.settings.with(|s| {
             s.as_ref()
                 .map(|s| StartSettings {
@@ -214,7 +240,7 @@ impl Draft {
                 .open_lead(
                     machine,
                     target.projects.into_iter().map(|p| p.path).collect(),
-                    &text,
+                    &send.text,
                     settings,
                 )
                 .await?
@@ -249,14 +275,23 @@ impl Draft {
             // An attach can finish after its follow was lost. A loose prompt
             // would not retry and its timeline would have no reader.
             client.timeline(machine, &opened.session)?;
-            let key = retry.map_or_else(PromptKey::new, |(_, key)| key);
-            self.pending.set(Some((opened.clone(), key.clone())));
+            self.pending.set(Some((opened.clone(), send.clone())));
             let sent = client
-                .prompt(machine, &opened.session, &text, vec![], &key)
+                .prompt(
+                    machine,
+                    &opened.session,
+                    &send.text,
+                    send.payload(),
+                    &send.key,
+                )
                 .await;
             if matches!(
                 sent,
-                Ok(()) | Err(ClientError::Daemon { .. } | ClientError::Busy { .. })
+                Ok(())
+                    | Err(ClientError::Daemon { .. }
+                        | ClientError::Busy { .. }
+                        | ClientError::Unsupported { .. }
+                        | ClientError::InvalidAttachment { .. })
             ) {
                 self.pending.set(None);
             }
