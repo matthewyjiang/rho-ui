@@ -6,8 +6,8 @@ mod cards;
 mod composer;
 mod design;
 mod draft;
-mod surfaces;
 mod images;
+mod surfaces;
 
 mod live;
 mod machines;
