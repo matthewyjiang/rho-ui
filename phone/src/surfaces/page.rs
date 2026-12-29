@@ -575,8 +575,9 @@ mod tests {
         app.wait_for("id:composer")?;
         app.type_text("id:composer", "gallery")?;
         app.press("id:send")?;
+        // The final reply replaces the transcript row that holds Answer.
+        app.wait_for("text:Here is every component.")?;
         let entry = "label:Answer Component gallery";
-        app.wait_for(entry)?;
         app.press(entry)?;
         app.wait_for("label:Obscured")?;
         app.type_text("label:Short text", "draft")?;
