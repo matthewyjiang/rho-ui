@@ -370,6 +370,7 @@ impl Open {
                                 .return_held(&self.draft.get())
                                 .is_err()
                             {
+                                self.untouched.set(false);
                                 self.error.set("Couldn’t save draft".into());
                             }
                         } else {
