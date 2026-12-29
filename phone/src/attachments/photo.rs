@@ -89,11 +89,19 @@ fn check_dimensions(decoder: &mut impl ImageDecoder) -> Result<(), String> {
     // Same decoded buffer budget as the conversation viewer, including RGBA expansion.
     const LIMIT: u64 = 80 << 20;
     let (w, h) = decoder.dimensions();
-    let size = decoder
+    let pixels = u64::from(w) * u64::from(h);
+    let bytes_per_pixel = decoder
         .total_bytes()
-        .max((u64::from(w) * u64::from(h)).saturating_mul(4));
-    if size > LIMIT {
-        return Err(super::over(size, LIMIT));
+        .checked_div(pixels)
+        .ok_or(UNREADABLE)?
+        .max(4);
+    let max_pixels = LIMIT / bytes_per_pixel;
+    if pixels > max_pixels {
+        return Err(format!(
+            "{} MP · limit {} MP",
+            pixels.div_ceil(1_000_000),
+            max_pixels / 1_000_000
+        ));
     }
     let mut limits = Limits::default();
     limits.max_alloc = Some(LIMIT);

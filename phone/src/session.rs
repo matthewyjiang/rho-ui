@@ -609,12 +609,13 @@ mod tests {
         })))
         .unwrap();
         app.wait_for("text:Disconnected")?;
-        app.wait_for("label:Remove attachment 1")?;
+        app.wait_for("id:attachment")?;
+        assert_eq!(app.screen().count("label:Remove attachment 1")?, 0);
         let _ = app.type_text("id:composer", "Later");
         assert!(!app.screen().matches("text:Later")?);
         app.press("id:reopen")?;
         app.wait_for("text:Confirmed")?;
-        assert_eq!(app.screen().count("label:Remove attachment 1")?, 0);
+        assert_eq!(app.screen().count("id:attachment")?, 0);
         Ok(())
     }
 

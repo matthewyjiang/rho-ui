@@ -128,3 +128,45 @@ fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
         assert_eq!(png.dimensions(), (4096, 1));
     }
 }
+
+#[component]
+fn TwoPictures() -> impl IntoElement {
+    let draft = super::Attachments::new();
+    let second = signal(None);
+    spawn(async move {
+        draft.add_photo().await;
+        draft.add_photo().await;
+        second.set(draft.snapshot().pop());
+    });
+    view().child(draft.strip(|| false)).child(text(move || {
+        let items = draft.snapshot();
+        if items.len() == 1
+            && second.with(|s| s.as_ref().is_some_and(|last| Arc::ptr_eq(last, &items[0])))
+        {
+            "Second remains"
+        } else {
+            ""
+        }
+    }))
+}
+
+#[test]
+fn only_the_corner_removes_its_picture() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<TwoPictures>())).unwrap();
+    let first = "label:Remove attachment 1";
+    let second = "label:Remove attachment 2";
+    app.wait_for(second)?;
+    let area = app.screen().layout(first)?.unwrap().bounds;
+    let tile = "id:attachment >> nth=0";
+    let origin = app.screen().layout(tile)?.unwrap().bounds.origin;
+    // Headless targets a named view, not a coordinate. Check both the tile and its overlay.
+    let lower_left = point(px(4.), px(52.));
+    assert!(!area.contains(&(origin + lower_left)));
+    assert!(app.press_at(tile, lower_left).is_err());
+    assert!(app.screen().matches(second)?);
+    assert_eq!(area.size.width, px(44.));
+    assert_eq!(area.size.height, px(44.));
+    assert_eq!(area.origin, origin + point(px(12.), px(0.)));
+    app.press_at(first, point(px(34.), px(10.)))?;
+    app.wait_for("text:Second remains")
+}

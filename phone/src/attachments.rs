@@ -277,6 +277,45 @@ impl Attachments {
         })
     }
 
+    fn tile(
+        self,
+        preview: AnyElement,
+        i: usize,
+        locked: impl Fn() -> bool + Copy + 'static,
+    ) -> impl IntoElement {
+        view().test_id("attachment").child(preview).child(when(
+            move || !locked(),
+            move || {
+                button()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .size(px(44.))
+                    .focusable(false)
+                    .accessibility_label(format!("Remove attachment {}", i + 1))
+                    .disabled(move || self.loading())
+                    .on_press(move || {
+                        self.items.update(|items| {
+                            items.remove(i);
+                        });
+                        self.errors.set(Vec::new());
+                    })
+                    .child(
+                        view()
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(1.))
+                            .rounded(px(10.))
+                            .bg(|| theme().background)
+                            .size(px(18.))
+                            .items_center()
+                            .justify_center()
+                            .child(text("×").text_color(ink).text_size(SMALL)),
+                    )
+            },
+        ))
+    }
+
     pub fn strip(self, locked: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
         view().child(dynamic(move || {
             self.items.with(|items| {
@@ -314,28 +353,7 @@ impl Attachments {
                                         )
                                         .into_element(),
                                 };
-                                button()
-                                    .accessibility_label(format!("Remove attachment {}", i + 1))
-                                    .disabled(move || locked() || self.loading())
-                                    .on_press(move || {
-                                        self.items.update(|items| {
-                                            items.remove(i);
-                                        });
-                                        self.errors.set(Vec::new());
-                                    })
-                                    .child(preview)
-                                    .child(
-                                        view()
-                                            .absolute()
-                                            .top(px(1.))
-                                            .right(px(1.))
-                                            .rounded(px(10.))
-                                            .bg(|| theme().background)
-                                            .size(px(18.))
-                                            .items_center()
-                                            .justify_center()
-                                            .child(text("×").text_color(ink).text_size(SMALL)),
-                                    )
+                                self.tile(preview, i, locked)
                             }),
                         ),
                     )
