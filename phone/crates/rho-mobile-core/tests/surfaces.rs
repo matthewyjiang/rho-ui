@@ -6,7 +6,7 @@ use std::{collections::HashMap, future::Future, time::Duration};
 use rho_mobile_core::{
     Client, ClientError, ClientEvent, ConnectionState, ImageRef, Machine, PromptKey, Resume,
     SessionTimeline, Surface, SurfaceButton, SurfaceEdit, SurfaceField, SurfaceInput,
-    SurfaceMoment, SurfaceNode, SurfaceTarget, TimelineRow,
+    SurfaceMoment, SurfaceNode, SurfaceState, SurfaceTarget, TimelineRow,
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
@@ -25,7 +25,7 @@ const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
 /// timeline it was told of.
 struct Phone {
     fake: FakeDaemon,
-    _bridge: FakeBridge,
+    bridge: FakeBridge,
     client: Client,
     session: &'static str,
     surfaces: HashMap<String, Surface>,
@@ -45,7 +45,7 @@ impl Phone {
             .expect("a valid machine");
         let mut phone = Self {
             fake,
-            _bridge: bridge,
+            bridge,
             client,
             session,
             surfaces: HashMap::new(),
@@ -226,6 +226,7 @@ fn a_form_is_filled_in_and_sent() {
         phone
             .prompt("ui", |phone| phone.surfaces.contains_key(FORM_SURFACE))
             .await;
+        assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Waiting);
         let root = phone.root(FORM_SURFACE);
         assert_eq!(
             messages(&field(root, "name").input),
@@ -270,6 +271,8 @@ fn a_form_is_filled_in_and_sent() {
 
         assert_eq!(phone.press(FORM_SURFACE, "deploy").await, Ok(Vec::new()));
         phone.until(|phone| phone.replied("you sent deploy")).await;
+        assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Answered);
+        assert!(field(phone.root(FORM_SURFACE), "name").value.is_empty());
         let sent = phone.fake.surface_actions(&SessionId::from("s1"));
         assert_eq!(sent.len(), 1, "the refused press sent nothing");
         assert_eq!(
@@ -311,6 +314,7 @@ fn a_surface_shown_again_moves_to_the_later_call() {
         assert_eq!(first.as_ref(), calls.first());
         assert_eq!(now.as_ref(), calls.last(), "the later one draws it");
         assert_eq!(field(phone.root(FORM_SURFACE), "name").placeholder, "web");
+        assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Available);
     });
 }
 
@@ -331,7 +335,8 @@ fn a_form_the_session_no_longer_has_closes() {
         let root = phone.root(FORM_SURFACE);
         assert!(!button(root, "deploy").enabled);
         let name = field(root, "name");
-        assert_eq!((name.value.as_str(), name.input.editable), ("api", false));
+        assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Closed);
+        assert_eq!((name.value.as_str(), name.input.editable), ("", false));
     });
 }
 
@@ -347,6 +352,14 @@ fn a_gallery_serves_its_picture_and_link() {
             })
             .await;
         assert!(!format!("{:?}", phone.surfaces).contains("hunter2"));
+        phone.edit_text(GALLERY_SURFACE, "secret", "not-for-debug");
+        let secret = field(phone.root(GALLERY_SURFACE), "secret");
+        assert!(secret.value == "not-for-debug");
+        let refusal = phone
+            .press(GALLERY_SURFACE, "secret")
+            .await
+            .expect_err("not a button");
+        assert!(!format!("{secret:?} {refusal:?} {refusal}").contains(&secret.value));
         assert_eq!(
             phone.press(GALLERY_SURFACE, "link").await,
             Ok(vec!["https://a2ui.org".to_owned()])
@@ -393,10 +406,9 @@ fn a_half_filled_form_outlasts_a_reconnect() {
 }
 
 /// A daemon that restarted before the session saved an entry replays the
-/// whole conversation, whose surfaces are new: what the person entered in
-/// the old ones goes with them.
+/// whole conversation. The same question gets its draft back.
 #[test]
-fn a_whole_replay_shows_its_surfaces_anew() {
+fn a_whole_replay_restores_the_same_forms_draft() {
     block_on(async {
         let mut phone = Phone::on("s1").await;
         phone
@@ -408,6 +420,79 @@ fn a_whole_replay_shows_its_surfaces_anew() {
         let (now, calls) = drawn(&phone);
         assert_eq!(calls.len(), 1, "the replay shows the form");
         assert_eq!(now.as_ref(), calls.last());
-        assert_eq!(field(phone.root(FORM_SURFACE), "name").value, "");
+        assert_eq!(field(phone.root(FORM_SURFACE), "name").value, "api");
+    });
+}
+
+#[test]
+fn leaving_keeps_drafts_until_the_machine_is_removed() {
+    block_on(async {
+        let mut phone = Phone::on("s1").await;
+        phone
+            .prompt("ui", |phone| phone.surfaces.contains_key(FORM_SURFACE))
+            .await;
+        phone.edit_text(FORM_SURFACE, "name", "api");
+        phone.edit_text(FORM_SURFACE, "timeout", "3x");
+        for remove in [false, true] {
+            phone
+                .client
+                .detach("devbox", phone.session)
+                .await
+                .expect("detach");
+            phone.surfaces.clear();
+            if remove {
+                phone.client.remove("devbox");
+                phone
+                    .client
+                    .connect(&Machine {
+                        id: "devbox".to_owned(),
+                        address: phone.bridge.address().to_string(),
+                        token: TOKEN.to_owned(),
+                    })
+                    .expect("connect again");
+                phone.connected().await;
+            }
+            phone
+                .client
+                .attach("devbox", phone.session)
+                .await
+                .expect("reattach");
+            phone.replayed(Resume::Reset).await;
+            let root = phone.root(FORM_SURFACE);
+            assert_eq!(field(root, "name").value, if remove { "" } else { "api" });
+            assert_eq!(field(root, "timeout").value == "3x", !remove);
+        }
+    });
+}
+
+#[test]
+fn a_second_device_answers_the_waiting_call() {
+    block_on(async {
+        let mut phone = Phone::on("s1").await;
+        phone
+            .prompt("ui", |phone| phone.surfaces.contains_key(FORM_SURFACE))
+            .await;
+        phone.edit_text(FORM_SURFACE, "name", "unsent");
+        let other = Client::new();
+        other
+            .connect(&Machine {
+                id: "devbox".to_owned(),
+                address: phone.bridge.address().to_string(),
+                token: TOKEN.to_owned(),
+            })
+            .expect("connect");
+        other.attach("devbox", phone.session).await.expect("attach");
+        while !matches!(
+            within(other.next_event()).await,
+            ClientEvent::TimelineReplaced { .. }
+        ) {}
+        other
+            .press_surface("devbox", phone.session, FORM_SURFACE, &control("cancel"))
+            .await
+            .expect("answer");
+        phone
+            .until(|phone| phone.surfaces[FORM_SURFACE].state == SurfaceState::Answered)
+            .await;
+        assert!(field(phone.root(FORM_SURFACE), "name").value.is_empty());
     });
 }

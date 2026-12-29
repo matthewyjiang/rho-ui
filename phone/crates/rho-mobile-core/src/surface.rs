@@ -9,6 +9,10 @@
 //! ([`crate::Client::press_surface`]): where the control's value is kept
 //! and what a button runs never cross to the app.
 
+mod forms;
+pub(crate) use forms::Drafts;
+use forms::{answered, Form};
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt,
@@ -20,10 +24,10 @@ use std::{
 
 use rho_ui_core::{
     surface::{
-        Action, Align, Axis, Button, ButtonVariant, Child, ChoiceStyle, Choices, Failure, Field,
-        FieldKind, ImageFit, ImageSize, Input, Justify, Label, Media, MediaKind, Moment, Node,
-        Placeholder, Problem, SliderRange, Stack, SurfaceAction, SurfaceStore, SurfaceTree, Tabs,
-        Target, TextStyle,
+        answers::AnswerTurn, Action, Align, Axis, Button, ButtonVariant, Child, ChoiceStyle,
+        Choices, Failure, Field, FieldKind, ImageFit, ImageSize, Input, Justify, Label, Media,
+        MediaKind, Moment, Node, Placeholder, Problem, SliderRange, Stack, SurfaceAction,
+        SurfaceStore, SurfaceTree, Tabs, Target, TextStyle,
     },
     Image, Session,
 };
@@ -35,11 +39,37 @@ use crate::{
     timeline::index,
 };
 
+/// A surface can be interactive without asking for an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SurfaceState {
+    /// Shown without a waiting call or marked section.
+    Available,
+    /// The call or at least one section wants an answer.
+    Waiting,
+    /// The call returned an answer, or a section was answered for this turn.
+    Answered,
+    /// Removed, refused, failed, or cancelled.
+    Closed,
+}
+
+/// A marked section, even inside a hidden tab.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SurfacePart {
+    /// The same target as the section in the tree.
+    pub target: SurfaceTarget,
+    /// Whether this part still needs an answer.
+    pub state: SurfaceState,
+}
+
 /// A surface as it stands.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, PartialEq, uniffi::Record)]
 pub struct Surface {
     /// Its ID, unique within its session.
     pub id: String,
+    /// What this showing needs of the user.
+    pub state: SurfaceState,
+    /// Independently answered sections in reading order.
+    pub parts: Vec<SurfacePart>,
     /// Grows with every change: of two readings, the greater is the newer.
     /// An edit returns its reading at once, ahead of events still queued,
     /// which are older.
@@ -57,6 +87,12 @@ pub struct Surface {
     pub refused: Vec<String>,
 }
 
+impl fmt::Debug for Surface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Surface").finish_non_exhaustive()
+    }
+}
+
 /// A control of a surface: a component, and for one a template repeats, the
 /// data path of the item it draws.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
@@ -68,7 +104,7 @@ pub struct SurfaceTarget {
 }
 
 /// Something to draw.
-#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+#[derive(Clone, PartialEq, uniffi::Enum)]
 pub enum SurfaceNode {
     /// Markdown.
     Text {
@@ -144,6 +180,8 @@ pub enum SurfaceNode {
     },
     /// A collapsible section with always-visible actions.
     Collapsible {
+        /// Stable section and template item.
+        target: SurfaceTarget,
         /// Inline Markdown heading.
         title: String,
         /// Optional status icon before the title.
@@ -212,6 +250,12 @@ pub enum SurfaceNode {
         /// What to say there.
         text: String,
     },
+}
+
+impl fmt::Debug for SurfaceNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SurfaceNode").finish_non_exhaustive()
+    }
 }
 
 /// A child of a [`SurfaceNode::Row`].
@@ -295,7 +339,7 @@ pub struct SurfaceFailure {
     pub blocks: bool,
 }
 
-/// A text field. `Debug` leaves out what an obscured one holds, and Swift
+/// A text field. `Debug` leaves out what it holds, and Swift
 /// describes one by it.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 #[uniffi::export(Debug)]
@@ -315,9 +359,7 @@ impl fmt::Debug for SurfaceField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct("SurfaceField");
         debug.field("input", &self.input).field("kind", &self.kind);
-        if self.kind != SurfaceFieldKind::Obscured {
-            debug.field("value", &self.value);
-        }
+
         debug.finish_non_exhaustive()
     }
 }
@@ -533,11 +575,11 @@ pub enum ChoiceStyle {
 // (`media`), and the words for a placeholder and "Enter a number".
 /// The surfaces of a followed session: rho-ui-core's store, and what
 /// rho-ui's desktop keeps of each in its panel. Kept while the session is
-/// followed again, unless the daemon replays the whole conversation, which
-/// shows every surface anew.
+/// followed again. Drafts survive a replay of the same questions.
 #[derive(Default)]
 pub(crate) struct Surfaces {
     store: SurfaceStore,
+    forms: HashMap<String, Form>,
     /// What the number fields hold that isn't a number, kept out of the
     /// data model, by surface and control.
     drafts: HashMap<(String, SurfaceTarget), Draft>,
@@ -558,7 +600,9 @@ pub(crate) struct Surfaces {
 }
 
 /// What a number field holds that isn't a number.
+#[derive(Clone)]
 struct Draft {
+    call: String,
     text: String,
     /// The data model's value under it: once the model says otherwise, the
     /// draft goes and the field shows that.
@@ -586,6 +630,9 @@ pub(crate) struct Pressed {
 pub(crate) struct Sending {
     pub(crate) action: SurfaceAction,
     held: Arc<()>,
+    call: String,
+    answers: Vec<Target>,
+    turn: AnswerTurn,
 }
 
 impl Surfaces {
@@ -606,11 +653,13 @@ impl Surfaces {
         if self.replaced {
             // Those the conversation no longer shows are told as gone. An
             // action on its way still is.
+            let drafts = self.drafts();
             *self = Self {
                 changed: std::mem::take(&mut self.told),
                 sending: std::mem::take(&mut self.sending),
                 ..Self::default()
             };
+            self.restore(drafts);
         }
         let placed = session.take_placed_surfaces();
         let mut had: HashMap<String, usize> = HashMap::new();
@@ -624,9 +673,13 @@ impl Surfaces {
                 .get(placed.shown().surface())
                 .is_none_or(|had| ix > *had)
             {
+                let id = placed.shown().surface().to_owned();
                 self.store.show(placed);
+                self.forms.insert(id, Form::default());
             }
         }
+        self.store.settle();
+        self.update_forms(session);
     }
 
     /// The surfaces that changed since the last call, as they stand.
@@ -652,7 +705,7 @@ impl Surfaces {
         self.drafts.retain(|(of, target), draft| {
             of != surface
                 || matches!(node(target), Some(Node::Field(field))
-                    if field.kind == FieldKind::Number && field.value == draft.model)
+                    if field.kind == FieldKind::Number && field.value == draft.model && self.store.drawn_under(surface) == Some(draft.call.as_str()))
         });
         self.tabs
             .retain(|(of, target), _| of != surface || matches!(node(target), Some(Node::Tabs(_))));
@@ -662,8 +715,18 @@ impl Surfaces {
     fn read(&self, surface: &str) -> Surface {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let tree = self.store.tree(surface);
+        let parts = self.parts(surface, tree.as_ref());
+        let state = if parts.is_empty() {
+            self.state(surface)
+        } else if parts.iter().any(|part| part.state == SurfaceState::Waiting) {
+            SurfaceState::Waiting
+        } else {
+            parts[0].state
+        };
         Surface {
             id: surface.to_owned(),
+            state,
+            parts,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             call: self.store.drawn_under(surface).map(str::to_owned),
             root: tree.as_ref().map(|SurfaceTree { root }| {
@@ -699,7 +762,7 @@ impl Surfaces {
     /// being pressed.
     fn blocked(&self, surface: &str, root: &Node) -> Blocked {
         let sending = self.sending.get(surface);
-        if self.store.stale(surface).is_some()
+        if self.state(surface).finished()
             || sending.is_some_and(|sending| sending.strong_count() > 0)
         {
             Blocked::All
@@ -744,7 +807,7 @@ impl Surfaces {
         let Some(tree) = self.store.tree(surface) else {
             return;
         };
-        let editable = self.store.stale(surface).is_none();
+        let editable = !self.state(surface).finished();
         let node = find(&tree.root, target);
         let (binding, value) = match (node, edit) {
             (Some(Node::Tabs(_)), SurfaceEdit::Tab { tab }) => {
@@ -760,7 +823,12 @@ impl Surfaces {
                 self.changed.insert(surface.to_owned());
                 if field.kind.problem(&text).is_some() {
                     let model = field.value.clone();
-                    self.drafts.insert(at, Draft { text, model });
+                    let call = self
+                        .store
+                        .drawn_under(surface)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.drafts.insert(at, Draft { text, model, call });
                     return;
                 }
                 self.drafts.remove(&at);
@@ -800,6 +868,7 @@ impl Surfaces {
         &mut self,
         surface: &str,
         target: &SurfaceTarget,
+        session: &Session,
     ) -> Result<Pressed, ClientError> {
         let refused = |message: String| ClientError::SurfaceRefused { message };
         let tree = self.store.tree(surface);
@@ -814,14 +883,28 @@ impl Surfaces {
             return Err(refused("the form changed; try again".to_owned()));
         };
         let acted = self.store.act(surface, target, action);
-        if let Some(error) = acted.error {
-            return Err(refused(format!("couldn't run the form's action: {error}")));
+        if acted.error.is_some() {
+            return Err(refused("couldn't run the form's action".to_owned()));
         }
         let send = acted.send.map(|action| {
             let held = Arc::new(());
             self.sending
                 .insert(surface.to_owned(), Arc::downgrade(&held));
-            Sending { action, held }
+            let answers = tree
+                .as_ref()
+                .map_or_else(Vec::new, |tree| answered(tree, target));
+            let call = self
+                .store
+                .drawn_under(surface)
+                .unwrap_or_default()
+                .to_owned();
+            Sending {
+                action,
+                held,
+                call,
+                answers,
+                turn: AnswerTurn::new(session),
+            }
         });
         Ok(Pressed {
             send,
@@ -829,16 +912,41 @@ impl Surfaces {
         })
     }
 
-    /// The daemon answered `sending`, or the connection closed first. With
-    /// `stale`, what the daemon said, the session no longer has the surface
-    /// as shown.
-    pub(crate) fn sent(&mut self, sending: Sending, stale: Option<String>) {
-        let Sending { action, held } = sending;
+    /// A transport failure leaves the form open; a stale action closes it.
+    pub(crate) fn sent(
+        &mut self,
+        sending: Sending,
+        result: &Result<bool, ClientError>,
+        session: &Session,
+    ) {
+        let Sending {
+            action,
+            held,
+            call,
+            answers,
+            mut turn,
+        } = sending;
         drop(held);
-        if let Some(said) = stale {
-            self.store.mark_stale(&action, said);
+        let id = action.surface();
+        self.changed.insert(id.to_owned());
+        if self.store.drawn_under(id) != Some(&call) || self.state(id).finished() {
+            return;
         }
-        self.changed.insert(action.surface().to_owned());
+        match result {
+            Ok(true) => {
+                self.store.taken(&action);
+                self.store.forget_taken(|_, _| false);
+                if let Some(form) = self.forms.get_mut(id).filter(|_| !turn.ended(session)) {
+                    form.answers
+                        .extend(answers.into_iter().map(|part| (part, turn.clone())));
+                }
+            }
+            Ok(false) => {
+                self.store.mark_stale(&action, "Form closed".to_owned());
+                self.finish(id);
+            }
+            Err(_) => {}
+        }
     }
 
     /// The picture `surface` carries whose address hashes to `hash`.
@@ -928,6 +1036,7 @@ impl Reader<'_> {
                 }
             }
             Node::Collapsible(collapsible) => SurfaceNode::Collapsible {
+                target: SurfaceTarget::of(&collapsible.target),
                 title: collapsible.title.clone(),
                 icon: collapsible.icon.clone(),
                 open: collapsible.open,
@@ -1052,7 +1161,7 @@ impl Reader<'_> {
             target: SurfaceTarget::of(&input.target),
             label: input.label.clone(),
             accessible_name: input.accessible_name.clone(),
-            editable: input.binding.is_some() && self.surfaces.store.stale(self.surface).is_none(),
+            editable: input.binding.is_some() && !self.surfaces.state(self.surface).finished(),
             failures: input.failures.iter().map(SurfaceFailure::of).collect(),
         }
     }

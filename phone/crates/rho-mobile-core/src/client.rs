@@ -45,7 +45,7 @@ use crate::{
         Sessions,
     },
     snapshot::InputPrompt,
-    surface::{Surface, SurfaceEdit, SurfaceTarget, Surfaces},
+    surface::{Drafts, Surface, SurfaceEdit, SurfaceTarget, Surfaces},
     timeline::{Composing, ContextUse, SessionTimeline, SessionWriter, TurnState},
     transcript::Transcript,
 };
@@ -980,7 +980,7 @@ impl Client {
             let writable = state.writable(session);
             let (events, open) = state.followed(session)?;
             let serial = open.serial;
-            let pressed = open.surfaces.press(surface, target);
+            let pressed = open.surfaces.press(surface, target, &open.session);
             note_surfaces(events, machine, session, open);
             (pressed?, writable, serial)
         };
@@ -994,20 +994,22 @@ impl Client {
                 .await?;
             let id = SessionId::from(session);
             match daemon.surface_action(&id, &sending.action).await {
-                Ok(()) => Ok(None),
-                Err(SurfaceActionError::Stale(said)) => Ok(Some(said)),
-                Err(SurfaceActionError::Failed(error)) => Err(error.into()),
+                Ok(()) => Ok(true),
+                Err(SurfaceActionError::Stale(_)) => Ok(false),
+                // A refusal may quote the values the action just sent.
+                Err(SurfaceActionError::Failed(_)) => Err(ClientError::SurfaceRefused {
+                    message: "couldn't send the form".to_owned(),
+                }),
             }
         }
         .await;
-        let refusal = sent.as_ref().ok().cloned().flatten();
         let mut state = link.state();
         // Not for a later follow of the session, whose surfaces are others.
         if let Some((events, open)) = state
             .session(session)
             .filter(|(_, open)| open.serial == serial)
         {
-            open.surfaces.sent(sending, refusal);
+            open.surfaces.sent(sending, &sent, &open.session);
             note_surfaces(events, machine, session, open);
         }
         sent.map(|_| pressed.open)
@@ -1946,6 +1948,8 @@ struct LinkState {
     generation: u64,
     daemon: Option<Daemon>,
     sessions: BTreeMap<String, Open>,
+    /// Only while not followed. An open session owns its drafts across reconnects.
+    drafts: HashMap<String, Drafts>,
     next_follow: u64,
     /// What the machine lists that names its sessions' handoffs. Empty
     /// until a session with one is open ([`MachineLink::read_models`]).
@@ -1978,6 +1982,7 @@ impl LinkState {
             generation: 0,
             daemon: None,
             sessions: BTreeMap::new(),
+            drafts: HashMap::new(),
             next_follow: 0,
             listed: Arc::default(),
             listed_on: None,
@@ -2032,7 +2037,10 @@ impl LinkState {
             return Ok(None);
         }
         self.next_follow += 1;
-        let open = Open::new(session, role, self.next_follow, Arc::clone(&self.listed));
+        let mut open = Open::new(session, role, self.next_follow, Arc::clone(&self.listed));
+        if let Some(drafts) = self.drafts.remove(session) {
+            open.surfaces.restore(drafts);
+        }
         self.sessions.insert(session.to_owned(), open);
         Ok(self.daemon.clone().map(|daemon| {
             (
@@ -2510,6 +2518,10 @@ impl MachineLink {
         let Some(mut open) = state.sessions.remove(session) else {
             return false;
         };
+        let drafts = open.surfaces.drafts();
+        if !drafts.is_empty() {
+            state.drafts.insert(session.to_owned(), drafts);
+        }
         if reason.is_none() && expected.is_none() && open.attached_on == Some(state.generation) {
             if let Some(daemon) = &state.daemon {
                 open.leave(daemon);
@@ -2552,6 +2564,7 @@ impl MachineLink {
         let mut state = self.state();
         state.gone = true;
         state.sessions.clear();
+        state.drafts.clear();
         drop(state);
         self.touch();
     }

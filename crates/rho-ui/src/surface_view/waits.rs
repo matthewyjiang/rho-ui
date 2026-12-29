@@ -11,9 +11,9 @@ use std::{
 };
 
 use gpui_kit::{App, Bounds, Context, Pixels, SharedString, Window};
-use rho_ui_core::surface::{Node, Stack, SurfaceTree, Target};
+use rho_ui_core::surface::{answers::Marked, Node, Stack, SurfaceTree, Target};
 
-use super::{answers::control, element_id, Part, SurfacePanel};
+use super::{element_id, Part, SurfacePanel};
 
 /// What waits: a section of a surface, or all of a surface whose call waits
 /// for an answer on it.
@@ -37,13 +37,6 @@ pub(crate) struct PartPlace {
     pub(crate) down: Pixels,
 }
 
-/// A marked section, with the controls that can answer it: those in no
-/// marked section inside it.
-struct Marked {
-    section: Target,
-    controls: Vec<Target>,
-}
-
 /// The marked sections of a surface, in the order it shows them, and where
 /// those drawn last are.
 #[derive(Default)]
@@ -56,10 +49,7 @@ pub(super) struct Waits {
 
 impl Waits {
     pub(super) fn read(&mut self, tree: Option<&SurfaceTree>) {
-        self.marked.clear();
-        if let Some(tree) = tree {
-            mark(&tree.root, None, &mut self.marked);
-        }
+        self.marked = tree.map_or_else(Vec::new, SurfaceTree::marked);
     }
 
     /// The surface is about to be drawn anew.
@@ -84,31 +74,6 @@ impl Waits {
         move |bounds, _, _| {
             places.borrow_mut().insert(section.clone(), bounds);
         }
-    }
-}
-
-/// Adds the marked sections of `node` to `found`; `within` is the one it is
-/// in. One shown in two places is one.
-fn mark(node: &Node, mut within: Option<usize>, found: &mut Vec<Marked>) {
-    if let Node::Collapsible(section) = node {
-        if section.waits {
-            let known = found
-                .iter()
-                .position(|marked| marked.section == section.target);
-            within = Some(known.unwrap_or_else(|| {
-                found.push(Marked {
-                    section: section.target.clone(),
-                    controls: Vec::new(),
-                });
-                found.len() - 1
-            }));
-        }
-    }
-    if let Some((marked, (target, _))) = within.zip(control(node)) {
-        found[marked].controls.push(target.clone());
-    }
-    for child in node.children() {
-        mark(child, within, found);
     }
 }
 

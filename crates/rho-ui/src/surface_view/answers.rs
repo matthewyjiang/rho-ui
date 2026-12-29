@@ -5,8 +5,11 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{App, Context, Window};
 use rho_ui_core::{
-    surface::{Collapsible, Input, Node, Pointer, SurfaceTree, Target},
-    Session, TurnId,
+    surface::{
+        answers::{alternatives, carried, control, same_section, AnswerTurn},
+        Input, Pointer, SurfaceTree, Target,
+    },
+    Session,
 };
 
 use super::{collapsible::sections, pointer::Press, Handle, SurfacePanel};
@@ -41,40 +44,6 @@ impl Control {
     }
 }
 
-/// The control that `node` is, and how many presses it has.
-pub(super) fn control(node: &Node) -> Option<(&Target, usize)> {
-    match node {
-        Node::Button(button) => Some((&button.target, 1)),
-        Node::CheckBox(checkbox) => Some((&checkbox.input.target, 1)),
-        Node::Choices(choices) => Some((&choices.input.target, choices.options.len())),
-        Node::Field(field) => Some((&field.input.target, 0)),
-        Node::Slider(slider) => Some((&slider.input.target, 0)),
-        Node::Text(_)
-        | Node::Icon(_)
-        | Node::Media(_)
-        | Node::Divider(_)
-        | Node::Stack(_)
-        | Node::Card(_)
-        | Node::Tabs(_)
-        | Node::Modal(_)
-        | Node::Collapsible(_)
-        | Node::Placeholder(_) => None,
-    }
-}
-
-/// The input that `node` is, unless nothing is chosen or entered in it.
-fn filled(node: &Node) -> Option<&Input> {
-    match node {
-        Node::CheckBox(checkbox) => checkbox.checked.then_some(&checkbox.input),
-        Node::Choices(choices) => (choices.options.iter())
-            .any(|option| option.selected)
-            .then_some(&choices.input),
-        Node::Field(field) => (!field.value.is_empty()).then_some(&field.input),
-        Node::Slider(slider) => slider.is_set.then_some(&slider.input),
-        _ => None,
-    }
-}
-
 type Receipt = Rc<Cell<Option<Status>>>;
 
 /// One entry per unanswered group, independent of the lifetime of a view.
@@ -88,28 +57,12 @@ struct Answer {
     controls: HashMap<Target, Receipt>,
     /// Where the inputs among them keep their values.
     places: Vec<Pointer>,
-    turn: Turn,
-}
-
-#[derive(Clone)]
-enum Turn {
-    WaitingAfter(Option<TurnId>),
-    Running,
-    Ended,
+    turn: AnswerTurn,
 }
 
 impl Answer {
-    /// An entire turn can arrive in one batch. Idle alone isn't enough:
-    /// the session may not have started the answer's turn yet.
     fn keep(&mut self, session: &Session) -> bool {
-        if !matches!(self.turn, Turn::Ended) {
-            if session.state().is_busy() {
-                self.turn = Turn::Running;
-            } else if !matches!(&self.turn, Turn::WaitingAfter(last) if last.as_ref() == session.ended_turn())
-            {
-                self.turn = Turn::Ended;
-            }
-        }
+        let ended = self.turn.ended(session);
         // A turn can end before the reply reaches us. Keep the whole
         // group locked until both have arrived, in either order.
         let sending = self
@@ -119,7 +72,7 @@ impl Answer {
         if sending {
             return true;
         }
-        if matches!(self.turn, Turn::Ended) {
+        if ended {
             for status in self.controls.values() {
                 status.set(None);
             }
@@ -192,82 +145,6 @@ impl Pending {
     }
 }
 
-/// The parts of a section that can carry an answer.
-fn parts(section: &Collapsible) -> impl Iterator<Item = &Node> {
-    let content = section.content.as_deref();
-    leaves(beside_title(section).chain(content))
-}
-
-/// The nodes beside a section's title.
-fn beside_title(section: &Collapsible) -> impl Iterator<Item = &Node> {
-    section.actions.iter().map(|action| &action.node)
-}
-
-/// What `nodes` hold that holds nothing itself, but for what is in a
-/// section: a nested one has its own question and its own answer.
-fn leaves<'a>(nodes: impl Iterator<Item = &'a Node>) -> impl Iterator<Item = &'a Node> {
-    let mut stack: Vec<_> = nodes.collect();
-    std::iter::from_fn(move || loop {
-        let node = stack.pop()?;
-        if matches!(node, Node::Collapsible(_)) {
-            continue;
-        }
-        let children = node.children();
-        if children.is_empty() {
-            return Some(node);
-        }
-        stack.extend(children);
-    })
-}
-
-fn same_section(a: &Collapsible, b: &Collapsible) -> bool {
-    a.is_same_row(b) && a.title == b.title && a.icon == b.icon && parts(a).eq(parts(b))
-}
-
-/// A section owns its actions and the buttons in its body, but not the
-/// answers to nested sections. Elsewhere only siblings are alternatives.
-fn alternatives<'a>(
-    root: &'a Node,
-    target: &'a Target,
-) -> (Option<&'a Collapsible>, Vec<&'a Target>) {
-    for node in root.descendants() {
-        let (section, group) = match node {
-            Node::Collapsible(section) => (Some(section), parts(section).collect()),
-            _ => (None, node.children()),
-        };
-        let buttons: Vec<_> = (group.into_iter())
-            .filter_map(|part| match part {
-                Node::Button(button) => Some(&button.target),
-                _ => None,
-            })
-            .collect();
-        if buttons.contains(&target) {
-            return (section, buttons);
-        }
-    }
-    (None, vec![target])
-}
-
-/// The controls beside each section's title that the event of the button
-/// `target` carries, by section. One left empty isn't answered.
-fn carried<'a>(
-    tree: &'a SurfaceTree,
-    target: &Target,
-) -> impl Iterator<Item = (&'a Target, impl Iterator<Item = &'a Input>)> {
-    let button = tree.root.descendants().find_map(|node| match node {
-        Node::Button(button) if button.target == *target => Some(button),
-        _ => None,
-    });
-    button.into_iter().flat_map(move |button| {
-        sections(Some(tree)).map(move |section| {
-            let inputs = leaves(beside_title(section))
-                .filter_map(filled)
-                .filter(|input| button.carries(input));
-            (&section.target, inputs)
-        })
-    })
-}
-
 impl SurfacePanel {
     /// Locks what the pressed button `target` answers: its alternatives, and
     /// the choices beside other titles that it sends.
@@ -278,11 +155,7 @@ impl SurfacePanel {
         session: &Session,
         cx: &mut Context<'_, Self>,
     ) -> Pending {
-        let turn = if session.state().is_busy() {
-            Turn::Running
-        } else {
-            Turn::WaitingAfter(session.ended_turn().cloned())
-        };
+        let turn = AnswerTurn::new(session);
         let mut sent = Vec::new();
         if let Some(tree) = &self.tree {
             let (section, buttons) = alternatives(&tree.root, target);
