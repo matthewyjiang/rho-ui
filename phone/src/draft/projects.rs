@@ -137,6 +137,7 @@ impl Draft {
                     .accessibility_label(format!("{names} · {label}"))
                     .children(projects.first().filter(|_| !compact).map(|p| {
                         crate::rows::project_mark(
+                            self.live,
                             &p.name,
                             machine.map(|row| (row.saved.id.as_str(), p.path.as_str())),
                         )
@@ -521,6 +522,7 @@ impl Draft {
                                         .active(|s| s.opacity(0.65))
                                         .on_press(move || choose(machine.clone(), target.clone()))
                                         .child(crate::rows::project_mark(
+                                            self.live,
                                             &project.name,
                                             Some((&saved.id, &project.path)),
                                         ))

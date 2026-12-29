@@ -175,21 +175,29 @@ pub fn rows(
                             } else {
                                 None
                             };
-                            let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
-                                row.bot
-                            {
-                                let frame = bot_face_still(face, 144);
-                                bot(
-                                    row.title.clone(),
-                                    unread,
-                                    ImageSrc::rgba(frame.width, frame.height, frame.rgba),
-                                    move || open(row.clone()),
-                                )
-                                .into_element()
-                            } else {
-                                session(row, label, compact, open, now, actions, badge.is_some())
+                            let content =
+                                if let Some(ListBotKind::Chat { face, unread, .. }) = row.bot {
+                                    let frame = bot_face_still(face, 144);
+                                    bot(
+                                        row.title.clone(),
+                                        unread,
+                                        ImageSrc::rgba(frame.width, frame.height, frame.rgba),
+                                        move || open(row.clone()),
+                                    )
                                     .into_element()
-                            };
+                                } else {
+                                    session(
+                                        live,
+                                        row,
+                                        label,
+                                        compact,
+                                        open,
+                                        now,
+                                        actions,
+                                        badge.is_some(),
+                                    )
+                                    .into_element()
+                                };
                             cell = cell
                                 .flex_row()
                                 .items_center()
@@ -276,6 +284,7 @@ fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) ->
 }
 
 fn session(
+    live: Live,
     record: ListRow,
     label: String,
     compact: bool,
@@ -299,6 +308,7 @@ fn session(
         .truncate();
     let mark = record.projects.first().map(|name| {
         project_mark(
+            live,
             name,
             record
                 .first_project_root
@@ -403,8 +413,11 @@ fn session(
         )
 }
 
-pub(crate) fn project_mark(name: &str, project: Option<(&str, &str)>) -> impl IntoElement {
-    let live = use_context::<Live>().unwrap();
+pub(crate) fn project_mark(
+    live: Live,
+    name: &str,
+    project: Option<(&str, &str)>,
+) -> impl IntoElement {
     let client = live.client.get();
     let art = signal(None::<ImageSrc>);
     if let Some((machine, root)) = project {
