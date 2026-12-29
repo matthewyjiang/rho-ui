@@ -62,7 +62,7 @@ pub(super) fn draw(
         SurfaceNode::Media {
             name, link: href, ..
         } => {
-            let Some(url) = href.as_deref().and_then(web) else {
+            let Some(url) = href.as_deref().and_then(crate::transcript::allowed_link) else {
                 return note(name);
             };
             button()
