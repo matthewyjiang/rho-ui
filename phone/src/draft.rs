@@ -43,9 +43,10 @@ pub(crate) struct Draft {
 
 impl Draft {
     pub fn new(live: Live) -> Self {
-        Self {
+        let (text, missing) = crate::saved::BoxId::New.restore();
+        let draft = Self {
             live,
-            text: signal(String::new()),
+            text: signal(text),
             attachments: crate::attachments::Attachments::new(),
             destination: signal(None),
             lead: signal(false),
@@ -56,7 +57,27 @@ impl Draft {
             abandoned: signal(false),
             pending: signal(None),
             filter: signal(None),
-        }
+        };
+        draft.attachments.on_change(missing, move || {
+            if crate::saved::BoxId::New
+                .save(&draft.text.get(), !draft.attachments.is_empty())
+                .is_err()
+            {
+                draft.error.set("Couldn’t save draft".into());
+            }
+        });
+        effect(move || {
+            live.machines().get();
+            if draft.pending.with(Option::is_some)
+                && let Some(target) = draft.destination.get()
+                && live.client.get().machine_pairing(&target.machine) != Some(target.pairing)
+            {
+                draft.pending.set(None);
+                draft.text.set(String::new());
+                draft.reset();
+            }
+        });
+        draft
     }
 
     pub fn show(self, filter: Option<Filter>) {
@@ -225,11 +246,25 @@ impl Draft {
             .child(self.projects(showing, editor))
             .child(composer::compose(
                 None,
-                (self.text, self.attachments),
+                (self.text, self.attachments, self.error),
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),
-                move || self.pending.set(None),
+                move || {
+                    if let Some((opened, send)) = self.pending.get()
+                        && let Some(target) = self.destination.get()
+                    {
+                        let receipt = crate::saved::BoxId::Session {
+                            machine: target.machine,
+                            session: opened.session,
+                        };
+                        if receipt.settle(&send, false).is_err() {
+                            self.error.set("Couldn’t save draft".into());
+                            return;
+                        }
+                    }
+                    self.pending.set(None);
+                },
                 move |choice| self.choose(choice),
                 send,
             ))
@@ -297,6 +332,17 @@ impl Draft {
             // An attach can finish after its follow was lost. A loose prompt
             // would not retry and its timeline would have no reader.
             client.timeline(machine, &opened.session)?;
+            if client.machine_pairing(machine) != Some(target.pairing) {
+                return Err(ClientError::Closed);
+            }
+            let receipt = crate::saved::BoxId::Session {
+                machine: machine.clone(),
+                session: opened.session.clone(),
+            };
+            if receipt.first(send, self.attachments.has_files()).is_err() {
+                self.error.set("Couldn’t save draft".into());
+                return Ok(None);
+            }
             self.pending.set(Some((opened.clone(), send.clone())));
             if self.attachments.has_files() {
                 let sent = self
@@ -304,6 +350,17 @@ impl Draft {
                     .upload(&client, machine, &opened.session, &send.text, None)
                     .await;
                 if !self.attachments.uncertain() || sent {
+                    match receipt.settle(send, sent) {
+                        Err(()) if sent => {
+                            open.error.set("Couldn’t clear draft".into());
+                            open.draft.set(String::new());
+                        }
+                        Err(()) => self.error.set("Couldn’t save draft".into()),
+                        Ok(()) if sent && retry.is_some() => {
+                            open.confirmed_after_restart(receipt.restore().0)
+                        }
+                        Ok(()) => (),
+                    }
                     self.pending.set(None);
                 }
                 return Ok(sent.then_some(open));
@@ -325,9 +382,15 @@ impl Draft {
                         | ClientError::Unsupported { .. }
                         | ClientError::InvalidAttachment { .. })
             ) {
+                if receipt.settle(send, sent.is_ok()).is_err() {
+                    self.error.set("Couldn’t clear draft".into());
+                }
                 self.pending.set(None);
             }
             sent?;
+            if retry.is_some() {
+                open.confirmed_after_restart(receipt.restore().0);
+            }
             Ok(Some(open))
         }
         .await;

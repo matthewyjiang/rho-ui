@@ -4110,6 +4110,7 @@ dependencies = [
  "rho-ui-core",
  "rustls",
  "rustls-platform-verifier",
+ "serde",
  "serde_json",
  "smol",
  "tempfile",

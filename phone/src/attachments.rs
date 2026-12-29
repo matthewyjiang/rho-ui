@@ -140,6 +140,8 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Attachments {
+    pub missing: Signal<bool>,
+    changed: Stored<Box<dyn Fn()>>,
     items: Signal<Vec<Item>>,
     loading: Signal<bool>,
     errors: Signal<Vec<(String, String)>>,
@@ -149,12 +151,22 @@ pub(crate) struct Attachments {
 impl Attachments {
     pub fn new() -> Self {
         Self {
+            missing: signal(false),
+            changed: stored(Box::new(|| {}) as Box<dyn Fn()>),
             items: signal_with(Vec::new(), SignalEquals::Never),
             loading: signal(false),
             errors: signal(Vec::new()),
             owner: Owner::current(),
             transfer: signal_with(upload::State::Idle, SignalEquals::Never),
         }
+    }
+    pub fn on_change(self, missing: bool, save: impl Fn() + 'static) {
+        self.missing.set(missing);
+        self.changed.with(|f| *f = Box::new(save));
+    }
+    fn edited(self) {
+        self.missing.set(false);
+        self.changed.with(|save| save());
     }
     #[cfg(test)]
     pub(crate) async fn add_photo(self) {
@@ -172,6 +184,7 @@ impl Attachments {
             .with(|items| items.iter().filter_map(Item::inline).cloned().collect())
     }
     pub fn clear(self) {
+        self.missing.set(false);
         self.transfer.set(upload::State::Idle);
         self.items.set(Vec::new());
         self.errors.set(Vec::new());
@@ -255,6 +268,7 @@ impl Attachments {
                     selected_bytes += item.selected_bytes();
                     total += item.size();
                     self.items.update(|i| i.push(item));
+                    self.edited();
                 }
                 refused => {
                     let reason = match refused {
@@ -382,6 +396,7 @@ impl Attachments {
                         self.items.update(|items| {
                             items.remove(i);
                         });
+                        self.edited();
                         self.errors.set(Vec::new());
                     })
                     .child(

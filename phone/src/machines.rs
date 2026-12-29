@@ -31,7 +31,14 @@ pub(crate) static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) fn forget(id: &str) -> Result<(), ()> {
     use crate::phone;
     let _store = STORE.lock().map_err(|_| ())?;
-    phone::keep::forget(&phone::machines_path(), &phone::keychain::Device, id).map_err(|_| ())
+    let path = phone::machines_path();
+    let alternate = phone::keep::read(&path)
+        .map_err(|_| ())?
+        .iter()
+        .any(|machine| machine.id == id && machine.alternate_token);
+    crate::saved::forget(id, alternate, || {
+        phone::keep::forget(&path, &phone::keychain::Device, id).map_err(|_| ())
+    })
 }
 
 #[cfg(not(target_os = "ios"))]

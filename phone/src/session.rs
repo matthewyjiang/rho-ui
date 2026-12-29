@@ -34,6 +34,18 @@ impl Submission {
             .map(|a| a.as_ref().clone())
             .collect()
     }
+
+    pub(crate) fn receipt<'a>(&self, kept: bool, draft: &'a str) -> Option<&'a str> {
+        if self.text.is_empty() && self.attachments.is_empty() {
+            return None;
+        }
+        if kept && self.attachments.is_empty() {
+            return Some(draft);
+        }
+        // An ordinary prompt stays in the editor. A replacement is a new draft.
+        ((kept || self.turn.is_none()) && self.text == draft).then_some("")
+    }
+
     fn matches(&self, text: &str, attachments: &[Arc<OutgoingAttachment>]) -> bool {
         self.text == text && self.attachments == attachments
     }
@@ -65,6 +77,14 @@ fn matching(waiting: &[String], text: &str) -> usize {
         .count()
 }
 
+pub(crate) fn joined(mut first: String, later: &str) -> String {
+    if !later.is_empty() {
+        first.push_str("\n\n");
+        first.push_str(later);
+    }
+    first
+}
+
 #[derive(Clone, Copy)]
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
@@ -84,6 +104,9 @@ pub struct Open {
     pub details: Signal<bool>,
     pub(crate) client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
+    pairing: Option<u64>,
+    untouched: Signal<bool>,
+    file_send: Signal<Option<Arc<Submission>>>,
     retry: Signal<Option<Arc<Submission>>>,
     sending: Signal<Option<usize>>,
 }
@@ -97,11 +120,19 @@ impl PartialEq for Open {
 
 impl Open {
     pub fn new(client: Signal<Arc<Client>>, machine: String, id: String) -> Self {
-        Self {
+        let (text, missing) = crate::saved::BoxId::Session {
+            machine: machine.clone(),
+            session: id.clone(),
+        }
+        .restore();
+        let open = Self {
+            untouched: signal(true),
+            file_send: signal(None),
+            pairing: client.get().machine_pairing(&machine),
             client,
             target: signal((machine, id)),
             timeline: signal(None),
-            draft: signal(String::new()),
+            draft: signal(text),
             attachments: crate::attachments::Attachments::new(),
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
@@ -117,7 +148,10 @@ impl Open {
             details: signal(false),
             retry: signal(None),
             sending: signal(None),
-        }
+        };
+        open.attachments
+            .on_change(missing, move || open.edit(&open.draft.get()));
+        open
     }
     pub(crate) fn matches(self, machine: &str, id: &str) -> bool {
         self.target.with(|(m, i)| m == machine && i == id)
@@ -228,6 +262,48 @@ impl Open {
             .then(|| send.text.clone())
     }
 
+    pub(crate) fn confirmed_after_restart(self, text: String) {
+        if self.untouched.get() {
+            let (machine, session) = self.target.get();
+            self.attachments.missing.set(
+                crate::saved::BoxId::Session { machine, session }
+                    .restore()
+                    .1,
+            );
+            self.draft.set(text);
+        }
+    }
+
+    pub(crate) fn edit(self, text: &str) {
+        self.attachments.missing.set(false);
+        self.file_send.set(None);
+        // Kept steers own a separate bubble. Other sends lose the editor on edit.
+        if self.sending.with(Option::is_none) {
+            self.retry.set(None);
+        }
+        self.save(text);
+        self.draft.set(text.to_owned());
+    }
+
+    fn save(self, text: &str) {
+        self.untouched.set(false);
+        let (machine, session) = self.target.get();
+        if self.client.get().machine_pairing(&machine) != self.pairing {
+            return;
+        }
+        let target = crate::saved::BoxId::Session { machine, session };
+        let kept = self.sending.with(Option::is_some);
+        let saved = if let Some(send) = self.retry.get()
+            && let Some(later) = send.receipt(kept, text)
+        {
+            target.sending(&send, later, !self.attachments.is_empty())
+        } else {
+            target.save(text, !self.attachments.is_empty())
+        };
+        if saved.is_err() {
+            self.error.set("Couldn’t save draft".into());
+        }
+    }
     fn received(self, send: &Submission) {
         if !self.attachments.loading()
             && send.matches(&self.draft.get(), &self.attachments.snapshot())
@@ -237,17 +313,11 @@ impl Open {
         }
     }
 
-    fn give_back(self, mut text: String) {
-        if text.is_empty() {
-            return;
+    fn give_back(self, text: String) {
+        if !text.is_empty() {
+            let restored = joined(text, &self.draft.get());
+            self.draft.set(restored);
         }
-        self.draft.update(|draft| {
-            if !draft.is_empty() {
-                text.push_str("\n\n");
-                text.push_str(draft);
-            }
-            *draft = text;
-        });
     }
     pub(crate) fn awaiting_attachments(self) -> bool {
         self.attachments.uncertain()
@@ -268,6 +338,18 @@ impl Open {
         let client = self.client.get();
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
+        if !stop
+            && self.untouched.get()
+            && (crate::saved::BoxId::Session {
+                machine: m.clone(),
+                session: id.clone(),
+            })
+            .unconfirmed()
+        {
+            self.error
+                .set("Delivery unconfirmed. Edit the draft to send again.".into());
+            return;
+        }
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
             TurnState::Running { turn } | TurnState::NeedsYou { turn } => Some(turn.clone()),
             _ => None,
@@ -277,7 +359,25 @@ impl Open {
         if stop {
             spawn(async move {
                 match client.stop(&m, &id, turn).await {
-                    Ok(restored) => self.give_back(restored),
+                    Ok(restored) if !restored.is_empty() => {
+                        self.give_back(restored);
+                        if self.untouched.get() && self.attachments.missing.get() {
+                            if client.machine_pairing(&m) == self.pairing
+                                && (crate::saved::BoxId::Session {
+                                    machine: m,
+                                    session: id,
+                                })
+                                .return_held(&self.draft.get())
+                                .is_err()
+                            {
+                                self.untouched.set(false);
+                                self.error.set("Couldn’t save draft".into());
+                            }
+                        } else {
+                            self.save(&self.draft.get());
+                        }
+                    }
+                    Ok(_) => (),
                     Err(error) => self.failed(error),
                 }
                 self.busy.set(false);
@@ -289,12 +389,26 @@ impl Open {
                 self.busy.set(false);
                 return;
             }
-            spawn(async move {
-                if self.attachments.upload(&client, &m, &id, &text, turn).await {
-                    self.attachments.clear();
-                    self.draft.set(String::new());
-                    self.retry.set(None);
+            // A receipt lookup belongs to the original send, not today's editor contents.
+            if !self.attachments.uncertain() {
+                let send = Arc::new(Submission::new(text.clone(), vec![], None));
+                if self.client.get().machine_pairing(&m) != self.pairing
+                    || (crate::saved::BoxId::Session {
+                        machine: m.clone(),
+                        session: id.clone(),
+                    })
+                    .uploading(&send)
+                    .is_err()
+                {
+                    self.error.set("Couldn’t save draft".into());
+                    self.busy.set(false);
+                    return;
                 }
+                self.file_send.set(Some(send));
+            }
+            spawn(async move {
+                let accepted = self.attachments.upload(&client, &m, &id, &text, turn).await;
+                self.finish_upload(accepted);
                 self.busy.set(false);
             });
             return;
@@ -313,6 +427,7 @@ impl Open {
                 self.draft.set(String::new());
             }
         }
+        self.save(&self.draft.get());
         spawn(async move {
             let attachments = send.payload();
             let result = if let Some(turn) = &send.turn {
@@ -334,8 +449,34 @@ impl Open {
             self.finished(&send, kept, result);
         });
     }
+    fn finish_upload(self, accepted: bool) {
+        if accepted {
+            self.attachments.clear();
+            self.retry.set(None);
+            if let Some(send) = self.file_send.get() {
+                let (machine, session) = self.target.get();
+                let receipt = crate::saved::BoxId::Session { machine, session };
+                if receipt.settle(&send, true).is_err() {
+                    self.error.set("Couldn’t clear draft".into());
+                }
+                if self.draft.get() == send.text {
+                    self.draft.set(String::new());
+                }
+            }
+        }
+        if !self.attachments.uncertain() {
+            self.file_send.set(None);
+        }
+    }
+
     fn finished(self, send: &Submission, kept: bool, result: Result<(), ClientError>) {
         self.busy.set(false);
+        if self.retry.with(Option::is_none) {
+            if let Err(error) = result {
+                self.failed(error);
+            }
+            return;
+        }
         if kept
             && matches!(
                 result,
@@ -359,6 +500,7 @@ impl Open {
                 if kept && send.attachments.is_empty() {
                     self.give_back(send.text.clone());
                 }
+                self.save(&self.draft.get());
                 self.failed(error);
             }
             Ok(()) => {
@@ -366,6 +508,7 @@ impl Open {
                 if !kept || !send.attachments.is_empty() {
                     self.received(send);
                 }
+                self.save(&self.draft.get());
             }
         }
     }
@@ -393,6 +536,7 @@ impl Open {
                     } else if !known && send.attachments.is_empty() {
                         self.give_back(send.text.clone());
                     }
+                    self.save(&self.draft.get());
                 }
                 Err(error) => self.failed(error),
             }
@@ -425,7 +569,13 @@ impl Open {
                 self.detached.set(true);
                 self.inputs.set(Vec::new());
                 self.error.set(match reason {
-                    DetachReason::Deleted => "Session deleted".into(),
+                    DetachReason::Deleted => {
+                        self.sending.set(None);
+                        self.retry.set(None);
+                        self.save("");
+                        self.draft.set(String::new());
+                        "Session deleted".into()
+                    }
                     DetachReason::Failed { message } => message,
                 });
             }
@@ -491,6 +641,75 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
+
+    /// Clearing and retyping makes a new draft, even if the text is identical.
+    #[test]
+    fn retyping_after_send_survives_confirmation() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Chart routes");
+        machine.hold_prompt_answers();
+        let mut app = crate::tests::phone(&machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.clear("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        machine.release_prompt_answers();
+        app.wait_until("answer", std::time::Duration::from_secs(5), |s| {
+            s.enabled("id:send").unwrap_or(false)
+        })?;
+        assert_eq!(machine.prompts("atlas"), 1);
+        assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+        Ok(())
+    }
+
+    #[component]
+    fn FileReply() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        open.edit("Map");
+        open.file_send.set(Some(Arc::new(Submission::new(
+            open.draft.get(),
+            vec![],
+            None,
+        ))));
+        view()
+            .child(crate::composer::composer(
+                open,
+                element_ref(),
+                Owner::current(),
+            ))
+            .child(
+                nsh_base::button()
+                    .test_id("ack")
+                    .on_press(move || open.finish_upload(true))
+                    .child(text("Confirm")),
+            )
+    }
+
+    /// A receipt only owns the editor until the next edit, even for identical text.
+    #[test]
+    fn uploaded_text_is_cleared_only_if_unedited() -> Result<(), String> {
+        for replacement in [None, Some("Map"), Some("Later")] {
+            let mut app = Headless::start(EngineConfig::new(Root::of::<FileReply>())).unwrap();
+            app.wait_for("id:composer")?;
+            if let Some(text) = replacement {
+                app.clear("id:composer")?;
+                app.type_text("id:composer", text)?;
+            }
+            app.press("id:ack")?;
+            assert_eq!(
+                app.screen().input_text("id:composer")?,
+                Some(replacement.unwrap_or_default())
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn retry_after_the_turn_ends_is_still_the_same_steer() {

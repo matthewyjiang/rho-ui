@@ -21,6 +21,7 @@ mod phone;
 #[cfg(any(test, target_os = "ios"))]
 mod registration;
 mod rows;
+mod saved;
 mod search;
 mod session;
 mod settings;
@@ -79,6 +80,13 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     provide_context(live);
     let owner = Owner::current();
     let sessions = stored(HashMap::new());
+    saved::recover(live, move |pairing, machine, id, text| {
+        sessions.with(|map: &mut HashMap<_, session::Open>| {
+            if let Some(open) = map.get(&(pairing, machine.to_owned(), id.to_owned())) {
+                open.confirmed_after_restart(text);
+            }
+        });
+    });
     let page = signal(None);
     let shell = signal(false);
     provide_context(TerminalPage(shell));

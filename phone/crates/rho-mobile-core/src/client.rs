@@ -84,8 +84,9 @@ impl fmt::Debug for Machine {
 /// as after a connection that closed before the daemon answered. An object
 /// rather than a record: rho-ui-core's key is opaque, and the app only
 /// holds it.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Object)]
-pub struct PromptKey(rho_ui_core::PromptKey, Arc<OnceLock<bool>>);
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Object, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct PromptKey(rho_ui_core::PromptKey, #[serde(skip)] Arc<OnceLock<bool>>);
 
 #[uniffi::export]
 impl PromptKey {

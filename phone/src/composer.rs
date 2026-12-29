@@ -12,7 +12,7 @@ pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
 pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
     compose(
         Some(open),
-        (open.draft, open.attachments),
+        (open.draft, open.attachments, open.error),
         open.settings,
         element_ref(),
         move || (open.busy.get(), open.awaiting_attachments()),
@@ -36,7 +36,11 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
 )]
 pub(crate) fn compose(
     open: Option<Open>,
-    (draft, attachments): (Signal<String>, crate::attachments::Attachments),
+    (draft, attachments, error): (
+        Signal<String>,
+        crate::attachments::Attachments,
+        Signal<String>,
+    ),
     settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     editor: ElementRef,
     busy: impl Fn() -> (bool, bool) + Copy + 'static,
@@ -145,7 +149,20 @@ pub(crate) fn compose(
                 .on_blur(move || focus(false))
                 .on_content_size_change(move |size: &Size<Points>| height.set(size.height))
                 .value(draft)
-                .on_change(move |text: &str| draft.set(text.to_owned()))
+                .on_change(move |text: &str| {
+                    if let Some(open) = open {
+                        open.edit(text);
+                        return;
+                    }
+                    attachments.missing.set(false);
+                    if crate::saved::BoxId::New
+                        .save(text, !attachments.is_empty())
+                        .is_err()
+                    {
+                        error.set("Couldn’t save draft".into());
+                    }
+                    draft.set(text.to_owned());
+                })
                 .placeholder("Message")
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
@@ -297,6 +314,14 @@ pub(crate) fn compose(
             })
         }))
         .child(attachments.unknown(move || busy().0, edit))
+        .child(dynamic(move || {
+            attachments.missing.get().then(|| {
+                text("Attachments weren’t restored.")
+                    .text_size(crate::design::SMALL)
+                    .text_color(quiet)
+                    .pb(SIBLING)
+            })
+        }))
         .child(attachments.warning())
         .child(card)
 }
