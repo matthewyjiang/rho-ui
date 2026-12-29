@@ -157,7 +157,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         });
     });
     let open = move |row: rho_mobile_core::ListRow| {
-        if !row.heard_only && page.get().is_none() && pending.get().is_none() {
+        if !row.heard_only && page.get().is_none() {
             visit(row.machine, row.id, row.title, row.bot);
         }
     };
@@ -776,6 +776,11 @@ mod tests {
         app.type_text("id:composer", "flaky")?;
         app.press("id:send")?;
         app.wait_for("label:Opening")?;
+        wait_for_request(&mut app, machine, stage);
+        Ok(app)
+    }
+
+    fn wait_for_request(app: &mut Headless, machine: &FakeMachine, stage: rho_mobile_core::Answers) {
         let start = std::time::Instant::now();
         while !machine.waiting(stage) {
             assert!(
@@ -784,7 +789,28 @@ mod tests {
             );
             app.next_batch(Duration::from_millis(10));
         }
-        Ok(app)
+    }
+
+    #[test]
+    fn a_later_row_tap_wins_while_a_bot_is_opening() -> Result<(), String> {
+        use rho_mobile_core::Answers;
+        let desk = FakeMachine::two_bots();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        app.wait_for("label:Chart routes")?;
+        desk.hold(Answers::BotCalls);
+        app.press("label:Pine")?;
+        wait_for_request(&mut app, &desk, Answers::BotCalls);
+        app.press("label:Chart routes")?;
+        let opened = app.wait_for("id:composer");
+        desk.release(Answers::BotCalls);
+        opened?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        assert_eq!(desk.prompts("atlas"), 1);
+        app.wait_for("text:Chart routes")
     }
 
     #[test]
