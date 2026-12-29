@@ -152,6 +152,20 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         }
         page.set(None);
     };
+    let removed = move |id: &str| {
+        if let Some(open) = live.open.get_untracked()
+            && open.target.with_untracked(|(machine, _)| machine == id)
+        {
+            shell.set(false);
+            dismiss_keyboard();
+            back();
+        }
+        sessions.with(|map| map.retain(|(_, machine, _), _| machine != id));
+        if matches!(filter.get(),Some(search::Filter::Machine{id: ref selected,..}) if selected==id)
+        {
+            filter.set(None);
+        }
+    };
     nav_stack()
         .flex_1()
         .child(
@@ -252,6 +266,8 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .child(terminal::page(client, machine, session, folder, leave))
             },
         ))
+        .child(pair.machine.detail(live, pair, removed))
+        .child(pair.machine.devices(live, removed))
         .child(pair.page(live, move || {
             query.set(String::new());
             filter.set(None);
@@ -383,7 +399,18 @@ fn header(
                 .on_press(back)
                 .child(icon(Icon::Back, 23., ink)),
         )
-        .child(bot_chat::heading(session, title))
+        .child(if session.is_some() {
+            bot_chat::heading(session, title).into_element()
+        } else {
+            text(title)
+                .flex_1()
+                .py(SIBLING)
+                .text_size(BODY)
+                .text_color(ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(2)
+                .into_element()
+        })
         .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }

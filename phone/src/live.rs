@@ -98,11 +98,18 @@ impl Live {
     pub(crate) fn add(self, machine: SavedMachine, token: String) {
         let client = self.client.get();
         let replacing = client.machine_pairing(&machine.id).is_some();
-        let state = match client.connect(&Machine {
-            id: machine.id.clone(),
-            address: machine.address.clone(),
-            token,
-        }) {
+        #[cfg(target_os = "ios")]
+        let ownership = machine.ownership;
+        #[cfg(not(target_os = "ios"))]
+        let ownership = Default::default();
+        let state = match client.connect_with_push(
+            &Machine {
+                id: machine.id.clone(),
+                address: machine.address.clone(),
+                token,
+            },
+            ownership,
+        ) {
             Ok(()) => {
                 if replacing {
                     self.retiring
@@ -119,6 +126,23 @@ impl Live {
             },
         };
         self.set(machine, state);
+    }
+    pub fn forget(self, id: &str, pairing: Option<u64>) -> Result<(), ()> {
+        let client = self.client.get();
+        if client.machine_pairing(id) != pairing {
+            return Err(());
+        }
+        crate::machines::forget(id)?;
+        if let Some(pairing) = pairing {
+            client.remove_unregistering_push(id, pairing);
+            self.retiring
+                .with(|counts| *counts.entry(id.to_owned()).or_default() += 1);
+        }
+        self.machines
+            .update(|rows| rows.retain(|row| row.saved.id != id));
+        self.unreadable_bots.update(|rows| rows.retain(|m| m != id));
+        self.sessions.set(client.sessions());
+        Ok(())
     }
     pub fn retry(self) {
         let client = self.client.get();
