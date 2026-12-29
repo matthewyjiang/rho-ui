@@ -17,17 +17,48 @@ const FOLLOW: Points = px(40.0);
 
 #[derive(Clone, Default)]
 pub(crate) struct Arrivals {
-    away: bool,
+    jump: Jump,
     pub pending: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Jump {
+    #[default]
+    Following,
+    Away,
+    Reply {
+        first: u32,
+    },
+}
+
 impl Arrivals {
-    pub fn changed(&mut self, before: &SessionTimeline, change: &rho_mobile_core::TimelineChange) {
-        if self.away {
-            return;
+    pub fn truncate(&mut self, from: u32) {
+        self.pending.retain(|entry| *entry < from);
+        if matches!(self.jump, Jump::Reply { first } if first >= from) {
+            self.jump = Jump::Away;
         }
+    }
+
+    fn arrived(&mut self, entry: u32, sent: bool) {
+        if self.jump == Jump::Following {
+            self.pending.push(entry);
+        } else if !sent {
+            let first = match self.jump {
+                Jump::Reply { first } => first.min(entry),
+                _ => entry,
+            };
+            self.jump = Jump::Reply { first };
+        }
+    }
+
+    pub fn changed(
+        &mut self,
+        before: &SessionTimeline,
+        change: &rho_mobile_core::TimelineChange,
+        direct: bool,
+    ) {
         if let Some(from) = change.truncated_entry {
-            self.pending.retain(|entry| *entry < from);
+            self.truncate(from);
             return;
         }
         if let Some(chat) = &change.bot_chat {
@@ -48,21 +79,22 @@ impl Arrivals {
                 BotChatRow::Person { entry, .. } => Some(*entry),
                 _ => None,
             });
-            self.pending
-                .extend(chat.rows.iter().filter_map(|row| match row {
-                    BotChatRow::Person { entry, .. } if Some(*entry) > last_person => Some(*entry),
-                    _ => arrived(row).filter(|entry| !previous.contains(entry)),
-                }));
-        } else {
+            for row in &chat.rows {
+                if let BotChatRow::Person { entry, .. } = row
+                    && Some(*entry) > last_person
+                {
+                    self.arrived(*entry, true);
+                } else if let Some(entry) = arrived(row)
+                    && !previous.contains(&entry)
+                {
+                    self.arrived(entry, false);
+                }
+            }
+        } else if direct && before.bot_chat.is_none() {
             let added = before.rows.len().saturating_sub(change.rows_from as usize);
-            self.pending.extend(
-                change
-                    .rows
-                    .iter()
-                    .skip(added)
-                    .filter_map(message)
-                    .map(|(entry, _)| entry),
-            );
+            for (entry, sent) in change.rows.iter().skip(added).filter_map(message) {
+                self.arrived(entry, sent);
+            }
         }
     }
 }
@@ -289,8 +321,10 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             return;
         }
         open.arrivals.update(|a| {
-            a.away = e.content_size.height - e.offset.y - e.size.height > FOLLOW;
-            if a.away {
+            if e.content_size.height - e.offset.y - e.size.height <= FOLLOW {
+                a.jump = Jump::Following;
+            } else if a.jump == Jump::Following {
+                a.jump = Jump::Away;
                 a.pending.clear();
             }
         })
@@ -304,6 +338,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
         "transcript"
     })
     .flex_1();
+    let main = !details;
     let details = scroll()
         .h(move || window().height * 0.55)
         .child(dynamic(move || {
@@ -312,7 +347,60 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     view()
         .flex_1()
         .child(rows)
+        .children(main.then(|| jump(open, handle)))
         .child(crate::panel(showing, "Work", details))
+}
+
+fn jump(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
+    let state = computed(move || open.arrivals.with(|a| a.jump));
+    view()
+        .absolute()
+        .bottom(GROUP)
+        .left(px(0.))
+        .right(px(0.))
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let state = state.get();
+            if state == Jump::Following {
+                return None;
+            }
+            let reply = matches!(state, Jump::Reply { .. });
+            let color = move || if reply { theme().primary } else { ink() };
+            Some(
+                button()
+                    .test_id("jump-latest")
+                    .accessibility_label(if reply {
+                        "New reply, jump to latest"
+                    } else {
+                        "Jump to latest"
+                    })
+                    .min_h(px(46.))
+                    .min_w(px(46.))
+                    .px(GROUP)
+                    .rounded(px(23.))
+                    .bg(|| theme().secondary)
+                    .border_1()
+                    .border_color(|| theme().input)
+                    .active(|s| s.opacity(0.65))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(SIBLING)
+                    .on_press(move || handle.scroll_to_end(!reduce_motion()))
+                    .child(
+                        image(asset!("icons/arrow-down.svg"))
+                            .size(px(if reply { 17. } else { 22. }))
+                            .tint_color(color),
+                    )
+                    .children(reply.then(|| {
+                        text("New reply")
+                            .text_size(SMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                    })),
+            )
+        }))
 }
 
 /// How long the turn row `row` belongs to took, for its work's summary.
@@ -924,6 +1012,25 @@ mod tests {
             )
             .child(
                 button()
+                    .test_id("discard")
+                    .on_press(move || {
+                        open.apply(ClientEvent::TimelineChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            change: TimelineChange {
+                                rows_from: 81,
+                                rows: vec![],
+                                truncated_entry: Some(81),
+                                turns_from: 0,
+                                turns: vec![],
+                                bot_chat: chat(true, false),
+                            },
+                        })
+                    })
+                    .child(text("Discard")),
+            )
+            .child(
+                button()
                     .test_id("post")
                     .on_press(move || change(81, reply(81, "Note to self"), chat(true, true)))
                     .child(text("Post")),
@@ -1031,6 +1138,19 @@ mod tests {
         }
         assert!(transcript.len() > 1);
         Ok(())
+    }
+
+    #[test]
+    fn discarding_the_only_unread_reply_clears_the_notice() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        app.wait_for("text:Earlier")?;
+        app.scroll("id:transcript", px(-10000.))?;
+        app.press("id:sent")?;
+        app.wait_for("label:Jump to latest")?;
+        app.press("id:reply")?;
+        app.wait_for("text:New reply")?;
+        app.press("id:discard")?;
+        app.wait_for("label:Jump to latest")
     }
 
     #[test]
