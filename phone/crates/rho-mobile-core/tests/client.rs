@@ -2287,6 +2287,10 @@ fn an_uploaded_prompt_shows_the_picked_name() {
         connected(&client).await;
         client.attach("devbox", "s1").await.unwrap();
         replaced(&client, "s1").await;
+        until_fact("the session is writable", || {
+            client.session_settings("devbox", "s1").is_some()
+        })
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("0");
         std::fs::write(&path, b"fixture").unwrap();
@@ -2294,7 +2298,7 @@ fn an_uploaded_prompt_shows_the_picked_name() {
             path,
             name: "Küste 2.pdf".into(),
         };
-        assert!(client
+        let sent = client
             .upload(
                 "devbox",
                 "s1",
@@ -2302,10 +2306,13 @@ fn an_uploaded_prompt_shows_the_picked_name() {
                 vec![part],
                 None,
                 std::future::pending(),
-                |_| {}
+                |_| {},
             )
-            .await
-            .is_ok());
+            .await;
+        if let Err(rho_mobile_core::UploadError::Refused(reason)) = &sent {
+            panic!("unexpected upload refusal: {reason}");
+        }
+        assert!(sent.is_ok());
         idle_reply(&client, "s1").await;
         let timeline = client.timeline("devbox", "s1").unwrap();
         assert!(timeline.rows.iter().any(|row| matches!(
