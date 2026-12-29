@@ -250,7 +250,21 @@ impl Draft {
                 self.settings,
                 editor,
                 move || (self.busy.get(), self.locked()),
-                move || self.pending.set(None),
+                move || {
+                    if let Some((opened, send)) = self.pending.get()
+                        && let Some(target) = self.destination.get()
+                    {
+                        let receipt = crate::saved::BoxId::Session {
+                            machine: target.machine,
+                            session: opened.session,
+                        };
+                        if receipt.settle(&send, false).is_err() {
+                            self.error.set("Couldn’t save draft".into());
+                            return;
+                        }
+                    }
+                    self.pending.set(None);
+                },
                 move |choice| self.choose(choice),
                 send,
             ))

@@ -12,18 +12,37 @@ pub(crate) enum BoxId {
 }
 
 impl BoxId {
+    pub fn checking(&self) -> bool {
+        store().is_some_and(|s| {
+            s.with(|drafts| {
+                drafts
+                    .iter()
+                    .any(|d| &d.target == self && d.pending.as_ref().is_some_and(|p| !p.live))
+            })
+            .unwrap_or_default()
+        })
+    }
+
     pub fn restore(&self) -> (String, bool) {
         store().map(|s| s.restore(self)).unwrap_or_default()
     }
 
     pub fn sending(
         &self,
-        text: &str,
-        key: &PromptKey,
+        send: &crate::session::Submission,
         later: &str,
         attached: bool,
     ) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.sending(self, text, key, later, attached))
+        store().map_or(Ok(()), |s| {
+            s.sending(
+                self,
+                &send.text,
+                &send.key,
+                later,
+                attached && send.attachments.is_empty(),
+                !send.attachments.is_empty(),
+            )
+        })
     }
 
     pub fn uploading(&self, send: &crate::session::Submission) -> Result<(), ()> {
@@ -65,7 +84,7 @@ struct Pending {
     #[serde(skip)]
     live: bool,
     #[serde(default)]
-    upload: bool,
+    attached: bool,
     text: String,
     // A damaged receipt must not make the text unreadable.
     #[serde(default)]
@@ -75,6 +94,8 @@ struct Pending {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Draft {
     target: BoxId,
+    #[serde(skip)]
+    upload: Option<PromptKey>,
     #[serde(default)]
     attached: bool,
     text: String,
@@ -82,6 +103,16 @@ struct Draft {
 }
 
 impl Draft {
+    fn upload(target: &BoxId, send: &crate::session::Submission) -> Self {
+        Self {
+            target: target.clone(),
+            text: send.text.clone(),
+            attached: true,
+            pending: None,
+            upload: Some(send.key.clone()),
+        }
+    }
+
     fn visible(&self) -> String {
         match &self.pending {
             Some(send) => crate::session::joined(send.text.clone(), &self.text),
@@ -222,10 +253,12 @@ impl Store {
 
     fn restore(&self, target: &BoxId) -> (String, bool) {
         self.with(|drafts| {
-            drafts
-                .iter()
-                .find(|d| &d.target == target)
-                .map(|d| (d.visible(), d.attached))
+            drafts.iter().find(|d| &d.target == target).map(|d| {
+                (
+                    d.visible(),
+                    d.attached || d.pending.as_ref().is_some_and(|p| p.attached),
+                )
+            })
         })
         .ok()
         .flatten()
@@ -244,10 +277,11 @@ impl Store {
         key: &PromptKey,
         later: &str,
         attached: bool,
+        sent_attachment: bool,
     ) -> Result<(), ()> {
         let pending = Pending {
             live: true,
-            upload: false,
+            attached: sent_attachment,
             text: text.to_owned(),
             key: serde_json::to_value(key).map_err(|_| ())?,
         };
@@ -255,17 +289,10 @@ impl Store {
     }
 
     fn uploading(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
-        self.write(
-            target,
-            "",
-            true,
-            Some(Pending {
-                live: true,
-                upload: true,
-                text: send.text.clone(),
-                key: serde_json::to_value(&send.key).map_err(|_| ())?,
-            }),
-        )
+        self.change(|drafts| {
+            drafts.retain(|draft| &draft.target != target);
+            drafts.push(Draft::upload(target, send));
+        })
     }
 
     fn first(
@@ -279,13 +306,18 @@ impl Store {
             drafts.retain(|d| d.target != BoxId::New);
             let attached = upload || !send.attachments.is_empty();
             if (attached || !send.text.is_empty()) && !drafts.iter().any(|d| &d.target == target) {
+                if upload {
+                    drafts.push(Draft::upload(target, send));
+                    return;
+                }
                 drafts.push(Draft {
                     target: target.clone(),
-                    attached,
+                    upload: None,
+                    attached: false,
                     text: String::new(),
                     pending: Some(Pending {
                         live: true,
-                        upload,
+                        attached,
                         text: send.text.clone(),
                         key,
                     }),
@@ -303,13 +335,16 @@ impl Store {
         let key = serde_json::to_value(&send.key).map_err(|_| ())?;
         self.change(|drafts| {
             if let Some(index) = drafts.iter().position(|d| {
-                &d.target == target && d.pending.as_ref().is_some_and(|p| p.key == key)
+                &d.target == target
+                    && (d.upload.as_ref() == Some(&send.key)
+                        || d.pending.as_ref().is_some_and(|p| p.key == key))
             }) {
                 let original = drafts.remove(index);
                 if !accepted && !drafts.iter().any(|d| d.target == BoxId::New) {
                     drafts.push(Draft {
                         target: BoxId::New,
-                        attached: original.attached,
+                        upload: None,
+                        attached: original.attached || !send.attachments.is_empty(),
                         text: send.text.clone(),
                         pending: None,
                     });
@@ -322,7 +357,7 @@ impl Store {
         self.with(|drafts| {
             drafts
                 .iter()
-                .filter(|d| d.pending.as_ref().is_some_and(|p| !p.upload))
+                .filter(|d| d.pending.is_some())
                 .cloned()
                 .collect()
         })
@@ -338,9 +373,21 @@ impl Store {
         }
         let pairing = client.machine_pairing(machine)?;
         let key = serde_json::from_value::<PromptKey>(draft.pending.as_ref()?.key.clone()).ok()?;
-        if !client.steer_known(machine, session, &key).await.ok()?
-            || client.machine_pairing(machine) != Some(pairing)
-        {
+        let known = client.steer_known(machine, session, &key).await.ok()?;
+        if client.machine_pairing(machine) != Some(pairing) {
+            return None;
+        }
+        if !known {
+            self.with(|drafts| {
+                if let Some(pending) = drafts
+                    .iter_mut()
+                    .find(|d| *d == draft)
+                    .and_then(|d| d.pending.as_mut())
+                {
+                    pending.live = true;
+                }
+            })
+            .ok()?;
             return None;
         }
         self.confirm(draft)
@@ -351,7 +398,7 @@ impl Store {
         self.change(|drafts| {
             if let Some(index) = drafts.iter().position(|d| d == draft) {
                 result = Some(draft.text.clone());
-                if draft.text.is_empty() {
+                if draft.text.is_empty() && !draft.attached {
                     drafts.remove(index);
                 } else {
                     drafts[index].pending = None;
@@ -374,6 +421,7 @@ impl Store {
             if attached || !text.is_empty() || pending.is_some() {
                 drafts.push(Draft {
                     target: target.clone(),
+                    upload: None,
                     attached,
                     text: text.to_owned(),
                     pending,

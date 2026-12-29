@@ -31,8 +31,12 @@ fn reading_after_a_restart_is_private_to_the_pairing_and_tolerates_damage() {
     assert!(store.text(&a) == "latest");
     let first = PromptKey::new();
     let second = PromptKey::new();
-    store.sending(&a, "latest", &first, "", false).unwrap();
-    store.sending(&b, "separate", &second, "", false).unwrap();
+    store
+        .sending(&a, "latest", &first, "", false, false)
+        .unwrap();
+    store
+        .sending(&b, "separate", &second, "", false, false)
+        .unwrap();
     assert!(has_key(&path, &first) && has_key(&path, &second));
     assert!(
         store
@@ -88,7 +92,9 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
     let text = "Wait for the map";
     restart().replace(&target, text).unwrap();
     assert!(restart().text(&target) == text);
-    restart().sending(&target, text, &key, "", false).unwrap();
+    restart()
+        .sending(&target, text, &key, "", false, false)
+        .unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -146,7 +152,9 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             );
             assert!(restart().text(&target).is_empty());
             assert!(!has_key(&path, &key));
-            store.sending(&target, text, &key, "later", false).unwrap();
+            store
+                .sending(&target, text, &key, "later", false, false)
+                .unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
             assert!(
@@ -157,7 +165,9 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             );
             assert!(restart().text(&target) == "later");
             assert!(!has_key(&path, &key));
-            store.sending(&target, text, &key, "", false).unwrap();
+            store
+                .sending(&target, text, &key, "", false, false)
+                .unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
             store.replace(&target, "new typing").unwrap();
@@ -175,17 +185,19 @@ fn interrupted_first_upload_retains_text_until_matching_acknowledgement() {
     let restart = || Store::open(dir.path().join("drafts"));
     let send = crate::session::Submission::new("Map".into(), vec![], None);
     restart().replace(&BoxId::New, &send.text).unwrap();
-    restart().first(&target(), &send, true).unwrap();
+    let store = restart();
+    store.first(&target(), &send, true).unwrap();
+    assert!(!has_key(&dir.path().join("drafts"), &send.key));
     assert!(restart().pending().is_empty());
     assert_eq!(restart().text(&target()), "Map");
-    restart().settle(&target(), &send, false).unwrap();
+    store.settle(&target(), &send, false).unwrap();
     assert_eq!(restart().text(&BoxId::New), "Map");
-    restart().first(&target(), &send, true).unwrap();
-    restart().settle(&target(), &send, true).unwrap();
+    store.first(&target(), &send, true).unwrap();
+    store.settle(&target(), &send, true).unwrap();
     assert!(restart().text(&target()).is_empty());
-    restart().uploading(&target(), &send).unwrap();
-    restart().replace(&target(), "Map").unwrap();
-    restart().settle(&target(), &send, true).unwrap();
+    store.uploading(&target(), &send).unwrap();
+    store.replace(&target(), "Map").unwrap();
+    store.settle(&target(), &send, true).unwrap();
     assert_eq!(restart().text(&target()), "Map");
 }
 
@@ -195,7 +207,7 @@ fn damaged_receipt_keeps_the_text() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "", false)
+        .sending(&target(), "waiting", &PromptKey::new(), "", false, false)
         .unwrap();
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert!(json[0]["pending"]["key"].is_string());
@@ -210,7 +222,7 @@ fn a_failed_write_does_not_hide_an_unconfirmed_message() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "", false)
+        .sending(&target(), "waiting", &PromptKey::new(), "", false, false)
         .unwrap();
     let tmp = file.with_extension("new");
     fs::create_dir(&tmp).unwrap();
@@ -313,19 +325,26 @@ fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed
     }
     let send = crate::session::Submission::new(String::new(), vec![], None);
     restart().write(&BoxId::New, "", true, None).unwrap();
-    restart().first(&target(), &send, true).unwrap();
+    let store = restart();
+    store.first(&target(), &send, true).unwrap();
     assert!(restart().restore(&target()).1);
-    restart().settle(&target(), &send, false).unwrap();
+    store.settle(&target(), &send, false).unwrap();
     assert!(restart().restore(&BoxId::New).1);
-    restart().first(&target(), &send, true).unwrap();
-    restart().settle(&target(), &send, true).unwrap();
+    store.first(&target(), &send, true).unwrap();
+    store.settle(&target(), &send, true).unwrap();
     assert!(!restart().restore(&target()).1);
     assert!(!restart().restore(&BoxId::New).1);
     restart()
-        .sending(&target(), "", &send.key, "", true)
+        .sending(&target(), "", &send.key, "", false, true)
         .unwrap();
     let photo = restart().pending().pop().unwrap();
     assert!(restart().restore(&target()).1);
     restart().confirm(&photo).unwrap();
     assert!(!restart().restore(&target()).1);
+    restart()
+        .sending(&target(), "Earlier", &send.key, "", true, false)
+        .unwrap();
+    let earlier = restart().pending().pop().unwrap();
+    restart().confirm(&earlier).unwrap();
+    assert_eq!(restart().restore(&target()), (String::new(), true));
 }

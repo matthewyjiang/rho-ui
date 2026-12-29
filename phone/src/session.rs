@@ -264,7 +264,12 @@ impl Open {
 
     pub(crate) fn confirmed_after_restart(self, text: String) {
         if self.untouched.get() {
-            self.attachments.missing.set(false);
+            let (machine, session) = self.target.get();
+            self.attachments.missing.set(
+                crate::saved::BoxId::Session { machine, session }
+                    .restore()
+                    .1,
+            );
             self.draft.set(text);
         }
     }
@@ -291,7 +296,7 @@ impl Open {
         let saved = if let Some(send) = self.retry.get()
             && let Some(later) = send.receipt(kept, text)
         {
-            target.sending(&send.text, &send.key, later, !self.attachments.is_empty())
+            target.sending(&send, later, !self.attachments.is_empty())
         } else {
             target.save(text, !self.attachments.is_empty())
         };
@@ -332,6 +337,16 @@ impl Open {
         let (m, id) = self.target.get();
         let client = self.client.get();
         let text = self.draft.get();
+        if self.untouched.get()
+            && (crate::saved::BoxId::Session {
+                machine: m.clone(),
+                session: id.clone(),
+            })
+            .checking()
+        {
+            self.error.set("Waiting for delivery confirmation".into());
+            return;
+        }
         let stop = text.trim().is_empty() && self.attachments.is_empty();
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
             TurnState::Running { turn } | TurnState::NeedsYou { turn } => Some(turn.clone()),
