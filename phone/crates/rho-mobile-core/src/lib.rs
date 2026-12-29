@@ -67,6 +67,7 @@ pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 /// rho-ui-core's own, which the app sees as they are (`event.rs`,
 /// `session_list.rs`, `start.rs`, `surface.rs`, `timeline.rs`).
 pub use rho_ui_core::{
+    project_icon::Scheme as IconScheme,
     session_list::{Check, Part, StreamKind},
     surface::{Align, ButtonVariant, ChoiceStyle, ImageFit, ImageSize, Justify, MediaKind},
     Asked, BridgeRefusal, CertificateProblem, Checkout, ChildRole, ConnectionFailure,

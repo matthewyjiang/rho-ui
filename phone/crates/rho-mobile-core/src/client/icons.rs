@@ -94,7 +94,7 @@ impl Client {
         &self,
         machine: &str,
         root: &str,
-        dark: bool,
+        scheme: Scheme,
         mut show: impl FnMut(Option<Pixels>),
     ) {
         let Ok(link) = self.inner.machine(machine) else {
@@ -130,7 +130,10 @@ impl Client {
                 if matches!(changes.has_changed(), Ok(false))
                     && lock(&self.inner.machines).serves(&link)
                 {
-                    show(pixels.as_ref().map(|pair| pair[usize::from(dark)].clone()));
+                    show(pixels.map(|[light, dark]| match scheme {
+                        Scheme::Light => light,
+                        Scheme::Dark => dark,
+                    }));
                 }
             } else {
                 show(None);

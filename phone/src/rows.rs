@@ -410,10 +410,14 @@ pub(crate) fn project_mark(name: &str, project: Option<(&str, &str)>) -> impl In
     if let Some((machine, root)) = project {
         let machine = machine.to_owned();
         let root = root.to_owned();
-        let dark = dark();
+        let scheme = if dark() {
+            rho_mobile_core::IconScheme::Dark
+        } else {
+            rho_mobile_core::IconScheme::Light
+        };
         spawn(async move {
             client
-                .watch_project_icon(&machine, &root, dark, |pixels| {
+                .watch_project_icon(&machine, &root, scheme, |pixels| {
                     art.set(pixels.map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)));
                 })
                 .await;

@@ -9,7 +9,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::{ExtendedColorType, ImageFormat, Rgba, RgbaImage};
 
-use crate::project_icon::{ProjectIcon, MAX_BYTES};
+use rho_ui_core::project_icon::{ProjectIcon, MAX_BYTES};
 
 use super::*;
 

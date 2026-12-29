@@ -230,8 +230,13 @@ fn project_icon_follows_the_repository() {
         std::fs::rename(&icon, &hidden).unwrap();
         let (tx, rx) = smol::channel::unbounded();
         let watch = |dark| {
+            let scheme = if dark {
+                rho_mobile_core::IconScheme::Dark
+            } else {
+                rho_mobile_core::IconScheme::Light
+            };
             let tx = tx.clone();
-            client.watch_project_icon("devbox", &root, dark, move |pixels| {
+            client.watch_project_icon("devbox", &root, scheme, move |pixels| {
                 tx.try_send((dark, pixels.map(|(_, _, rgba)| rgba[..4].to_vec())))
                     .unwrap();
             })

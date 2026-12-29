@@ -538,12 +538,12 @@ pub(super) fn list_row<'a>(
     named: &impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
 ) -> ListRow {
     let mut projects: Vec<String> = Vec::new();
-    let names = named(row.kind, Some(row.workspace), &row.added);
-    let first_project_root = names
+    let folders = named(row.kind, Some(row.workspace), &row.added);
+    let first_project_root = folders
         .first()
         .and_then(|(_, root)| root.to_str())
         .map(str::to_owned);
-    for (name, _) in names {
+    for (name, _) in folders {
         // Two checkouts of one project are one project.
         if !projects.iter().any(|known| known == name) {
             projects.push(name.to_owned());
