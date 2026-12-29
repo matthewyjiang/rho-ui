@@ -16,6 +16,7 @@ use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Cards {
+    owner: Owner,
     shown: Signal<HashMap<String, Rc<Surface>>>,
     pub(crate) visible: Signal<Option<(usize, usize)>>,
     sending: Signal<HashMap<String, SurfaceTarget>>,
@@ -30,6 +31,7 @@ enum Activation {
 impl Cards {
     pub(crate) fn new() -> Self {
         Self {
+            owner: Owner::current(),
             shown: signal(HashMap::new()),
             visible: signal(None),
             sending: signal(HashMap::new()),
@@ -94,24 +96,27 @@ impl Cards {
                 }
             };
             let id = id.clone();
-            spawn(async move {
-                let (machine, session) = open.target.get();
-                let result = open
-                    .client
-                    .get()
-                    .press_surface(&machine, &session, &id, &target, revision)
-                    .await;
-                self.sending.update(|pending| {
-                    pending.remove(&id);
-                });
-                match result {
-                    Ok(links) => {
-                        for link in links {
-                            drop(open_url(link));
+            // Sending redraws the button. Its task belongs to the session, not the button.
+            self.owner.run(|| {
+                spawn(async move {
+                    let (machine, session) = open.target.get();
+                    let result = open
+                        .client
+                        .get()
+                        .press_surface(&machine, &session, &id, &target, revision)
+                        .await;
+                    self.sending.update(|pending| {
+                        pending.remove(&id);
+                    });
+                    match result {
+                        Ok(links) => {
+                            for link in links {
+                                drop(open_url(link));
+                            }
                         }
+                        Err(_) => open.error.set("Couldn’t send answer".to_owned()),
                     }
-                    Err(_) => open.error.set("Couldn’t send answer".to_owned()),
-                }
+                });
             });
         };
         Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
