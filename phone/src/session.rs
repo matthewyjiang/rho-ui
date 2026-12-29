@@ -106,6 +106,7 @@ pub struct Open {
     pub(crate) target: Signal<(String, String)>,
     pairing: Option<u64>,
     untouched: Signal<bool>,
+    upload_text: Signal<Option<String>>,
     retry: Signal<Option<Arc<Submission>>>,
     sending: Signal<Option<usize>>,
 }
@@ -126,6 +127,7 @@ impl Open {
         .restore();
         Self {
             untouched: signal(true),
+            upload_text: signal(None),
             pairing: client.get().machine_pairing(&machine),
             client,
             target: signal((machine, id)),
@@ -264,6 +266,7 @@ impl Open {
     }
 
     pub(crate) fn edit(self, text: &str) {
+        self.upload_text.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
             self.retry.set(None);
@@ -349,12 +352,13 @@ impl Open {
                 self.busy.set(false);
                 return;
             }
+            // A receipt lookup belongs to the original send, not today's editor contents.
+            if !self.attachments.uncertain() {
+                self.upload_text.set(Some(text.clone()));
+            }
             spawn(async move {
-                if self.attachments.upload(&client, &m, &id, &text, turn).await {
-                    self.attachments.clear();
-                    self.draft.set(String::new());
-                    self.retry.set(None);
-                }
+                let accepted = self.attachments.upload(&client, &m, &id, &text, turn).await;
+                self.finish_upload(accepted);
                 self.busy.set(false);
             });
             return;
@@ -395,6 +399,20 @@ impl Open {
             self.finished(&send, kept, result);
         });
     }
+    fn finish_upload(self, accepted: bool) {
+        if accepted {
+            self.attachments.clear();
+            self.retry.set(None);
+            if self.upload_text.get().as_ref() == Some(&self.draft.get()) {
+                self.save("");
+                self.draft.set(String::new());
+            }
+        }
+        if !self.attachments.uncertain() {
+            self.upload_text.set(None);
+        }
+    }
+
     fn finished(self, send: &Submission, kept: bool, result: Result<(), ClientError>) {
         self.busy.set(false);
         if self.retry.with(Option::is_none) {
@@ -588,6 +606,48 @@ mod tests {
         })?;
         assert_eq!(machine.prompts("atlas"), 1);
         assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+        Ok(())
+    }
+
+    #[component]
+    fn FileReply() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        open.edit("Map");
+        open.upload_text.set(Some(open.draft.get()));
+        view()
+            .child(crate::composer::composer(
+                open,
+                element_ref(),
+                Owner::current(),
+            ))
+            .child(
+                nsh_base::button()
+                    .test_id("ack")
+                    .on_press(move || open.finish_upload(true))
+                    .child(text("Confirm")),
+            )
+    }
+
+    /// A receipt only owns the editor until the next edit, even for identical text.
+    #[test]
+    fn uploaded_text_is_cleared_only_if_unedited() -> Result<(), String> {
+        for replacement in [None, Some("Map"), Some("Later")] {
+            let mut app = Headless::start(EngineConfig::new(Root::of::<FileReply>())).unwrap();
+            app.wait_for("id:composer")?;
+            if let Some(text) = replacement {
+                app.clear("id:composer")?;
+                app.type_text("id:composer", text)?;
+            }
+            app.press("id:ack")?;
+            assert_eq!(
+                app.screen().input_text("id:composer")?,
+                Some(replacement.unwrap_or_default())
+            );
+        }
         Ok(())
     }
 

@@ -168,6 +168,27 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
         });
 }
 
+/// The first upload has its own receipt, not a prompt to check or send on startup.
+#[test]
+fn interrupted_first_upload_retains_text_until_matching_acknowledgement() {
+    let dir = tempfile::tempdir().unwrap();
+    let restart = || Store::open(dir.path().join("drafts"));
+    let send = crate::session::Submission::new("Map".into(), vec![], None);
+    restart().replace(&BoxId::New, &send.text).unwrap();
+    restart().first(&target(), &send, true).unwrap();
+    assert!(restart().pending().is_empty());
+    assert_eq!(restart().text(&target()), "Map");
+    restart().settle(&target(), &send, false).unwrap();
+    assert_eq!(restart().text(&BoxId::New), "Map");
+    restart().first(&target(), &send, true).unwrap();
+    restart().settle(&target(), &send, true).unwrap();
+    assert!(restart().text(&target()).is_empty());
+    restart().first(&target(), &send, true).unwrap();
+    restart().replace(&target(), "Map").unwrap();
+    restart().settle(&target(), &send, true).unwrap();
+    assert_eq!(restart().text(&target()), "Map");
+}
+
 #[test]
 fn damaged_receipt_keeps_the_text() {
     let dir = tempfile::tempdir().unwrap();
@@ -213,19 +234,19 @@ fn restart_after_an_idle_prompt_started_but_before_its_answer() {
     let restart = || Store::open(path.clone());
     let send = Submission::new("flaky".into(), vec![], None);
     restart().replace(&BoxId::New, &send.text).unwrap();
-    restart().first(&target(), &send).unwrap();
+    restart().first(&target(), &send, false).unwrap();
     assert!(restart().text(&BoxId::New).is_empty());
     restart().settle(&target(), &send, false).unwrap();
     assert!(restart().text(&BoxId::New) == send.text);
     assert!(!has_key(&path, &send.key));
-    restart().first(&target(), &send).unwrap();
+    restart().first(&target(), &send, false).unwrap();
     assert!(has_key(&path, &send.key));
     assert!(send.receipt(false, "new typing").is_none());
     restart().replace(&target(), &send.text).unwrap();
     restart().settle(&target(), &send, true).unwrap();
     assert!(restart().text(&target()) == send.text);
     restart().replace(&target(), "").unwrap();
-    restart().first(&target(), &send).unwrap();
+    restart().first(&target(), &send, false).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()

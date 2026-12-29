@@ -316,7 +316,7 @@ impl Draft {
                 machine: machine.clone(),
                 session: opened.session.clone(),
             };
-            if receipt.first(send).is_err() {
+            if receipt.first(send, self.attachments.has_files()).is_err() {
                 self.error.set("Couldn’t save draft".into());
                 return Ok(None);
             }
@@ -327,7 +327,13 @@ impl Draft {
                     .upload(&client, machine, &opened.session, &send.text, None)
                     .await;
                 if !self.attachments.uncertain() || sent {
+                    if receipt.settle(send, sent).is_err() {
+                        self.error.set("Couldn’t save draft".into());
+                    }
                     self.pending.set(None);
+                }
+                if sent && retry.is_some() {
+                    open.draft.set(receipt.restore());
                 }
                 return Ok(sent.then_some(open));
             }

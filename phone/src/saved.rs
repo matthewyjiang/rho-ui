@@ -20,8 +20,8 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.sending(self, text, key, later))
     }
 
-    pub fn first(&self, send: &crate::session::Submission) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.first(self, send))
+    pub fn first(&self, send: &crate::session::Submission, upload: bool) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.first(self, send, upload))
     }
 
     pub fn settle(&self, send: &crate::session::Submission, accepted: bool) -> Result<(), ()> {
@@ -54,6 +54,8 @@ fn store() -> Option<&'static Store> {
 struct Pending {
     #[serde(skip)]
     live: bool,
+    #[serde(default)]
+    upload: bool,
     text: String,
     // A damaged receipt must not make the text unreadable.
     #[serde(default)]
@@ -220,13 +222,19 @@ impl Store {
     fn sending(&self, target: &BoxId, text: &str, key: &PromptKey, later: &str) -> Result<(), ()> {
         let pending = Pending {
             live: true,
+            upload: false,
             text: text.to_owned(),
             key: serde_json::to_value(key).map_err(|_| ())?,
         };
         self.write(target, later, Some(pending))
     }
 
-    fn first(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
+    fn first(
+        &self,
+        target: &BoxId,
+        send: &crate::session::Submission,
+        upload: bool,
+    ) -> Result<(), ()> {
         let key = serde_json::to_value(&send.key).map_err(|_| ())?;
         self.change(|drafts| {
             drafts.retain(|d| d.target != BoxId::New);
@@ -236,6 +244,7 @@ impl Store {
                     text: String::new(),
                     pending: Some(Pending {
                         live: true,
+                        upload,
                         text: send.text.clone(),
                         key,
                     }),
@@ -271,7 +280,7 @@ impl Store {
         self.with(|drafts| {
             drafts
                 .iter()
-                .filter(|d| d.pending.is_some())
+                .filter(|d| d.pending.as_ref().is_some_and(|p| !p.upload))
                 .cloned()
                 .collect()
         })
