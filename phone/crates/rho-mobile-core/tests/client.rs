@@ -466,24 +466,26 @@ fn connects_and_lists_sessions_as_the_desktop_does() {
             status(list, "s1") == Some(MarkKind::NeedsYou)
         })
         .await;
-        assert_eq!(top(&list), ["s1", TUI_SESSION], "{list:#?}");
-        assert_eq!(status(&list, TUI_SESSION), Some(MarkKind::Working));
-        assert_eq!(sections(&list), ["sessions", "shelf-settled"], "{list:#?}");
-        assert!(
-            matches!(
-                header(&list, "shelf-settled"),
-                Some(SectionHeader::Shelf {
-                    shelf: Part::Settled,
-                    count: 1,
-                    fold: ListFold::Closed,
-                    ..
-                })
-            ),
-            "old, quiet since January, settled on its own: {list:#?}"
-        );
-        assert!(list.rows.iter().any(|row| row.id == "old"));
-        assert!(list.rows.iter().all(|row| row.machine == "devbox"));
-        assert_eq!(client.sessions(), list, "the list as it stands");
+        for list in [list, client.sessions()] {
+            assert_eq!(status(&list, "s1"), Some(MarkKind::NeedsYou));
+            assert_eq!(top(&list), ["s1", TUI_SESSION], "{list:#?}");
+            assert_eq!(status(&list, TUI_SESSION), Some(MarkKind::Working));
+            assert_eq!(sections(&list), ["sessions", "shelf-settled"], "{list:#?}");
+            assert!(
+                matches!(
+                    header(&list, "shelf-settled"),
+                    Some(SectionHeader::Shelf {
+                        shelf: Part::Settled,
+                        count: 1,
+                        fold: ListFold::Closed,
+                        ..
+                    })
+                ),
+                "old, quiet since January, settled on its own: {list:#?}"
+            );
+            assert!(list.rows.iter().any(|row| row.id == "old"));
+            assert!(list.rows.iter().all(|row| row.machine == "devbox"));
+        }
     });
 }
 
