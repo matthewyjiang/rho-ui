@@ -829,7 +829,7 @@ impl Surfaces {
                         .drawn_under(surface)
                         .unwrap_or_default()
                         .to_owned();
-                    self.drafts.insert(at, Draft { text, model, call });
+                    self.drafts.insert(at, Draft { call, text, model });
                     return;
                 }
                 self.drafts.remove(&at);
