@@ -2730,17 +2730,19 @@ impl RhoApp {
     /// A read of `machine`'s saved sessions that `took` so long ended:
     /// another follows if they changed since it was asked for, or, once the
     /// daemon has rested, if it says they did or the list lacks what the
-    /// one before didn't ([`Missing`]).
+    /// one before didn't ([`Missing`]). After a connection's first list,
+    /// which may take long, the daemon's word needs no rest.
     fn sessions_read(&mut self, machine: &MachineId, took: Duration, cx: &mut Context<'_, Self>) {
         let missing = self.missing(machine, cx);
         let Some(connection) = self.connection_mut(machine) else {
             return;
         };
         let read = std::mem::take(&mut connection.sessions_read);
+        let first = connection.rests_until.is_none();
         connection.rests_until = Some(cx.background_executor().now() + rest_after(took));
         let lacks_more = !connection.missed.has(&missing);
         connection.missed = missing;
-        if read == SessionsRead::Outdated {
+        if read == SessionsRead::Outdated || (first && read == SessionsRead::Stale) {
             self.refresh_sessions(machine, cx);
         } else if lacks_more || read == SessionsRead::Stale {
             self.sessions_changed(machine, cx);

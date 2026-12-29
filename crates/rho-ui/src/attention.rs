@@ -33,7 +33,7 @@
 )]
 pub(crate) mod browser;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(test)]
 use std::{cell::RefCell, rc::Rc};
 
@@ -167,7 +167,8 @@ impl News {
 pub(crate) struct Watch {
     /// Every listed session.
     last: HashMap<SessionKey, Known>,
-    primed: HashSet<MachineId>,
+    /// Every machine primed once, by whether its sessions call now.
+    primed: HashMap<MachineId, bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -203,6 +204,19 @@ impl Known {
         }
     }
 
+    /// Notes that its last turn's end came before anyone looked, though its
+    /// row may not say it yet, as that of a lead no list has whose workers
+    /// run. One that may be news to the user yet, or left work running,
+    /// isn't dealt with.
+    fn dealt_unsaid(self) -> Self {
+        let old = !self.look.background && self.look.audience != Audience::PersonLater;
+        let ended = self.look.turn.seen.turn_ended_at_ms;
+        Self {
+            dealt_with: ended.filter(|_| old).or(self.dealt_with),
+            ..self
+        }
+    }
+
     /// Whether the turn's end `look` says left work running.
     fn left_work(&self, look: Look) -> bool {
         self.left_work.is_some() && self.left_work == look.turn.seen.turn_ended_at_ms
@@ -233,14 +247,12 @@ impl Watch {
         let mut next = HashMap::with_capacity(self.last.len());
         for (id, look) in now {
             let before = self.last.get(id);
-            if let Some(news) =
-                Self::news(before, look).filter(|_| self.primed.contains(&id.machine))
-            {
+            if let Some(news) = Self::news(before, look).filter(|_| self.is_primed(&id.machine)) {
                 calls.push((id.clone(), news));
             }
             let known = Known::new(look, before);
             // What a lost connection leaves of its rows deals with nothing.
-            let known = if self.primed.contains(&id.machine) {
+            let known = if self.is_primed(&id.machine) {
                 known.dealt()
             } else {
                 known
@@ -296,30 +308,39 @@ impl Watch {
 
     /// Whether `machine`'s sessions call.
     pub(crate) fn is_primed(&self, machine: &MachineId) -> bool {
-        self.primed.contains(machine)
+        self.primed.get(machine) == Some(&true)
     }
 
     /// Takes a look at `machine`'s sessions among `now` as where they
     /// start, and from here on lets them call: once its daemon's first jobs
-    /// listing on a connection is in the list.
+    /// listing on a connection is in the list. What ended before the first
+    /// such look is old, whatever its row says yet. By a later one, an end
+    /// no row said may be from while they called, and calls once one does.
     pub(crate) fn prime<'a>(
         &mut self,
         machine: &MachineId,
         now: impl IntoIterator<Item = (&'a SessionKey, Look)>,
     ) {
+        let first = self.primed.insert(machine.clone(), true).is_none();
         for (id, look) in now {
             if id.machine == *machine {
-                let known = Known::new(look, self.last.get(id)).dealt();
+                let known = Known::new(look, self.last.get(id));
+                let known = if first {
+                    known.dealt_unsaid()
+                } else {
+                    known.dealt()
+                };
                 self.last.insert(id.clone(), known);
             }
         }
-        self.primed.insert(machine.clone());
     }
 
     /// Stops `machine`'s sessions calling until it is primed again: its
     /// connection is new, or gone.
     pub(crate) fn unprime(&mut self, machine: &MachineId) {
-        self.primed.remove(machine);
+        if let Some(calls) = self.primed.get_mut(machine) {
+            *calls = false;
+        }
     }
 }
 
@@ -685,6 +706,40 @@ mod tests {
         assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
         watch.not_told(&id);
         assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
+    }
+
+    /// An end no row said yet calls once one does, if it may be news still:
+    /// at the first look at a machine, while agents or work it left run, and
+    /// after a lost connection, if it came after that look.
+    #[test]
+    fn an_end_no_row_said_yet_is_not_lost() {
+        use Audience::{Person, PersonLater};
+        let id = key("box", "a");
+        let unsaid = |audience| Look {
+            says: None,
+            ..done(PromptedBy::Agent, 1, audience)
+        };
+        let left_work = Look {
+            background: true,
+            ..unsaid(Person)
+        };
+        for (case, looks) in [
+            ("its agents run", &[unsaid(PersonLater)][..]),
+            ("its work runs", &[left_work]),
+            (
+                "ended after the first look",
+                &[works(PromptedBy::Agent), unsaid(Person)],
+            ),
+        ] {
+            let mut watch = Watch::default();
+            for &look in looks {
+                assert_eq!(watch.update([(&id, look)]), [], "{case}");
+                watch.unprime(&id.machine);
+                watch.prime(&id.machine, [(&id, look)]);
+            }
+            let calls = watch.update([(&id, done(PromptedBy::Agent, 1, Person))]);
+            assert_eq!(calls.len(), 1, "{case}");
+        }
     }
 
     /// The end of a person's turn is news though another turn follows, unless
