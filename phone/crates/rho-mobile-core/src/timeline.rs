@@ -460,6 +460,10 @@ pub enum TimelineRow {
         /// What titles it: its run, or the call that started it, in one
         /// line.
         label: String,
+        /// The run whose wake refers to this card.
+        run: Option<String>,
+        /// Its own session on this machine, when known.
+        session: Option<String>,
         /// How the run ended, or whether it still runs. Absent for a session start.
         status: Option<ToolState>,
         /// The returned report, when available.
@@ -474,7 +478,7 @@ pub enum TimelineRow {
         /// How many subagents' results began it.
         returned: u32,
         /// The agents whose work resumed the turn.
-        labels: Vec<String>,
+        runs: Vec<String>,
         /// Whether a card right above it says why rho went on, as a
         /// report does: it draws no line of its own, only its turn's
         /// header (rho-ui's `is_explained_wake`).

@@ -121,6 +121,7 @@ enum Item {
     Chat(BotChatRow),
     Exchange(rho_mobile_core::MessageLine, Option<Box<TimelineRow>>),
     Cards(Vec<TimelineRow>),
+    Returns(Vec<(String, Option<String>)>),
     Loading,
     Failed(String),
     Stopped,
@@ -246,6 +247,26 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         let work = events::work(open, t, index, work)?;
                         return Some(Item::Row(TimelineRow::Work(work), took(t, index)));
                     }
+                    if !details
+                        && let TimelineRow::Wake { runs, .. } = row
+                        && !runs.is_empty()
+                    {
+                        let reports = runs
+                            .iter()
+                            .filter_map(|id| {
+                                t.rows[..index].iter().rev().find_map(|row| match row {
+                                    TimelineRow::Child {
+                                        run: Some(run),
+                                        label,
+                                        result,
+                                        ..
+                                    } if run == id => Some((label.clone(), result.clone())),
+                                    _ => None,
+                                })
+                            })
+                            .collect();
+                        return Some(Item::Returns(reports));
+                    }
                     if !details && matches!(row, TimelineRow::Child { .. }) {
                         if matches!(t.rows[..index].last(), Some(TimelineRow::Child { .. })) {
                             return None;
@@ -341,7 +362,8 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     {
                         conversation.work(work, took, showing, steps)
                     }
-                    Item::Cards(cards) => events::cards(cards),
+                    Item::Cards(cards) => events::cards(open, cards),
+                    Item::Returns(reports) => events::returned(reports),
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
@@ -581,7 +603,15 @@ pub(crate) fn draw(
         }
         TimelineRow::Handoff(row) => events::handoff(open, row),
         TimelineRow::Child { label, .. } => line(Icon::Sessions, label).into_element(),
-        TimelineRow::Wake { labels, .. } => events::returned(labels),
+        TimelineRow::Wake { returned, .. } => line(
+            Icon::Other,
+            match returned {
+                0 => "Rho continued on its own".into(),
+                1 => "An agent returned".into(),
+                n => format!("{n} agents returned"),
+            },
+        )
+        .into_element(),
         TimelineRow::Surface { surface, .. } => {
             line(Icon::Other, format!("UI · {surface}")).into_element()
         }

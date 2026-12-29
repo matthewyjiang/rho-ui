@@ -4,6 +4,13 @@ use rho_ui_core::{CallLink, ChildCall, Entry, Row, RunEnd, Wake};
 
 use super::{index, TimelineRow, ToolState};
 
+fn run(child: &ChildCall) -> Option<String> {
+    match child.link() {
+        CallLink::Subagent { run, .. } => Some(run.clone()),
+        _ => None,
+    }
+}
+
 pub(super) fn child(entry: u32, child: &ChildCall) -> TimelineRow {
     let status = match child.result().map(|result| result.end) {
         Some(RunEnd::Done) => Some(ToolState::Done),
@@ -14,6 +21,8 @@ pub(super) fn child(entry: u32, child: &ChildCall) -> TimelineRow {
     };
     TimelineRow::Child {
         entry,
+        run: run(child),
+        session: child.link().session().map(|id| id.as_str().to_owned()),
         label: child.label().to_owned(),
         status,
         result: child.result().and_then(|result| result.text.clone()),
@@ -21,14 +30,11 @@ pub(super) fn child(entry: u32, child: &ChildCall) -> TimelineRow {
 }
 
 pub(super) fn wake(entry: u32, wake: &Wake, entries: &[Entry], above: &[Row]) -> TimelineRow {
-    let labels: Vec<_> = wake
-        .children(entries)
-        .map(|child| child.label().to_owned())
-        .collect();
+    let runs: Vec<_> = wake.children(entries).filter_map(run).collect();
     TimelineRow::Wake {
         entry,
-        returned: index(labels.len()),
-        explained: labels.is_empty() && super::explained(above, entries),
-        labels,
+        returned: index(runs.len()),
+        explained: runs.is_empty() && super::explained(above, entries),
+        runs,
     }
 }

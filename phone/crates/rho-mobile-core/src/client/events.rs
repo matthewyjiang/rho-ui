@@ -5,6 +5,14 @@ use rho_ui_core::{summary, told, Entry, Row, Summary};
 use super::{conversation::Ordinary, Client};
 
 impl Client {
+    /// Requests for the person on this exact child. A waiting child can have
+    /// no question text of its own, as when the request is a subagent’s.
+    pub fn agent_questions(&self, machine: &str, child: &str) -> Option<Vec<String>> {
+        super::lock(&self.inner.machines)
+            .sessions
+            .agent_questions(machine, child)
+    }
+
     /// The items still current in this notice. An empty set means a later
     /// update replaced it; None leaves notices outside news alone.
     pub fn current_news(&self, machine: &str, session: &str, entry: u32) -> Option<Vec<usize>> {

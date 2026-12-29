@@ -10,7 +10,7 @@ use rho_mobile_core::{
 use crate::design::{self, BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
 
 use crate::session::Open;
-use rho_mobile_core::{SessionTimeline, TurnState, WorkRow};
+use rho_mobile_core::{MarkKind, SessionTimeline, TurnState, WorkRow};
 
 pub(super) fn current(
     open: Open,
@@ -128,7 +128,12 @@ fn working(turn: RunningTurn) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(SIBLING)
-        .child(icon(Icon::Think, 16., quiet))
+        .child(
+            image(asset!("rows/circle-dashed.svg"))
+                .size(px(16.))
+                .tint_color(quiet)
+                .when(!reduce_motion(), |i| i.animate_spin()),
+        )
         .child(text(label).text_size(SMALL).text_color(quiet))
         .child(text(move || time.get()).text_size(SMALL).text_color(quiet))
         .into_element()
@@ -183,19 +188,21 @@ fn disclosure(title: impl IntoElement, detail: String, id: &'static str) -> AnyE
         .into_element()
 }
 
-pub(super) fn returned(labels: Vec<String>) -> AnyElement {
-    let label = match labels.as_slice() {
-        [] => "Rho continued on its own".into(),
-        [name] => format!("↳ {name} returned"),
-        names => format!("↳ {} returned", names.join(", ")),
-    };
+pub(super) fn returned(reports: Vec<(String, Option<String>)>) -> AnyElement {
     view()
-        .items_center()
-        .child(text(label).text_size(SMALL).text_color(quiet))
+        .children(reports.into_iter().map(|(name, result)| {
+            let title = text(format!("↳ {name} returned"))
+                .text_size(SMALL)
+                .text_color(quiet);
+            match result.filter(|body| !body.trim().is_empty()) {
+                Some(body) => disclosure(title, body, "agent-return"),
+                None => view().items_center().child(title).into_element(),
+            }
+        }))
         .into_element()
 }
 
-pub(super) fn cards(rows: Vec<TimelineRow>) -> AnyElement {
+pub(super) fn cards(open: Open, rows: Vec<TimelineRow>) -> AnyElement {
     let mut group = view()
         .rounded(GROUP)
         .px(GROUP)
@@ -206,45 +213,88 @@ pub(super) fn cards(rows: Vec<TimelineRow>) -> AnyElement {
             label,
             status,
             result,
+            session,
             ..
         } = row
         {
             if i > 0 {
                 group = group.child(view().h(px(1.)).bg(|| theme().border));
             }
-            group = group.child(card(label, status, result));
+            let questions = session
+                .filter(|_| result.is_none() && matches!(status, None | Some(ToolState::Running)))
+                .and_then(|id| {
+                    let live = use_context::<crate::live::Live>()?;
+                    live.sessions
+                        .with(|_| open.client.get().agent_questions(&open.target.get().0, &id))
+                });
+            group = group.child(card(label, status, result, questions));
         }
     }
     group.into_element()
 }
 
-fn card(label: String, status: Option<ToolState>, result: Option<String>) -> AnyElement {
-    let mut heading = view().flex_row().items_center().gap(SIBLING).child(
-        text(label)
-            .flex_1()
-            .text_size(BODY)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ink),
-    );
-    if let Some(status) = status {
-        let (label, tint): (_, fn() -> AdaptiveColor) = match status {
-            ToolState::Done => ("Done", design::added),
-            ToolState::Failed => ("Failed", design::removed),
-            ToolState::Cancelled => ("Stopped", quiet),
-            ToolState::Pending | ToolState::Running => ("Working", quiet),
-        };
-        heading = heading.child(text(label).text_size(SMALL).text_color(tint));
-    }
+fn card(
+    label: String,
+    status: Option<ToolState>,
+    result: Option<String>,
+    questions: Option<Vec<String>>,
+) -> AnyElement {
+    let mark = if questions.is_some() {
+        Some((MarkKind::NeedsYou, "Needs you"))
+    } else {
+        status.map(|state| match state {
+            ToolState::Done => (MarkKind::Done, "Done"),
+            ToolState::Failed => (MarkKind::Failed, "Failed"),
+            ToolState::Cancelled => (MarkKind::Stopped, "Stopped"),
+            ToolState::Pending | ToolState::Running => (MarkKind::Working, "Working"),
+        })
+    };
+    let heading = view()
+        .flex_row()
+        .items_center()
+        .gap(SIBLING)
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink),
+        )
+        .children(mark.map(|(kind, word)| crate::rows::status_mark(kind, word.into())));
+    let summary = view().gap(SIBLING).child(heading);
+    let Some(body) = result.filter(|body| !body.trim().is_empty()) else {
+        return summary
+            .py(GROUP)
+            .children(
+                questions
+                    .into_iter()
+                    .flatten()
+                    .map(|q| text(q).text_size(SMALL).text_color(quiet)),
+            )
+            .into_element();
+    };
+    let expanded = signal(false);
+    let preview = body.lines().take(2).collect::<Vec<_>>().join("\n");
     view()
         .py(GROUP)
         .gap(SIBLING)
-        .child(heading)
-        .children(result.map(|body| {
-            text(body)
-                .number_of_lines(2)
-                .text_size(SMALL)
-                .text_color(quiet)
-        }))
+        .child(
+            button()
+                .test_id("agent-card")
+                .min_h(px(44.))
+                .active(|s| s.opacity(0.65))
+                .on_press(move || expanded.update(|v| *v = !*v))
+                .child(summary.w_full().child(when(
+                    move || !expanded.get(),
+                    move || {
+                        text(preview.clone())
+                            .number_of_lines(2)
+                            .text_size(SMALL)
+                            .text_color(quiet)
+                    },
+                ))),
+        )
+        .child(when(expanded, move || super::reply(body.clone())))
         .into_element()
 }
 
@@ -328,6 +378,8 @@ mod tests {
         let child = |status, result| TimelineRow::Child {
             entry: 0,
             label: "Review changes".into(),
+            run: Some("first".into()),
+            session: None,
             status: Some(status),
             result,
         };
@@ -388,7 +440,28 @@ mod tests {
                             session: "work".into(),
                             change: TimelineChange {
                                 rows_from: 0,
-                                rows: vec![child(ToolState::Done, Some("No clipping".into()))],
+                                rows: vec![
+                                    child(
+                                        ToolState::Done,
+                                        Some(
+                                            "No clipping\nAt phone width\n\nLast paragraph".into(),
+                                        ),
+                                    ),
+                                    TimelineRow::Child {
+                                        entry: 1,
+                                        label: "Test build".into(),
+                                        status: Some(ToolState::Failed),
+                                        result: Some("Failed the build\n\nDifferent report".into()),
+                                        run: Some("second".into()),
+                                        session: None,
+                                    },
+                                    TimelineRow::Wake {
+                                        entry: 2,
+                                        returned: 2,
+                                        runs: vec!["second".into(), "first".into()],
+                                        explained: false,
+                                    },
+                                ],
                                 truncated_entry: None,
                                 turns_from: 0,
                                 turns: vec![],
@@ -445,6 +518,87 @@ mod tests {
             )
     }
 
+    #[derive(Clone, PartialEq, Props)]
+    struct Desk {
+        address: String,
+        token: String,
+    }
+
+    #[component]
+    fn Waiting(desk: Desk) -> impl IntoElement {
+        let live = crate::live::Live::start(vec![(
+            crate::machines::SavedMachine {
+                id: "desk".into(),
+                label: "Desk".into(),
+                address: desk.address,
+            },
+            crate::machines::Token::Kept(desk.token),
+        )]);
+        provide_context(live);
+        let open = Open::new(live.client, "desk".into(), "parent".into());
+        dynamic(move || {
+            cards(
+                open,
+                vec![TimelineRow::Child {
+                    entry: 0,
+                    label: "Review snapshots".into(),
+                    status: Some(ToolState::Running),
+                    session: Some("review".into()),
+                    run: Some("run".into()),
+                    result: None,
+                }],
+            )
+        })
+    }
+
+    /// The parent transcript never changes as another client answers the child.
+    #[test]
+    fn only_the_named_child_shows_its_question_until_answered() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("parent", "Parent");
+        desk.start_session("parent", "review", "Review snapshots", "worker");
+        desk.ask("parent", "Another question");
+        let machine = desk.machine("desk".into());
+        let mut app = Headless::start(EngineConfig::new(Root::new::<Waiting>(move || Desk {
+            address: machine.address.clone(),
+            token: machine.token.clone(),
+        })))
+        .unwrap();
+        app.wait_for("text:Working")?;
+        desk.ask("review", "Keep the updated screenshots?");
+        app.wait_for("text:Keep the updated screenshots?")?;
+        assert!(app.screen().matches("text:Needs you")?);
+        assert!(!app.screen().matches("text:Another question")?);
+        desk.decline_elsewhere("review");
+        app.wait_for("text:Working")?;
+        assert!(!app.screen().matches("text:Keep the updated screenshots?")?);
+        assert_eq!(desk.followers("review"), 0);
+        Ok(())
+    }
+
+    /// The ring still mounts without an animation when Reduce Motion is set.
+    #[test]
+    fn working_spins_unless_motion_is_reduced() -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for reduced in [false, true] {
+            let mut config = EngineConfig::new(Root::of::<Events>());
+            config.environment.reduce_motion = reduced;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("text:Queued")?;
+            app.press("id:finish")?;
+            app.wait_for("text:Done")?;
+            let spins = Arc::new(AtomicBool::new(false));
+            let seen = spins.clone();
+            app.observe(move |_, batch| {
+                if batch.items.iter().any(|item|matches!(item, nsh_core::MountItem::ViewStyle {style,..} if style.animation.is_some())) {seen.store(true,Ordering::Relaxed);}
+            });
+            app.press("id:reset")?;
+            app.wait_for("text:Queued")?;
+            assert_eq!(spins.load(Ordering::Relaxed), !reduced);
+        }
+        Ok(())
+    }
+
     /// A bot shares its handoff marker and child label, not the returned report.
     #[test]
     fn a_bot_keeps_reports_private_even_in_details() -> Result<(), String> {
@@ -459,6 +613,26 @@ mod tests {
         Ok(())
     }
 
+    /// Both the preview and the return must let the reader reach the end.
+    #[test]
+    fn the_card_and_return_open_the_full_report() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
+        app.wait_for("text:Queued")?;
+        app.press("id:finish")?;
+        app.wait_for("text:Review changes")?;
+        app.press("text:Review changes")?;
+        app.wait_for("text:Last paragraph")?;
+        app.press("text:Review changes")?;
+        assert!(!app.screen().matches("text:Last paragraph")?);
+        app.press("text:↳ Review changes returned")?;
+        app.wait_for("text:Last paragraph")?;
+        app.press("text:↳ Review changes returned")?;
+        app.press("text:↳ Test build returned")?;
+        app.wait_for("text:Different report")?;
+        assert!(!app.screen().matches("text:Last paragraph")?);
+        Ok(())
+    }
+
     /// Finishing updates the mounted card and clears the live line. A replay
     /// can reuse that same entry without inheriting the old result.
     #[test]
@@ -466,11 +640,11 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
         app.wait_for("text:Queued")?;
         app.press("id:finish")?;
-        app.wait_for("text:No clipping")?;
+        app.wait_for("text:No clipping\nAt phone width")?;
         assert!(!app.screen().matches("text:Queued")?);
         app.press("id:reset")?;
         app.wait_for("text:Working")?;
-        assert!(!app.screen().matches("text:No clipping")?);
+        assert!(!app.screen().matches("text:No clipping\nAt phone width")?);
         Ok(())
     }
 }
