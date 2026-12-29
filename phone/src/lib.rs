@@ -585,8 +585,10 @@ mod tests {
         app.wait_for("text:Terminal 2")?;
         app.press("id:terminal-grid")?;
         app.wait_for("id:terminal-keys")?;
+        // Ctrl-U must erase the comment marker or the shell ignores `exit`.
+        app.press_char("#")?;
         app.press("label:Ctrl")?;
-        app.press_char("c")?;
+        app.press_char("u")?;
         for c in ["e", "x", "i", "t"] {
             app.press_char(c)?;
         }
