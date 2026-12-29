@@ -26,7 +26,9 @@ enum Jump {
     #[default]
     Following,
     Away,
-    Reply { first: u32 },
+    Reply {
+        first: u32,
+    },
 }
 
 impl Arrivals {
