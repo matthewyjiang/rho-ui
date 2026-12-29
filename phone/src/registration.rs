@@ -38,11 +38,18 @@ fn goal(enabled: bool, permission: Permission, token: Option<&str>) -> Goal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Failure {
+    Retry,
+    Refused,
+}
+
 // Keep a single writer per pairing. Completing a superseded write still changes
 // what we own, so reconcile the latest intent only after recording its answer.
 #[derive(Default)]
 struct Delivery {
     active: bool,
+    refused: bool,
     attempt: u64,
     sent: Option<Goal>,
 }
@@ -51,6 +58,7 @@ impl Delivery {
     fn start(&mut self, next: &Goal) -> Option<u64> {
         if self.sent.as_ref() != Some(next) {
             self.sent = None;
+            self.refused = false;
         }
         if self.active || self.sent.is_some() || *next == Goal::Wait {
             return None;
@@ -59,6 +67,11 @@ impl Delivery {
         self.attempt += 1;
         self.sent = Some(next.clone());
         Some(self.attempt)
+    }
+
+    fn finish(&mut self, result: Result<(), Failure>) {
+        self.active = false;
+        self.refused = result == Err(Failure::Refused) && matches!(self.sent, Some(Goal::Send(_)));
     }
 
     fn retry(&mut self, attempt: u64) {
@@ -86,22 +99,35 @@ mod tests {
         );
         delivery.start(&allowed).unwrap();
         assert!(delivery.start(&denied).is_none());
-        delivery.active = false;
+        delivery.finish(Err(Failure::Refused));
+        assert!(!delivery.refused);
         assert!(matches!(denied, Goal::Stop));
         delivery.start(&denied).unwrap();
-        delivery.active = false;
+        delivery.finish(Err(Failure::Refused));
+        assert!(!delivery.refused);
         delivery.start(&allowed).unwrap();
         let renewed = goal(true, Permission::Granted, Some("next"));
         assert!(delivery.start(&renewed).is_none());
-        delivery.active = false;
+        delivery.finish(Err(Failure::Refused));
+        assert!(!delivery.refused);
         let failed = delivery.start(&renewed).unwrap();
         assert!(delivery.start(&Goal::Wait).is_none());
         assert!(delivery.start(&renewed).is_none());
-        delivery.active = false;
+        delivery.finish(Err(Failure::Retry));
+        assert!(!delivery.refused);
+        let retry = delivery.start(&renewed).unwrap();
+        delivery.finish(Err(Failure::Retry));
+        assert!(!delivery.refused);
+        delivery.retry(retry);
         delivery.start(&renewed).unwrap();
-        delivery.active = false;
-        delivery.retry(failed);
+        delivery.finish(Err(Failure::Refused));
         assert!(delivery.start(&renewed).is_none());
+        assert!(delivery.refused);
+        delivery.start(&allowed).unwrap();
+        delivery.finish(Ok(()));
+        assert!(!delivery.refused);
+        delivery.retry(failed);
+        assert!(delivery.start(&allowed).is_none());
     }
 }
 
@@ -161,10 +187,11 @@ pub(crate) fn row(
             ),
         );
     }
+    let checked = saved.push_on;
     Some(
         view().child(
             switch()
-                .checked(saved.push_on)
+                .checked(checked)
                 .disabled(registration.asking.get())
                 .on_change(move |next: &bool| {
                     registration.toggle(live, saved.clone(), pairing, *next, problem);
@@ -181,10 +208,16 @@ pub(crate) fn row(
                         .bg(|| theme().input)
                         .checked(|s| s.bg(|| theme().primary))
                 })
-                .thumb_style(|s| {
+                .thumb_style(move |s| {
                     s.size(px(20.))
                         .rounded_full()
-                        .bg(|| theme().primary_foreground)
+                        .bg(move || {
+                            if dark() && !checked {
+                                white().into()
+                            } else {
+                                theme().primary_foreground
+                            }
+                        })
                         .shadow_sm()
                         .checked(|s| s.translate_x(px(20.)))
                 })

@@ -1,4 +1,4 @@
-use super::{Delivery, Goal, Permission, apple, goal};
+use super::{Delivery, Failure, Goal, Permission, apple, goal};
 use crate::{
     live::Live,
     machines::{STORE, SavedMachine},
@@ -105,7 +105,7 @@ impl Registration {
                             let result = write(live, &row.saved, pairing, &next).await;
                             self.deliveries.with(|all| {
                                 if let Some(delivery) = all.get_mut(&pairing) {
-                                    delivery.active = false;
+                                    delivery.finish(result);
                                 }
                             });
                             self.wake.update(|n| *n += 1);
@@ -124,6 +124,25 @@ impl Registration {
                 }
             }
         });
+    }
+
+    pub(crate) fn problem(
+        self,
+        live: Live,
+        machine: &crate::live::LiveMachine,
+    ) -> Option<&'static str> {
+        let pairing = live.client.get().machine_pairing(&machine.saved.id)?;
+        self.wake.get();
+        let current = goal(
+            machine.saved.push_on,
+            self.permission.get(),
+            self.token.get().as_deref(),
+        );
+        self.deliveries.with(|all| {
+            let delivery = all.get(&pairing)?;
+            (delivery.refused && delivery.sent.as_ref() == Some(&current))
+                .then_some("Couldn’t turn on notifications.")
+        })
     }
 
     pub(super) fn toggle(
@@ -167,12 +186,6 @@ impl Registration {
             })
         });
     }
-}
-
-#[derive(PartialEq)]
-enum Failure {
-    Retry,
-    Refused,
 }
 
 fn save(machine: &SavedMachine, change: Change) -> Result<(), Failure> {
