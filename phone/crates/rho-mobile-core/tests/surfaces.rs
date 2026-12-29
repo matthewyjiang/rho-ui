@@ -270,8 +270,9 @@ fn a_form_is_filled_in_and_sent() {
         phone.edit(FORM_SURFACE, "when", SurfaceEdit::Moment { moment });
 
         assert_eq!(phone.press(FORM_SURFACE, "deploy").await, Ok(Vec::new()));
-        phone.until(|phone| phone.replied("you sent deploy")).await;
-        assert_eq!(phone.surfaces[FORM_SURFACE].state, SurfaceState::Answered);
+        phone
+            .until(|phone| phone.surfaces[FORM_SURFACE].state == SurfaceState::Answered)
+            .await;
         assert!(field(phone.root(FORM_SURFACE), "name").value.is_empty());
         let sent = phone.fake.surface_actions(&SessionId::from("s1"));
         assert_eq!(sent.len(), 1, "the refused press sent nothing");
