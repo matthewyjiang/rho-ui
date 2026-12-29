@@ -325,6 +325,7 @@ pub use rho_protocol::{
     JobState, ListedTrigger, Trigger, TriggerHold, TriggerRun, TriggerRunAnswer, TriggerTarget,
     TriggerTime,
 };
+pub use rho_protocol::{KeptShell, ListedShell};
 /// A file whose change a forge's answer leaves out
 /// ([`PullRequestChanges::left_out`]), as rho-protocol has it.
 pub use rho_protocol::{LeftOutFile, LeftOutWhy};
