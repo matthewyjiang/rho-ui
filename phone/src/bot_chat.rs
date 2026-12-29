@@ -667,11 +667,11 @@ mod tests {
         app.set_environment("background", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Background
         })?;
-        app.wait_until("suspended", timeout, |_| desk.followers("garden") == 0)?;
+        crate::tests::wait_for_followers(&mut app, &desk, "garden", 0);
         app.set_environment("foreground", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
         })?;
-        app.wait_until("reattached", timeout, |_| desk.followers("garden") == 1)?;
+        crate::tests::wait_for_followers(&mut app, &desk, "garden", 1);
         app.wait_for("id:chat-details")?;
         app.wait_for("text:Pine")?;
         assert!(!app.screen().matches("id:composer")?);
