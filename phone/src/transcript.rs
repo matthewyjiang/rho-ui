@@ -190,6 +190,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             })
         })
     };
+    let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
     let rows = list(count, move |at| {
         let item = computed(move || {
@@ -362,7 +363,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     {
                         conversation.work(work, took, showing, steps)
                     }
-                    Item::Cards(cards) => events::cards(open, cards),
+                    Item::Cards(cards) => events::cards(open, cards, reports),
                     Item::Returns(reports) => events::returned(reports),
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),

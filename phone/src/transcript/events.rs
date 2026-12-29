@@ -202,7 +202,9 @@ pub(super) fn returned(reports: Vec<(String, Option<String>)>) -> AnyElement {
         .into_element()
 }
 
-pub(super) fn cards(open: Open, rows: Vec<TimelineRow>) -> AnyElement {
+type Reports = Signal<std::collections::HashSet<(u32, Option<String>)>>;
+
+pub(super) fn cards(open: Open, rows: Vec<TimelineRow>, reports: Reports) -> AnyElement {
     let mut group = view()
         .rounded(GROUP)
         .px(GROUP)
@@ -214,31 +216,39 @@ pub(super) fn cards(open: Open, rows: Vec<TimelineRow>) -> AnyElement {
             status,
             result,
             session,
-            ..
+            entry,
+            run,
         } = row
         {
             if i > 0 {
                 group = group.child(view().h(px(1.)).bg(|| theme().border));
             }
-            let questions = session
-                .filter(|_| result.is_none() && matches!(status, None | Some(ToolState::Running)))
-                .and_then(|id| {
+            if let Some(body) = result.filter(|body| !body.trim().is_empty()) {
+                group = group.child(report(
+                    heading(label, status, None),
+                    body,
+                    reports,
+                    (entry, run),
+                ));
+            } else if matches!(status, None | Some(ToolState::Running)) {
+                let questions = computed(move || {
+                    let id = session.as_deref()?;
                     let live = use_context::<crate::live::Live>()?;
                     live.sessions
-                        .with(|_| open.client.get().agent_questions(&open.target.get().0, &id))
+                        .with(|_| open.client.get().agent_questions(&open.target.get().0, id))
                 });
-            group = group.child(card(label, status, result, questions));
+                group = group.child(dynamic(move || {
+                    heading(label.clone(), status, questions.get()).py(GROUP)
+                }));
+            } else {
+                group = group.child(heading(label, status, None).py(GROUP));
+            }
         }
     }
     group.into_element()
 }
 
-fn card(
-    label: String,
-    status: Option<ToolState>,
-    result: Option<String>,
-    questions: Option<Vec<String>>,
-) -> AnyElement {
+fn heading(label: String, status: Option<ToolState>, questions: Option<Vec<String>>) -> View {
     let mark = if questions.is_some() {
         Some((MarkKind::NeedsYou, "Needs you"))
     } else {
@@ -261,19 +271,17 @@ fn card(
                 .text_color(ink),
         )
         .children(mark.map(|(kind, word)| crate::rows::status_mark(kind, word.into())));
-    let summary = view().gap(SIBLING).child(heading);
-    let Some(body) = result.filter(|body| !body.trim().is_empty()) else {
-        return summary
-            .py(GROUP)
-            .children(
-                questions
-                    .into_iter()
-                    .flatten()
-                    .map(|q| text(q).text_size(SMALL).text_color(quiet)),
-            )
-            .into_element();
-    };
-    let expanded = signal(false);
+    view().gap(SIBLING).child(heading).children(
+        questions
+            .into_iter()
+            .flatten()
+            .map(|q| text(q).text_size(SMALL).text_color(quiet)),
+    )
+}
+
+fn report(summary: View, body: String, reports: Reports, key: (u32, Option<String>)) -> AnyElement {
+    let id = key.clone();
+    let expanded = computed(move || reports.with(|set| set.contains(&id)));
     let preview = body.lines().take(2).collect::<Vec<_>>().join("\n");
     view()
         .py(GROUP)
@@ -283,7 +291,13 @@ fn card(
                 .test_id("agent-card")
                 .min_h(px(44.))
                 .active(|s| s.opacity(0.65))
-                .on_press(move || expanded.update(|v| *v = !*v))
+                .on_press(move || {
+                    reports.update(|set| {
+                        if !set.remove(&key) {
+                            set.insert(key.clone());
+                        }
+                    })
+                })
                 .child(summary.w_full().child(when(
                     move || !expanded.get(),
                     move || {
@@ -432,9 +446,44 @@ mod tests {
                 mode: None,
             },
         });
+        let reviewed = move || {
+            child(
+                ToolState::Done,
+                Some("No clipping\nAt phone width\n\nLast paragraph".into()),
+            )
+        };
         view()
             .flex_1()
             .child(super::super::transcript(open, element_ref()))
+            .child(
+                button()
+                    .test_id("reviewed")
+                    .on_press(move || {
+                        open.apply(ClientEvent::TimelineChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            change: TimelineChange {
+                                rows_from: 0,
+                                rows: vec![
+                                    reviewed(),
+                                    TimelineRow::Child {
+                                        entry: 1,
+                                        label: "Test build".into(),
+                                        run: Some("second".into()),
+                                        session: Some("build".into()),
+                                        status: Some(ToolState::Running),
+                                        result: None,
+                                    },
+                                ],
+                                truncated_entry: None,
+                                turns_from: 0,
+                                turns: vec![],
+                                bot_chat: None,
+                            },
+                        });
+                    })
+                    .child(text("Reviewed")),
+            )
             .child(
                 button()
                     .test_id("finish")
@@ -445,12 +494,7 @@ mod tests {
                             change: TimelineChange {
                                 rows_from: 0,
                                 rows: vec![
-                                    child(
-                                        ToolState::Done,
-                                        Some(
-                                            "No clipping\nAt phone width\n\nLast paragraph".into(),
-                                        ),
-                                    ),
+                                    reviewed(),
                                     TimelineRow::Child {
                                         entry: 1,
                                         label: "Test build".into(),
@@ -539,23 +583,52 @@ mod tests {
             crate::machines::Token::Kept(desk.token),
         )]);
         provide_context(live);
-        let open = Open::new(live.client, "desk".into(), "parent".into());
-        fixture(open)
+        let open = Open::new(live.client, "desk".into(), "work".into());
+        view().flex_1().child(fixture(open)).child(dynamic(move || {
+            live.sessions
+                .with(|_| live.client.get().agent_questions("desk", "other"))
+                .map(|_| text("Other waiting"))
+        }))
+    }
+
+    fn connected() -> (rho_mobile_core::FakeMachine, Headless) {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("work", "Parent");
+        desk.start_session("work", "review", "Review snapshots", "worker");
+        desk.ask("work", "Another question");
+        desk.save_session("other", "Unrelated");
+        let machine = desk.machine("desk".into());
+        let app = Headless::start(EngineConfig::new(Root::new::<Waiting>(move || Desk {
+            address: machine.address.clone(),
+            token: machine.token.clone(),
+        })))
+        .unwrap();
+        (desk, app)
+    }
+
+    /// Neither an unrelated list change nor a sibling finishing should fold the report.
+    #[test]
+    fn an_open_report_survives_list_and_sibling_updates() -> Result<(), String> {
+        let (desk, mut app) = connected();
+        app.wait_for("text:Working")?;
+        app.press("id:reviewed")?;
+        app.wait_for("text:Test build")?;
+        app.press("text:Review changes")?;
+        app.wait_for("text:Last paragraph")?;
+        desk.ask("other", "Unrelated question");
+        app.wait_for("text:Other waiting")?;
+        assert!(app.screen().matches("text:Last paragraph")?);
+        app.press("id:finish")?;
+        app.wait_for("text:Failed")?;
+        assert!(app.screen().matches("text:Last paragraph")?);
+        assert!(!app.screen().matches("text:Different report")?);
+        Ok(())
     }
 
     /// The parent transcript never changes as another client answers the child.
     #[test]
     fn only_the_named_child_shows_its_question_until_answered() -> Result<(), String> {
-        let desk = rho_mobile_core::FakeMachine::start();
-        desk.save_session("parent", "Parent");
-        desk.start_session("parent", "review", "Review snapshots", "worker");
-        desk.ask("parent", "Another question");
-        let machine = desk.machine("desk".into());
-        let mut app = Headless::start(EngineConfig::new(Root::new::<Waiting>(move || Desk {
-            address: machine.address.clone(),
-            token: machine.token.clone(),
-        })))
-        .unwrap();
+        let (desk, mut app) = connected();
         app.wait_for("text:Working")?;
         desk.ask("review", "Keep the updated screenshots?");
         app.wait_for("text:Keep the updated screenshots?")?;
