@@ -51,7 +51,7 @@ pub(crate) fn draw(
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
 ) -> Option<AnyElement> {
-    let plain = |row| transcript::draw(row, None, showing, steps);
+    let plain = |row| transcript::draw(row, None, open, showing, steps);
     let body = view().gap(SIBLING);
     Some(match row {
         BotChatRow::Person {
