@@ -164,7 +164,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
             .into_element(),
         Some(Ok((src, _))) if full => scroll()
             .flex_1()
-            .zoom_range(1., 5.)
+            .zoom_range(1., 12.)
             .center_content(true)
             .child(
                 image(src)
@@ -185,7 +185,11 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
                     gallery.shown.set(Some(show.clone()));
                 });
             let tile = if count == 1 || aspect < 1.0 {
-                tile.h_full().max_w_full().aspect_ratio(aspect)
+                tile.h_full()
+                    .min_w(px(44.))
+                    .min_h(px(44.))
+                    .max_w_full()
+                    .aspect_ratio(aspect)
             } else {
                 tile.size_full()
             };
