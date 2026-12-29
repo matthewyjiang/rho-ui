@@ -80,6 +80,9 @@ jobs:
           TMPDIR="$phone" RHO_PHONE_CONTAINER=1 cargo test --locked
       - if: ${{ !cancelled() && matrix.target == 'linux' }}
         run: |
+          # Match cargo test instead of rebuilding dependencies at opt-level 3
+          # in NSH's dev workspace: 22m24s to 3m36s (run 52510346428).
+          echo 'profile.dev.package."*" = { opt-level = 0, debug = false }' >> "$CARGO_HOME/config.toml"
           mkdir -p shots
           xvfb-run -a nsh test --target linux --headless
       - name: Install NDK and package for device and emulator
