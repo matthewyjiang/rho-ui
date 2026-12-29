@@ -165,6 +165,35 @@ pub(crate) async fn read_file(
     }
 }
 
+pub(crate) fn file_names(message: &UserMessage) -> Vec<String> {
+    message
+        .attachments()
+        .iter()
+        .filter_map(|attachment| {
+            let Attachment::File(file) = attachment else {
+                return None;
+            };
+            let path = file.daemon_path().or_else(|| uri_path(file.uri()))?;
+            let name = path.rsplit(['/', '\\']).next()?;
+            (!name.trim().is_empty() && !name.contains(char::is_control))
+                .then(|| name.trim().to_owned())
+        })
+        .collect()
+}
+
+fn uri_path(uri: &str) -> Option<&str> {
+    let (uri, suffix) = uri.split_once(['?', '#']).unwrap_or((uri, ""));
+    // Desktop file URLs can contain raw delimiters in a directory name.
+    if suffix.contains(['/', '\\']) {
+        return None;
+    }
+    match uri.split_once("://") {
+        Some((_, rest)) => Some(rest.split_once('/')?.1),
+        None if uri.contains(':') && !uri.contains(":\\") => None,
+        None => Some(uri),
+    }
+}
+
 fn attached_images(message: &UserMessage) -> impl Iterator<Item = &Image> {
     message
         .attachments()

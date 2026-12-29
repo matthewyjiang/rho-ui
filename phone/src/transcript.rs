@@ -462,6 +462,23 @@ fn took(timeline: &SessionTimeline, row: usize) -> Option<String> {
     turn.took.map(took_text)
 }
 
+pub(crate) fn file_chips(files: Vec<String>, mine: bool) -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .gap(PART)
+        .when(mine, |v| v.justify_end())
+        .children(files.into_iter().map(|name| {
+            view()
+                .max_w_full()
+                .px(SIBLING)
+                .py(PART)
+                .rounded(SIBLING)
+                .bg(|| theme().muted)
+                .child(text(name).truncate().text_size(SMALL).text_color(ink))
+        }))
+}
+
 pub(crate) fn draw(
     row: TimelineRow,
     took: Option<String>,
@@ -473,12 +490,16 @@ pub(crate) fn draw(
         TimelineRow::User {
             text,
             images,
+            files,
             origin,
             ..
         } => {
             let mut message = view().gap(SIBLING);
             if !images.is_empty() {
                 message = message.child(crate::images::tiles(images, origin.is_none()));
+            }
+            if !files.is_empty() {
+                message = message.child(file_chips(files, origin.is_none()));
             }
             if let Some(origin) = origin {
                 let name = match origin {
@@ -924,6 +945,7 @@ mod tests {
                         entry: 80,
                         text: "Question".into(),
                         images: vec![],
+                        files: vec![],
                         reaction: None,
                     });
                 }
@@ -1017,6 +1039,7 @@ mod tests {
                                 entry: 80,
                                 text: "Question".into(),
                                 images: vec![],
+                                files: vec![],
                                 origin: None,
                             },
                             chat(true, false),
