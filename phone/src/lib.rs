@@ -561,6 +561,18 @@ mod tests {
         Ok(())
     }
 
+    // A change at the fake daemon need not produce a screen batch to wake wait_until.
+    fn wait_for_followers(app: &mut Headless, machine: &FakeMachine, session: &str, count: u64) {
+        let start = std::time::Instant::now();
+        while machine.followers(session) != count {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "waiting for {count} followers of {session}"
+            );
+            app.next_batch(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn filter_and_return_to_list() -> Result<(), String> {
         let desk = FakeMachine::start();
@@ -581,9 +593,7 @@ mod tests {
         app.type_text("id:composer", "Later")?;
         app.press("label:Back")?;
         app.wait_for("label:Compare routes")?;
-        app.wait_until("detach", Duration::from_secs(5), |_| {
-            laptop.followers("trails") == 0
-        })?;
+        wait_for_followers(&mut app, &laptop, "trails", 0);
         assert!(!app.screen().matches("label:Chart routes")?);
         app.press("label:Compare routes")?;
         app.wait_for("id:composer")?;
@@ -613,15 +623,11 @@ mod tests {
         app.set_environment("background", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Background
         })?;
-        app.wait_until("suspended", Duration::from_secs(5), |_| {
-            machine.followers("atlas") == 0
-        })?;
+        wait_for_followers(&mut app, &machine, "atlas", 0);
         app.set_environment("foreground", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
         })?;
-        app.wait_until("attached", Duration::from_secs(5), |_| {
-            machine.followers("atlas") == 1
-        })?;
+        wait_for_followers(&mut app, &machine, "atlas", 1);
         assert_eq!(app.screen().input_text("id:composer")?, Some("My draft"));
         Ok(())
     }
