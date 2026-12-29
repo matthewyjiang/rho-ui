@@ -7,13 +7,13 @@ use futures::FutureExt as _;
 
 use rho_ui_core::{
     Capability, ModelChange, ModelRef, OptionChange, PermissionMode, ReasoningLevel, RunState,
-    SessionId, SessionOptions, Switch,
+    Runtime, SessionId, SessionOptions, Switch,
 };
 
 use super::{
     Attachment, Client, ClientError, ClientEvent, Events, Inner, MachineLink, Open, Writer,
 };
-use crate::{lock, start::pick, ModelPick};
+use crate::{lock, start::pick, Kind, ModelPick, RuntimeChoice};
 
 #[uniffi::remote(Enum)]
 pub enum PermissionMode {
@@ -34,7 +34,7 @@ pub enum ReasoningLevel {
     Max,
 }
 
-/// The current choices and what can replace them, within this runtime.
+/// The current choices and what can replace them, on this machine.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SessionSettings {
     /// Absent if the runtime does not report a permission mode.
@@ -47,7 +47,13 @@ pub struct SessionSettings {
     pub levels: Vec<ReasoningLevel>,
     /// The model the session is on, not a pending switch.
     pub model: ModelPick,
-    /// Includes other providers on Rho, but never other runtimes.
+    /// The session's runtime.
+    pub runtime: Runtime,
+    /// Other runtimes, including those the machine says why it can't run.
+    pub others: Vec<RuntimeChoice>,
+    /// Why this session can't move to another runtime.
+    pub fixed: Option<String>,
+    /// Models of the current runtime.
     pub models: Vec<ModelPick>,
     /// The requested model, until the daemon answers.
     pub switching: Option<ModelPick>,
@@ -73,6 +79,8 @@ pub enum Setting {
         /// The current model returned by [`Client::change_setting`], after confirmation.
         confirmed_from: Option<ModelPick>,
     },
+    /// Ask for models the machine only lists on demand.
+    LoadModels,
     /// Withdraw a switch held for the turn's end.
     CancelSwitch,
 }
@@ -100,8 +108,34 @@ impl Settings {
     }
 }
 
+impl SessionSettings {
+    /// Where the model picker would send this session.
+    #[must_use]
+    pub fn destination(&self, model: &ModelPick) -> Option<&RuntimeChoice> {
+        self.others
+            .iter()
+            .find(|r| r.unavailable.is_none() && r.models.contains(model))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModelRead {
+    List,
+    Refresh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    Asking,
+    Asked,
+}
+
 impl Open {
-    fn settings(&self, runtimes: &[crate::RuntimeChoice]) -> Option<SessionSettings> {
+    fn settings(
+        &self,
+        runtimes: &[RuntimeChoice],
+        probe: Option<Probe>,
+    ) -> Option<SessionSettings> {
         let engine = self.session.engine();
         let options = self.session.options()?;
         let mode = options.permission_mode();
@@ -130,7 +164,36 @@ impl Open {
                     .current_choice()
                     .map_or_else(|| current.model().to_owned(), |c| c.label().to_owned()),
             });
+        let runtime = engine.runtime().unwrap_or(Runtime::Rho);
+        let fixed = if self.session.agent().map(Kind::of) == Some(Kind::Lead) {
+            Some("An open lead can’t switch runtimes.".to_owned())
+        } else {
+            engine
+                .unavailable(Capability::SwitchRuntime)
+                .map(str::to_owned)
+        };
+        let mut others = Vec::new();
+        if fixed.is_none() && runtime == Runtime::Rho {
+            // As on desktop with experimental runtimes off.
+            for r in runtimes
+                .iter()
+                .filter(|r| matches!(r.runtime, Runtime::ClaudeCode | Runtime::Antigravity))
+            {
+                let mut offer = r.clone();
+                if offer.models.is_empty()
+                    && offer.unavailable.is_none()
+                    && probe == Some(Probe::Asked)
+                {
+                    offer.unavailable =
+                        Some(format!("Couldn't list {}'s models", offer.runtime.name()));
+                }
+                others.push(offer);
+            }
+        }
         Some(SessionSettings {
+            runtime,
+            others,
+            fixed,
             mode: mode.map(|m| pending.mode.map_or(m.current(), |(_, mode)| mode)),
             modes: PermissionMode::ALL
                 .into_iter()
@@ -233,6 +296,11 @@ impl Client {
         session: &str,
         setting: Setting,
     ) -> Result<Option<ModelPick>, ClientError> {
+        if setting == Setting::LoadModels {
+            let link = self.inner.machine(machine)?;
+            link.read_models(&self.inner, ModelRead::Refresh);
+            return Ok(None);
+        }
         self.with_settings(
             machine,
             session,
@@ -250,7 +318,7 @@ impl Client {
                         Some(Write::Reasoning(request, level))
                     }
                     Setting::Model { to, confirmed_from }
-                        if shown.models.contains(&to)
+                        if (shown.models.contains(&to) || shown.destination(&to).is_some())
                             && shown.switching.is_none()
                             && shown.model != to =>
                     {
@@ -260,6 +328,12 @@ impl Client {
                                 ask.confirm()
                             }
                             Switch::Ask(_) => return Ok(Some(shown.model)),
+                            Switch::Go(_)
+                                if shown.destination(&to).is_some()
+                                    && confirmed_from.as_ref() != Some(&shown.model) =>
+                            {
+                                return Ok(Some(shown.model))
+                            }
                             Switch::Go(change) => change,
                         };
                         pending.switching = Some(to);
@@ -363,6 +437,10 @@ impl Client {
         let daemon = state.daemon.clone().ok_or_else(unavailable)?;
         let generation = state.generation;
         let listed = (state.models_ready == Some(generation)).then(|| Arc::clone(&state.listed));
+        let probe = state
+            .probe
+            .filter(|(on, _)| *on == generation)
+            .map(|(_, probe)| probe);
         let (events, open) = state.followed(session)?;
         if open.writer != Writer::Person
             || open.attached_on != Some(generation)
@@ -372,7 +450,10 @@ impl Client {
             return Err(unavailable());
         }
         let settings = open
-            .settings(listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()))
+            .settings(
+                listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()),
+                probe,
+            )
             .ok_or_else(unavailable)?;
         f(&link, events, open, generation, daemon, settings)
     }
@@ -433,8 +514,8 @@ impl MachineLink {
                 }
                 _ => return,
             };
-            if result.is_err() {
-                pending.error = Some(why.into());
+            if let Err(error) = result {
+                pending.error = Some(format!("{why}: {error}"));
             }
             open.notify_settings(events, &link.id, &session);
         });

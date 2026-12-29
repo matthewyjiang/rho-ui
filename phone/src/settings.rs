@@ -3,7 +3,7 @@
 use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet};
 use nsh_base::{SheetEvent, button, input, sheet, theme};
 use nsh_core::prelude::*;
-use rho_mobile_core::{ModelPick, PermissionMode, SessionSettings, Setting};
+use rho_mobile_core::{ModelPick, PermissionMode, Runtime, SessionSettings, Setting};
 
 type Choices = Signal<Option<SessionSettings>>;
 
@@ -131,8 +131,8 @@ pub(crate) fn picker(
         )
 }
 
-fn heading(title: &'static str) -> impl IntoElement {
-    text(title)
+fn heading(title: impl Into<SharedString>) -> impl IntoElement {
+    text(title.into())
         .text_color(quiet)
         .text_size(SMALL)
         .font_weight(FontWeight::SEMIBOLD)
@@ -181,8 +181,26 @@ fn panel(
         }
     };
     let close = move || showing.set(false);
+    effect(move || {
+        if choices.with(|s| {
+            s.as_ref().is_some_and(|s| {
+                s.others.iter().any(|r| {
+                    r.runtime == Runtime::Antigravity
+                        && r.models.is_empty()
+                        && r.unavailable.is_none()
+                })
+            })
+        }) {
+            choose(Setting::LoadModels);
+        }
+    });
     let search_field = when(
-        move || choices.with(|s| s.as_ref().is_some_and(|s| s.models.len() > 4)),
+        move || {
+            choices.with(|s| {
+                s.as_ref()
+                    .is_some_and(|s| s.models.len() > 4 || !s.others.is_empty())
+            })
+        },
         move || {
             view()
                 .flex_row()
@@ -279,57 +297,122 @@ fn panel(
             }
         }
         let filter = query.get().trim().to_lowercase();
-        for model in s
-            .models
-            .into_iter()
-            .filter(|m| filter.is_empty() || m.label.to_lowercase().contains(&filter))
-        {
-            let current = model == s.model;
-            rows = rows.child(choice(
-                model.label.clone(),
-                current,
-                !current && s.switching.is_none(),
-                move || {
-                    change(Setting::Model {
-                        to: model.clone(),
-                        confirmed_from: None,
-                    })
-                },
-            ));
+        let groups = std::iter::once((s.runtime.name().to_owned(), s.models, None)).chain(
+            s.others
+                .into_iter()
+                .map(|r| (r.label, r.models, r.unavailable)),
+        );
+        for (name, models, why) in groups {
+            let mut matches = models
+                .into_iter()
+                .filter(|m| {
+                    m.label.to_lowercase().contains(&filter)
+                        || name.to_lowercase().contains(&filter)
+                })
+                .peekable();
+            if matches.peek().is_none() && !filter.is_empty() {
+                continue;
+            }
+            rows = rows.child(heading(name.clone()));
+            if let Some(reason) = why {
+                rows = rows.child(text(reason).text_size(BODY).text_color(quiet));
+                continue;
+            }
+            for model in matches {
+                let current = model == s.model;
+                rows = rows.child(choice(
+                    model.label.clone(),
+                    current,
+                    !current && s.switching.is_none(),
+                    move || {
+                        change(Setting::Model {
+                            to: model.clone(),
+                            confirmed_from: None,
+                        })
+                    },
+                ));
+            }
+        }
+        if let Some(reason) = s.fixed {
+            rows = rows
+                .child(heading("Other runtimes"))
+                .child(text(reason).text_color(quiet).text_size(BODY));
         }
         rows
     });
     let confirm = dynamic(move || {
         let mut body = view();
         if let Some((from, to)) = ask.get() {
-            let when = if choices.with(|s| s.as_ref().is_some_and(|s| s.running)) {
-                "After this turn, "
+            let Some(s) = choices.get() else {
+                return body;
+            };
+            let target = s.destination(&to);
+            let name = target.map_or(to.label.as_str(), |r| r.runtime.name());
+            let action = if s.running {
+                "Switch after turn"
+            } else {
+                "Switch"
+            };
+            let when = if s.running { "After this turn, " } else { "" };
+            let warning = if target.is_some() {
+                " You can’t switch back to Rho."
             } else {
                 ""
             };
             body = body
+                .pt(GROUP)
                 .child(
-                    text(format!("Switch to {}?", to.label))
+                    text(format!("Switch to {name}?"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(BODY)
                         .text_color(ink),
                 )
                 .child(
                     text(format!(
-                        "{when}{} summarizes the conversation so far, and {} picks up from there.",
-                        from.label, to.label
+                        "{when}{} will get a summary, not the full conversation.{warning}",
+                        to.label
                     ))
                     .text_color(quiet)
                     .text_size(BODY)
                     .py(GROUP),
                 )
-                .child(choice("Switch".into(), false, true, move || {
-                    change(Setting::Model {
-                        to: to.clone(),
-                        confirmed_from: Some(from.clone()),
-                    })
-                }))
-                .child(choice("Cancel".into(), false, true, move || ask.set(None)));
+                .child(
+                    button()
+                        .min_h(px(48.))
+                        .rounded(GROUP)
+                        .bg(|| theme().primary)
+                        .items_center()
+                        .justify_center()
+                        .accessibility_label(action)
+                        .active(|s| s.opacity(0.65))
+                        .on_press(move || {
+                            change(Setting::Model {
+                                to: to.clone(),
+                                confirmed_from: Some(from.clone()),
+                            });
+                            if ask.get_untracked().is_none() {
+                                close();
+                            }
+                        })
+                        .child(
+                            text(action)
+                                .text_size(BODY)
+                                .text_color(|| theme().primary_foreground),
+                        ),
+                )
+                .child(
+                    button()
+                        .min_h(px(48.))
+                        .items_center()
+                        .justify_center()
+                        .accessibility_label("Cancel")
+                        .on_press(move || ask.set(None))
+                        .child(
+                            text("Cancel")
+                                .text_size(BODY)
+                                .text_color(|| theme().primary),
+                        ),
+                );
         }
         body
     });
@@ -349,28 +432,35 @@ fn panel(
                     .bg(|| theme().input),
             ),
         )
+        .child(when(
+            move || ask.get().is_none(),
+            move || {
+                view().flex_row().justify_end().child(
+                    button()
+                        .min_h(px(44.))
+                        .min_w(px(48.))
+                        .justify_center()
+                        .accessibility_label("Done")
+                        .test_id("settings-done")
+                        .on_press(close)
+                        .child(text("Done").text_size(BODY).text_color(|| theme().primary)),
+                )
+            },
+        ))
         .child(
-            view().flex_row().justify_end().child(
-                button()
-                    .min_h(px(44.))
-                    .min_w(px(48.))
-                    .justify_center()
-                    .accessibility_label("Done")
-                    .test_id("settings-done")
-                    .on_press(close)
-                    .child(text("Done").text_size(BODY).text_color(|| theme().primary)),
-            ),
-        )
-        .child(
-            scroll().min_h(px(0.)).flex_shrink_1().child(
-                view().child(confirm).child(upper).child(
-                    view()
-                        .style_when(move || ask.get().is_some(), |s| s.hidden())
-                        .child(heading("Model"))
-                        .child(search_field)
-                        .child(models),
+            scroll()
+                .test_id("settings-list")
+                .min_h(px(0.))
+                .flex_shrink_1()
+                .child(
+                    view().child(confirm).child(upper).child(
+                        view()
+                            .style_when(move || ask.get().is_some(), |s| s.hidden())
+                            .child(heading("Model"))
+                            .child(search_field)
+                            .child(models),
+                    ),
                 ),
-            ),
         )
 }
 
@@ -380,6 +470,41 @@ mod tests {
     use nsh_core::prelude::*;
     use rho_mobile_core::FakeMachine;
     use std::time::Duration;
+
+    /// A handoff inside Rho summarizes too, but only leaving Rho is irreversible.
+    #[test]
+    fn the_picker_confirms_the_destination_and_cancels_from_the_title() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("trail", "Plan the ridge walk");
+        let mut app = phone(&desk, None);
+        app.set_viewport(Size {
+            width: px(390.),
+            height: px(844.),
+        })?;
+        app.wait_for("label:Plan the ridge walk")?;
+        app.press("label:Plan the ridge walk")?;
+        app.wait_for("text:Small · Medium")?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        app.press("id:settings-picker")?;
+        app.wait_for("label:Sonnet")?;
+        app.scroll("id:settings-list", px(300.))?;
+        app.press("label:Large")?;
+        app.wait_for("text:After this turn, Large will get a summary, not the full conversation.")?;
+        assert!(!app.screen().matches("id:settings-done")?);
+        app.press("label:Cancel")?;
+        app.scroll("id:settings-list", px(400.))?;
+        app.press("label:Sonnet")?;
+        app.wait_for("text:Switch to Claude Code?")?;
+        app.wait_for("text:After this turn, Sonnet will get a summary, not the full conversation. You can’t switch back to Rho.")?;
+        app.press("label:Switch after turn")?;
+        app.wait_for_gone("label:Switch after turn", Duration::from_secs(5))?;
+        app.wait_for("text:Small → Sonnet after turn")?;
+        app.press("label:Cancel switch")?;
+        app.wait_for("text:Small · Medium")?;
+        Ok(())
+    }
 
     #[test]
     fn focus_expands_the_picker_and_returns_after_a_choice() -> Result<(), String> {

@@ -391,6 +391,10 @@ fn model(open: session::Open) -> impl IntoElement {
     let model = move || {
         if let Some(name) = open.settings.with(|settings| {
             let s = settings.as_ref()?;
+            if let Some(next) = &s.switching {
+                let when = if s.waiting { " after turn" } else { "…" };
+                return Some(format!("{} → {}{when}", s.model.label, next.label));
+            }
             Some(match s.reasoning {
                 Some(level) => format!("{} · {}", s.model.label, level.label()),
                 None => s.model.label.clone(),
@@ -410,10 +414,32 @@ fn model(open: session::Open) -> impl IntoElement {
             .join(" · ")
         })
     };
-    text(model)
-        .text_size(SMALL)
-        .text_color(quiet)
-        .number_of_lines(1)
+    let waiting = move || {
+        open.settings
+            .with(|s| s.as_ref().is_some_and(|s| s.waiting))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .child(
+            text(model)
+                .text_size(SMALL)
+                .flex_1()
+                .text_color(move || if waiting() { theme().primary } else { quiet() })
+                .number_of_lines(1),
+        )
+        .child(when(waiting, move || {
+            button()
+                .min_w(px(48.))
+                .min_h(px(44.))
+                .items_center()
+                .justify_center()
+                .accessibility_label("Cancel switch")
+                .on_press(move || {
+                    open.choose(rho_mobile_core::Setting::CancelSwitch);
+                })
+                .child(icon(Icon::Failed, 18., || theme().primary))
+        }))
 }
 
 fn panel(
