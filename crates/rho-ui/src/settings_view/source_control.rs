@@ -160,7 +160,7 @@ impl SettingsView {
             let standing = match forge {
                 _ if forges.checking(&machine, host) => Standing::checking(),
                 Some(forge) if entry.is_none() || forges.uses_entry(&machine, host) => {
-                    Standing::of(forge)
+                    Standing::of(forge, &target.place)
                 }
                 _ if forges.is_listing(&machine) => Standing::checking(),
                 // The list failed, which the page says.
@@ -374,8 +374,18 @@ impl Standing {
         Self::new(Mark::Off, status, about)
     }
 
-    fn of(forge: &ListedForge) -> Self {
-        let missing = |mark, fix: String| Self::new(mark, "Not found", Some(fix));
+    fn of(forge: &ListedForge, place: &str) -> Self {
+        let missing = |program: &str, edit: &str| {
+            let (mark, fix) = if forge.source == ForgeSource::Config {
+                (
+                    Mark::Warn,
+                    format!("Install {program}, or edit its {edit}."),
+                )
+            } else {
+                (Mark::Off, format!("Install {program} on {place}."))
+            };
+            Self::new(mark, "Not found", Some(fix))
+        };
         match (&forge.state, &forge.kind) {
             (
                 ForgeState::Ready { version, .. },
@@ -388,18 +398,11 @@ impl Standing {
                 };
                 Self::new(Mark::On, status, program_path(kind).map(str::to_owned))
             }
-            (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => missing(
-                Mark::Warn,
-                format!("Install {program}, or edit its command."),
-            ),
-            (ForgeState::Missing, ForgeKind::Gh { .. }) if forge.source == ForgeSource::Config => {
-                missing(
-                    Mark::Warn,
-                    "Install gh from cli.github.com, or edit its path.".to_owned(),
-                )
+            (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => {
+                missing(program.as_str(), "command")
             }
             (ForgeState::Missing, ForgeKind::Gh { .. }) => {
-                missing(Mark::Off, "Install gh from cli.github.com.".to_owned())
+                missing("gh from cli.github.com", "path")
             }
             (ForgeState::Broken { why, .. }, kind) => {
                 let detail = match program_path(kind) {
