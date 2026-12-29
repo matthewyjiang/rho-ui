@@ -264,9 +264,12 @@ fn a_mention_of_a_machine_that_is_away_says_so() {
         (DaemonIdentity::new(mac(), "mac"), asleep(ago(3600))),
         (DaemonIdentity::new(workstation(), "here"), online),
     ]);
-    ui.wait_until("the other name", |_, cx, app| {
-        let view = app.active_session().expect("a session").read(cx);
-        view.session_targets(cx)(&"here:gone".into()).is_some()
+    advance_until(&mut ui, crate::app::LINKS_POLL, "the other name", |ui| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session");
+            let known = view.read(cx).session_targets(cx)(&"here:gone".into());
+            known.is_some()
+        })
     });
     let follow = |ui: &mut Harness, url: &str| {
         ui.act(|_, cx| {
