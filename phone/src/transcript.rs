@@ -234,6 +234,33 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         };
                         return Some(Item::Exchange(line, news));
                     }
+                    if !details
+                        && let TimelineRow::Notice {
+                            entry,
+                            lines,
+                            detail,
+                        } = row
+                    {
+                        let lines = events::current(open, *entry, lines);
+                        if lines.is_empty() {
+                            return None;
+                        }
+                        return Some(Item::Row(
+                            TimelineRow::Notice {
+                                entry: *entry,
+                                lines,
+                                detail: detail.clone(),
+                            },
+                            None,
+                        ));
+                    }
+                    if !details
+                        && let TimelineRow::Work(work) = row
+                        && !work.steps.iter().any(conversation::is_message)
+                    {
+                        let work = events::work(open, t, index, work)?;
+                        return Some(Item::Row(TimelineRow::Work(work), took(t, index)));
+                    }
                     if matches!(row, TimelineRow::Child { .. }) {
                         if matches!(t.rows[..index].last(), Some(TimelineRow::Child { .. })) {
                             return None;

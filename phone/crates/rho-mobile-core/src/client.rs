@@ -7,6 +7,7 @@
 //! poll, Swift's included, or a plain function.
 
 pub(crate) mod conversation;
+mod events;
 pub(crate) mod settings;
 pub(crate) mod terminal;
 

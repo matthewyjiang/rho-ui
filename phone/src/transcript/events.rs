@@ -9,6 +9,71 @@ use rho_mobile_core::{
 
 use crate::design::{self, BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
 
+use crate::session::Open;
+use rho_mobile_core::{SessionTimeline, TurnState, WorkRow};
+
+pub(super) fn current(open: Open, entry: u32, lines: &[NoticeLine]) -> Vec<NoticeLine> {
+    let (machine, id) = open.target.get();
+    let Some(items) = open.client.get().current_news(&machine, &id, entry) else {
+        return lines.to_vec();
+    };
+    items
+        .into_iter()
+        .filter_map(|i| lines.get(i).cloned())
+        .collect()
+}
+
+/// Only join work runs. A surface, message, or agent card between them
+/// keeps its original slot and its own interaction.
+pub(super) fn work(
+    open: Open,
+    timeline: &SessionTimeline,
+    index: usize,
+    work: &WorkRow,
+) -> Option<WorkRow> {
+    let active = match &timeline.state {
+        TurnState::Running { turn } | TurnState::NeedsYou { turn } => turn.index,
+        _ => None,
+    };
+    let Some((turn, span)) = timeline.turns.iter().enumerate().find_map(|(i, turn)| {
+        let span = turn.working.as_ref()?;
+        (span.start as usize <= index && index < span.end as usize).then_some((i, span))
+    }) else {
+        return Some(work.clone());
+    };
+    if active == Some(turn as u32)
+        || (active.is_none()
+            && matches!(
+                timeline.state,
+                TurnState::Running { .. } | TurnState::NeedsYou { .. }
+            ))
+    {
+        return Some(work.clone());
+    }
+    let rows = timeline.rows.get(span.start as usize..span.end as usize)?;
+    let mut runs = rows.iter().filter_map(|row| match row {
+        TimelineRow::Work(run) if !run.steps.iter().any(super::conversation::is_message) => {
+            Some(run)
+        }
+        _ => None,
+    });
+    let first = runs.next()?;
+    if first.entry != work.entry {
+        return None;
+    }
+    let mut joined = first.clone();
+    for run in runs {
+        joined.steps.extend_from_slice(&run.steps);
+    }
+    if joined.steps.len() != first.steps.len() {
+        let (machine, id) = open.target.get();
+        if let Some(summary) = open.client.get().work_summary(&machine, &id, first.entry) {
+            joined.summary = summary;
+        }
+    }
+    Some(joined)
+}
+
 pub(super) fn working(turn: RunningTurn) -> AnyElement {
     let label = match turn.delay {
         None => "Working",
@@ -192,12 +257,11 @@ pub(super) fn handoff(row: HandoffRow) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Open;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::{
         BotChat, BotChatRow, Client, ClientEvent, Composing, HandoffModel, Messaging, Resume,
-        SessionTimeline, SessionWriter, TimelineChange, TurnState,
+        SessionWriter, TimelineChange,
     };
     use std::{sync::Arc, time::SystemTime};
 
