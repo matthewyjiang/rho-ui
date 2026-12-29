@@ -2,19 +2,7 @@
 
 use rho_ui_core::{summary, told, Entry, Row, Summary};
 
-use super::Client;
-
-struct Ordinary;
-
-impl told::View for Ordinary {
-    fn detail(&self, _: usize, _: &[Entry]) -> bool {
-        false
-    }
-
-    fn sender(&self, _: &str) -> Option<String> {
-        None
-    }
-}
+use super::{conversation::Ordinary, Client};
 
 impl Client {
     /// The items still current in this notice. An empty set means a later
@@ -47,6 +35,19 @@ impl Client {
                 .map(|item| item.item)
                 .collect(),
         )
+    }
+
+    /// A bot shares a seam with its chat, never the model's summary.
+    pub fn handoff_summary(&self, machine: &str, session: &str, entry: u32) -> Option<String> {
+        let link = self.inner.machine(machine).ok()?;
+        let mut state = link.state();
+        let open = state.open(session).ok()?;
+        open.transcript.ordinary()?;
+        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
+        let Entry::Handoff(handoff) = open.transcript.entries(&open.session).get(ix)? else {
+            return None;
+        };
+        handoff.moves.summary.clone()
     }
 
     /// Count files and calls once across the separate runs in a finished turn.

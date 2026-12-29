@@ -49,7 +49,7 @@ pub enum Speaker {
     Attempt(String),
 }
 
-struct Ordinary;
+pub(super) struct Ordinary;
 impl told::View for Ordinary {
     fn detail(&self, _: usize, _: &[Entry]) -> bool {
         false

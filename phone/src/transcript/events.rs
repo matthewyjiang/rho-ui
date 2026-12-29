@@ -12,15 +12,30 @@ use crate::design::{self, BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
 use crate::session::Open;
 use rho_mobile_core::{SessionTimeline, TurnState, WorkRow};
 
-pub(super) fn current(open: Open, entry: u32, lines: &[NoticeLine]) -> Vec<NoticeLine> {
+pub(super) fn current(
+    open: Open,
+    entry: u32,
+    lines: &[NoticeLine],
+    detail: &Option<String>,
+    fallback: &[usize],
+) -> Option<TimelineRow> {
     let (machine, id) = open.target.get();
-    let Some(items) = open.client.get().current_news(&machine, &id, entry) else {
-        return lines.to_vec();
+    let selected = open.client.get().current_news(&machine, &id, entry);
+    let lines = match selected
+        .as_deref()
+        .or_else(|| (!fallback.is_empty()).then_some(fallback))
+    {
+        Some(items) => items
+            .iter()
+            .filter_map(|&i| lines.get(i).cloned())
+            .collect(),
+        None => lines.to_vec(),
     };
-    items
-        .into_iter()
-        .filter_map(|i| lines.get(i).cloned())
-        .collect()
+    (!lines.is_empty()).then(|| TimelineRow::Notice {
+        entry,
+        lines,
+        detail: detail.clone(),
+    })
 }
 
 /// Only join work runs. A surface, message, or agent card between them
@@ -51,10 +66,11 @@ pub(super) fn work(
         return Some(work.clone());
     }
     let rows = timeline.rows.get(span.start as usize..span.end as usize)?;
+    if rows.iter().any(|row| matches!(row, TimelineRow::Work(run) if run.steps.iter().any(super::conversation::is_message))) {
+        return Some(work.clone());
+    }
     let mut runs = rows.iter().filter_map(|row| match row {
-        TimelineRow::Work(run) if !run.steps.iter().any(super::conversation::is_message) => {
-            Some(run)
-        }
+        TimelineRow::Work(run) => Some(run),
         _ => None,
     });
     let first = runs.next()?;
@@ -63,6 +79,11 @@ pub(super) fn work(
     }
     let mut joined = first.clone();
     for run in runs {
+        if joined.worst_ending.is_none()
+            || run.worst_ending == Some(rho_mobile_core::BadEnding::Failed)
+        {
+            joined.worst_ending = run.worst_ending;
+        }
         joined.steps.extend_from_slice(&run.steps);
     }
     if joined.steps.len() != first.steps.len() {
@@ -222,7 +243,7 @@ pub(super) fn rule(label: String) -> AnyElement {
         .into_element()
 }
 
-pub(super) fn handoff(row: HandoffRow) -> AnyElement {
+pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
     let name = row.to.name;
     match row.stage {
         HandoffStage::Running => rule(format!("Handing off to {name}")),
@@ -239,7 +260,20 @@ pub(super) fn handoff(row: HandoffRow) -> AnyElement {
                 tokens_text(before),
                 tokens_text(after)
             ));
-            let Some(summary) = row.summary.filter(|body| !body.trim().is_empty()) else {
+            if open.messaging.get() != rho_mobile_core::Messaging::Direct
+                || !open
+                    .timeline
+                    .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
+            {
+                return seam;
+            }
+            let (machine, id) = open.target.get();
+            let Some(summary) = open
+                .client
+                .get()
+                .handoff_summary(&machine, &id, row.entry)
+                .filter(|body| !body.trim().is_empty())
+            else {
                 return seam;
             };
             view()
@@ -323,7 +357,6 @@ mod tests {
                 after: 100,
                 mode: None,
             },
-            summary: Some("Private notes".into()),
         });
         view()
             .flex_1()
@@ -367,7 +400,10 @@ mod tests {
                             session: "work".into(),
                             change: TimelineChange {
                                 rows_from: 0,
-                                rows: vec![handoff.clone()],
+                                rows: vec![
+                                    child(ToolState::Done, Some("Private notes".into())),
+                                    handoff.clone(),
+                                ],
                                 truncated_entry: None,
                                 turns_from: 0,
                                 turns: vec![],
@@ -383,16 +419,24 @@ mod tests {
                     })
                     .child(text("Chat")),
             )
+            .child(
+                button()
+                    .test_id("details")
+                    .on_press(move || open.details.set(true))
+                    .child(text("Details")),
+            )
     }
 
-    /// A bot shares its handoff marker, not the model's private summary.
+    /// A bot shares its handoff marker and child label, not the returned report.
     #[test]
-    fn a_bot_handoff_never_offers_the_summary() -> Result<(), String> {
+    fn a_bot_keeps_reports_private_even_in_details() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
         app.wait_for("text:Queued")?;
         app.press("id:chat")?;
         app.wait_for("text:Handed off to Large · 800 → 100 tokens")?;
         assert!(!app.screen().matches("id:handoff-summary")?);
+        app.press("id:details")?;
+        app.wait_for("text:Review changes")?;
         assert!(!app.screen().matches("text:Private notes")?);
         Ok(())
     }

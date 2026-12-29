@@ -31,8 +31,6 @@ pub struct HandoffRow {
     pub to: HandoffModel,
     /// How far it got.
     pub stage: HandoffStage,
-    /// The Markdown passed to the next model, when the daemon supplied it.
-    pub summary: Option<String>,
 }
 
 /// A model a [`HandoffRow`] names.
@@ -261,7 +259,6 @@ impl HandoffRow {
             from: (moves.from != moves.to).then_some(from),
             to,
             stage,
-            summary: moves.summary.clone(),
         }
     }
 }

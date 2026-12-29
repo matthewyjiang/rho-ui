@@ -221,15 +221,10 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                                 entry,
                                 lines,
                                 detail,
-                            } if !line.news.is_empty() => Some(Box::new(TimelineRow::Notice {
-                                entry: *entry,
-                                lines: line
-                                    .news
-                                    .iter()
-                                    .filter_map(|&i| lines.get(i).cloned())
-                                    .collect(),
-                                detail: detail.clone(),
-                            })),
+                            } if !line.news.is_empty() => {
+                                events::current(open, *entry, lines, detail, &line.news)
+                                    .map(Box::new)
+                            }
                             _ => None,
                         };
                         return Some(Item::Exchange(line, news));
@@ -241,18 +236,8 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                             detail,
                         } = row
                     {
-                        let lines = events::current(open, *entry, lines);
-                        if lines.is_empty() {
-                            return None;
-                        }
-                        return Some(Item::Row(
-                            TimelineRow::Notice {
-                                entry: *entry,
-                                lines,
-                                detail: detail.clone(),
-                            },
-                            None,
-                        ));
+                        let notice = events::current(open, *entry, lines, detail, &[])?;
+                        return Some(Item::Row(notice, None));
                     }
                     if !details
                         && let TimelineRow::Work(work) = row
@@ -261,7 +246,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         let work = events::work(open, t, index, work)?;
                         return Some(Item::Row(TimelineRow::Work(work), took(t, index)));
                     }
-                    if matches!(row, TimelineRow::Child { .. }) {
+                    if !details && matches!(row, TimelineRow::Child { .. }) {
                         if matches!(t.rows[..index].last(), Some(TimelineRow::Child { .. })) {
                             return None;
                         }
@@ -591,22 +576,13 @@ pub(crate) fn draw(
                 .into_element()
         }
         TimelineRow::Agent { text, .. } => reply(text).into_element(),
-        TimelineRow::Work(work) => run(work, took, showing, steps).into_element(),
+        TimelineRow::Work(work) => work_run(work, took, showing, steps).into_element(),
         TimelineRow::Notice { lines, detail, .. } => events::news(lines, detail),
         TimelineRow::Compaction { before, after, .. } => {
             events::rule(format!("Compacted {before} messages to {after}"))
         }
-        TimelineRow::Handoff(mut row) => {
-            if open.messaging.get() != rho_mobile_core::Messaging::Direct
-                || !open
-                    .timeline
-                    .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
-            {
-                row.summary = None;
-            }
-            events::handoff(row)
-        }
-        child @ TimelineRow::Child { .. } => events::cards(vec![child]),
+        TimelineRow::Handoff(row) => events::handoff(open, row),
+        TimelineRow::Child { label, .. } => line(Icon::Sessions, label).into_element(),
         TimelineRow::Wake { labels, .. } => events::returned(labels),
         TimelineRow::Surface { surface, .. } => {
             line(Icon::Other, format!("UI · {surface}")).into_element()
@@ -682,6 +658,18 @@ pub(crate) fn reply(markdown: String) -> impl IntoElement {
 }
 
 fn run(
+    mut work: WorkRow,
+    took: Option<String>,
+    showing: Signal<bool>,
+    steps: Signal<Vec<WorkStep>>,
+) -> impl IntoElement {
+    if work.steps.len() != 1 {
+        work.summary.text = format!("{} steps", work.steps.len());
+    }
+    work_run(work, took, showing, steps)
+}
+
+fn work_run(
     work: WorkRow,
     took: Option<String>,
     showing: Signal<bool>,
