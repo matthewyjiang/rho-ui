@@ -8,6 +8,14 @@ Each machine's Rho reads a session's pull requests, and comments on and merges t
 - **Sign in in a terminal.** Signing in to `gh` asks questions, so run `gh auth login --hostname <host>` in a terminal on that machine, then **Refresh**.
 - **A token in the environment wins.** `gh` prefers a token from a variable such as `GH_TOKEN` over its own sign-in, so when that token is refused, signing in again doesn't help. Change the variable where it's set.
 
+GitLab, GitCafe, Gitea and Forgejo on Codeberg also work without a `[forges]` entry. Install the program on the machine running Rho and sign in there:
+
+- **gitlab.com:** `glab auth login --hostname gitlab.com`
+- **git.cafe:** `cafe auth login`
+- **gitea.com** and **codeberg.org:** `tea login add` with the matching HTTPS URL. Use a version with `tea api`.
+
+An explicit entry overrides the built-in forge.
+
 ## GitHub Enterprise
 
 A host `gh` is signed in to works for pull requests you or the agent [link](./pull-requests). To have Rho find the pull request of each session's branch there too, add the host, served by GitHub Enterprise:

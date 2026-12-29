@@ -15,7 +15,6 @@ use rho_mobile_core::{
     Align, ButtonVariant, ImageFit, ImageRef, ImageSize, Justify, SurfaceButton, SurfaceNode,
     SurfaceTarget, SurfaceWidth,
 };
-use url::Url;
 
 pub(super) fn draw(
     open: Open,
@@ -33,7 +32,7 @@ pub(super) fn draw(
                 ..Default::default()
             })
             .on_link_press(move |event: &TextViewLinkPressEvent| {
-                if let Some(url) = web(&event.url) {
+                if let Some(url) = crate::transcript::allowed_link(&event.url) {
                     press(Activation::Link(url));
                 }
             })
@@ -63,7 +62,7 @@ pub(super) fn draw(
         SurfaceNode::Media {
             name, link: href, ..
         } => {
-            let Some(url) = href.as_deref().and_then(web) else {
+            let Some(url) = href.as_deref().and_then(crate::transcript::allowed_link) else {
                 return note(name);
             };
             button()
@@ -157,15 +156,6 @@ fn note(label: String) -> AnyElement {
         .text_size(SMALL)
         .text_color(quiet)
         .into_element()
-}
-
-fn web(href: &str) -> Option<String> {
-    let url = Url::parse(href).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then(|| url.into())
 }
 
 fn glyph(name: Option<&str>) -> Icon {

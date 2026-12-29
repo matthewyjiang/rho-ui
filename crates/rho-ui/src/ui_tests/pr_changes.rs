@@ -6,7 +6,7 @@ use rho_ui_core::{
     LeftOutFile, LeftOutWhy, PullRequestThreadSide,
 };
 
-use super::*;
+use super::{changed_files::settle, *};
 use crate::right_panel::SeenChanges;
 
 /// The head after more commits.
@@ -58,20 +58,7 @@ fn wait_for_files(ui: &mut Harness) {
     settle(ui);
 }
 
-/// Draws what the tab does over its next frames, as going to a file.
-fn settle(ui: &mut Harness) {
-    for _ in 0..4 {
-        ui.act(|window, cx| {
-            window.simulate_next_frame(cx);
-        });
-        ui.settle();
-    }
-}
-
-/// The panel is narrow here, so the list opens in the diff's place.
 fn pick_file(ui: &mut Harness, row: &'static str) {
-    ui.click("pull-request-files");
-    settle(ui);
     ui.click(row);
     settle(ui);
 }
@@ -154,7 +141,7 @@ fn new_commits_wait_for_refresh_which_keeps_the_readers_place() {
         .set_changes(id(), patch(&paths.map(|path| added(path, &[]))));
     show_pr_tab(&mut ui, "Pull request changes");
     wait_for_files(&mut ui);
-    pick_file(&mut ui, "pull-request-file-b.rs");
+    pick_file(&mut ui, "changed-file-b.rs");
     let before = seen(&mut ui);
     assert_eq!(before.marked.as_deref(), Some("b.rs"));
 
@@ -306,12 +293,13 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
     wait_for_files(&mut ui);
 }
 
-/// Where the panel lies over the page, Escape in the file list goes back to
-/// the diff, and doesn't shut the panel too.
+/// On a phone's page the file list opens in the diff's place, where Escape
+/// goes back to the diff, and doesn't shut the panel too.
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_diff() {
     let (mut ui, _) = open_pr_surface("pr-changes-escape", None);
-    ui.fake().set_changes(id(), patch(&[added("a.rs", &[])]));
+    ui.fake()
+        .set_changes(id(), patch(&["a.rs", "b.rs"].map(|path| added(path, &[]))));
     show_pr_tab(&mut ui, "Pull request changes");
     wait_for_files(&mut ui);
     scale_window(&mut ui, 100, (390., 844.));
@@ -322,7 +310,7 @@ fn escape_in_the_file_list_goes_back_to_the_diff() {
     }
     ui.click("pull-request-files");
     settle(&mut ui);
-    let has_list = |ui: &mut Harness| ui.label("pull-request-file-a.rs").is_some();
+    let has_list = |ui: &mut Harness| ui.label("changed-file-a.rs").is_some();
     assert!(has_list(&mut ui));
     ui.act(|window, cx| window.press("escape", cx));
     settle(&mut ui);

@@ -118,8 +118,10 @@ pub(in crate::right_panel) struct ChangesView {
     /// how the state was last drawn, which may be several patches ago behind
     /// another tab.
     stale: bool,
-    /// The file last told of ([`AtFile`]).
+    /// The file it started in as last drawn.
     at: Option<SharedString>,
+    /// Whether [`Self::state`] was drawn yet.
+    is_drawn: bool,
     /// The file to go to, and the line of it, once it is drawn.
     sought: Option<(SharedString, Option<DiffLinePosition>)>,
     /// How many draws are left until it is where it went: Kit makes the
@@ -150,6 +152,7 @@ impl ChangesView {
             top_header: TopHeader::default(),
             stale: false,
             at: None,
+            is_drawn: false,
             sought: None,
             landing: 0,
         }
@@ -169,8 +172,27 @@ impl ChangesView {
         line: Option<DiffLinePosition>,
         cx: &mut Context<'_, Self>,
     ) {
+        // A folded heading's files are left out of the state.
+        let heading = split(&path).0.map(str::to_owned);
+        self.state.update(cx, |state, cx| {
+            if let Some(heading) = heading.filter(|heading| state.is_file_collapsed(heading)) {
+                state.set_file_collapsed(&heading, false, cx);
+                self.stale = true;
+            }
+        });
         self.sought = Some((path, line));
         cx.notify();
+    }
+
+    /// The file it started in as last drawn.
+    pub(in crate::right_panel) fn at(&self) -> Option<&SharedString> {
+        self.at.as_ref()
+    }
+
+    /// Whether nothing is scrolled past, as last drawn.
+    pub(in crate::right_panel) fn is_at_top(&self, cx: &App) -> bool {
+        let header = self.top_header.borrow();
+        Spot::of(self.state.read(cx), header.as_ref().map(|(_, path)| path)).is_none()
     }
 
     /// Gives it the keyboard, to scroll with.
@@ -181,7 +203,7 @@ impl ChangesView {
     /// Goes to what is sought, but only in a state drawn before: until it
     /// is, Kit doesn't know the height of the header pinned over the line.
     fn seek(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        if self.at.is_none() {
+        if !self.is_drawn {
             let view = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view));
             return;
@@ -207,6 +229,7 @@ impl ChangesView {
 
     /// Tells of the file the view starts in, as it was just drawn.
     fn drawn_at(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
+        self.is_drawn = true;
         let is_landing = self.landing > 0;
         if is_landing {
             self.landing -= 1;
@@ -214,8 +237,8 @@ impl ChangesView {
         }
         if self.at.as_ref() != Some(&path) {
             self.at = Some(path.clone());
-            // Told as it went there.
-            if !is_landing {
+            // Told as it went there, or will be.
+            if !is_landing && self.sought.is_none() {
                 cx.emit(AtFile(path));
             }
         }
@@ -279,7 +302,7 @@ impl ChangesView {
     /// by the header's height each time, while a new one puts it at the top.
     fn show(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.folded = self.folded(cx);
-        self.at = None;
+        self.is_drawn = false;
         let files: Vec<DiffFile> = self
             .groups
             .iter()
@@ -473,6 +496,17 @@ pub(in crate::right_panel) fn line_counts(
         .child(div().text_color(theme.red).child(format!("−{deleted}")))
 }
 
+/// How a file changed, unless only its lines did.
+pub(in crate::right_panel) fn status_word(status: DiffFileStatus) -> Option<&'static str> {
+    match status {
+        DiffFileStatus::Added => Some("Added"),
+        DiffFileStatus::Deleted => Some("Deleted"),
+        DiffFileStatus::Renamed => Some("Renamed"),
+        DiffFileStatus::Copied => Some("Copied"),
+        _ => None,
+    }
+}
+
 /// What the files' headers share.
 struct Header {
     /// Which is drawn above the others, as each notes.
@@ -584,14 +618,7 @@ fn file_header(
         (Some(group), path) => format!("{group}/{path}"),
         (None, path) => path.to_owned(),
     });
-    let status = match file.status() {
-        DiffFileStatus::Added => Some("Added"),
-        DiffFileStatus::Deleted => Some("Deleted"),
-        DiffFileStatus::Renamed => Some("Renamed"),
-        DiffFileStatus::Copied => Some("Copied"),
-        _ if file.is_binary() => Some("Binary"),
-        _ => None,
-    };
+    let status = status_word(file.status()).or_else(|| file.is_binary().then_some("Binary"));
     let counted = file.additions() + file.deletions() > 0;
     let pinned_in = group.and_then(|group| group.name.clone().filter(|_| !header.rows.get()));
     let repository = group.map_or_default(|group| group.top.clone());
@@ -690,7 +717,8 @@ impl Render for ChangesView {
         }
         let (forget, drawn) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
         let (at, this) = (self.at.clone(), cx.weak_entity());
-        let is_landing = self.landing > 0;
+        // Else only another file is news.
+        let awaited = self.landing > 0 || !self.is_drawn;
         let is_on_disk = matches!(*self.files, Files::OnDisk(_));
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
@@ -742,7 +770,7 @@ impl Render for ChangesView {
             // After the headers were placed.
             .child(div().absolute().on_prepaint(move |_, _, cx| {
                 let top = drawn.borrow().as_ref().map(|(_, path)| path.clone());
-                if let Some(top) = top.filter(|top| is_landing || at.as_ref() != Some(top)) {
+                if let Some(top) = top.filter(|top| awaited || at.as_ref() != Some(top)) {
                     cx.defer(move |cx| {
                         let _ = this.update(cx, |this, cx| this.drawn_at(top, cx));
                     });

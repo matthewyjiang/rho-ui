@@ -65,6 +65,7 @@ mod streamed_reply;
 pub mod surface;
 pub mod sync;
 mod timeline;
+pub mod told;
 mod tool_card;
 mod tool_diff;
 pub mod transcript_file;
