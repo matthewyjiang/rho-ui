@@ -662,22 +662,36 @@ mod tests {
         Ok(())
     }
 
+    fn held_start(
+        machine: &FakeMachine,
+        stage: rho_mobile_core::Answers,
+    ) -> Result<Headless, String> {
+        machine.save_session("atlas", "Chart routes");
+        let mut app = phone(machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:New session")?;
+        app.wait_for("label:atlas · Desk")?;
+        machine.hold(stage);
+        app.type_text("id:composer", "Map the trail")?;
+        app.press("id:send")?;
+        app.wait_for("label:Opening")?;
+        let start = std::time::Instant::now();
+        while !machine.waiting(stage) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "waiting for {stage:?}"
+            );
+            app.next_batch(Duration::from_millis(10));
+        }
+        Ok(app)
+    }
+
     #[test]
     fn the_first_send_is_not_revived_by_reopening_the_pencil() -> Result<(), String> {
         use rho_mobile_core::Answers;
         for stage in [Answers::Attaches, Answers::PromptAnswers] {
             let machine = FakeMachine::start();
-            machine.save_session("atlas", "Chart routes");
-            let mut app = phone(&machine, None);
-            app.wait_for("label:Chart routes")?;
-            app.press("label:New session")?;
-            app.wait_for("label:atlas · Desk")?;
-            machine.hold(stage);
-            app.type_text("id:composer", "Map the trail")?;
-            app.press("id:send")?;
-            app.wait_until("start paused", Duration::from_secs(5), |_| {
-                machine.waiting(stage)
-            })?;
+            let mut app = held_start(&machine, stage)?;
             app.press("label:Back")?;
             app.wait_for("label:Chart routes")?;
             app.press("label:New session")?;
@@ -707,20 +721,7 @@ mod tests {
             Answers::PromptAnswers,
         ] {
             let machine = FakeMachine::start();
-            machine.save_session("atlas", "Chart routes");
-            let mut app = phone(&machine, None);
-            app.wait_for("label:Chart routes")?;
-            app.press("label:New session")?;
-            app.wait_for("label:atlas · Desk")?;
-            machine.hold(stage);
-            app.type_text("id:composer", "Map the trail")?;
-            app.press("id:send")?;
-            app.wait_until(
-                "start reached the held request",
-                Duration::from_secs(5),
-                |_| machine.waiting(stage),
-            )?;
-            app.wait_for("label:Opening")?;
+            let mut app = held_start(&machine, stage)?;
             assert_eq!(
                 app.screen().input_text("id:composer")?,
                 Some("Map the trail")
