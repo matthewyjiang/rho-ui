@@ -260,7 +260,8 @@ impl Row {
 /// Session families as of one rebuild. Holders are not sessions, so each
 /// session of theirs is the root of its own family.
 pub(super) struct Families {
-    parents: Vec<Option<usize>>,
+    /// The row each folds under, if the list holds it.
+    pub(super) parents: Vec<Option<usize>>,
     starters: Vec<Option<usize>>,
     members: HashMap<usize, Vec<usize>>,
 }
@@ -587,13 +588,15 @@ fn parents(rows: &[(&SessionKey, Option<&SessionKey>)]) -> Vec<Option<usize>> {
 fn starters(parents: &[Option<usize>]) -> Vec<Option<usize>> {
     (0..parents.len())
         .map(|ix| {
-            let mut seen = HashSet::from([ix]);
+            // Short, and mostly empty: a set would hash for every row.
+            let mut seen = Vec::new();
             let mut top = None;
             let mut next = parents[ix];
             while let Some(up) = next {
-                if !seen.insert(up) {
+                if up == ix || seen.contains(&up) {
                     return None;
                 }
+                seen.push(up);
                 top = Some(up);
                 next = parents[up];
             }

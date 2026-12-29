@@ -236,7 +236,13 @@ impl GitService for Fake {
             icon_candidates,
             ..
         } = params;
-        let known = self.lock().known();
+        let known = {
+            let mut state = self.lock();
+            state
+                .repo_reads
+                .push(folders.iter().map(|it| it.as_str().to_owned()).collect());
+            state.known()
+        };
         let folders = blocking(move || {
             folders
                 .iter()

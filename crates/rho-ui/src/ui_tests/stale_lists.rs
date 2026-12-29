@@ -452,6 +452,44 @@ fn a_list_under_way_outlasts_a_change_made_here() {
     stands(&mut ui);
 }
 
+/// The first list has the repositories of its first page's folders read as
+/// that lands, and those of all its other pages together, once it is whole.
+#[test]
+fn a_list_of_many_pages_has_repositories_read_twice() {
+    let daemon = FakeDaemon::start(Script::default());
+    let names = ["one", "two", "three", "four", "five", "six"];
+    for name in names {
+        daemon.save_session(name, Path::new(&format!("/w/{name}")), name);
+    }
+    keep(&daemon, &names);
+    daemon.page_sessions_by(1);
+    daemon.hold(Answers::SessionLists);
+    let machines = Machines::default();
+    let mut ui = Harness::open_with("repo-reads", daemon.target(), None, machines);
+    ui.wait_until("the list asked for", |_, _, _| {
+        daemon.waiting(Answers::SessionLists) == 1
+    });
+    let reads = || -> Vec<Vec<String>> {
+        let of_list = |folders: &Vec<String>| folders.iter().any(|it| it.starts_with("/w/"));
+        let mut reads = daemon.repo_reads();
+        reads.retain(of_list);
+        reads
+    };
+    for name in names.iter().rev() {
+        let_a_page_go(&mut ui, &daemon);
+        let row = format!("session-local-{name}");
+        ui.wait_until("its row", |window, _, _| is_visible(window, row.clone()));
+    }
+    ui.wait_until("the first page's folder", |_, _, _| !reads().is_empty());
+    assert_eq!(reads(), [["/w/six"]], "while the list is read");
+    daemon.release(Answers::SessionLists);
+    ui.wait_until("the whole list", |_, _, app| !app.reads_sessions());
+    ui.wait_until("the other folders", |_, _, _| reads().len() > 1);
+    // The last two are of the sessions every fake daemon has.
+    let rest = ["five", "four", "three", "two", "one", "a", "b"];
+    assert_eq!(reads()[1..], [rest.map(|it| format!("/w/{it}"))]);
+}
+
 /// A lead whose turn ended unseen stands above newer ones as its page lands,
 /// so that it doesn't jump there once the jobs, which come later, say so too.
 /// It stays as the next page fails and the first is read again, and no page

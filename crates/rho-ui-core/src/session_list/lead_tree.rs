@@ -210,6 +210,7 @@ impl SessionList {
             .iter()
             .filter(|row| row.saved || row.parent.is_some())
             .map(|row| &row.id)
+            .filter(|id| self.children.contains_key(id))
             .collect();
         for (id, child) in &self.children {
             let Some(starter) = &child.starter else {

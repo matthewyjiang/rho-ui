@@ -595,8 +595,12 @@ pub(crate) struct SidebarView {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Extent {
     Whole,
-    /// One page of several. Only the first has the sessions started elsewhere.
-    Page,
+    /// The first of several pages, which alone has the sessions started
+    /// elsewhere.
+    FirstPage,
+    /// One after it. It only adds its rows: what others make of the sessions
+    /// comes with the whole list, once for all pages.
+    LaterPage,
 }
 
 /// The app's models the sidebar reads.
@@ -846,12 +850,15 @@ impl SidebarView {
         self.list.keep_changed(changed, deleted, &mut saved);
         match extent {
             Extent::Whole => self.list.set_saved(machine, saved),
-            Extent::Page => self.list.add_saved(saved),
+            Extent::FirstPage | Extent::LaterPage => self.list.add_saved(saved),
         }
         if matches!(extent, Extent::Whole) || !remote.is_empty() {
             self.list.set_remote(machine, remote);
         }
-        self.rebuild(cx);
+        match extent {
+            Extent::Whole | Extent::FirstPage => self.rebuild(cx),
+            Extent::LaterPage => self.lay_out(TurnInstant::now(), cx),
+        }
     }
 
     /// Records that `machine`'s daemon is `daemon`, as its hello named it:
@@ -1368,7 +1375,9 @@ impl SidebarView {
         self.rebuild_at(TurnInstant::now(), cx);
     }
 
-    fn rebuild_at(&mut self, clock: TurnInstant, cx: &mut Context<'_, Self>) {
+    /// Lays the rows out as of `clock`, without following the pull requests
+    /// of those new ([`Self::rebuild`]).
+    fn lay_out(&mut self, clock: TurnInstant, cx: &mut Context<'_, Self>) {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         let in_use = self.in_use(cx);
@@ -1388,6 +1397,11 @@ impl SidebarView {
             // What the user moved is gone.
             self.moving = None;
         }
+        cx.notify();
+    }
+
+    fn rebuild_at(&mut self, clock: TurnInstant, cx: &mut Context<'_, Self>) {
+        self.lay_out(clock, cx);
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
         let panel = self
@@ -1432,7 +1446,6 @@ impl SidebarView {
         }
         self.prs
             .update(cx, |prs, cx| prs.set_listed(listed, &closely, cx));
-        cx.notify();
     }
 
     fn toggle(&mut self, which: Part, cx: &mut Context<'_, Self>) {

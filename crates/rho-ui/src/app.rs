@@ -2665,8 +2665,14 @@ impl RhoApp {
         page: &SessionListing,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.sidebar.read(cx).list().has_whole_list(machine) {
-            self.set_saved(machine, page.clone(), Extent::Page, cx);
+        let list = self.sidebar.read(cx).list();
+        if !list.has_whole_list(machine) {
+            let extent = if list.has_saved(machine) {
+                Extent::LaterPage
+            } else {
+                Extent::FirstPage
+            };
+            self.set_saved(machine, page.clone(), extent, cx);
             self.open_asked(cx);
         }
     }

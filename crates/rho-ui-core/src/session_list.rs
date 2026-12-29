@@ -1129,6 +1129,11 @@ impl SessionList {
         });
     }
 
+    /// Whether it has any session `machine`'s daemon listed.
+    pub fn has_saved(&self, machine: &MachineId) -> bool {
+        (self.rows.iter()).any(|row| row.saved && row.id.machine == *machine)
+    }
+
     /// Whether `machine`'s daemon ever listed all its sessions.
     pub fn has_whole_list(&self, machine: &MachineId) -> bool {
         self.listed.get(machine) == Some(&Listed::Whole)
@@ -1854,10 +1859,12 @@ impl SessionList {
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| row.bot.is_none() && !self.awaits_bot(row))
-                .filter(|&(ix, _)| self.part_of(&families, ix) == part && !waits(ix))
                 .filter_map(|(ix, row)| {
                     let rank = self.rank(row)?;
-                    (self.sift(&self.sifted(row), &named)).then_some((ix, rank))
+                    (self.part_of(&families, ix) == part
+                        && !waits(ix)
+                        && self.sift(&self.sifted(row), &named))
+                    .then_some((ix, rank))
                 })
                 .collect();
             // The active by pin, then by what presses most; each part's
@@ -1925,19 +1932,16 @@ impl SessionList {
     /// that asks something of the user never waits: the title counts it,
     /// so it needs a row.
     fn waiting_for_starters(&self, families: &Families) -> HashSet<usize> {
-        let ids: HashSet<_> = self.rows.iter().map(|row| &row.id).collect();
         let asks = |ix: usize| {
             let row = &self.rows[ix];
             row.attention() == Attention::Asks || !row.asks.is_empty()
         };
         let waits = |ix: usize, row: &Row| {
-            let Some(starter) = row.folds_under() else {
-                return false;
-            };
             !row.saved
                 && row.heard.is_none()
                 && !self.listed.contains_key(&row.id.machine)
-                && !ids.contains(starter)
+                && row.folds_under().is_some()
+                && families.parents[ix].is_none()
                 && !self.is_live(&row.id)
                 && !asks(ix)
                 && !families.members(ix).iter().any(|&member| asks(member))
@@ -2044,12 +2048,12 @@ impl SessionList {
             }
             // Done waits for the daemon's list, which drops a session it
             // never lists, as a fork, before it says Done or notifies.
-            let unseen = row.saved && self.seen.is_done(&row.id);
+            row.last_turn = self.seen.last_turn(&row.id);
+            let unseen = row.saved && self.seen.is_unseen(&row.id, &row.last_turn);
             let stands = match families.starter(ix) {
                 Some(_) => !row.finished(),
                 None => unseen,
             };
-            row.last_turn = self.seen.last_turn(&row.id);
             row.ended = if stands && row.last_turn.failed {
                 Ended::Failed { unseen }
             } else if unseen {
