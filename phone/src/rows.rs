@@ -259,10 +259,15 @@ fn session(
         .truncate();
     let mark = record.projects.first().map(|name| project_mark(name));
     if compact {
-        let trailing = if let Some(wakes) = record
-            .wakes
-            .filter(|&wake| wake > unix(now.get_untracked()))
-        {
+        let mounted = std::time::SystemTime::now();
+        let trailing = dynamic(move || {
+            let Some(wakes) = record.wakes else {
+                return status(record.status.as_ref(), record.updated, now).into_element();
+            };
+            let seconds = wakes - unix(now.get().max(mounted));
+            if seconds <= 0 {
+                return status(record.status.as_ref(), record.updated, now).into_element();
+            }
             view()
                 .flex_row()
                 .items_center()
@@ -272,18 +277,9 @@ fn session(
                         .size(scale(SMALL))
                         .tint_color(quiet),
                 )
-                .child(
-                    text(move || {
-                        now.get();
-                        remaining(wakes - unix(std::time::SystemTime::now()))
-                    })
-                    .text_size(SMALL)
-                    .text_color(quiet),
-                )
+                .child(text(remaining(seconds)).text_size(SMALL).text_color(quiet))
                 .into_element()
-        } else {
-            status(record.status.as_ref(), record.updated, now).into_element()
-        };
+        });
         return row
             .min_h(scale(px(44.0)))
             .flex_row()
@@ -427,7 +423,6 @@ pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {
 fn remaining(seconds: i64) -> String {
     let minutes = (seconds.max(0) + 59) / 60;
     match minutes {
-        0 => "now".into(),
         1 => "1 minute".into(),
         60 => "1 hour".into(),
         1440 => "1 day".into(),
