@@ -176,9 +176,12 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit, GIVES_WAY_FIRST},
     transcript::{
-        find::Direction, latest_handoff, session_links::linked_id, tail::TakeBack, ActionHandler,
-        Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr, ModelLabels,
-        MoveHandler, RetryHandler, Transcript, WheelTurn,
+        find::Direction,
+        latest_handoff,
+        session_links::{linked_id, named_id},
+        tail::TakeBack,
+        ActionHandler, Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr,
+        ModelLabels, MoveHandler, RetryHandler, Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
     usage::UsageRing,
@@ -223,6 +226,8 @@ pub(crate) enum SessionEvent {
     GoToSessionOn(DaemonId, SessionId),
     /// Open a session a message links to, as its sidebar row does.
     GoToRow(SessionKey),
+    /// A message links to a session that isn't listed, by its ID alone.
+    NotListed(SessionKey),
     /// Show a session: one above this one, from the title bar, or this
     /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
@@ -3842,11 +3847,13 @@ impl SessionView {
             LinksEvent::Url(url) => {
                 if let Some(id) = linked_id(url) {
                     let links = self.transcript.links().read(cx);
-                    let key = links.session(id, cx).map_or_else(
-                        || SessionKey::new(links.machine().clone(), id.into()),
-                        |(_, row)| row.id.clone(),
-                    );
-                    cx.emit(SessionEvent::GoToRow(key));
+                    let listed = links.session(id, cx).map(|(_, row)| row.id.clone());
+                    let key = listed.or_else(|| self.session_targets(cx)(&named_id(url)?.into()));
+                    let unlisted = || SessionKey::new(links.machine().clone(), id.into());
+                    cx.emit(key.map_or_else(
+                        || SessionEvent::NotListed(unlisted()),
+                        SessionEvent::GoToRow,
+                    ));
                     return;
                 }
                 let pr = self.pull_request_at(url, cx);

@@ -239,6 +239,49 @@ fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
     )
 }
 
+/// A session a message links that isn't listed may be on a machine that is
+/// away, and the notice says so. A link that names its machine is told of that
+/// one alone, away or not. A notice of the same words would replace the one
+/// before.
+#[test]
+fn a_mention_of_a_machine_that_is_away_says_so() {
+    let mut ui = open_with_the_mac_away("mention-away", asleep(ago(3600)));
+    let app = ui.app.clone();
+    ui.wait_until("this machine's session", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("its messages", |session| !session.is_replaying());
+    ui.wait_until("the mac's state", |window, _, _| {
+        is_visible(window, "machine-asleep-mac")
+    });
+    // Another name for this machine, which is connected.
+    let online = LinkState::Online {
+        since: ago(60),
+        rtt_ms: None,
+    };
+    ui.fake().set_links(vec![
+        (DaemonIdentity::new(mac(), "mac"), asleep(ago(3600))),
+        (DaemonIdentity::new(workstation(), "here"), online),
+    ]);
+    ui.wait_until("the other name", |_, cx, app| {
+        let view = app.active_session().expect("a session").read(cx);
+        view.session_targets(cx)(&"here:gone".into()).is_some()
+    });
+    let follow = |ui: &mut Harness, url: &str| {
+        ui.act(|_, cx| {
+            let view = app.read(cx).active_session().expect("a session");
+            view.update(cx, |view, cx| view.open_url(url.to_owned(), cx));
+        });
+    };
+    for (told, id) in ["gone", "mac:gone", "here:gone"].into_iter().enumerate() {
+        follow(&mut ui, &format!("rho:session/{id}"));
+        assert_eq!(link_menu::notices(&mut ui), told + 1, "{id}");
+    }
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("said");
+}
+
 /// rho-ui can't reach the mac. While this machine's link says it is
 /// asleep, the footer says so, quietly, with Retry, as nothing is wrong;
 /// while it says the mac is unreachable, the footer's error stays.
