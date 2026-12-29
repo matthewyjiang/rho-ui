@@ -43,9 +43,10 @@ pub(crate) struct Draft {
 
 impl Draft {
     pub fn new(live: Live) -> Self {
+        let (text, missing) = crate::saved::BoxId::New.restore();
         let draft = Self {
             live,
-            text: signal(crate::saved::BoxId::New.restore()),
+            text: signal(text),
             attachments: crate::attachments::Attachments::new(),
             destination: signal(None),
             lead: signal(false),
@@ -57,6 +58,14 @@ impl Draft {
             pending: signal(None),
             filter: signal(None),
         };
+        draft.attachments.on_change(missing, move || {
+            if crate::saved::BoxId::New
+                .save(&draft.text.get(), !draft.attachments.is_empty())
+                .is_err()
+            {
+                draft.error.set("Couldn’t save draft".into());
+            }
+        });
         effect(move || {
             live.machines().get();
             if draft.pending.with(Option::is_some)
@@ -333,7 +342,9 @@ impl Draft {
                             open.draft.set(String::new());
                         }
                         Err(()) => self.error.set("Couldn’t save draft".into()),
-                        Ok(()) if sent && retry.is_some() => open.draft.set(receipt.restore()),
+                        Ok(()) if sent && retry.is_some() => {
+                            open.confirmed_after_restart(receipt.restore().0)
+                        }
                         Ok(()) => (),
                     }
                     self.pending.set(None);
@@ -364,7 +375,7 @@ impl Draft {
             }
             sent?;
             if retry.is_some() {
-                open.draft.set(receipt.restore());
+                open.confirmed_after_restart(receipt.restore().0);
             }
             Ok(Some(open))
         }

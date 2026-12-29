@@ -12,12 +12,18 @@ pub(crate) enum BoxId {
 }
 
 impl BoxId {
-    pub fn restore(&self) -> String {
-        store().map(|s| s.text(self)).unwrap_or_default()
+    pub fn restore(&self) -> (String, bool) {
+        store().map(|s| s.restore(self)).unwrap_or_default()
     }
 
-    pub fn sending(&self, text: &str, key: &PromptKey, later: &str) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.sending(self, text, key, later))
+    pub fn sending(
+        &self,
+        text: &str,
+        key: &PromptKey,
+        later: &str,
+        attached: bool,
+    ) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.sending(self, text, key, later, attached))
     }
 
     pub fn uploading(&self, send: &crate::session::Submission) -> Result<(), ()> {
@@ -32,8 +38,8 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.settle(self, send, accepted))
     }
 
-    pub fn save(&self, text: &str) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.replace(self, text))
+    pub fn save(&self, text: &str, attached: bool) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.write(self, text, attached, None))
     }
 }
 
@@ -69,6 +75,8 @@ struct Pending {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Draft {
     target: BoxId,
+    #[serde(default)]
+    attached: bool,
     text: String,
     pending: Option<Pending>,
 }
@@ -207,36 +215,50 @@ impl Store {
         Ok(f(cache.insert(drafts)))
     }
 
-    pub fn text(&self, target: &BoxId) -> String {
+    #[cfg(test)]
+    fn text(&self, target: &BoxId) -> String {
+        self.restore(target).0
+    }
+
+    fn restore(&self, target: &BoxId) -> (String, bool) {
         self.with(|drafts| {
             drafts
                 .iter()
                 .find(|d| &d.target == target)
-                .map(Draft::visible)
+                .map(|d| (d.visible(), d.attached))
         })
         .ok()
         .flatten()
         .unwrap_or_default()
     }
 
-    pub fn replace(&self, target: &BoxId, text: &str) -> Result<(), ()> {
-        self.write(target, text, None)
+    #[cfg(test)]
+    fn replace(&self, target: &BoxId, text: &str) -> Result<(), ()> {
+        self.write(target, text, false, None)
     }
 
-    fn sending(&self, target: &BoxId, text: &str, key: &PromptKey, later: &str) -> Result<(), ()> {
+    fn sending(
+        &self,
+        target: &BoxId,
+        text: &str,
+        key: &PromptKey,
+        later: &str,
+        attached: bool,
+    ) -> Result<(), ()> {
         let pending = Pending {
             live: true,
             upload: false,
             text: text.to_owned(),
             key: serde_json::to_value(key).map_err(|_| ())?,
         };
-        self.write(target, later, Some(pending))
+        self.write(target, later, attached, Some(pending))
     }
 
     fn uploading(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
         self.write(
             target,
             "",
+            true,
             Some(Pending {
                 live: true,
                 upload: true,
@@ -255,9 +277,11 @@ impl Store {
         let key = serde_json::to_value(&send.key).map_err(|_| ())?;
         self.change(|drafts| {
             drafts.retain(|d| d.target != BoxId::New);
-            if !send.text.is_empty() && !drafts.iter().any(|d| &d.target == target) {
+            let attached = upload || !send.attachments.is_empty();
+            if (attached || !send.text.is_empty()) && !drafts.iter().any(|d| &d.target == target) {
                 drafts.push(Draft {
                     target: target.clone(),
+                    attached,
                     text: String::new(),
                     pending: Some(Pending {
                         live: true,
@@ -281,10 +305,11 @@ impl Store {
             if let Some(index) = drafts.iter().position(|d| {
                 &d.target == target && d.pending.as_ref().is_some_and(|p| p.key == key)
             }) {
-                drafts.remove(index);
+                let original = drafts.remove(index);
                 if !accepted && !drafts.iter().any(|d| d.target == BoxId::New) {
                     drafts.push(Draft {
                         target: BoxId::New,
+                        attached: original.attached,
                         text: send.text.clone(),
                         pending: None,
                     });
@@ -337,12 +362,19 @@ impl Store {
         result
     }
 
-    fn write(&self, target: &BoxId, text: &str, pending: Option<Pending>) -> Result<(), ()> {
+    fn write(
+        &self,
+        target: &BoxId,
+        text: &str,
+        attached: bool,
+        pending: Option<Pending>,
+    ) -> Result<(), ()> {
         self.change(|drafts| {
             drafts.retain(|draft| &draft.target != target);
-            if !text.is_empty() || pending.is_some() {
+            if attached || !text.is_empty() || pending.is_some() {
                 drafts.push(Draft {
                     target: target.clone(),
+                    attached,
                     text: text.to_owned(),
                     pending,
                 });

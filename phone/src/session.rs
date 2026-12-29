@@ -36,7 +36,7 @@ impl Submission {
     }
 
     pub(crate) fn receipt<'a>(&self, kept: bool, draft: &'a str) -> Option<&'a str> {
-        if self.text.is_empty() {
+        if self.text.is_empty() && self.attachments.is_empty() {
             return None;
         }
         if kept && self.attachments.is_empty() {
@@ -120,12 +120,12 @@ impl PartialEq for Open {
 
 impl Open {
     pub fn new(client: Signal<Arc<Client>>, machine: String, id: String) -> Self {
-        let text = crate::saved::BoxId::Session {
+        let (text, missing) = crate::saved::BoxId::Session {
             machine: machine.clone(),
             session: id.clone(),
         }
         .restore();
-        Self {
+        let open = Self {
             untouched: signal(true),
             file_send: signal(None),
             pairing: client.get().machine_pairing(&machine),
@@ -148,7 +148,10 @@ impl Open {
             details: signal(false),
             retry: signal(None),
             sending: signal(None),
-        }
+        };
+        open.attachments
+            .on_change(missing, move || open.edit(&open.draft.get()));
+        open
     }
     pub(crate) fn matches(self, machine: &str, id: &str) -> bool {
         self.target.with(|(m, i)| m == machine && i == id)
@@ -261,11 +264,13 @@ impl Open {
 
     pub(crate) fn confirmed_after_restart(self, text: String) {
         if self.untouched.get() {
+            self.attachments.missing.set(false);
             self.draft.set(text);
         }
     }
 
     pub(crate) fn edit(self, text: &str) {
+        self.attachments.missing.set(false);
         self.file_send.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
@@ -286,9 +291,9 @@ impl Open {
         let saved = if let Some(send) = self.retry.get()
             && let Some(later) = send.receipt(kept, text)
         {
-            target.sending(&send.text, &send.key, later)
+            target.sending(&send.text, &send.key, later, !self.attachments.is_empty())
         } else {
-            target.save(text)
+            target.save(text, !self.attachments.is_empty())
         };
         if saved.is_err() {
             self.error.set("Couldn’t save draft".into());

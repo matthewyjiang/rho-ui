@@ -154,7 +154,11 @@ pub(crate) fn compose(
                         open.edit(text);
                         return;
                     }
-                    if crate::saved::BoxId::New.save(text).is_err() {
+                    attachments.missing.set(false);
+                    if crate::saved::BoxId::New
+                        .save(text, !attachments.is_empty())
+                        .is_err()
+                    {
                         error.set("Couldn’t save draft".into());
                     }
                     draft.set(text.to_owned());
@@ -310,6 +314,14 @@ pub(crate) fn compose(
             })
         }))
         .child(attachments.unknown(move || busy().0, edit))
+        .child(dynamic(move || {
+            attachments.missing.get().then(|| {
+                text("Attachments weren’t restored.")
+                    .text_size(crate::design::SMALL)
+                    .text_color(quiet)
+                    .pb(SIBLING)
+            })
+        }))
         .child(attachments.warning())
         .child(card)
 }

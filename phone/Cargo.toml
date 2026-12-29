@@ -65,7 +65,6 @@ yasna = "0.6"
 rho-protocol.workspace = true
 zeroize = "1"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
-tempfile = "3"
 rho-mobile-core = { path = "crates/rho-mobile-core", features = ["test-support"] }
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }

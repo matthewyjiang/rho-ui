@@ -31,8 +31,8 @@ fn reading_after_a_restart_is_private_to_the_pairing_and_tolerates_damage() {
     assert!(store.text(&a) == "latest");
     let first = PromptKey::new();
     let second = PromptKey::new();
-    store.sending(&a, "latest", &first, "").unwrap();
-    store.sending(&b, "separate", &second, "").unwrap();
+    store.sending(&a, "latest", &first, "", false).unwrap();
+    store.sending(&b, "separate", &second, "", false).unwrap();
     assert!(has_key(&path, &first) && has_key(&path, &second));
     assert!(
         store
@@ -88,7 +88,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
     let text = "Wait for the map";
     restart().replace(&target, text).unwrap();
     assert!(restart().text(&target) == text);
-    restart().sending(&target, text, &key, "").unwrap();
+    restart().sending(&target, text, &key, "", false).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -146,7 +146,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             );
             assert!(restart().text(&target).is_empty());
             assert!(!has_key(&path, &key));
-            store.sending(&target, text, &key, "later").unwrap();
+            store.sending(&target, text, &key, "later", false).unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
             assert!(
@@ -157,7 +157,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             );
             assert!(restart().text(&target) == "later");
             assert!(!has_key(&path, &key));
-            store.sending(&target, text, &key, "").unwrap();
+            store.sending(&target, text, &key, "", false).unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
             store.replace(&target, "new typing").unwrap();
@@ -195,7 +195,7 @@ fn damaged_receipt_keeps_the_text() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "")
+        .sending(&target(), "waiting", &PromptKey::new(), "", false)
         .unwrap();
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert!(json[0]["pending"]["key"].is_string());
@@ -210,7 +210,7 @@ fn a_failed_write_does_not_hide_an_unconfirmed_message() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "")
+        .sending(&target(), "waiting", &PromptKey::new(), "", false)
         .unwrap();
     let tmp = file.with_extension("new");
     fs::create_dir(&tmp).unwrap();
@@ -297,4 +297,35 @@ fn restart_after_an_idle_prompt_started_but_before_its_answer() {
             assert!(!has_key(&path, &send.key));
             assert!(machine.prompts("atlas") == 1);
         });
+}
+
+#[test]
+fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let restart = || Store::open(dir.path().join("drafts"));
+    for id in [BoxId::New, target()] {
+        for text in ["", "Map"] {
+            restart().write(&id, text, true, None).unwrap();
+            assert_eq!(restart().restore(&id), (text.into(), true));
+            restart().replace(&id, text).unwrap();
+            assert_eq!(restart().restore(&id), (text.into(), false));
+        }
+    }
+    let send = crate::session::Submission::new(String::new(), vec![], None);
+    restart().write(&BoxId::New, "", true, None).unwrap();
+    restart().first(&target(), &send, true).unwrap();
+    assert!(restart().restore(&target()).1);
+    restart().settle(&target(), &send, false).unwrap();
+    assert!(restart().restore(&BoxId::New).1);
+    restart().first(&target(), &send, true).unwrap();
+    restart().settle(&target(), &send, true).unwrap();
+    assert!(!restart().restore(&target()).1);
+    assert!(!restart().restore(&BoxId::New).1);
+    restart()
+        .sending(&target(), "", &send.key, "", true)
+        .unwrap();
+    let photo = restart().pending().pop().unwrap();
+    assert!(restart().restore(&target()).1);
+    restart().confirm(&photo).unwrap();
+    assert!(!restart().restore(&target()).1);
 }
