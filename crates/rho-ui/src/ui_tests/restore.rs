@@ -77,7 +77,8 @@ pub(super) fn left_asking(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
     let state = saved(local, remote);
     let mut ui = launch(local, remote, &state);
     ui.click("session-box-old");
-    ui.send("list files");
+    ui.type_in("list files");
+    ui.click("composer-send");
     asks(&mut ui);
     state
 }
