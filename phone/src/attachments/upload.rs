@@ -105,7 +105,8 @@ impl Attachments {
         text: &str,
         turn: Option<RunningTurn>,
     ) -> bool {
-        if let State::Checking(ticket) = self.transfer.get() {
+        let previous = self.transfer.get();
+        if let State::Checking(ticket) = previous {
             return ticket.queryable() && client.upload_known(machine, session, &ticket).await;
         }
         self.errors.set(Vec::new());
@@ -151,7 +152,7 @@ impl Attachments {
             }
             _ => Err(UploadError::Refused("can’t prepare file".into())),
         };
-        self.transfer.set(State::Idle);
+        self.transfer.set(previous);
         let message = match result {
             Ok(()) => return true,
             Err(UploadError::Cancelled) => return false,

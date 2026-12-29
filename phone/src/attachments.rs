@@ -19,6 +19,7 @@ enum Item {
     Inline {
         attachment: Arc<OutgoingAttachment>,
         preview: Option<ImageSrc>,
+        selected_bytes: u64,
     },
     File(PickedFile),
 }
@@ -29,10 +30,10 @@ impl Item {
             Self::File(_) => None,
         }
     }
-    fn retained(&self) -> u64 {
+    fn selected_bytes(&self) -> u64 {
         match self {
             Self::File(f) => f.data.len() as u64,
-            Self::Inline { .. } => 0,
+            Self::Inline { selected_bytes, .. } => *selected_bytes,
         }
     }
     fn size(&self) -> u64 {
@@ -47,11 +48,17 @@ impl Item {
 }
 
 fn over(size: u64, limit: u64) -> String {
-    format!("{} · limit {}", byte_count(size), byte_count(limit))
+    let limit = byte_count(limit);
+    let requested = byte_count(size);
+    if requested == limit {
+        format!("{size} bytes · limit {limit}")
+    } else {
+        format!("{requested} · limit {limit}")
+    }
 }
 
 fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
-    use ::image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    use ::image::ImageFormat::{Avif, Gif, Jpeg, Png, Tiff, WebP};
 
     let limits = attachment_limits();
     if file.status != PickedStatus::Read {
@@ -64,13 +71,24 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
             },
         ));
     }
+    let selected_bytes = if matches!(source, Source::Files) {
+        file.data.len() as u64
+    } else {
+        0
+    };
     if matches!(source, Source::Files)
         && !file.mime.starts_with("image/")
         && !matches!(
             ::image::guess_format(&file.data),
-            Ok(Gif | Jpeg | Png | WebP)
+            Ok(Gif | Jpeg | Png | WebP | Tiff | Avif)
         )
     {
+        if matches!(
+            file.data.get(4..12),
+            Some(b"ftypheic" | b"ftypheix" | b"ftypmif1" | b"ftypmsf1")
+        ) {
+            return Err("unsupported picture".into());
+        }
         let Some(text) = std::str::from_utf8(&file.data)
             .ok()
             .filter(|s| !s.contains('\0') && s.len() as u64 <= limits.resource_text_bytes)
@@ -86,12 +104,14 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
                 uri: format!("file:///{name}"),
                 text: text.into(),
             }),
+            selected_bytes,
             preview: None,
         });
     }
     let (attachment, preview) = photo::normalize(&file.data)?;
     Ok(Item::Inline {
         attachment: Arc::new(attachment),
+        selected_bytes,
         preview: Some(ImageSrc::rgba(
             preview.width(),
             preview.height(),
@@ -185,9 +205,9 @@ impl Attachments {
         self.errors.set(Vec::new());
         let mut total = self.items.with(|i| i.iter().map(Item::size).sum::<u64>());
         // NSH delivers a whole batch in memory. Repeated picks share that same budget.
-        let mut retained = self
+        let mut selected_bytes = self
             .items
-            .with(|items| items.iter().map(Item::retained).sum::<u64>());
+            .with(|items| items.iter().map(Item::selected_bytes).sum::<u64>());
         let limit = attachment_limits().prompt_bytes;
         for mut file in files {
             file.name = file
@@ -205,13 +225,16 @@ impl Attachments {
                 .await
                 .unwrap_or_else(|_| Err("couldn’t read file".into()));
             match result {
-                Ok(item) if retained + item.retained() > pick::BUDGET => {
+                Ok(item) if selected_bytes + item.selected_bytes() > pick::BUDGET => {
                     self.errors.update(|errors| {
-                        errors.push((name, over(retained + item.retained(), pick::BUDGET)))
+                        errors.push((
+                            name,
+                            over(selected_bytes + item.selected_bytes(), pick::BUDGET),
+                        ))
                     })
                 }
                 Ok(item) if total + item.size() < limit => {
-                    retained += item.retained();
+                    selected_bytes += item.selected_bytes();
                     total += item.size();
                     self.items.update(|i| i.push(item));
                 }
