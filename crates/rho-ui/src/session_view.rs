@@ -4672,7 +4672,7 @@ impl SessionView {
                 .m(-composer::FOCUS_RING)
                 .flex_shrink(GIVES_WAY_FIRST)
                 .min_h(BESIDE_LEAST)
-                .child(more_beyond(&self.beside, cx))
+                .child(more_beyond(&self.beside))
         })
     }
 

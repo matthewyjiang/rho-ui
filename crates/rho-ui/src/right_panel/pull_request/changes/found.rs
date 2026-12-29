@@ -2,8 +2,7 @@
 
 use rho_ui_core::{file_digest, LeftOutFile, LeftOutWhy, PullRequestChanges};
 
-use super::files::{sections, sort, totals, Section};
-use crate::right_panel::diff::{Group, PATCH_LIMIT};
+use crate::right_panel::diff::{lines_changed, Group, PATCH_LIMIT};
 
 /// What a read of the changes found.
 pub(super) struct Found {
@@ -25,33 +24,36 @@ pub(super) struct Found {
 pub(super) struct Parsed {
     pub(super) found: Found,
     pub(super) group: Group,
-    pub(super) sections: Vec<Section>,
 }
 
 impl Parsed {
-    /// What `changes` to `repository` show.
+    /// What `changes` show.
     ///
     /// # Errors
     ///
     /// Fails, in words for people, if the patch isn't one.
-    pub(super) fn of(changes: &PullRequestChanges, repository: &str) -> Result<Self, String> {
-        let mut group = Group::parse(None, std::path::PathBuf::new(), &changes.patch)?;
-        sort(&mut group);
-        let sections = sections(repository, &group, &changes.left_out);
-        let (named, added, deleted) = totals(&sections);
+    pub(super) fn of(changes: &PullRequestChanges) -> Result<Self, String> {
+        let group = Group::parse(None, std::path::PathBuf::new(), &changes.patch)?;
+        let named = group.count() + changes.left_out.len();
+        let (added, deleted) = lines_changed(&group.files);
+        let left_out = |lines: fn(&LeftOutFile) -> u64| {
+            let lines = changes.left_out.iter().map(lines).sum::<u64>();
+            usize::try_from(lines).unwrap_or(usize::MAX)
+        };
         Ok(Self {
             found: Found {
                 head_oid: changes.head_oid.clone(),
                 files: changes.files,
-                unnamed: changes.files.saturating_sub(named),
-                added,
-                deleted,
+                unnamed: changes
+                    .files
+                    .saturating_sub(u64::try_from(named).unwrap_or(u64::MAX)),
+                added: added + left_out(|file| file.additions),
+                deleted: deleted + left_out(|file| file.deletions),
                 left_out: changes.left_out.clone(),
                 truncated: changes.truncated,
                 digest: file_digest(&changes.patch),
             },
             group,
-            sections,
         })
     }
 }

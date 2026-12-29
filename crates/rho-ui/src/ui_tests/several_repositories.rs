@@ -10,7 +10,9 @@ use rho_ui_core::{
     platform,
 };
 
-use super::{click_menu_item, is_visible, keep, Harness, LaunchDir, Machines};
+use super::{
+    changed_files::settle, click_menu_item, is_visible, keep, Harness, LaunchDir, Machines,
+};
 use crate::local::test::git;
 
 /// Lines of `src/main.rs` in repository `name`, long enough to scroll.
@@ -137,6 +139,15 @@ fn same_named_files_of_two_repositories_stay_apart() {
     fold(&mut ui, "diff-group-app");
     assert_eq!(place(&mut ui).1, ["app//src/main.rs"]);
 
+    // The list goes to a file of a folded repository, which opens both.
+    fold(&mut ui, "diff-group-app");
+    wheel(&mut ui, 900.);
+    ui.click("changed-file-app//src/main.rs");
+    settle(&mut ui);
+    let opened = (Some("app//src/main.rs".to_owned()), Vec::new());
+    assert_eq!(place(&mut ui), opened);
+    fold(&mut ui, "diff-file-app//src/main.rs");
+
     // Deep in the second, whose heading is out of view: its pinned header
     // says whose it is.
     wheel(&mut ui, 900.);
@@ -186,7 +197,7 @@ fn a_repository_that_cant_be_read_leaves_the_others() {
     std::fs::write(repos[1].join("a.txt"), "a line of text\n".repeat(300_000)).unwrap();
     std::fs::write(repos[1].join("b.txt"), "a line of text\n".repeat(300_000)).unwrap();
     ui.click("diff-refresh");
-    let first = ["app//src/main.rs", "site//src/main.rs", "site//a.txt"];
+    let first = ["app//src/main.rs", "site//a.txt", "site//src/main.rs"];
     shows(&mut ui, "the files that fit", &first);
     ui.act(|window, _| assert!(!is_visible(window, "diff-note-site")));
 
@@ -200,8 +211,8 @@ fn a_repository_that_cant_be_read_leaves_the_others() {
         "its last changes, and the one after",
         &[
             "app//src/main.rs",
-            "site//src/main.rs",
             "site//a.txt",
+            "site//src/main.rs",
             "tools//src/main.rs",
         ],
     );

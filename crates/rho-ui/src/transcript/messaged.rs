@@ -17,11 +17,10 @@ use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
-use rho_ui_core::{Entry, SessionId, ToolCall, ToolFact};
+use rho_ui_core::{told::Contact, Entry, SessionId, ToolCall, ToolFact};
 
 use super::{
     find::{CardPart, Field},
-    told::Contact,
     Transcript,
 };
 use crate::{
@@ -100,7 +99,11 @@ impl Transcript {
     /// Those of `whom`, as the sidebar has them.
     pub(super) fn parties(&self, whom: &[Contact], entries: &[Entry], cx: &App) -> Vec<Party> {
         let party = |of: &Contact| {
-            let called = || (of.name.clone()).unwrap_or_else(|| Self::called(&of.session, entries));
+            let called = || {
+                of.name
+                    .clone()
+                    .map_or_else(|| Self::called(&of.session, entries), SharedString::from)
+            };
             Party::of(&of.session, called, &self.links, cx)
         };
         whom.iter().map(party).collect()

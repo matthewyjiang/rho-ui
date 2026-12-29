@@ -302,13 +302,23 @@ impl QueueService for Fake {
         &self,
         params: SessionQueueMessageParams,
     ) -> Result<SessionQueueRemoveResponse, RpcError> {
-        let mut state = self.lock();
-        let session = state.session(&params.session)?;
-        let Some(at) = session.messages.at(&params.turn) else {
-            return Ok(SessionQueueRemoveResponse::new(QueueRemoval::NotFound));
+        let request = self
+            .lock()
+            .answer_holds
+            .of(Answers::QueueRemoveRequests)
+            .arrive();
+        hold::released(request).await?;
+        let wait = {
+            let mut state = self.lock();
+            let session = state.session(&params.session)?;
+            let Some(at) = session.messages.at(&params.turn) else {
+                return Ok(SessionQueueRemoveResponse::new(QueueRemoval::NotFound));
+            };
+            session.messages.waiting.remove(at);
+            session.publish_queue();
+            state.answer_holds.of(Answers::QueueRemovals).arrive()
         };
-        session.messages.waiting.remove(at);
-        session.publish_queue();
+        hold::released(wait).await?;
         Ok(SessionQueueRemoveResponse::new(QueueRemoval::Removed))
     }
 

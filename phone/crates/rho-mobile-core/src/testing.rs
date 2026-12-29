@@ -405,6 +405,27 @@ fn short_temp_dir() {
 }
 
 impl FakeMachine {
+    /// Pause at one stage of a start.
+    pub fn hold(&self, stage: Answers) {
+        self.daemon.hold(stage);
+    }
+
+    /// Whether the request reached the paused stage.
+    pub fn waiting(&self, stage: Answers) -> bool {
+        self.daemon.waiting(stage) != 0
+    }
+
+    /// Continue the paused request on its original connection.
+    pub fn release(&self, stage: Answers) {
+        self.daemon.release(stage);
+    }
+
+    /// Cut the current connection before letting the answer go.
+    pub fn lose_answer(&self, stage: Answers) {
+        self.bridge.stall();
+        self.daemon.release(stage);
+    }
+
     /// A machine whose roster cannot be read.
     pub fn unreadable_bots() -> Self {
         Self::with(Script {
@@ -572,3 +593,17 @@ pub fn recorded_timeline(text: &str) -> (String, Vec<u8>) {
 
 #[cfg(test)]
 mod settings;
+
+impl FakeMachine {
+    /// A bridge with scripted kept shells rather than real processes.
+    pub fn start_kept() -> Self {
+        let machine = Self::start();
+        machine.daemon.enable_kept_shells();
+        machine
+    }
+
+    /// Script terminal output and inspect input on the other side of the bridge.
+    pub fn shells(&self) -> &FakeDaemon {
+        &self.daemon
+    }
+}

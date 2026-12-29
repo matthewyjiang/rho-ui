@@ -2,6 +2,10 @@
 
 use nsh_core::prelude::*;
 
+pub(crate) fn clock(at: chrono::DateTime<chrono::Local>) -> String {
+    at.format("%-I:%M %p").to_string()
+}
+
 pub(crate) const SWAP_MS: f32 = 160.0;
 pub(crate) const SEND_RISE: f32 = 36.0;
 pub(crate) const REPLY_RISE: f32 = 8.0;
@@ -82,6 +86,9 @@ pub(crate) fn removed() -> AdaptiveColor {
 /// The icons rho-ui draws, Lucide's, from the same files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Icon {
+    Folder,
+    Branch,
+    Laptop,
     Shield,
     ShieldOff,
     Check,
@@ -106,6 +113,9 @@ pub(crate) enum Icon {
 impl Icon {
     fn asset(self) -> ImageAsset {
         match self {
+            Self::Folder => asset!("icons/folder.svg"),
+            Self::Branch => asset!("icons/git-branch.svg"),
+            Self::Laptop => asset!("rows/laptop.svg"),
             Self::Shield => asset!("icons/shield.svg"),
             Self::ShieldOff => asset!("icons/shield-off.svg"),
             Self::Check => asset!("icons/check.svg"),

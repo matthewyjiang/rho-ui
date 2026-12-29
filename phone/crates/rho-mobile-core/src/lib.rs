@@ -44,7 +44,7 @@ pub use bot::{
     BotVisibleChannelSummary, MachineBotEntry,
 };
 pub use client::settings::{Messaging, SessionSettings, Setting};
-pub use client::terminal::{Replies, Terminal};
+pub use client::terminal::{Replies, ShellForeground, Terminal};
 pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
 pub use devices::{PairedDevice, PairedDevices, PairingCode};
 pub use event::{ClientError, ClientEvent, ConnectionState, DetachReason, ListState, Resume};
@@ -57,6 +57,8 @@ pub use outgoing::{
 };
 pub use pairing::{pair, pairing_address, pairing_needs_client_id, PairFailure, PairedMachine};
 pub use push::{PushEnvironment, PushRegistration};
+#[cfg(feature = "test-support")]
+pub use rho_ui_core::fake_daemon::Answers;
 /// rho-ui-core's own, which the app sees as they are (`event.rs`,
 /// `session_list.rs`, `start.rs`, `surface.rs`, `timeline.rs`).
 pub use rho_ui_core::{
@@ -87,9 +89,9 @@ pub use surface::{
 #[cfg(feature = "test-support")]
 pub use testing::{recorded_timeline, FakeDevice, FakeMachine};
 pub use timeline::{
-    running_text, took_text, BadEnding, BotChat, BotChatActivity, BotChatRow, BotReaction,
-    Composing, ContextUse, DeferredOutput, DiscordChatLine, FileDiff, NoticeLine, RowSpan,
-    RunningTurn, SearchLine, SessionTimeline, SessionWriter, TextRange, TimelineChange,
+    running_text, took_text, BadEnding, BotChat, BotChatActivity, BotChatRow, BotHeader,
+    BotReaction, Composing, ContextUse, DeferredOutput, DiscordChatLine, FileDiff, NoticeLine,
+    RowSpan, RunningTurn, SearchLine, SessionTimeline, SessionWriter, TextRange, TimelineChange,
     TimelinePage, TimelineRow, ToolBody, ToolState, ToolStep, Turn, TurnDelay, TurnKey, TurnState,
     WorkRow, WorkStep,
 };

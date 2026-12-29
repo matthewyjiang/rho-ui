@@ -101,7 +101,7 @@ impl Transcript {
     }
 
     fn posts_line(&self, ix: usize, posts: &Posts, open: &OpenHandler, cx: &App) -> AnyElement {
-        let (verb, name) = (posts.verb(), self.channel(&posts.channel));
+        let (verb, name) = (super::post_verb(posts), self.channel(&posts.channel));
         let label = format!("{verb} {name}");
         let field = Field::Card(0, CardPart::Text);
         let name = self.find.marks(self.ix(ix), field, cx).label(name, cx);

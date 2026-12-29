@@ -279,6 +279,22 @@ impl SurfaceStore {
         self.changed.insert(surface.to_owned());
     }
 
+    /// Restore one binding to what the agent supplied, leaving other edits alone.
+    /// A password may have been edited through a field that is no longer drawn.
+    pub fn discard_edit(&mut self, surface: &str, binding: &Pointer) {
+        let Some(p) = &mut self.processors else {
+            return;
+        };
+        if let Some((shown, original)) = p.drawn.surface_mut(surface).zip(p.agent.surface(surface))
+        {
+            let value = original.data().get(binding).cloned().unwrap_or_default();
+            if shown.set_data(binding, value).is_ok() {
+                self.unsent.forget_at(surface, binding);
+                self.changed.insert(surface.to_owned());
+            }
+        }
+    }
+
     /// Writes what the user entered at `binding`, as a two-way binding
     /// does, and keeps it as unsent, unless it is a password
     /// ([`Self::keeps`]). A write the data model refuses, as one through a

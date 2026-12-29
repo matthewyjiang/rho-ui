@@ -30,7 +30,7 @@ use super::{
 };
 use crate::attachments::Preview;
 use crate::design::{space, Touch as _, CONTENT_WIDTH, FINGER, TOOL};
-use crate::window_fit::Room;
+use crate::{wide_tables, window_fit::Room};
 
 /// How strong the text of a message that waits is.
 const UNREAD: f32 = 0.7;
@@ -288,15 +288,9 @@ impl Transcript {
                 .map(|(n, preview)| attachment_cell(ix, n, preview, preview.card())),
         );
         let text = text.as_ref().map(|text| {
-            message_text(
-                text,
-                message_style(small_text(cx), cx),
-                ix.now,
-                None,
-                &self.pictures,
-                &self.links,
-                &self.find,
-            )
+            let (pictures, links) = (&self.pictures, &self.links);
+            let view = message_text(text, ix.now, None, pictures, links, &self.find);
+            wide_tables::draw_in_bubble(view, text, message_style(small_text(cx), cx), cx)
         });
         let attached = match message.attached {
             0 => None,

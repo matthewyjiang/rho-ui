@@ -1,6 +1,6 @@
 //! The transcript on a phone's page, where text has the width to itself.
 
-use gpui_kit::point;
+use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 use rho_ui_core::fake_daemon::{tree_start, tree_turn, StreamPart};
 
 use super::{
@@ -81,7 +81,7 @@ fn a_tap_on_a_phones_page_shows_what_hovering_would() {
 }
 
 /// The ids of the last message and its text, once it is `reply`.
-fn delivered(ui: &mut Harness, reply: &str) -> (SharedString, SharedString) {
+pub(super) fn delivered(ui: &mut Harness, reply: &str) -> (SharedString, SharedString) {
     let id = ui.session().id().clone();
     ui.fake().deliver(&id, reply);
     ui.wait_for_session("the reply", |session| {
@@ -116,10 +116,10 @@ fn six_short_columns_break_no_word_on_a_phones_page() {
     assert_eq!(height(2), height(6));
 }
 
-/// Code and tables have the whole width too, and wrap in it, a table however
-/// many columns it has.
+/// Code and tables have the whole width too. Code wraps in it, and every
+/// column of a table is reached by scrolling it sideways.
 #[test]
-fn wide_code_and_tables_wrap_in_a_phones_whole_width() {
+fn all_of_wide_code_and_tables_is_reached_on_a_phones_page() {
     let mut ui = Harness::start("narrow-wide", Script::default());
     replied(&mut ui);
     let words = "the measure was taken before the list laid the row out";
@@ -135,11 +135,20 @@ fn wide_code_and_tables_wrap_in_a_phones_whole_width() {
         ui.bounds_of(text.clone()).size.width,
         ui.bounds_of(row).size.width
     );
-    shots(&mut ui, "wrapped");
+    shots(&mut ui, "wide");
     let seen = words_in_view(&mut ui, &text);
-    for end in ["codeend", "7"] {
-        assert!(seen.contains(end), "{end} is in view: {seen}");
-    }
+    assert!(seen.contains("codeend") && !seen.contains('7'), "{seen}");
+    ui.act(|window, cx| {
+        let reply = window.find(text.clone()).bounds();
+        let scroll = ScrollEvent {
+            position: reply.bottom_right() - point(px(20.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(-5000.), px(0.))),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+    });
+    let seen = words_in_view(&mut ui, &text);
+    assert!(seen.contains('7'), "{seen}");
 }
 
 /// A reply keeps its place as its turn ends, when the live line under it goes,

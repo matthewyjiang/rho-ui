@@ -45,6 +45,7 @@
 
 mod agents;
 mod browser;
+mod changed_files;
 mod context;
 mod diff;
 mod files;
@@ -1206,7 +1207,7 @@ impl RightPanel {
     fn open(
         &mut self,
         surface: Surface,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<TabKey> {
         if surface == Surface::SideChat {
@@ -1229,7 +1230,7 @@ impl RightPanel {
     fn tab_for(
         &mut self,
         surface: Surface,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<TabKey> {
         let session = self.on_screen()?.clone();
@@ -1264,7 +1265,7 @@ impl RightPanel {
     pub(crate) fn show_pull_request(
         &mut self,
         link: &PrLink,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(key) = self.tab_for(Surface::PullRequest, window, cx) else {
@@ -1281,7 +1282,7 @@ impl RightPanel {
     pub(crate) fn show_request(
         &mut self,
         request: &PanelRequest,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match request {
@@ -1307,7 +1308,7 @@ impl RightPanel {
     /// if it wasn't.
     fn in_browser(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
         act: impl FnOnce(&mut BrowserSurface, &mut Context<'_, BrowserSurface>),
     ) {
@@ -1323,7 +1324,7 @@ impl RightPanel {
     /// Shows the Context surface of the session on screen, as its
     /// composer's context ring asks: its tab opens if it wasn't, and reads
     /// the context again if it was, as the ring is the way to ask.
-    fn show_context(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_context(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // A new tab reads as it opens.
         let opened = self
             .set()
@@ -1342,7 +1343,7 @@ impl RightPanel {
     /// Shows `located`, a file of the session on screen, in its Files
     /// surface, opening its tab if it wasn't: the file, at its line, and
     /// its row in the tree behind it.
-    fn show_file(&mut self, located: &Located, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_file(&mut self, located: &Located, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(key) = self.tab_for(Surface::Files, window, cx) else {
             return;
         };
@@ -1360,7 +1361,7 @@ impl RightPanel {
         session: &SessionKey,
         place: &Place,
         key: TabKey,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Tab {
         let workspaces = self.workspaces.clone();
@@ -1368,7 +1369,9 @@ impl RightPanel {
         let links = TabLinks::new(cx.weak_entity(), session.clone());
         match key.surface {
             Surface::Background => Tab::Background,
-            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, cx))),
+            Surface::Diff => {
+                Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, window, cx)))
+            }
             Surface::Files => {
                 let unsaved = self.unsaved.clone();
                 Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, unsaved, place, links, cx)))
@@ -1825,6 +1828,15 @@ impl RightPanel {
     pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Diff(diff) => Some(diff.read(cx).place(cx)),
+            _ => None,
+        })
+    }
+
+    /// The file the Diff surface marks in its list, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn diff_marked(&self, cx: &App) -> Option<String> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Diff(diff) => diff.read(cx).marked(cx),
             _ => None,
         })
     }

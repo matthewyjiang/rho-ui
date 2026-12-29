@@ -44,6 +44,7 @@ use crate::{
     emoji,
     link::{Link, OpenHandler},
     on_reach::{OnReach, Reach},
+    wide_tables,
     window_fit::Room,
     words::counted,
 };
@@ -92,14 +93,7 @@ enum Ending<'a> {
     Silent,
 }
 
-/// Whether someone wrote `entry` in the chat, or answered so on a surface.
-pub(super) fn is_from_person(entry: &Entry) -> bool {
-    match entry {
-        Entry::User(message) => message.origin().is_none() || message.asked().is_some(),
-        Entry::Notice(notice) => notice.is_answer(),
-        _ => false,
-    }
-}
+pub(super) use rho_ui_core::told::{is_from_person, posted_to};
 
 /// The messages of `entry`, if it came from Discord.
 pub(super) fn messages(entry: &Entry) -> &[DiscordMessage] {
@@ -131,17 +125,6 @@ pub(super) fn sent(entry: &Entry) -> Option<&Post> {
         Entry::Tool(tool) if tool.status() == ToolStatus::Done => tool.post(),
         _ => None,
     }
-}
-
-/// What `entry` posted in another channel, or failed to, once that is known:
-/// the transcript has only a line of it.
-pub(super) fn posted_to(entry: &Entry) -> Option<(&ToolCall, &Post, &str)> {
-    let Entry::Tool(tool) = entry else {
-        return None;
-    };
-    let is_over = !matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running);
-    let post = tool.post().filter(|_| is_over)?;
-    Some((tool, post, post.destination.as_deref()?))
 }
 
 /// Why `tool` failed, as it says.
@@ -774,15 +757,15 @@ impl Transcript {
         v_flex()
             .gap(space::SIBLING)
             .children(parts.iter().enumerate().map(|(n, part)| {
-                message_text(
+                let view = message_text(
                     &part.text,
-                    message_style(small_text(cx), cx),
                     ix,
                     self.shown_videos(ix, n),
                     &self.pictures,
                     &self.links,
                     &self.find,
-                )
+                );
+                wide_tables::draw_in_bubble(view, &part.text, message_style(small_text(cx), cx), cx)
             }))
     }
 

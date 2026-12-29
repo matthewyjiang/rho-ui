@@ -749,7 +749,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -2675,6 +2677,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "chrono",
  "core-foundation",
  "dispatch2",
  "env_logger",
@@ -3778,6 +3781,7 @@ dependencies = [
  "alacritty_terminal",
  "bot-mascot-core",
  "bot-mascot-render",
+ "chrono",
  "futures",
  "jni",
  "rcgen",
@@ -3807,7 +3811,8 @@ dependencies = [
 [[package]]
 name = "rho-protocol"
 version = "1.39.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=27074b2da4e586ca0d0247cf54b62b2e7c4124d4#27074b2da4e586ca0d0247cf54b62b2e7c4124d4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fd366b3427ae6b11252edb5f48931ca958488940e2d2af808c93d0092bb3182"
 dependencies = [
  "base64 0.23.1",
  "chrono",

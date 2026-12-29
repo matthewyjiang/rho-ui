@@ -553,13 +553,17 @@ fn summary_text(
         .text_sm()
         .when_some(color, gpui_kit::Styled::text_color)
         .child(
-            crate::decoded::text_view(text)
-                // The summary's headings name its sections, as labels in a
-                // quote, so they keep the body's size.
-                .style(message_style(small_text(cx), cx).heading_font_size(|_, body| body))
-                .code_block_actions(code_actions)
-                .on_link_click(link_menu::on_url_click(links))
-                .selectable(true),
+            // The summary's headings name its sections, as labels in a
+            // quote, so they keep the body's size.
+            crate::wide_tables::draw(
+                crate::decoded::text_view(text),
+                text,
+                message_style(small_text(cx), cx).heading_font_size(|_, body| body),
+                cx,
+            )
+            .code_block_actions(code_actions)
+            .on_link_click(link_menu::on_url_click(links))
+            .selectable(true),
         )
         .into_any_element()
 }

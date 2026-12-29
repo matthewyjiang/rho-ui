@@ -1,9 +1,11 @@
 //! rho's phone home and live sessions on Native Shell.
 
 mod bot_chat;
+mod bubble;
 mod cards;
 mod composer;
 mod design;
+mod draft;
 mod surfaces;
 
 mod live;
@@ -30,11 +32,12 @@ fn native(registry: &mut Registry) {
     registry.assets(assets!());
 }
 
-use nsh_base::{nav_page, nav_stack, toast};
-use std::{collections::HashMap, time::Duration};
+use nsh_base::{nav_page, nav_stack};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    New,
     Session(Signal<String>, session::Open),
     Settings,
 }
@@ -117,14 +120,31 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             });
         });
     };
-    let notice = signal(false);
-    let later = move || notice.set(true);
+    let draft = draft::Draft::new(live);
+    let new = move || {
+        if page.get().is_none() {
+            draft.show(filter.get());
+            page.set(Some(Page::New));
+        }
+    };
+    let started = move |open: session::Open, title: String| {
+        let (machine, id) = open.target.get();
+        let client = live.client.get();
+        if let Some(pairing) = client.machine_pairing(&machine) {
+            sessions.with(|map| map.insert((pairing, machine.clone(), id.clone()), open));
+        }
+        dismiss_keyboard();
+        client.on_screen(&machine, &id);
+        page.set(Some(Page::Session(signal(title), open)));
+    };
     let settings = move || {
         dismiss_keyboard();
         page.set(Some(Page::Settings));
     };
     let back = move || {
-        if let Some(open) = live.open.get() {
+        if page.get() == Some(Page::New) {
+            draft.leave();
+        } else if let Some(open) = live.open.get() {
             live.client.get().off_screen();
             live.open.set(None);
             closing.with(|task| *task = Some(owner.run(|| spawn(open.close()))));
@@ -136,59 +156,83 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         .child(
             nav_page()
                 .header_visible(false)
-                .child(home(open, settings, later, notice, pair, query, filter)),
+                .child(home(open, settings, new, pair, query, filter)),
         )
         .child(when(
             move || page.get().is_some(),
             move || {
-                let body = view()
-                    .flex_1()
-                    .bg(move || theme().background)
-                    .pt_safe_area();
-                let body = match page.get_untracked().unwrap() {
-                    Page::Session(title, open) => {
-                        let list = element_ref();
-                        let queued =
-                            move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
-                        body.pb_keyboard()
-                            .child(header(title.get(), back, Some(open)))
-                            .child(transcript::transcript(open, list))
-                            .child(cards::cards(open))
-                            .child(when(
-                                move || queued().is_some(),
-                                move || {
-                                    text(move || {
-                                        queued().unwrap_or_default().replace(['\r', '\n'], " ")
-                                    })
-                                    .px_4()
-                                    .text_size(SMALL)
-                                    .text_color(quiet)
-                                    .truncate()
-                                },
-                            ))
-                            .child(when(
-                                move || !open.error.get().is_empty(),
-                                move || {
-                                    text(move || open.error.get())
-                                        .text_color(|| theme().destructive)
-                                        .px_4()
-                                },
-                            ))
-                            .child(when(
-                                move || open.writable(),
-                                move || composer::composer(open, list, owner),
-                            ))
-                    }
-                    Page::Settings => body
-                        .bg(design::chrome)
-                        .pb(move || safe_area().bottom)
-                        .child(header("Settings".into(), back, None))
-                        .child(pair.settings(live)),
-                };
                 nav_page()
                     .header_visible(false)
                     .on_dismiss(back)
-                    .child(body)
+                    .child(dynamic(move || {
+                        let current = page.get();
+                        untracked(|| {
+                            let body = view()
+                                .flex_1()
+                                .bg(move || theme().background)
+                                .pt_safe_area();
+                            let Some(current) = current else {
+                                return body;
+                            };
+                            match current {
+                                Page::New => {
+                                    body.pb_keyboard().child(draft.screen(back, owner, started))
+                                }
+                                Page::Session(title, open) => {
+                                    let list = element_ref();
+                                    let queued = move || {
+                                        open.timeline.with(|t| t.as_ref()?.composing.queued.clone())
+                                    };
+                                    body.pb_keyboard()
+                                        .child(header(title.get(), back, Some(open)))
+                                        .child(transcript::transcript(open, list))
+                                        .child(cards::cards(open))
+                                        .child(when(
+                                            move || queued().is_some(),
+                                            move || {
+                                                text(move || {
+                                                    queued()
+                                                        .unwrap_or_default()
+                                                        .replace(['\r', '\n'], " ")
+                                                })
+                                                .px_4()
+                                                .text_size(SMALL)
+                                                .text_color(quiet)
+                                                .truncate()
+                                            },
+                                        ))
+                                        .child(when(
+                                            move || !open.error.get().is_empty(),
+                                            move || {
+                                                text(move || open.error.get())
+                                                    .text_color(|| theme().destructive)
+                                                    .px_4()
+                                            },
+                                        ))
+                                        .child(when(
+                                            move || open.writable(),
+                                            move || composer::composer(open, list, owner),
+                                        ))
+                                }
+                                Page::Settings => body
+                                    .bg(design::chrome)
+                                    .pb(move || safe_area().bottom)
+                                    .child(header("Settings".into(), back, None))
+                                    .child(pair.settings(live)),
+                            }
+                        })
+                    }))
+            },
+        ))
+        .child(when(
+            move || {
+                live.open
+                    .get()
+                    .is_some_and(|open| open.surfaces.page.get().is_some())
+            },
+            move || {
+                let open = live.open.get_untracked().unwrap();
+                surfaces::page::screen(open)
             },
         ))
         .child(when(
@@ -217,8 +261,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
 fn home(
     open: impl Fn(rho_mobile_core::ListRow) + Copy + 'static,
     settings: impl Fn() + Copy + 'static,
-    later: impl Fn() + Copy + 'static,
-    notice: Signal<bool>,
+    new: impl Fn() + Copy + 'static,
     pair: pair::Pair,
     query: Signal<String>,
     filter: Signal<Option<search::Filter>>,
@@ -282,32 +325,9 @@ fn home(
                 view()
                     .flex_1()
                     .child(rows::rows(query, filter, open, controls_height, scrolled))
-                    .child(search::controls(query, filter, later, controls_height))
+                    .child(search::controls(query, filter, new, controls_height))
             }),
         )
-        .child(when(
-            move || notice.get(),
-            move || {
-                set_timeout(Duration::from_secs(2), move || notice.set(false));
-                toast()
-                    .accessibility_label("Coming later")
-                    .on_dismiss_request(move || notice.set(false))
-                    .absolute()
-                    .top(move || safe_area().top + px(56.))
-                    .self_center()
-                    .rounded_xl()
-                    .bg(ink)
-                    .child(
-                        button()
-                            .accessibility_label("Dismiss")
-                            .on_press(move || notice.set(false))
-                            .min_h(px(48.))
-                            .px_4()
-                            .justify_center()
-                            .child(text("Coming later").text_color(move || theme().background)),
-                    )
-            },
-        ))
 }
 
 #[derive(Clone, Copy)]
@@ -362,18 +382,7 @@ fn header(
                 .on_press(back)
                 .child(icon(Icon::Back, 23., ink)),
         )
-        .child(
-            view()
-                .flex_1()
-                .child(
-                    text(title)
-                        .text_size(BODY)
-                        .text_color(ink)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
-                )
-                .children(session.map(model)),
-        )
+        .child(bot_chat::heading(session, title))
         .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }
@@ -408,13 +417,14 @@ fn model(open: session::Open) -> impl IntoElement {
 
 fn panel(
     showing: Signal<bool>,
-    title: &'static str,
+    title: impl Into<String>,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    let title = title.into();
     sheet()
         .open(move || Some(showing.get()))
         .close_on_swipe(true)
-        .accessibility_label(title)
+        .accessibility_label(title.clone())
         .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
         .on_open_change(move |e: &SheetEvent| {
             if let SheetEvent::OpenChange(next, _) = e {
@@ -474,6 +484,7 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
+    use std::time::Duration;
 
     #[derive(Clone, PartialEq, Props)]
     struct TestProps {
@@ -646,10 +657,96 @@ mod tests {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
         })?;
         wait_for_followers(&mut app, &machine, "atlas", 1);
-        assert_eq!(
-            app.screen().input_text("id:composer")?,
-            Some("wait\n\nMy draft")
-        );
+        app.wait_until("stopped steer in the draft", Duration::from_secs(5), |s| {
+            s.input_text("id:composer").ok().flatten() == Some("wait\n\nMy draft")
+        })?;
+        assert_eq!(app.screen().count("text:wait")?, 0);
+        Ok(())
+    }
+
+    fn held_start(
+        machine: &FakeMachine,
+        stage: rho_mobile_core::Answers,
+    ) -> Result<Headless, String> {
+        machine.save_session("atlas", "Chart routes");
+        let mut app = phone(machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:New session")?;
+        app.wait_for("label:atlas · Desk")?;
+        machine.hold(stage);
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Opening")?;
+        let start = std::time::Instant::now();
+        while !machine.waiting(stage) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "waiting for {stage:?}"
+            );
+            app.next_batch(Duration::from_millis(10));
+        }
+        Ok(app)
+    }
+
+    #[test]
+    fn the_first_send_is_not_revived_by_reopening_the_pencil() -> Result<(), String> {
+        use rho_mobile_core::Answers;
+        for stage in [Answers::Attaches, Answers::PromptAnswers] {
+            let machine = FakeMachine::start();
+            let mut app = held_start(&machine, stage)?;
+            app.press("label:Back")?;
+            app.wait_for("label:Chart routes")?;
+            app.press("label:New session")?;
+            app.wait_for("label:Opening")?;
+            machine.release(stage);
+            app.wait_for("label:Send")?;
+            app.wait_until("abandoned session detached", Duration::from_secs(5), |_| {
+                machine.followers("new-1") == 0
+            })?;
+            let taken = stage == Answers::PromptAnswers;
+            assert_eq!(machine.prompts("new-1"), u64::from(taken));
+            assert_eq!(
+                app.screen().input_text("id:composer")?,
+                Some(if taken { "" } else { "flaky" })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_send_survives_a_cut_at_each_stage() -> Result<(), String> {
+        use nsh_core::platform::Lifecycle;
+        use rho_mobile_core::Answers;
+        for stage in [
+            Answers::NewSessions,
+            Answers::Attaches,
+            Answers::PromptAnswers,
+        ] {
+            let machine = FakeMachine::start();
+            let mut app = held_start(&machine, stage)?;
+            assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+            if stage == Answers::PromptAnswers {
+                assert_eq!(machine.prompts("new-1"), 1);
+                app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+                machine.lose_answer(stage);
+                app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+            } else {
+                machine.lose_answer(stage);
+            }
+            if stage != Answers::NewSessions {
+                // The fake retains an unsaved session across a cut attach.
+                // Both that attach and a lost prompt answer recover in place.
+                app.wait_for_within("label:Stop", Duration::from_secs(60))?;
+                assert_eq!(machine.prompts("new-1"), 1);
+                assert_eq!(machine.cwd("new-2"), None);
+                assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+            } else {
+                app.wait_for_within("label:Send", Duration::from_secs(60))?;
+                assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+                assert_eq!(machine.prompts("new-1"), 0);
+                assert_eq!(machine.followers("new-1"), 0);
+            }
+        }
         Ok(())
     }
 

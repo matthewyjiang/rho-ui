@@ -568,6 +568,12 @@ impl Bots {
             let bot = bot.as_ref()?;
             if bot.chat.as_ref().is_some_and(|id| id.as_str() == session) {
                 return Some(Seat::Private(
+                    Some(crate::BotHeader {
+                        name: bot.name.clone(),
+                        face: bot.face.into(),
+                        channel: None,
+                        url: None,
+                    }),
                     bot.discord
                         .iter()
                         .flat_map(|discord| &discord.channels)
@@ -575,17 +581,18 @@ impl Bots {
                         .collect(),
                 ));
             }
-            bot.discord
-                .as_ref()?
-                .channels
-                .iter()
-                .any(|channel| {
-                    channel
-                        .session
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == session)
-                })
-                .then(|| Seat::Channel(bot.name.clone()))
+            let channel = bot.discord.as_ref()?.channels.iter().find(|channel| {
+                channel
+                    .session
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == session)
+            })?;
+            Some(Seat::Channel(Some(crate::BotHeader {
+                name: bot.name.clone(),
+                face: bot.face.into(),
+                channel: Some(channel.name.clone()),
+                url: rho_ui_core::discord::channel_url(channel),
+            })))
         })
     }
 
