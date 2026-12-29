@@ -199,9 +199,10 @@ pub(crate) fn draw(
             at,
             text,
             images,
+            files,
             reaction,
         } => {
-            if images.is_empty() {
+            if images.is_empty() && files.is_empty() {
                 message(
                     Side::Mine,
                     transcript::personal(text.clone()),
@@ -216,6 +217,7 @@ pub(crate) fn draw(
                         entry,
                         text,
                         images,
+                        files,
                         origin: None,
                     }))
                     .children(reaction.map(|r| {

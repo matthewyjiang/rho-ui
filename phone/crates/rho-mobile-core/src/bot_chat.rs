@@ -150,6 +150,7 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
             at: message.arrived().map(Into::into),
             text: message.text().to_owned(),
             images: image::attached(view.base + ix, message),
+            files: image::file_names(message),
             reaction: reaction_to(ix, view.timeline, entries),
         }),
         Entry::Surface(_) | Entry::Handoff(_) => Some(BotChatRow::Detail {

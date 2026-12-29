@@ -98,6 +98,8 @@ pub enum BotChatRow {
         text: String,
         /// The images attached to it.
         images: Vec<ImageRef>,
+        #[doc = "Attached file names in message order."]
+        files: Vec<String>,
         /// The bot's reaction on this message, capped for display.
         reaction: Option<BotReaction>,
     },
@@ -397,6 +399,8 @@ pub enum TimelineRow {
         text: String,
         /// The images attached to it, in order.
         images: Vec<ImageRef>,
+        #[doc = "Attached file names in message order."]
+        files: Vec<String>,
         /// Who wrote it, when the person did not: rho-ui's desktop draws
         /// such a message as a row on its rail, not as a bubble. None for
         /// the person's own, and for every message from a daemon from
@@ -940,6 +944,7 @@ impl TimelineRow {
                 entry: at,
                 text: message.text().to_owned(),
                 images: image::attached(base + ix, message),
+                files: image::file_names(message),
                 origin: message.origin().cloned(),
             },
             Some(Entry::Agent(message)) => Self::Agent {

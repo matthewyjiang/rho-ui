@@ -165,6 +165,26 @@ pub(crate) async fn read_file(
     }
 }
 
+pub(crate) fn file_names(message: &UserMessage) -> Vec<String> {
+    message
+        .attachments()
+        .iter()
+        .filter_map(|attachment| {
+            let Attachment::File(file) = attachment else {
+                return None;
+            };
+            let uri = file.uri().split(['?', '#']).next()?;
+            let path = match uri.split_once("://") {
+                Some((_, rest)) => rest.split_once('/')?.1,
+                None if uri.contains(':') && !uri.contains(":\\") => return None,
+                None => uri,
+            };
+            let name = path.rsplit(['/', '\\']).next()?.trim();
+            (!name.is_empty() && !name.contains(char::is_control)).then(|| name.to_owned())
+        })
+        .collect()
+}
+
 fn attached_images(message: &UserMessage) -> impl Iterator<Item = &Image> {
     message
         .attachments()

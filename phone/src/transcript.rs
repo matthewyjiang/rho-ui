@@ -333,14 +333,30 @@ pub(crate) fn draw(
 ) -> AnyElement {
     match row {
         TimelineRow::User {
-            text,
+            text: caption,
             images,
+            files,
             origin,
             ..
         } => {
             let mut message = view().gap(SIBLING);
             if !images.is_empty() {
                 message = message.child(crate::images::tiles(images, origin.is_none()));
+            }
+            if !files.is_empty() {
+                let mut chips = view().flex_row().flex_wrap().gap(PART);
+                if origin.is_none() {
+                    chips = chips.justify_end();
+                }
+                message = message.child(chips.children(files.into_iter().map(|name| {
+                    view()
+                        .max_w_full()
+                        .px(SIBLING)
+                        .py(PART)
+                        .rounded(SIBLING)
+                        .bg(move || theme().muted)
+                        .child(text(name).truncate().text_size(SMALL).text_color(ink))
+                })));
             }
             if let Some(origin) = origin {
                 let name = match origin {
@@ -351,9 +367,9 @@ pub(crate) fn draw(
                     Origin::Rho(_) => "Rho".into(),
                     Origin::Other => "Message".into(),
                 };
-                message = message.child(line(Icon::Send, name)).child(reply(text));
-            } else if !text.is_empty() {
-                message = message.child(bubble(text));
+                message = message.child(line(Icon::Send, name)).child(reply(caption));
+            } else if !caption.is_empty() {
+                message = message.child(bubble(caption));
             }
             message.into_element()
         }
@@ -759,6 +775,7 @@ mod tests {
                         entry: 80,
                         text: "Question".into(),
                         images: vec![],
+                        files: vec![],
                         reaction: None,
                     });
                 }
@@ -852,6 +869,7 @@ mod tests {
                                 entry: 80,
                                 text: "Question".into(),
                                 images: vec![],
+                                files: vec![],
                                 origin: None,
                             },
                             chat(true, false),

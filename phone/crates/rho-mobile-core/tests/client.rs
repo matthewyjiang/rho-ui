@@ -618,7 +618,7 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
                 mime_type: "image/png".to_owned(),
             },
             OutgoingAttachment::Resource {
-                uri: "file:///tmp/notes.md".to_owned(),
+                uri: "file:///tmp/notes.md?key=a/b#part".to_owned(),
                 text: "# Notes\n".to_owned(),
             },
         ];
@@ -627,6 +627,13 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
             .await
             .expect("the prompt starts a turn");
         idle_reply(&client, "s1").await;
+
+        let timeline = client.timeline("devbox", "s1").expect("attached");
+        assert!(timeline.rows.iter().any(|row| matches!(
+            row,
+            TimelineRow::User { text, files, .. }
+                if text == "report" && files.as_slice() == ["notes.md"]
+        )));
 
         // Attaching afresh replays what the daemon received. The replay
         // comes as events after the attach answers.
@@ -679,7 +686,7 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
         };
         assert_eq!(image.bytes(), PLOT);
         assert_eq!(image.format(), ImageFormat::Png);
-        assert_eq!(file.uri(), "file:///tmp/notes.md");
+        assert_eq!(file.uri(), "file:///tmp/notes.md?key=a/b#part");
         assert_eq!(file.text(), Some("# Notes\n"));
     });
 }
