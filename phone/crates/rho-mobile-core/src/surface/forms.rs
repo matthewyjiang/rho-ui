@@ -5,8 +5,8 @@ use std::{collections::HashMap, fmt};
 
 use rho_ui_core::{
     surface::{
-        answers::{carried, AnswerTurn},
-        Entered, SurfaceTree, Target,
+        answers::{carried, same_section, AnswerTurn, Marked},
+        Collapsible, Entered, Node, PlacedSurface, SurfaceTree, Target,
     },
     Entry, Session, ToolContent, ToolStatus,
 };
@@ -35,7 +35,7 @@ impl fmt::Debug for Drafts {
 #[derive(Default)]
 pub(super) struct Form {
     call: Option<SurfaceState>,
-    pub(super) answers: HashMap<Target, AnswerTurn>,
+    pub(super) answers: HashMap<Target, (Vec<Target>, AnswerTurn)>,
 }
 
 impl SurfaceState {
@@ -44,7 +44,7 @@ impl SurfaceState {
     }
 }
 
-pub(super) fn answered(tree: &SurfaceTree, target: &Target) -> Vec<Target> {
+pub(super) fn answered(tree: &SurfaceTree, target: &Target) -> Vec<Marked> {
     let mut controls = vec![target];
     for (_, inputs) in carried(tree, target) {
         controls.extend(inputs.map(|input| &input.target));
@@ -52,11 +52,43 @@ pub(super) fn answered(tree: &SurfaceTree, target: &Target) -> Vec<Target> {
     tree.marked()
         .into_iter()
         .filter(|part| controls.iter().any(|target| part.controls.contains(target)))
-        .map(|part| part.section)
         .collect()
 }
 
+fn section<'a>(tree: Option<&'a SurfaceTree>, target: &Target) -> Option<&'a Collapsible> {
+    tree?.root.descendants().find_map(|node| match node {
+        Node::Collapsible(part) if &part.target == target => Some(part),
+        _ => None,
+    })
+}
+
 impl Surfaces {
+    pub(super) fn show(&mut self, placed: PlacedSurface) {
+        let id = placed.shown().surface().to_owned();
+        let form = self.forms.entry(id.clone()).or_default();
+        form.call = None;
+        if form.answers.is_empty() {
+            self.store.show(placed);
+            return;
+        }
+        let before = self.store.tree(&id);
+        self.store.show(placed);
+        let after = self.store.tree(&id);
+        form.answers.retain(|part, _| {
+            section(before.as_ref(), part)
+                .zip(section(after.as_ref(), part))
+                .is_some_and(|(a, b)| same_section(a, b))
+        });
+    }
+
+    pub(super) fn locked(&self, id: &str, target: &Target) -> bool {
+        self.forms.get(id).is_some_and(|form| {
+            form.answers
+                .values()
+                .any(|(controls, _)| controls.contains(target))
+        })
+    }
+
     pub(crate) fn drafts(&self) -> Drafts {
         Drafts {
             entered: self
@@ -97,7 +129,7 @@ impl Surfaces {
                 continue;
             }
             let old = form.answers.len();
-            form.answers.retain(|_, turn| !turn.ended(session));
+            form.answers.retain(|_, (_, turn)| !turn.ended(session));
             if form.answers.len() != old {
                 self.changed.insert(id.clone());
             }
@@ -125,16 +157,14 @@ impl Surfaces {
                 ToolStatus::Done => {
                     // A waiting ui call returns the action itself. An ordinary
                     // display call returns a surface id and waiting count.
-                    if form.call == Some(SurfaceState::Waiting)
-                        || tool.content().iter().any(|item| {
-                            let ToolContent::Text(text) = item else {
-                                return false;
-                            };
-                            serde_json::from_str::<Value>(text).is_ok_and(|v| {
-                                v["sourceComponentId"].is_string() && v["name"].is_string()
-                            })
+                    if tool.content().iter().any(|item| {
+                        let ToolContent::Text(text) = item else {
+                            return false;
+                        };
+                        serde_json::from_str::<Value>(text).is_ok_and(|v| {
+                            v["sourceComponentId"].is_string() && v["name"].is_string()
                         })
-                    {
+                    }) {
                         SurfaceState::Answered
                     } else {
                         SurfaceState::Available
@@ -179,8 +209,8 @@ impl Surfaces {
             .into_iter()
             .map(|part| SurfacePart {
                 target: SurfaceTarget::of(&part.section),
-                state: if self.state(id) == SurfaceState::Closed {
-                    SurfaceState::Closed
+                state: if self.state(id).finished() {
+                    self.state(id)
                 } else if form.answers.contains_key(&part.section) {
                     SurfaceState::Answered
                 } else {

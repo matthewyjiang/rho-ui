@@ -588,6 +588,7 @@ impl super::FakeDaemon {
                 ToolStatus::Completed,
                 surface,
                 messages.to_vec(),
+                None,
             ),
             StreamPart::Read => session.tool(
                 &super::ToolCallId::new(format!("read-{turn}")),
@@ -1243,6 +1244,7 @@ impl FakeSession {
                 ToolStatus::InProgress,
                 surface::FORM_SURFACE,
                 surface::form(),
+                None,
             ),
             Shown::Gallery => {
                 self.ui(
@@ -1250,6 +1252,7 @@ impl FakeSession {
                     ToolStatus::Completed,
                     surface::GALLERY_SURFACE,
                     surface::gallery(TOOL_IMAGE),
+                    None,
                 );
                 self.answer(&format!("m-{id}"), "Here is every component.");
             }
@@ -1259,6 +1262,7 @@ impl FakeSession {
                     ToolStatus::Completed,
                     surface::DETAILS,
                     surface::sections(),
+                    None,
                 );
                 self.answer(&format!("m-{id}"), "Here are the results.");
             }
@@ -1268,6 +1272,7 @@ impl FakeSession {
                     ToolStatus::Completed,
                     surface::FORM_SURFACE,
                     surface::widened(),
+                    None,
                 );
                 self.answer(&format!("m-{id}"), "The form takes more now.");
             }
@@ -1908,6 +1913,7 @@ impl Service for Fake {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        let source = params.action["action"]["sourceComponentId"].clone();
         let shown = params.surface.clone();
         session.surface_actions.push(params);
         if name == surface::REFUSED_EVENT {
@@ -1934,6 +1940,7 @@ impl Service for Fake {
                 ToolStatus::Completed,
                 surface::FORM_SURFACE,
                 surface::form(),
+                Some(serde_json::json!({"name":name,"sourceComponentId":source})),
             );
             session.answer(&format!("m-{turn}"), &format!("you sent {name}"));
         }

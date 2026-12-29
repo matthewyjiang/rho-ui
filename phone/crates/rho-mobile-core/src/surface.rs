@@ -24,10 +24,11 @@ use std::{
 
 use rho_ui_core::{
     surface::{
-        answers::AnswerTurn, Action, Align, Axis, Button, ButtonVariant, Child, ChoiceStyle,
-        Choices, Failure, Field, FieldKind, ImageFit, ImageSize, Input, Justify, Label, Media,
-        MediaKind, Moment, Node, Placeholder, Problem, SliderRange, Stack, SurfaceAction,
-        SurfaceStore, SurfaceTree, Tabs, Target, TextStyle,
+        answers::{AnswerTurn, Marked},
+        Action, Align, Axis, Button, ButtonVariant, Child, ChoiceStyle, Choices, Failure, Field,
+        FieldKind, ImageFit, ImageSize, Input, Justify, Label, Media, MediaKind, Moment, Node,
+        Placeholder, Problem, SliderRange, Stack, SurfaceAction, SurfaceStore, SurfaceTree, Tabs,
+        Target, TextStyle,
     },
     Image, Session,
 };
@@ -357,10 +358,9 @@ pub struct SurfaceField {
 
 impl fmt::Debug for SurfaceField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut debug = f.debug_struct("SurfaceField");
-        debug.field("input", &self.input).field("kind", &self.kind);
-
-        debug.finish_non_exhaustive()
+        f.debug_struct("SurfaceField")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -631,7 +631,7 @@ pub(crate) struct Sending {
     pub(crate) action: SurfaceAction,
     held: Arc<()>,
     call: String,
-    answers: Vec<Target>,
+    answers: Vec<Marked>,
     turn: AnswerTurn,
 }
 
@@ -673,9 +673,7 @@ impl Surfaces {
                 .get(placed.shown().surface())
                 .is_none_or(|had| ix > *had)
             {
-                let id = placed.shown().surface().to_owned();
-                self.store.show(placed);
-                self.forms.insert(id, Form::default());
+                self.show(placed);
             }
         }
         self.store.settle();
@@ -807,8 +805,11 @@ impl Surfaces {
         let Some(tree) = self.store.tree(surface) else {
             return;
         };
-        let editable = !self.state(surface).finished();
         let node = find(&tree.root, target);
+        let editable = !self.state(surface).finished()
+            && !node
+                .and_then(input)
+                .is_some_and(|field| self.locked(surface, &field.target));
         let (binding, value) = match (node, edit) {
             (Some(Node::Tabs(_)), SurfaceEdit::Tab { tab }) => {
                 let tab = usize::try_from(tab).unwrap_or(usize::MAX);
@@ -876,6 +877,9 @@ impl Surfaces {
             let Node::Button(button) = find(&tree.root, target)? else {
                 return None;
             };
+            if self.locked(surface, &button.target) {
+                return None;
+            }
             let action = self.blocked(surface, &tree.root).lets(button)?;
             Some((&button.target, action))
         });
@@ -937,8 +941,11 @@ impl Surfaces {
                 self.store.taken(&action);
                 self.store.forget_taken(|_, _| false);
                 if let Some(form) = self.forms.get_mut(id).filter(|_| !turn.ended(session)) {
-                    form.answers
-                        .extend(answers.into_iter().map(|part| (part, turn.clone())));
+                    form.answers.extend(
+                        answers
+                            .into_iter()
+                            .map(|part| (part.section, (part.controls, turn.clone()))),
+                    );
                 }
             }
             Ok(false) => {
@@ -1066,7 +1073,8 @@ impl Reader<'_> {
                 label: label(&button.label),
                 accessible_name: button.accessible_name.clone(),
                 variant: button.variant,
-                enabled: self.blocked.lets(button).is_some(),
+                enabled: self.blocked.lets(button).is_some()
+                    && !self.surfaces.locked(self.surface, &button.target),
                 sends: matches!(button.action, Some(Action::Event(_))),
                 failures: (button.failures.iter())
                     .filter(|failure| !self.said.contains(failure.message.as_str()))
@@ -1161,7 +1169,9 @@ impl Reader<'_> {
             target: SurfaceTarget::of(&input.target),
             label: input.label.clone(),
             accessible_name: input.accessible_name.clone(),
-            editable: input.binding.is_some() && !self.surfaces.state(self.surface).finished(),
+            editable: input.binding.is_some()
+                && !self.surfaces.state(self.surface).finished()
+                && !self.surfaces.locked(self.surface, &input.target),
             failures: input.failures.iter().map(SurfaceFailure::of).collect(),
         }
     }

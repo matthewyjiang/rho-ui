@@ -165,10 +165,10 @@ pub fn carried<'a>(
 }
 
 /// The turn consuming a submitted answer. A section still marked after it ends waits again.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AnswerTurn(Turn);
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Turn {
     WaitingAfter(Option<TurnId>),
     Running,
