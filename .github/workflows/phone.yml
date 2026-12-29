@@ -87,6 +87,12 @@ jobs:
           xvfb-run -a nsh test --target linux --headless
       - name: Install NDK and package for device and emulator
         if: matrix.target == 'android'
+        # Both ABIs took 29 minutes to package in run 52507270102.
+        # This APK tests startup and pairing, not release performance.
+        env:
+          CARGO_PROFILE_RUNNER_LTO: "off"
+          CARGO_PROFILE_RUNNER_CODEGEN_UNITS: 16
+          CARGO_PROFILE_RUNNER_OPT_LEVEL: 0
         run: |
           ndk=29.0.14206865
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
