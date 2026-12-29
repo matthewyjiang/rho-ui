@@ -3,7 +3,10 @@
 //! go, each from the moment it is sent until its entry comes, whoever holds
 //! it meanwhile.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use rho_ui_core::{During, Entry, Origin, Prompt, QueuedMessage, SteerId, TurnId, UserMessage};
@@ -25,6 +28,9 @@ pub(super) struct UnreadMessages {
     backs: Vec<Back>,
     /// The newest message of the conversation then, by its ID.
     newest: Option<String>,
+    /// The outgoing message, once rho's queue listed one with all it says,
+    /// though rho has yet to answer.
+    kept_by_rho: Weak<Prompt>,
 }
 
 struct Early {
@@ -243,6 +249,12 @@ impl SessionView {
         matches!(&self.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, prompt))
     }
 
+    /// Whether rho has `prompt`, the outgoing message, though its answer is
+    /// yet to come.
+    pub(super) fn is_kept_by_rho(&self, prompt: &Rc<Prompt>) -> bool {
+        std::ptr::eq(self.unread.kept_by_rho.as_ptr(), Rc::as_ptr(prompt))
+    }
+
     /// The message that waits as `turn`, if it is here whole.
     pub(super) fn whole_queued(&self, turn: &TurnId) -> Option<Prompt> {
         let queued = self.unread.queued.get(turn).filter(|queued| queued.whole)?;
@@ -320,7 +332,8 @@ impl SessionView {
                 let whole = sent.turn.is_some();
                 if !whole {
                     // It may be another client's that starts the same.
-                    Self::read_whole(&self.daemon, self.session.id(), &message.turn, cx);
+                    let sent = Some(Rc::clone(&sent.prompt));
+                    Self::read_whole(&self.daemon, self.session.id(), &message.turn, sent, cx);
                 }
                 sent.turn = Some(message.turn.clone());
                 Queued {
@@ -329,14 +342,14 @@ impl SessionView {
                     attached: 0,
                 }
             } else if let Some(prompt) = Self::upload_listed(&mut self.outgoing, message) {
-                Self::read_whole(&self.daemon, self.session.id(), &message.turn, cx);
+                Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
                 Queued {
                     prompt,
                     whole: false,
                     attached: 0,
                 }
             } else {
-                Self::read_whole(&self.daemon, self.session.id(), &message.turn, cx);
+                Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
                 Queued {
                     prompt: Prompt::new(message.text.clone(), Vec::new()),
                     whole: false,
@@ -348,10 +361,13 @@ impl SessionView {
         self.unread.queued = queued;
     }
 
+    /// Reads the message that waits as `turn`, which may be `sent`, one on
+    /// its way.
     fn read_whole(
         daemon: &rho_ui_core::Daemon,
         session: &rho_ui_core::SessionId,
         turn: &TurnId,
+        sent: Option<Rc<Prompt>>,
         cx: &Context<'_, Self>,
     ) {
         let (daemon, session, turn) = (daemon.clone(), session.clone(), turn.clone());
@@ -361,6 +377,10 @@ impl SessionView {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                if let Some(sent) = sent.filter(|sent| **sent == prompt) {
+                    this.unread.kept_by_rho = Rc::downgrade(&sent);
+                    cx.notify();
+                }
                 let queued = this.unread.queued.get_mut(&turn);
                 // Rho's answer to one sent here may have named it first.
                 if let Some(queued) = queued.filter(|queued| !queued.whole) {

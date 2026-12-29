@@ -12,8 +12,8 @@ use rho_ui_core::{surface::Entered, Prompt};
 
 impl SessionView {
     /// The message to keep: one that left the composer and waits here to
-    /// go, or for the daemon to say it has it, then one held behind it or
-    /// for the turn to end, then the composer's.
+    /// go, or for the daemon to say it has it, by its answer or its queue,
+    /// then one held behind it or for the turn to end, then the composer's.
     pub(crate) fn unsent(&self, cx: &App) -> Option<Message> {
         let answerless = |prompt: &Prompt| Message {
             maybe_sent: true,
@@ -25,6 +25,8 @@ impl SessionView {
                 maybe_sent: waiting.unanswered,
                 ..Message::from(&waiting.prompt)
             }),
+            // It would come back beside the one in the queue.
+            Some(Outgoing::Sent(prompt)) if self.is_kept_by_rho(prompt) => None,
             Some(Outgoing::Sent(prompt)) => Some(answerless(prompt)),
             Some(Outgoing::Fork(question)) => {
                 let mut asked = Message::from(&**question);
