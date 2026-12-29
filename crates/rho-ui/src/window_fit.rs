@@ -165,16 +165,24 @@ pub(crate) fn is_strip(window: &Window) -> bool {
         && window.viewport_size().height < STRIP.to_pixels(window.rem_size())
 }
 
-/// Under this a phone's page has room for a request that waits or for the
-/// message, not both. The smallest phone held upright is over [`STRIP`], with
-/// 14.25 rem above its keyboard. A larger one has 27 there, room for both.
+/// Under this a phone's page has little room beside the message. The smallest
+/// phone held upright is over [`STRIP`], with 14.25 rem above its keyboard.
 const LOW: Rems = Rems(18.);
 
-/// Whether a phone's keyboard leaves `window` too low for a request that waits
-/// and the message under it.
+/// Whether a phone's keyboard leaves `window` little room beside the message.
 pub(crate) fn is_low(window: &Window) -> bool {
     Room::of(window) == Room::Page
         && window.viewport_size().height < LOW.to_pixels(window.rem_size())
+}
+
+/// Whether it is too low for a request that waits and the message under it. On
+/// a page under 30 rem wide the request's answers take two rows. A large phone
+/// has 27 rem above its keyboard, room for both.
+pub(crate) fn is_low_for_request(window: &Window) -> bool {
+    let (page, rem) = (window.viewport_size(), window.rem_size());
+    let is_narrow = page.width < Rems(30.).to_pixels(rem);
+    let is_under = page.height < Rems(24.).to_pixels(rem);
+    is_low(window) || (Room::of(window) == Room::Page && is_narrow && is_under)
 }
 
 /// Keeps Kit's notices, all of them, where they fit in `window`, which they
