@@ -824,20 +824,23 @@ mod tests {
     }
 
     // A change at the fake daemon need not produce a screen batch to wake wait_until.
+    fn wait_for_machine(app: &mut Headless, what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "waiting for {what}");
+            app.next_batch(Duration::from_millis(10));
+        }
+    }
+
     pub(super) fn wait_for_followers(
         app: &mut Headless,
         machine: &FakeMachine,
         session: &str,
         count: u64,
     ) {
-        let start = std::time::Instant::now();
-        while machine.followers(session) != count {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "waiting for {count} followers of {session}"
-            );
-            app.next_batch(Duration::from_millis(10));
-        }
+        wait_for_machine(app, &format!("{count} followers of {session}"), || {
+            machine.followers(session) == count
+        });
     }
 
     #[test]
@@ -941,14 +944,7 @@ mod tests {
         machine: &FakeMachine,
         stage: rho_mobile_core::Answers,
     ) {
-        let start = std::time::Instant::now();
-        while !machine.waiting(stage) {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "waiting for {stage:?}"
-            );
-            app.next_batch(Duration::from_millis(10));
-        }
+        wait_for_machine(app, &format!("{stage:?}"), || machine.waiting(stage));
     }
 
     #[test]
@@ -985,9 +981,7 @@ mod tests {
             app.wait_for("label:Opening")?;
             machine.release(stage);
             app.wait_for("label:Send")?;
-            app.wait_until("abandoned session detached", Duration::from_secs(5), |_| {
-                machine.followers("new-1") == 0
-            })?;
+            wait_for_followers(&mut app, &machine, "new-1", 0);
             let taken = stage == Answers::PromptAnswers;
             assert_eq!(machine.prompts("new-1"), u64::from(taken));
             assert_eq!(
@@ -1069,9 +1063,7 @@ mod tests {
         app.press("label:History")?;
         app.wait_for("id:composer")?;
         app.scroll("id:transcript", px(-100000.))?;
-        app.wait_until("earlier page", Duration::from_secs(5), |_| {
-            machine.history_waiting()
-        })?;
+        wait_for_machine(&mut app, "earlier page", || machine.history_waiting());
         let (selector, before) = (1..60)
             .find_map(|i| {
                 let selector = format!("text:Question {i}: what does this do?");
