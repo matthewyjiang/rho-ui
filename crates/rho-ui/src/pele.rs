@@ -21,7 +21,7 @@ mod quickjs;
 use std::collections::HashMap;
 
 #[cfg(target_family = "wasm")]
-pub(crate) use self::browser::{ask, draw, start};
+pub(crate) use self::browser::{ask, draw};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::quickjs::{ask, draw, start};
 

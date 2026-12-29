@@ -1,5 +1,5 @@
-//! pele in a browser, as the page's own JavaScript: [`start`] loads it
-//! into the page once, and [`draw`] calls it. A browser can't stop a
+//! pele in a browser, as the page's own JavaScript: the first [`draw`]
+//! loads it into the page, and each calls it. A browser can't stop a
 //! script that runs away, as `QuickJS`'s limits do off the browser, so a
 //! diagram that took pele that long would hang the page; pele draws each
 //! kind rho's prompt allows in milliseconds.
@@ -22,12 +22,6 @@ thread_local! {
     static RENDER: OnceCell<Option<Function>> = const { OnceCell::new() };
     /// Drawings already made, by source, as the engine keeps them.
     static DRAWN: RefCell<HashMap<String, Option<Arc<Drawing>>>> = RefCell::new(HashMap::new());
-}
-
-/// Loads pele into the page, so the first diagram doesn't wait for it.
-/// [`draw`] loads it too.
-pub(crate) fn start() {
-    render();
 }
 
 /// `pele.render`, loading pele first if need be. pele's build is strict

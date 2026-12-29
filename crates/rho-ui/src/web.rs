@@ -31,11 +31,11 @@ pub(crate) mod webp;
 
 pub(crate) use typing::follow_focus;
 
-use std::{borrow::Cow, rc::Rc, time::Duration};
+use std::{borrow::Cow, future::Future, rc::Rc, time::Duration};
 
 use futures::{
     channel::mpsc,
-    future::{join_all, select, Either},
+    future::{join_all, select, Either, RemoteHandle},
     FutureExt as _, StreamExt as _,
 };
 use gpui_kit::component::WindowExt as _;
@@ -139,11 +139,11 @@ pub(crate) fn main() {
     let notifier = Notifier::Page(PageNotifier::new(&token));
     let server = ServerTarget::new(origin, token, env!("CARGO_PKG_VERSION"));
     reload_on_new_token(&window);
-    // Now, as neither the graphics, the fonts nor the settings have a part in
-    // it. Dropped with `launch` if the graphics fail, which ends it.
-    let (connect, connecting) =
-        Daemon::connect(DaemonTarget::Server(server.clone())).remote_handle();
-    wasm_bindgen_futures::spawn_local(connect);
+    let connecting = begin(Daemon::connect(DaemonTarget::Server(server.clone())));
+    let state = begin({
+        let server = server.clone();
+        async move { shared_state(&server).await }
+    });
     let launch = LaunchConfig {
         plain: true,
         tab: Some(tab),
@@ -160,7 +160,7 @@ pub(crate) fn main() {
         notifier,
     };
     run(FONTS.into_iter().chain([MEDIUM_FONT]), async move |cx| {
-        let (db, settings, custom, news) = shared_state(&server).await;
+        let (db, settings, custom, news) = state.await;
         cx.update(|cx| {
             notifications::init(cx);
             tab::listen(cx);
@@ -174,6 +174,15 @@ pub(crate) fn main() {
         });
         follow_others(news, cx).await;
     });
+}
+
+/// Begins `load` now, as it needs neither the graphics nor the fonts. The
+/// handle gives what it loads, and dropped, as when the graphics fail, ends
+/// it.
+fn begin<T: 'static>(load: impl Future<Output = T> + 'static) -> RemoteHandle<T> {
+    let (load, handle) = load.remote_handle();
+    wasm_bindgen_futures::spawn_local(load);
+    handle
 }
 
 fn run(
@@ -250,14 +259,15 @@ async fn shared_state(
         folder,
     };
     let settings = Settings::shared(shared.settings, shared.writer);
-    // The page holds its writer while open, so this ends only if the server
-    // refused it a new connection.
     let done = shared.done;
     wasm_bindgen_futures::spawn_local(async move {
-        done.wait().await;
-        log::error!(
-            "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
-        );
+        // The page holds its writer while open, and lets it go if the graphics
+        // fail.
+        if !done.wait().await {
+            log::error!(
+                "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
+            );
+        }
     });
     (db, settings, custom, shared.news)
 }
