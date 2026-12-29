@@ -27,6 +27,11 @@ pub(crate) fn linked_id(url: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
+/// What [`linked_id`] finds, with its machine's name, if `url` has that.
+pub(crate) fn named_id(url: &str) -> Option<&str> {
+    url.strip_prefix(SCHEME).filter(|id| id.contains(':'))
+}
+
 /// The IDs of the sessions `source`, a message's Markdown, may link to.
 pub(super) fn linked_ids(source: &str) -> Vec<String> {
     source

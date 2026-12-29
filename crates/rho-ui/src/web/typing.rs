@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
 
+use super::files::{listen_to, page_app};
 use crate::keys::shortcut_amid_word;
 
 pub(super) fn init(cx: &mut App) {
@@ -23,6 +24,7 @@ pub(super) fn init(cx: &mut App) {
     listen(Rc::clone(&shift), Rc::clone(&heard));
     give_shortcuts(Rc::clone(&heard), cx);
     keep_ended_words(cx);
+    hear_typing(cx);
     cx.intercept_keystrokes(move |pressed, window, cx| {
         heard.set(true);
         if pressed.keystroke.key == "enter" && pressed.keystroke.key_char.is_none() {
@@ -101,6 +103,29 @@ fn keep_ended_words(cx: &App) {
     if let Err(error) = listening {
         log::error!("rho-ui: a tap amid a word may lose it: {error:?}");
     }
+}
+
+/// Tells the app of what is typed with no key GPUI hears, by an input method
+/// or an on-screen keyboard: as after a key, a link that waits gives way.
+fn hear_typing(cx: &App) {
+    let Some(page) = web_sys::window() else {
+        return;
+    };
+    let app = cx.to_async();
+    listen_to(&page, "beforeinput", move |_: web_sys::Event| {
+        let app = app.clone();
+        // Not amid an update, as in `keep_ended_words`.
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                let window = cx.windows().first().copied();
+                if let Some((window, app)) = window.zip(page_app(cx)) {
+                    let _ = window.update(cx, |_, window, cx| {
+                        app.update(cx, |app, cx| app.drop_restore(window, cx));
+                    });
+                }
+            });
+        });
+    });
 }
 
 /// Makes what `field` has half composed its text, where the caret stays.

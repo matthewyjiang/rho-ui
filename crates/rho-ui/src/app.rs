@@ -1945,7 +1945,7 @@ impl RhoApp {
             } => {
                 self.open_named(session, machine.as_deref(), panel.clone(), window, cx);
             }
-            SidebarEvent::PanelUsed => self.drop_restore(),
+            SidebarEvent::PanelUsed => self.drop_restore(window, cx),
             SidebarEvent::OpenBot(machine, seat) => {
                 self.open_bot_seat(machine, seat, |_, _, _, _| {}, window, cx);
             }
@@ -4811,6 +4811,24 @@ impl RhoApp {
             .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
     }
 
+    /// Says why session `id` can't open, which a message links without its
+    /// machine's name: it may be on any machine that is away.
+    fn not_listed(&self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        let machines = self.machines.read(cx);
+        let away: Vec<_> = (machines.iter())
+            .filter(|it| self.daemon(&it.id).is_none())
+            .map(|it| it.label.as_ref())
+            .collect();
+        if away.is_empty() {
+            return self.go_to_session(Some(id), cx);
+        }
+        let why = format!(
+            "It isn't in the session list: it may have been deleted, or be on a machine that isn't connected ({}).",
+            away.join(", ")
+        );
+        failure::tell_app("Couldn't open the session", why, cx);
+    }
+
     /// Opens session `id` as its row in the sidebar does, or says why not.
     fn go_to_session(&self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
         let why = match id {
@@ -4907,6 +4925,7 @@ impl RhoApp {
                     this.go_to_session(id.as_ref(), cx);
                 }
                 SessionEvent::GoToRow(id) => this.go_to_session(Some(id), cx),
+                SessionEvent::NotListed(id) => this.not_listed(id, cx),
                 SessionEvent::GoToSessionOn(on, id) => {
                     let machine = this.sidebar.read(cx).list().machine_of(on);
                     this.go_to_session(Some(&SessionKey::new(machine, id.clone())), cx);

@@ -6,8 +6,9 @@
 use std::{path::Path, rc::Rc, time::Duration};
 
 use gpui_kit::{
+    point, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
-    WindowVisibility,
+    MouseButton, WindowVisibility,
 };
 
 use rho_ui_core::{
@@ -947,6 +948,101 @@ fn a_link_waits_for_the_list_to_come() {
         is_visible(window, "session-local-dropped") && !app.reads_sessions()
     });
     assert_eq!(shown(&mut ui), begun);
+}
+
+/// An address's link that waits for the list takes nobody away from what they
+/// went on with: not from the session on screen, which the address names again,
+/// nor from the sidebar's filter in a page with nothing else open. A key there
+/// that goes nowhere leaves it, as does a look at a phone's sidebar.
+#[test]
+fn a_waiting_link_yields_to_someone_who_goes_on() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Goes {
+        InSession,
+        InFilter,
+        InSidebar,
+        Nowhere,
+    }
+    for goes in [
+        Goes::InSession,
+        Goes::InFilter,
+        Goes::InSidebar,
+        Goes::Nowhere,
+    ] {
+        let daemon = FakeDaemon::start(Script::default());
+        daemon.save_session("first", Path::new("/w/plain"), "first");
+        keep(&daemon, &["first"]);
+        let linked = || Some(SessionKey::local("linked"));
+        let asked = linked().filter(|_| goes != Goes::InSession);
+        let loads = asked.is_some();
+        let (tab, browser) = page_update::browser_tab_at(StateDb::in_memory(), asked);
+        let machines = Machines {
+            tab: Some(tab),
+            window: (goes == Goes::InSidebar).then(|| size(px(390.), px(844.))),
+            ..Machines::default()
+        };
+        if loads {
+            daemon.hold(Answers::SessionLists);
+        }
+        let mut ui = Harness::open_with("link-yields", daemon.target(), Some(daemon), machines);
+        if !loads {
+            ui.wait_until("the saved session", |window, _, app| {
+                is_visible(window, "session-local-first") && !app.reads_sessions()
+            });
+            ui.click("session-local-first");
+            ui.wait_for_session("its messages", |session| !session.is_replaying());
+            ui.fake().hold(Answers::SessionLists);
+        }
+        ui.fake()
+            .save_session("linked", Path::new("/w/plain"), "linked");
+        let app = ui.app.clone();
+        if !loads {
+            browser.address.replace(linked());
+            ui.act(|_, cx| app.update(cx, |app, cx| app.open_link(linked(), cx)));
+        }
+        ui.wait_for_daemon("the list asked for", |fake| {
+            fake.waiting(Answers::SessionLists) != 0
+        });
+        match goes {
+            Goes::InSession => {
+                ui.type_in("One more ");
+                ui.act(|window, cx| window.press("t", cx));
+            }
+            Goes::InFilter => {
+                // The field ends where the button beside it begins.
+                let button = ui.bounds_of("sidebar-filter");
+                let field = point(button.left() - px(60.), button.center().y);
+                link_menu::press(&mut ui, field, MouseButton::Left);
+                ui.act(|window, cx| {
+                    let search = app.read(cx).sidebar_search(cx);
+                    assert!(search.is_focused(window), "the press is in the search");
+                });
+            }
+            Goes::InSidebar => {
+                ui.click("toggle-sidebar");
+                ui.click("beside-side");
+            }
+            Goes::Nowhere => ui.act(|window, cx| window.press("t", cx)),
+        }
+        ui.fake().release(Answers::SessionLists);
+        ui.wait_until("the list", |_, _, app| !app.reads_sessions());
+        ui.settle();
+        let shown = ui.cx.update(|cx| {
+            let view = app.read(cx).active_session();
+            view.map(|view| view.read(cx).key())
+        });
+        let first = || Some(SessionKey::local("first"));
+        let (opens, named) = match goes {
+            Goes::InSession => (first(), first()),
+            Goes::InFilter => (None, linked()),
+            Goes::InSidebar | Goes::Nowhere => (linked(), linked()),
+        };
+        assert_eq!(shown, opens, "{goes:?}");
+        assert_eq!(*browser.address.borrow(), named, "{goes:?}");
+        if goes == Goes::InSession {
+            assert_eq!(ui.composer_text(), "One more t");
+        }
+    }
 }
 
 /// A list read again while a new title is typed changes the rows around

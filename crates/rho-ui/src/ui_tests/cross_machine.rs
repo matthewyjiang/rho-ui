@@ -5,7 +5,7 @@
 use rho_ui_core::{AwayReason, DaemonId, DaemonIdentity, LinkState};
 
 use super::*;
-use crate::{store::Key, time};
+use crate::{failure, store::Key, time};
 
 /// This machine's daemon, where the lead runs.
 fn workstation() -> DaemonId {
@@ -237,6 +237,59 @@ fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
         },
         db,
     )
+}
+
+/// A session a message links that isn't listed may be on a machine that is
+/// away, and the notice says so. A link that names its machine is told of that
+/// one alone, away or not. A notice of the same words replaces the one
+/// before, so saying what each should have said adds none.
+#[test]
+fn a_mention_of_a_machine_that_is_away_says_so() {
+    let mut ui = open_with_the_mac_away("mention-away", asleep(ago(3600)));
+    let app = ui.app.clone();
+    ui.wait_until("this machine's session", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("its messages", |session| !session.is_replaying());
+    ui.wait_until("the mac's state", |window, _, _| {
+        is_visible(window, "machine-asleep-mac")
+    });
+    // Another name for this machine, which is connected.
+    let online = LinkState::Online {
+        since: ago(60),
+        rtt_ms: None,
+    };
+    ui.fake().set_links(vec![
+        (DaemonIdentity::new(mac(), "mac"), asleep(ago(3600))),
+        (DaemonIdentity::new(workstation(), "here"), online),
+    ]);
+    advance_until(&mut ui, crate::app::LINKS_POLL, "the other name", |ui| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session");
+            let known = view.read(cx).session_targets(cx)(&"here:gone".into());
+            known.is_some()
+        })
+    });
+    let follow = |ui: &mut Harness, url: &str| {
+        ui.act(|_, cx| {
+            let view = app.read(cx).active_session().expect("a session");
+            view.update(cx, |view, cx| view.open_url(url.to_owned(), cx));
+        });
+    };
+    let links = [
+        ("gone", "It isn't in the session list: it may have been deleted, or be on a machine that isn't connected (mac)."),
+        ("mac:gone", "Not connected to mac"),
+        ("here:gone", "It isn't in the session list: it may have been deleted."),
+    ];
+    for (told, (id, why)) in links.into_iter().enumerate() {
+        follow(&mut ui, &format!("rho:session/{id}"));
+        assert_eq!(link_menu::notices(&mut ui), told + 1, "{id}");
+        ui.act(|window, cx| failure::tell("Couldn't open the session", why, window, cx));
+        assert_eq!(link_menu::notices(&mut ui), told + 1, "{id} says: {why}");
+    }
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("said");
 }
 
 /// rho-ui can't reach the mac. While this machine's link says it is

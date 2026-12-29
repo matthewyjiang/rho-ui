@@ -26,7 +26,8 @@ struct Saved {
     cwd: Option<PathBuf>,
 }
 
-/// What is to open once it can, until something else opens.
+/// What is to open once it can, until something else opens, or the user goes
+/// on ([`RhoApp::drop_restore`]).
 #[derive(Default)]
 pub(super) struct Waits {
     /// The session last on screen, which a press or a key drops.
@@ -40,9 +41,7 @@ struct Asked {
     /// [`MachineId::linked`].
     link: SessionKey,
     /// The window and the custom panel that asked, rather than the page's
-    /// address. The panel, if named, is to show there too. A press or a key
-    /// drops the link then, so that it takes neither the page nor the
-    /// keyboard from someone who went on meanwhile.
+    /// address. The panel, if named, is to show there too.
     panel: Option<(AnyWindowHandle, Option<String>)>,
 }
 
@@ -312,18 +311,22 @@ impl RhoApp {
         root: E,
         cx: &Context<'_, Self>,
     ) -> E {
-        let by_panel = (self.restore.link.as_ref()).is_some_and(|asked| asked.panel.is_some());
-        if !by_panel && self.restore.last.is_none() {
+        let link = self.restore.link.is_some();
+        if !link && self.restore.last.is_none() {
             return root;
         }
         // A second click, or a key held down, belongs to the first, which may
         // have asked for it.
-        let pressed = cx.listener(|this, press: &MouseDownEvent, _, _| {
+        let pressed = cx.listener(|this, press: &MouseDownEvent, window, cx| {
             if press.click_count < 2 {
-                this.drop_restore();
+                this.drop_restore(window, cx);
+                // The press may go into a field, once it gets there.
+                if this.restore.link.is_some() {
+                    cx.defer_in(window, |this, window, cx| this.drop_restore(window, cx));
+                }
             }
         });
-        let root = if by_panel {
+        let root = if link {
             // The root hears no press on what lies over it, such as a phone's
             // right panel or a custom panel's view, which may have asked.
             let hook = canvas(
@@ -340,18 +343,25 @@ impl RhoApp {
         } else {
             root.capture_any_mouse_down(pressed)
         };
-        root.capture_key_down(cx.listener(|this, key: &KeyDownEvent, _, _| {
+        root.capture_key_down(cx.listener(|this, key: &KeyDownEvent, window, cx| {
             if !key.is_held {
-                this.drop_restore();
+                this.drop_restore(window, cx);
             }
         }))
     }
 
-    /// The user goes on: what waits to open no longer does, but for what a
-    /// page's address asks for.
-    pub(super) fn drop_restore(&mut self) {
+    /// The user goes on: what waits to open no longer does, so that it takes
+    /// neither the page nor the keyboard from them. A link stays while there
+    /// is nothing to go on with, as in a page that loads by its address.
+    pub(crate) fn drop_restore(&mut self, window: &Window, cx: &App) {
         self.restore.last = None;
-        self.restore.link.take_if(|asked| asked.panel.is_some());
+        if self.has_room_to_reopen(window) || self.restore.link.take().is_none() {
+            return;
+        }
+        // With nothing on screen the address keeps it, for a reload.
+        if !matches!(self.pane, Pane::Empty) {
+            self.show_address(cx);
+        }
     }
 
     pub(super) fn remember_session(&self, cx: &App) {
@@ -442,7 +452,7 @@ impl RhoApp {
     fn has_room_to_reopen(&self, window: &Window) -> bool {
         matches!(self.pane, Pane::Empty)
             && self.limits.is_none()
-            && self.focus_handle.is_focused(window)
+            && (self.focus_handle.is_focused(window) || self.over_focus.is_focused(window))
     }
 
     /// Opens a page's session as `machine` connects: a big store's list
