@@ -89,13 +89,23 @@ impl Page {
                                     pair.show(Some(address.clone()))
                                 }))
                             }
-                            _ => {
+                            state => {
+                                let (label, _, _) = connection(&state);
                                 rows = rows.child(
-                                    text("Paired devices")
-                                        .text_size(BODY)
-                                        .text_color(quiet)
-                                        .py_4(),
-                                )
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .py_4()
+                                        .child(
+                                            text("Paired devices")
+                                                .text_size(BODY)
+                                                .text_color(quiet),
+                                        )
+                                        .child(text(label).text_size(SMALL).text_color(quiet)),
+                                );
                             }
                         }
                         let saved = m.saved;

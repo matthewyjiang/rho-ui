@@ -112,25 +112,7 @@ impl Pair {
     }
 
     fn row(self, machine: LiveMachine) -> impl IntoElement {
-        use ConnectionState::*;
-        let (label, glyph, color) = match machine.state {
-            Connected => (
-                "Connected",
-                asset!("rows/circle-check.svg"),
-                design::added(),
-            ),
-            Connecting => ("Connecting", asset!("rows/circle-dashed.svg"), quiet()),
-            Stalled | Reconnecting => ("Reconnecting", asset!("rows/circle-dashed.svg"), quiet()),
-            Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet()),
-            Failed {
-                failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
-            } => (
-                "Pair again",
-                asset!("rows/info.svg"),
-                AdaptiveColor::rgb(0xa35a00, 0xffbd68),
-            ),
-            Failed { .. } => ("Failed", asset!("icons/circle-x.svg"), design::removed()),
-        };
+        let (label, glyph, color) = connection(&machine.state);
         let saved = machine.saved;
         let row = view()
             .flex_row()
@@ -209,6 +191,28 @@ impl Pair {
                 }
             })
         });
+    }
+}
+
+fn connection(state: &ConnectionState) -> (&'static str, ImageAsset, AdaptiveColor) {
+    use ConnectionState::*;
+    match state {
+        Connected => (
+            "Connected",
+            asset!("rows/circle-check.svg"),
+            design::added(),
+        ),
+        Connecting => ("Connecting", asset!("rows/circle-dashed.svg"), quiet()),
+        Stalled | Reconnecting => ("Reconnecting", asset!("rows/circle-dashed.svg"), quiet()),
+        Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet()),
+        Failed {
+            failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
+        } => (
+            "Pair again",
+            asset!("rows/info.svg"),
+            AdaptiveColor::rgb(0xa35a00, 0xffbd68),
+        ),
+        Failed { .. } => ("Failed", asset!("icons/circle-x.svg"), design::removed()),
     }
 }
 
