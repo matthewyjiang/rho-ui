@@ -451,6 +451,16 @@ impl FakeMachine {
         );
     }
 
+    /// Hold a reply after the queue shows the new message.
+    pub fn hold_prompt_answers(&self) {
+        self.daemon.hold(Answers::PromptAnswers);
+    }
+
+    /// Release the replies held after the queue changed.
+    pub fn release_prompt_answers(&self) {
+        self.daemon.release(Answers::PromptAnswers);
+    }
+
     /// Holds prompts so a test can cut the connection before the reply.
     pub fn hold_prompts(&self) {
         self.daemon.hold(Answers::Prompts);

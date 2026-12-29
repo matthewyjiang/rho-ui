@@ -612,10 +612,27 @@ mod tests {
         app.press("id:send")?;
         app.wait_for("label:Stop")?;
         assert_eq!(machine.prompts("atlas"), 1);
+        machine.hold_prompt_answers();
         app.type_text("id:composer", "wait")?;
         app.press("id:send")?;
-        app.wait_for("label:Stop")?;
+        app.wait_for("text:wait")?;
+        app.type_text("id:composer", "My draft")?;
+        app.set_environment("background", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Background
+        })?;
+        machine.release_prompt_answers();
+        wait_for_followers(&mut app, &machine, "atlas", 0);
+        app.set_environment("foreground", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Active
+        })?;
+        wait_for_followers(&mut app, &machine, "atlas", 1);
+        app.wait_until("answer", Duration::from_secs(5), |s| {
+            s.enabled("id:send").unwrap_or(false)
+        })?;
+        assert_eq!(app.screen().input_text("id:composer")?, Some("My draft"));
+        assert_eq!(app.screen().count("text:wait")?, 1);
         assert_eq!(machine.steer_texts("atlas"), ["wait"]);
+        app.clear("id:composer")?;
         app.wait(Duration::from_millis(350))?;
         app.press("id:send")?;
         app.wait_for("label:Send")?;
@@ -628,7 +645,10 @@ mod tests {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
         })?;
         wait_for_followers(&mut app, &machine, "atlas", 1);
-        assert_eq!(app.screen().input_text("id:composer")?, Some("My draft"));
+        assert_eq!(
+            app.screen().input_text("id:composer")?,
+            Some("wait\n\nMy draft")
+        );
         Ok(())
     }
 

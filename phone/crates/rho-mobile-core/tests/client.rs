@@ -2192,93 +2192,124 @@ fn a_prompt_cut_mid_send_is_resent_once() {
     });
 }
 
+async fn withdraw(fake: &FakeDaemon) {
+    let (other, _events) = Daemon::connect(fake.target()).await.expect("second device");
+    let id = SessionId::from(TUI_SESSION);
+    let mut session = rho_ui_core::Session::new(id.clone());
+    session.attached(other.attach(&id, None).await.expect("follow"));
+    let waiting = &session.queue().messages[0];
+    other
+        .remove_queued(&id, &waiting.turn)
+        .await
+        .expect("take back");
+}
+
 /// Losing the answer after staging must not queue a second steer.
 #[test]
 fn a_steer_cut_mid_send_is_staged_once() {
-    let machine = Machine1::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    machine.fake.enable_uploads();
-    let client = Arc::new(Client::new());
-    client
-        .connect(&machine.machine(TOKEN))
-        .expect("a valid machine");
-    block_on(async {
-        connected(&client).await;
+    for (answers, withdrawn) in [
+        (Answers::Steers, false),
+        (Answers::PromptAnswers, false),
+        (Answers::PromptAnswers, true),
+    ] {
+        let machine = Machine1::start(Script {
+            tui_job: TuiJob::Running,
+            ..Script::default()
+        });
+        machine.fake.enable_uploads();
+        if matches!(answers, Answers::Steers) {
+            machine.fake.keep_no_steers();
+        }
+        let client = Arc::new(Client::new());
         client
-            .attach("devbox", TUI_SESSION)
-            .await
-            .expect("running session attaches");
-        let (_, timeline) = replaced(&client, TUI_SESSION).await;
-        let TurnState::Running { turn } = timeline.state else {
-            panic!("expected a running turn");
-        };
+            .connect(&machine.machine(TOKEN))
+            .expect("a valid machine");
+        block_on(async {
+            connected(&client).await;
+            client
+                .attach("devbox", TUI_SESSION)
+                .await
+                .expect("running session attaches");
+            let (_, timeline) = replaced(&client, TUI_SESSION).await;
+            let TurnState::Running { turn } = timeline.state else {
+                panic!("expected a running turn");
+            };
 
-        machine.fake.hold(Answers::Steers);
-        let sending = {
-            let client = Arc::clone(&client);
-            let original = turn.key.clone();
-            std::thread::spawn(move || {
-                block_on(client.steer(
+            machine.fake.hold(answers);
+            let sending = {
+                let client = Arc::clone(&client);
+                let original = turn.key.clone();
+                std::thread::spawn(move || {
+                    block_on(client.steer(
+                        "devbox",
+                        TUI_SESSION,
+                        "wait",
+                        Vec::new(),
+                        &PromptKey::new(),
+                        original,
+                    ))
+                })
+            };
+            until_fact("the steer is held", || machine.fake.waiting(answers) == 1).await;
+
+            client.suspend_now();
+            until(
+                &client,
+                "suspended without the answer",
+                |event| match event {
+                    ClientEvent::Connection {
+                        state: ConnectionState::Suspended,
+                        ..
+                    } => Some(()),
+                    _ => None,
+                },
+            )
+            .await;
+            machine.fake.release(answers);
+            if withdrawn {
+                withdraw(&machine.fake).await;
+            }
+
+            client.resume_now();
+            connected(&client).await;
+            until_fact("the resend answers", || sending.is_finished()).await;
+            let result = sending.join().unwrap();
+            if matches!(answers, Answers::PromptAnswers) {
+                assert_eq!(machine.fake.steers(TUI_SESSION).len(), 1);
+                if withdrawn {
+                    assert!(matches!(result, Err(ClientError::Busy { .. })));
+                } else {
+                    result.expect("Rho still has the message");
+                }
+                return;
+            }
+            result.expect("the resent steer answers");
+            assert_eq!(machine.fake.steers(TUI_SESSION).len(), 2);
+            assert_eq!(machine.fake.unread_steers(TUI_SESSION), 1);
+
+            // A different steer delayed before staging must not reach the next turn.
+            client
+                .stop("devbox", TUI_SESSION, Some(turn.clone()))
+                .await
+                .expect("stop");
+            client
+                .prompt("devbox", TUI_SESSION, "flaky", vec![], &PromptKey::new())
+                .await
+                .expect("start another turn");
+            let delayed = client
+                .steer(
                     "devbox",
                     TUI_SESSION,
                     "wait",
-                    Vec::new(),
+                    vec![],
                     &PromptKey::new(),
-                    original,
-                ))
-            })
-        };
-        until_fact("the steer is held", || {
-            machine.fake.waiting(Answers::Steers) == 1
-        })
-        .await;
-
-        client.suspend_now();
-        until(
-            &client,
-            "suspended without the answer",
-            |event| match event {
-                ClientEvent::Connection {
-                    state: ConnectionState::Suspended,
-                    ..
-                } => Some(()),
-                _ => None,
-            },
-        )
-        .await;
-        machine.fake.release(Answers::Steers);
-
-        client.resume_now();
-        connected(&client).await;
-        until_fact("the resend answers", || sending.is_finished()).await;
-        sending.join().unwrap().expect("the resent steer answers");
-        assert_eq!(machine.fake.steers(TUI_SESSION).len(), 2);
-        assert_eq!(machine.fake.unread_steers(TUI_SESSION), 1);
-
-        // A different steer delayed before staging must not reach the next turn.
-        client
-            .stop("devbox", TUI_SESSION, Some(turn.clone()))
-            .await
-            .expect("stop");
-        client
-            .prompt("devbox", TUI_SESSION, "flaky", vec![], &PromptKey::new())
-            .await
-            .expect("start another turn");
-        let delayed = client
-            .steer(
-                "devbox",
-                TUI_SESSION,
-                "wait",
-                vec![],
-                &PromptKey::new(),
-                turn.key,
-            )
-            .await;
-        assert!(matches!(delayed, Err(ClientError::Busy { .. })));
-        assert_eq!(machine.fake.unread_steers(TUI_SESSION), 0);
-    });
+                    turn.key,
+                )
+                .await;
+            assert!(matches!(delayed, Err(ClientError::Busy { .. })));
+            assert_eq!(machine.fake.unread_steers(TUI_SESSION), 0);
+        });
+    }
 }
 
 /// `suspend_now` closes without waiting for a prompt's answer, as when

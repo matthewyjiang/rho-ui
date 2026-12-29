@@ -16,14 +16,14 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
     },
     time::Duration,
 };
 
 use rho_ui_core::{
     session_list::Activity, Answer, BridgeAddress, BridgeTarget, Capability, Continuity, Cursor,
-    Daemon, DaemonError, DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, Form, Kind,
+    Daemon, DaemonError, DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, During, Form, Kind,
     NewSessionMark, RunState, Session, SessionId, SessionKey, SurfaceActionError, TurnInstant,
 };
 use tokio::{
@@ -81,14 +81,14 @@ impl fmt::Debug for Machine {
 /// rather than a record: rho-ui-core's key is opaque, and the app only
 /// holds it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Object)]
-pub struct PromptKey(rho_ui_core::PromptKey);
+pub struct PromptKey(rho_ui_core::PromptKey, Arc<OnceLock<bool>>);
 
 #[uniffi::export]
 impl PromptKey {
     /// A key no other prompt has.
     #[uniffi::constructor]
     pub fn new() -> Self {
-        Self(rho_ui_core::PromptKey::generate())
+        Self(rho_ui_core::PromptKey::generate(), Arc::default())
     }
 }
 
@@ -787,6 +787,33 @@ impl Client {
         Ok(())
     }
 
+    /// Whether Rho still knows a kept message after losing its reply.
+    ///
+    /// # Errors
+    /// When the machine cannot answer, keep the original submission.
+    pub async fn steer_known(
+        &self,
+        machine: &str,
+        session: &str,
+        key: &PromptKey,
+    ) -> Result<bool, ClientError> {
+        Ok(self
+            .daemon(machine)?
+            .prompt_known(&SessionId::from(session), &key.0)
+            .await?
+            .is_some())
+    }
+
+    /// Whether a steer now goes into the session queue. A pending switch
+    /// must go before the next turn, so its steers use the current turn only.
+    pub fn keeps_steers(&self, machine: &str, session: &str) -> bool {
+        self.daemon(machine)
+            .is_ok_and(|daemon| daemon.info().keeps_steers())
+            && !self
+                .session_settings(machine, session)
+                .is_some_and(|s| s.waiting)
+    }
+
     /// Whether machine `machine`'s daemon takes attachments in a steer.
     /// Disconnected, or unknown, reads as not taking them.
     pub fn steers_with_attachments(&self, machine: &str) -> bool {
@@ -795,11 +822,10 @@ impl Client {
     }
 
     /// Adds `text` and `attachments` to the running turn of `session`,
-    /// which reads it at its next model request. One the connection cuts
-    /// off goes again once the session is followed again, until the daemon
-    /// answers or the session is let go. Reuse `key` and the original
-    /// turn for another try. Only daemons advertising `steer_retries`
-    /// recognize the retry. A session not followed gets one attempt.
+    /// which reads it at its next model request. After a cut, asks about a
+    /// message the daemon keeps, never resends it. With an older daemon or
+    /// a pending model change, retries the original steer instead. Reuse
+    /// `key` and the original turn for another try.
     ///
     /// # Errors
     ///
@@ -826,6 +852,9 @@ impl Client {
         let prompt = prompt_for(text, attachments)?;
         let turn = turn.as_ref().map(|key| &key.0);
         let followed = link.state().writable(session)?;
+        let switching = self
+            .session_settings(machine, session)
+            .is_some_and(|s| s.waiting);
         let sent = link
             .send_with_retry(machine, session, followed, |daemon| {
                 let (id, prompt) = (id.clone(), prompt.clone());
@@ -840,15 +869,31 @@ impl Client {
                             }));
                         }
                     }
+                    // Stay on the original path, even across a change of daemon or model.
+                    let keep = daemon.info().keeps_steers() && !switching;
+                    let first = key.1.set(keep).is_ok();
+                    if key.1.get() == Some(&true) {
+                        if first {
+                            daemon
+                                .prompt_during(&id, &prompt, &key.0, During::Steer)
+                                .await?;
+                        } else if daemon.prompt_known(&id, &key.0).await?.is_none() {
+                            return Ok(SendOutcome::Refused(ClientError::Busy {
+                                message: "Message no longer queued".into(),
+                            }));
+                        }
+                        return Ok(SendOutcome::Sent(None));
+                    }
                     daemon
                         .steer(&id, &prompt, &key.0, turn)
                         .await
-                        .map(SendOutcome::Sent)
+                        .map(|sent| SendOutcome::Sent(Some(sent)))
                 }
             })
             .await?;
         let sent = match sent {
-            SendOutcome::Sent(sent) => sent,
+            SendOutcome::Sent(Some(sent)) => sent,
+            SendOutcome::Sent(None) => return Ok(()),
             SendOutcome::Refused(error) => return Err(error),
         };
         if let Some(open) = link.state().sessions.get_mut(session) {
@@ -857,7 +902,7 @@ impl Client {
         Ok(())
     }
 
-    /// Stops `session`'s running turn, if any.
+    /// Stops `session`'s running turn, if any. Returns unread text for the draft.
     ///
     /// # Errors
     ///
@@ -868,20 +913,87 @@ impl Client {
         machine: &str,
         session: &str,
         shown: Option<crate::RunningTurn>,
-    ) -> Result<(), ClientError> {
+    ) -> Result<String, ClientError> {
         let link = self.inner.machine(machine)?;
+        let mut changes = link.changes.subscribe();
         let (daemon, _write) = link.daemon_for_write(machine)?;
-        link.state().writable(session)?;
+        let followed = link.state().writable(session)?;
         let shown = match shown {
             Some(turn) => turn,
             None => match self.timeline(machine, session)?.state {
                 crate::TurnState::Running { turn } | crate::TurnState::NeedsYou { turn } => turn,
-                _ => return Ok(()),
+                _ => return Ok(String::new()),
             },
         };
         let turn = shown.key.as_ref().map(|key| &key.0);
-        daemon.cancel(&SessionId::from(session), turn).await?;
-        Ok(())
+        let id = SessionId::from(session);
+        daemon.cancel(&id, turn).await?;
+        let Some(turn) =
+            turn.filter(|_| daemon.info().keeps_steers() && followed != SendSession::Loose)
+        else {
+            return Ok(String::new());
+        };
+        // Cancellation answers before the turn ends. A later turn may
+        // already have started, in which case this stop held nothing.
+        let turns: Vec<_> = loop {
+            {
+                let mut state = link.state();
+                if state.writable(session)? != followed || state.daemon.is_none() {
+                    return Err(ClientError::Closed);
+                }
+                let current = &state.open(session)?.session;
+                if current.running_turn().or(current.ended_turn()) != Some(turn) {
+                    return Ok(String::new());
+                }
+                let queue = current.queue();
+                if current.ended_turn() == Some(turn) && (queue.held || queue.messages.is_empty()) {
+                    break queue
+                        .messages
+                        .iter()
+                        .filter(|m| m.steer && m.from.is_none() && m.attachments == 0)
+                        .map(|m| m.turn.clone())
+                        .collect();
+                }
+            }
+            changes.changed().await.map_err(|_| ClientError::Closed)?;
+        };
+        let mut draft = rho_ui_core::Prompt::default();
+        let turn_id = turn;
+        for turn in turns {
+            // The queue only lists a one-line excerpt. Leave anything the
+            // composer can't represent with the session.
+            let Ok(message) = daemon.read_queued(&id, &turn).await else {
+                continue;
+            };
+            if !message.attachments().is_empty() {
+                continue;
+            }
+            match daemon.remove_queued(&id, &turn).await {
+                Ok(rho_ui_core::Unqueued::Removed) => draft.append(message),
+                Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
+                    // A lost removal reply can leave the message on Rho.
+                    // Check the new attachment before putting it in the draft.
+                    if let Ok((_new, _lease)) = link
+                        .send_ready(machine, session, followed, &mut changes)
+                        .await
+                    {
+                        let mut state = link.state();
+                        if let Ok(open) = state.open(session) {
+                            let current = &open.session;
+                            if current.ended_turn() == Some(turn_id)
+                                && current.running_turn().is_none()
+                                && !current.queue().messages.iter().any(|m| m.turn == turn)
+                            {
+                                draft.append(message);
+                            }
+                        }
+                    }
+                    break;
+                }
+                _ => (),
+            }
+        }
+        Ok(draft.into_parts().0)
     }
 
     /// Answers request `input` of attached `session` with `reply`. A
@@ -3146,8 +3258,17 @@ impl MachineLink {
                     }
                 }
                 self.change_open(inner, session.as_str(), |open| {
+                    let was_busy = open.session.state().is_busy();
+                    let held = open.session.queue().held;
+                    let empty = open.session.queue().messages.is_empty();
                     if let Some(index) = open.session.apply(update) {
                         open.transcript.touch(index);
+                    }
+                    if was_busy != open.session.state().is_busy()
+                        || held != open.session.queue().held
+                        || empty != open.session.queue().messages.is_empty()
+                    {
+                        self.touch();
                     }
                 });
             }
@@ -3493,14 +3614,24 @@ impl Open {
         let continuable = self.continues;
         let queue = session.queue();
         Composing {
-            queued: queue.messages.first().map(|next| {
-                let status =
-                    queue
-                        .problem
-                        .as_deref()
-                        .unwrap_or(if queue.held { "Held" } else { "Queued" });
-                format!("{status} ({}): {}", queue.messages.len(), next.text)
-            }),
+            waiting: queue
+                .messages
+                .iter()
+                .filter(|m| m.steer && m.from.is_none())
+                .map(|m| m.text.clone())
+                .collect(),
+            queued: queue
+                .messages
+                .iter()
+                .find(|m| !m.steer && m.from.is_none())
+                .map(|next| {
+                    let status = queue.problem.as_deref().unwrap_or(if queue.held {
+                        "Held"
+                    } else {
+                        "Queued"
+                    });
+                    format!("{status} ({}): {}", queue.messages.len(), next.text)
+                }),
             writer: match self.writer {
                 Writer::Person | Writer::Joining { .. } => SessionWriter::Person,
                 Writer::Run => SessionWriter::Run {
