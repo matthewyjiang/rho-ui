@@ -339,7 +339,9 @@ fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed
         .unwrap();
     let photo = restart().pending().pop().unwrap();
     assert!(restart().restore(&target()).1);
-    restart().confirm(&photo).unwrap();
+    restart().return_held(&target(), "held").unwrap();
+    assert!(restart().restore(&target()).1);
+    assert_eq!(restart().confirm(&photo).as_deref(), Some("held"));
     assert!(!restart().restore(&target()).1);
     restart()
         .sending(&target(), "Earlier", &send.key, "", true, false)

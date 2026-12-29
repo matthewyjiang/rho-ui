@@ -359,10 +359,24 @@ impl Open {
         if stop {
             spawn(async move {
                 match client.stop(&m, &id, turn).await {
-                    Ok(restored) => {
+                    Ok(restored) if !restored.is_empty() => {
                         self.give_back(restored);
-                        self.save(&self.draft.get());
+                        if self.untouched.get() && self.attachments.missing.get() {
+                            if client.machine_pairing(&m) == self.pairing
+                                && (crate::saved::BoxId::Session {
+                                    machine: m,
+                                    session: id,
+                                })
+                                .return_held(&self.draft.get())
+                                .is_err()
+                            {
+                                self.error.set("Couldn’t save draft".into());
+                            }
+                        } else {
+                            self.save(&self.draft.get());
+                        }
                     }
+                    Ok(_) => (),
                     Err(error) => self.failed(error),
                 }
                 self.busy.set(false);

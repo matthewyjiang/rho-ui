@@ -57,6 +57,10 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.settle(self, send, accepted))
     }
 
+    pub fn return_held(&self, text: &str) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.return_held(self, text))
+    }
+
     pub fn save(&self, text: &str, attached: bool) -> Result<(), ()> {
         store().map_or(Ok(()), |s| s.write(self, text, attached, None))
     }
@@ -381,7 +385,7 @@ impl Store {
             self.with(|drafts| {
                 if let Some(pending) = drafts
                     .iter_mut()
-                    .find(|d| *d == draft)
+                    .find(|d| d.target == draft.target && d.pending == draft.pending)
                     .and_then(|d| d.pending.as_mut())
                 {
                     pending.live = true;
@@ -393,12 +397,24 @@ impl Store {
         self.confirm(draft)
     }
 
+    fn return_held(&self, target: &BoxId, text: &str) -> Result<(), ()> {
+        self.change(|drafts| {
+            if let Some(row) = drafts.iter_mut().find(|d| &d.target == target) {
+                row.text = text.to_owned();
+            }
+        })
+    }
+
     fn confirm(&self, draft: &Draft) -> Option<String> {
         let mut result = None;
         self.change(|drafts| {
-            if let Some(index) = drafts.iter().position(|d| d == draft) {
-                result = Some(draft.text.clone());
-                if draft.text.is_empty() && !draft.attached {
+            if let Some(index) = drafts
+                .iter()
+                .position(|d| d.target == draft.target && d.pending == draft.pending)
+            {
+                let current = &drafts[index];
+                result = Some(current.text.clone());
+                if current.text.is_empty() && !current.attached {
                     drafts.remove(index);
                 } else {
                     drafts[index].pending = None;
