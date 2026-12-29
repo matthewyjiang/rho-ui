@@ -33,6 +33,23 @@ impl FakeDaemon {
         shell.changed.notify_waiters();
     }
 
+    /// Leave a final status for the next reader, as when a job finishes offline.
+    /// # Panics
+    /// If `id` isn't a kept shell on this machine.
+    pub fn exit_shell(&self, id: &str) {
+        let mut state = self.service.lock();
+        let shell = state.host.shells.script(id);
+        lock(&shell.output).end = Some(rho_protocol::HostStreamEnd::exited(0));
+        shell.changed.notify_waiters();
+    }
+
+    /// Forget a shell and its output, as after the detached lifetime passes.
+    pub fn expire_shell(&self, id: &str) {
+        if let Some(shells) = self.service.lock().host.shells.kept.as_mut() {
+            shells.end(id);
+        }
+    }
+
     /// Simulate a burst that pushed the reader behind the retained window.
     /// # Panics
     /// If `id` isn't a kept shell on this machine.
@@ -78,6 +95,7 @@ pub(in crate::fake_daemon) struct Shells {
 
 #[derive(Debug, Default)]
 struct Output {
+    end: Option<rho_protocol::HostStreamEnd>,
     first: u64,
     bytes: Vec<u8>,
 }
@@ -167,12 +185,14 @@ impl Shells {
                         .attachment
                         .as_ref()
                         .is_some_and(|a| !a.closed.is_finished());
-                    ListedShell::new(
+                    let mut row = ListedShell::new(
                         shell.info.clone(),
                         shell.cwd.clone(),
                         shell.opened_at,
                         attached,
-                    )
+                    );
+                    row.end.clone_from(&lock(&shell.output).end);
+                    row
                 })
                 .collect(),
         )
@@ -211,7 +231,13 @@ impl Shell {
                 let rest = output
                     .bytes
                     .get(usize::try_from(at - output.first).ok()?..)?;
-                (!rest.is_empty()).then(|| (at, rest[..rest.len().min(max)].to_vec(), None))
+                let end = if rest.len() <= max {
+                    output.end.clone()
+                } else {
+                    None
+                };
+                (!rest.is_empty() || end.is_some())
+                    .then(|| (at, rest[..rest.len().min(max)].to_vec(), end))
             },
         )?;
         self.attachment = Some(Attachment {
