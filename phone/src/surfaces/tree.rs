@@ -286,12 +286,12 @@ fn picture(
         }
     });
     frame
+        .accessibility_label(description.clone())
         .justify_center()
         .child(dynamic(move || match source.get() {
             Some(src) => image(src)
                 .size_full()
                 .object_fit(mode)
-                .accessibility_label(description.clone())
                 .on_error(move |_: &str| source.set(None))
                 .into_element(),
             None => note(description.clone()),

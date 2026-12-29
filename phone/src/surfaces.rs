@@ -192,7 +192,7 @@ impl Cards {
                     button()
                         .accessibility_label(format!("View {title}"))
                         .on_press(move || {
-                            list.scroll_to_index(index, relative(0.5), px(0.), !reduce_motion())
+                            list.scroll_to_index(index, percentage(0.5), px(0.), !reduce_motion())
                         })
                         .flex_row()
                         .items_center()
