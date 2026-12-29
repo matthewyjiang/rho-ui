@@ -187,11 +187,12 @@ impl Pair {
             return;
         }
         let target = self.expected.get();
+        let before = live.machines().get();
         self.step.set(Step::Pairing);
         // Keep the redemption alive if the user swipes back before it finishes.
         self.owner.run(move || {
             spawn(async move {
-                let result = redeem(target.as_deref(), clipboard_text().await).await;
+                let result = redeem(live, &before, target.as_deref(), clipboard_text().await).await;
                 let current = self.expected.get() == target;
                 match result {
                     Ok((machine, token)) => {
@@ -275,6 +276,8 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> impl IntoElemen
 }
 
 async fn redeem(
+    live: Live,
+    before: &[LiveMachine],
     expected: Option<&str>,
     code: String,
 ) -> Result<(machines::SavedMachine, String), &'static str> {
@@ -287,6 +290,14 @@ async fn redeem(
     let paired = rho_mobile_core::pair(code, "iPhone".into(), client)
         .await
         .map_err(problem)?;
+    // Redemption outlives the sheet, not a removal during the network call.
+    if let Some(previous) = before.iter().find(|m| m.saved.address == paired.address)
+        && !live
+            .machines()
+            .with(|rows| rows.iter().any(|m| m.saved.id == previous.saved.id))
+    {
+        return Err("Machine removed.");
+    }
     let saved = machines::keep(&paired).map_err(|_| "Couldn't save the machine.")?;
     Ok((saved, paired.token))
 }
