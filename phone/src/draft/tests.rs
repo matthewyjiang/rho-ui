@@ -184,13 +184,19 @@ fn waiting_can_move_to_another_machine_only_by_picking_a_project() -> Result<(),
         assert!(!app.screen().matches("label:Browse Laptop")?);
         app.back()?;
         app.wait_for_gone("label:Project", Duration::from_secs(5))?;
-        app.wait_for("text:Waiting for Laptop")?;
-        app.press("id:project")?;
+        if removed {
+            app.wait_for_gone("text:Waiting for Laptop", Duration::from_secs(5))?;
+            assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+        } else {
+            app.wait_for("text:Waiting for Laptop")?;
+            app.press("id:project")?;
+            app.wait_for("label:survey · Desk")?;
+            app.press("label:survey · Desk")?;
+            app.wait_for_gone("label:Project", Duration::from_secs(5))?;
+        }
         app.wait_for("label:survey · Desk")?;
-        app.press("label:survey · Desk")?;
-        app.wait_for_gone("label:Project", Duration::from_secs(5))?;
-        app.wait_for("label:survey · Desk")?;
-        assert_eq!(app.screen().input_text("id:composer")?, Some("flaky"));
+        let expected = if removed { "" } else { "flaky" };
+        assert_eq!(app.screen().input_text("id:composer")?, Some(expected));
         app.type_text("id:composer", " revised")?;
         assert!(
             app.screen()
