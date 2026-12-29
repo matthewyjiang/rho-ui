@@ -79,38 +79,70 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
-    let closing = stored(None::<Spawned<()>>);
-    let opening = signal(false);
-    let visit = move |machine: String,
-                      id: String,
-                      title: String,
-                      bot: Option<rho_mobile_core::ListBotKind>| {
-        opening.set(true);
+    #[derive(Clone, PartialEq)]
+    struct Visit {
+        machine: String,
+        pairing: u64,
+        id: String,
+        title: String,
+        bot: Option<rho_mobile_core::ListBotKind>,
+    }
+    let closing = signal(false);
+    let pending = signal(None::<Visit>);
+    let visit = move |machine: String, id, title, bot| {
         dismiss_keyboard();
+        pending.set(
+            live.client
+                .get_untracked()
+                .machine_pairing(&machine)
+                .map(|pairing| Visit {
+                    machine,
+                    pairing,
+                    id,
+                    title,
+                    bot,
+                }),
+        );
+    };
+    // Close once, then open just the most recent destination, on its original pairing.
+    effect(move || {
+        if closing.get() {
+            return;
+        }
+        let Some(request) = pending.get() else { return };
         owner.run(|| {
             spawn(async move {
-                if let Some(task) = closing.with(Option::take) {
-                    task.await;
-                }
-                opening.set(false);
-                let client = live.client.get();
-                let Some(pairing) = client.machine_pairing(&machine) else {
+                let client = live.client.get_untracked();
+                let Visit {
+                    ref machine,
+                    pairing,
+                    ..
+                } = request;
+                if pending.get_untracked().as_ref() != Some(&request) {
                     return;
-                };
+                }
+                if client.machine_pairing(machine) != Some(pairing) {
+                    pending.set(None);
+                    return;
+                }
                 use rho_mobile_core::ListBotKind;
-                let Ok(id) = (match bot {
-                    Some(ListBotKind::Chat { id, .. }) => client.open_bot(&machine, id).await,
+                let id = match request.bot.clone() {
+                    Some(ListBotKind::Chat { id, .. }) => client.open_bot(machine, id).await,
                     Some(ListBotKind::Channel {
                         open_channel_id: Some(channel),
                         owner,
-                    }) => client.open_bot_channel(&machine, &channel, owner).await,
-                    _ => Ok(id),
-                }) else {
-                    return;
+                    }) => client.open_bot_channel(machine, &channel, owner).await,
+                    _ => Ok(request.id.clone()),
                 };
-                if page.get().is_some() || client.machine_pairing(&machine) != Some(pairing) {
+                if pending.get_untracked().as_ref() != Some(&request) {
                     return;
                 }
+                pending.set(None);
+                let Ok(id) = id else { return };
+                if page.get().is_some() || client.machine_pairing(machine) != Some(pairing) {
+                    return;
+                }
+                let Visit { machine, title, .. } = request;
                 let open = sessions.with(|map| {
                     *map.entry((pairing, machine.clone(), id.clone()))
                         .or_insert_with(|| {
@@ -123,9 +155,9 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 open.attach().await;
             });
         });
-    };
+    });
     let open = move |row: rho_mobile_core::ListRow| {
-        if !row.heard_only && page.get().is_none() && !opening.get() {
+        if !row.heard_only && page.get().is_none() && pending.get().is_none() {
             visit(row.machine, row.id, row.title, row.bot);
         }
     };
@@ -151,12 +183,19 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         page.set(Some(Page::Settings));
     };
     let back = move || {
+        pending.set(None);
         if page.get() == Some(Page::New) {
             draft.leave();
         } else if let Some(open) = live.open.get() {
             live.client.get().off_screen();
             live.open.set(None);
-            closing.with(|task| *task = Some(owner.run(|| spawn(open.close()))));
+            closing.set(true);
+            owner.run(|| {
+                spawn(async move {
+                    open.close().await;
+                    closing.set(false);
+                })
+            });
         }
         page.set(None);
     };
@@ -179,13 +218,15 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         pair.dismiss();
         shell.set(false);
         if let Some(open) = live.open.get_untracked() {
-            if destination
-                .as_ref()
-                .is_some_and(|d| open.matches(&d.machine, &d.session))
+            surfaces::page::leave(open);
+            if let Some(d) = &destination
+                && let Some(pairing) = live.client.get_untracked().machine_pairing(&d.machine)
+                && sessions.with(|map| {
+                    map.get(&(pairing, d.machine.clone(), d.session.clone())) == Some(&open)
+                })
             {
                 return;
             }
-            surfaces::page::leave(open);
         }
         dismiss_keyboard();
         back();

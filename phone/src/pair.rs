@@ -63,6 +63,7 @@ impl Pair {
 
     #[cfg(any(test, target_os = "ios"))]
     pub(crate) fn dismiss(self) {
+        self.machine.close();
         self.showing.set(false);
     }
 

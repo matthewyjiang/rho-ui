@@ -155,8 +155,14 @@ mod tests {
             SurfacePushContent::new(SessionId::new("atlas"), "Release", "Deploy a service");
         let form = seal_surface_push(&public, &content).expect("seal form");
         if !props.removed {
-            assert!(send.try_send(press(&sealed)).is_ok());
+            assert!(send.try_send(press(&form)).is_ok());
+            let _ = send.force_send(press(&sealed));
         }
+        let mut key_for_other_pairing = [0; 32];
+        getrandom::fill(&mut key_for_other_pairing).expect("test randomness");
+        let other = StaticSecret::from(key_for_other_pairing);
+        let other = URL_SAFE_NO_PAD.encode(PublicKey::from(&other).as_bytes());
+        let wrong = seal_push(&other, &request).expect("seal for another pairing");
         let server = FakeMachine::start();
         server.save_session("atlas", "Release");
         server.save_session("survey", "Survey");
@@ -167,6 +173,7 @@ mod tests {
         let actions = stored([
             ("request", press(&sealed)),
             ("form", press(&form)),
+            ("wrong pairing", press(&wrong)),
             (
                 "unreadable",
                 envelope(&serde_json::json!({"session":"survey","machine":"desk"})),
@@ -207,15 +214,26 @@ mod tests {
         let mut app = launch(false);
         app.wait_for("id:composer")?;
         app.wait_for("text:Survey")?;
-        app.press("label:form")?;
-        app.wait_for("text:Release")?;
+        app.press("label:Back")?;
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
         app.wait_for("id:composer")?;
         app.type_text("id:composer", "ui")?;
         app.press("id:send")?;
         app.wait_for("label:Answer Deploy a service")?;
+        app.press("label:request")?;
+        app.wait_for("text:Survey")?;
+        app.wait_for("id:composer")?;
+        app.press("label:form")?;
+        app.wait_for("text:Release")?;
+        app.wait_for("label:Answer Deploy a service")?;
         app.press("label:Answer Deploy a service")?;
         app.wait_for("label:Service")?;
         app.press("label:unreadable")?;
+        app.wait_for("label:Settings")?;
+        app.press("label:Survey")?;
+        app.wait_for("id:composer")?;
+        app.press("label:wrong pairing")?;
         app.wait_for("label:Settings")?;
         app.wait_for("label:Survey")
     }

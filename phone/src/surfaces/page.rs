@@ -470,18 +470,15 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
                 ),
         )
     });
-    nav_page()
-        .header_visible(false)
-        .on_dismiss(back)
-        .child(
-            view()
-                .flex_1()
-                .bg(|| theme().background)
-                .pt_safe_area()
-                .pb_keyboard()
-                .child(crate::header(heading, back, None))
-                .child(body),
-        )
+    nav_page().header_visible(false).on_dismiss(back).child(
+        view()
+            .flex_1()
+            .bg(|| theme().background)
+            .pt_safe_area()
+            .pb_keyboard()
+            .child(crate::header(heading, back, None))
+            .child(body),
+    )
 }
 
 fn actions(node: &Node) -> bool {
