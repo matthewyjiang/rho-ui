@@ -313,8 +313,9 @@ pub enum Messaging {
 
 impl super::Machines {
     fn messaging(&self, machine: &str, session: &str) -> Messaging {
-        if let Some(crate::bot_chat::Seat::Channel(name)) = self.bots.seat(machine, session) {
-            Messaging::Channel(Some(name))
+        if let Some(crate::bot_chat::Seat::Channel(Some(header))) = self.bots.seat(machine, session)
+        {
+            Messaging::Channel(Some(header.name))
         } else if self.sessions.in_channel(machine, session) {
             Messaging::Channel(None)
         } else if self.bots.roster_read(machine)

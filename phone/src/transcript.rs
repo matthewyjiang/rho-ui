@@ -83,7 +83,7 @@ fn message(row: &TimelineRow) -> Option<(u32, bool)> {
 enum Item {
     Row(TimelineRow, Option<String>),
     Chat(BotChatRow),
-    Activity(rho_mobile_core::BotChatActivity),
+    Loading,
     Failed(String),
     Stopped,
     Waiting(String),
@@ -97,7 +97,8 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
     match &t.state {
         TurnState::Failed { message } => Some(Item::Failed(message.clone())),
         TurnState::Cancelled => Some(Item::Stopped),
-        _ => chat.activity.map(Item::Activity),
+        _ => (chat.activity == Some(rho_mobile_core::BotChatActivity::Loading))
+            .then_some(Item::Loading),
     }
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
         .flex_1()
         .child(messages(open, handle, false))
         .child(open.surfaces.waiting(open, handle))
+        .child(crate::bot_chat::activity(open))
         .child(crate::panel(
             open.details,
             "Details",
@@ -229,10 +231,17 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         open.surfaces.row(open, &surface, &call)?
                     }
                     Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps)?,
-                    Item::Activity(activity) => crate::bot_chat::activity(activity),
+                    Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
-                        line(Icon::Failed, format!("Failed · {message}")).into_element()
+                        let label = format!("Failed · {message}");
+                        if !details
+                            && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
+                        {
+                            crate::bot_chat::failure(label)
+                        } else {
+                            line(Icon::Failed, label).into_element()
+                        }
                     }
                     Item::Waiting(message) => view()
                         .flex_row()
@@ -466,24 +475,28 @@ fn bubble(markdown: String) -> impl IntoElement {
             .py(SIBLING)
             .rounded(px(12.0))
             .bg(move || theme().muted)
-            .child(
-                text_view()
-                    .markdown(markdown)
-                    .options(nsh_base::MarkdownOptions {
-                        preserve_line_breaks: true,
-                        ..Default::default()
-                    })
-                    .selectable(true)
-                    .text_size(BODY)
-                    .line_height(SMALL_LINE)
-                    .text_color(ink),
-            ),
+            .child(personal(markdown)),
     )
+}
+
+pub(crate) fn personal(markdown: String) -> impl IntoElement {
+    text_view()
+        .markdown(markdown)
+        .links(nsh_base::TextViewLinks::Open)
+        .options(nsh_base::MarkdownOptions {
+            preserve_line_breaks: true,
+            ..Default::default()
+        })
+        .selectable(true)
+        .text_size(BODY)
+        .line_height(SMALL_LINE)
+        .text_color(ink)
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
     text_view()
         .markdown(markdown)
+        .links(nsh_base::TextViewLinks::Open)
         .selectable(true)
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),
@@ -732,6 +745,7 @@ mod tests {
             text: text.into(),
         };
         let post = |entry, text: &str, arrived| BotChatRow::Post {
+            at: None,
             entry,
             text: text.into(),
             mentions: String::new(),
@@ -742,6 +756,7 @@ mod tests {
                 let mut rows = vec![post(1, "Earlier post", false)];
                 if sent {
                     rows.push(BotChatRow::Person {
+                        at: None,
                         entry: 80,
                         text: "Question".into(),
                         images: vec![],
@@ -752,6 +767,7 @@ mod tests {
                     rows.push(post(82, "Answer", true));
                 }
                 BotChat {
+                    header: None,
                     rows,
                     activity: None,
                 }

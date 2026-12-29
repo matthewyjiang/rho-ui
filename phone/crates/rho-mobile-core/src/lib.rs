@@ -89,9 +89,9 @@ pub use surface::{
 #[cfg(feature = "test-support")]
 pub use testing::{recorded_timeline, FakeDevice, FakeMachine};
 pub use timeline::{
-    running_text, took_text, BadEnding, BotChat, BotChatActivity, BotChatRow, BotReaction,
-    Composing, ContextUse, DeferredOutput, DiscordChatLine, FileDiff, NoticeLine, RowSpan,
-    RunningTurn, SearchLine, SessionTimeline, SessionWriter, TextRange, TimelineChange,
+    running_text, took_text, BadEnding, BotChat, BotChatActivity, BotChatRow, BotHeader,
+    BotReaction, Composing, ContextUse, DeferredOutput, DiscordChatLine, FileDiff, NoticeLine,
+    RowSpan, RunningTurn, SearchLine, SessionTimeline, SessionWriter, TextRange, TimelineChange,
     TimelinePage, TimelineRow, ToolBody, ToolState, ToolStep, Turn, TurnDelay, TurnKey, TurnState,
     WorkRow, WorkStep,
 };

@@ -1,6 +1,7 @@
 //! rho's phone home and live sessions on Native Shell.
 
 mod bot_chat;
+mod bubble;
 mod cards;
 mod composer;
 mod design;
@@ -381,19 +382,7 @@ fn header(
                 .on_press(back)
                 .child(icon(Icon::Back, 23., ink)),
         )
-        .child(
-            view()
-                .flex_1()
-                .py(SIBLING)
-                .child(
-                    text(title)
-                        .text_size(BODY)
-                        .text_color(ink)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
-                )
-                .children(session.map(model)),
-        )
+        .child(bot_chat::heading(session, title))
         .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }
