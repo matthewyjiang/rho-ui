@@ -418,8 +418,14 @@ def test_a_page_starts_rho_only_where_none_runs(page, machine):
     assert machine.starts() == before + 1
 
 
-def test_a_connection_lost_before_the_app_opens_is_made_again(network, page):
+def test_a_connection_lost_before_the_app_opens_is_made_again(network, page, machine):
+    # Where the server finds Rho by itself. Else the page asks the server once
+    # more after Rho's answer, and to cut that off is an error in the console.
+    own = machine.home / ".rho/run/daemon.sock"
+    own.parent.mkdir(parents=True)
+    own.symlink_to(machine.daemon.socket)
     page.open(network.url)
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
     answered, let_through = reload_without_fonts(page)
     page.wait("Rho's answer", lambda: answered)
     with network.lost():
