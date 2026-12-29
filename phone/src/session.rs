@@ -14,6 +14,20 @@ fn submission(text: &str, turn: Option<RunningTurn>, retry: Option<Submission>) 
         .unwrap_or_else(|| (text.to_owned(), PromptKey::new(), turn))
 }
 
+// A queue listing contains a single-line preview. As on desktop it can
+// replace a pending bubble, but only the key can settle an uncertain send.
+fn matching(waiting: &[String], text: &str) -> usize {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    waiting
+        .iter()
+        .filter(|s| {
+            line == **s
+                || s.strip_suffix('…')
+                    .is_some_and(|start| line.starts_with(start))
+        })
+        .count()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
@@ -33,6 +47,7 @@ pub struct Open {
     client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
     retry: Signal<Option<Submission>>,
+    sending: Signal<Option<(String, usize)>>,
 }
 
 impl Open {
@@ -55,6 +70,7 @@ impl Open {
             chat_first: signal(0),
             details: signal(false),
             retry: signal(None),
+            sending: signal(None),
         }
     }
     pub(crate) fn matches(self, machine: &str, id: &str) -> bool {
@@ -157,8 +173,31 @@ impl Open {
             other => other.to_string(),
         });
     }
+    pub(crate) fn unlisted(self, waiting: &[String]) -> Option<String> {
+        self.sending.with(|sending| {
+            let (text, before) = sending.as_ref()?;
+            (matching(waiting, text) <= *before).then(|| text.clone())
+        })
+    }
+
+    fn give_back(self, mut text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.draft.update(|draft| {
+            if !draft.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(draft);
+            }
+            *draft = text;
+        });
+    }
     pub(crate) fn submit(self) {
         if self.busy.get() || !self.writable() {
+            return;
+        }
+        if self.sending.with(Option::is_some) {
+            self.check_delivery();
             return;
         }
         let (m, id) = self.target.get();
@@ -171,35 +210,92 @@ impl Open {
         });
         self.busy.set(true);
         self.error.set(String::new());
+        if stop {
+            spawn(async move {
+                match client.stop(&m, &id, turn).await {
+                    Ok(restored) => self.give_back(restored),
+                    Err(error) => self.failed(error),
+                }
+                self.busy.set(false);
+            });
+            return;
+        }
+        let send = submission(&text, turn, self.retry.get());
+        self.retry.set(Some(send.clone()));
+        let (_, key, steer) = send;
+        // Rho lists the message before answering. Keep the original in
+        // the submission, not also in the field the person is editing.
+        let kept = steer.is_some() && client.keeps_steers(&m, &id);
+        if kept {
+            let before = self.timeline.with(|t| {
+                t.as_ref()
+                    .map_or(0, |t| matching(&t.composing.waiting, &text))
+            });
+            self.sending.set(Some((text.clone(), before)));
+            self.draft.set(String::new());
+        }
         spawn(async move {
-            let result = if stop {
-                client.stop(&m, &id, turn).await
-            } else {
-                let send = submission(&text, turn, self.retry.get());
-                self.retry.set(Some(send.clone()));
-                let (_, key, steer) = send;
-                if let Some(turn) = steer {
-                    let result = client.steer(&m, &id, &text, vec![], &key, turn.key).await;
-                    if matches!(result, Err(ClientError::Busy { .. })) {
-                        // No turn took it. Leave the draft for a fresh send.
-                        self.retry.set(None);
-                    }
-                    result
-                } else {
-                    client.prompt(&m, &id, &text, vec![], &key).await
-                }
-            };
-            self.busy.set(false);
-            match result {
-                Err(error) => self.failed(error),
-                Ok(()) if !stop => {
+            let result = if let Some(turn) = steer {
+                let result = client.steer(&m, &id, &text, vec![], &key, turn.key).await;
+                if matches!(result, Err(ClientError::Busy { .. })) {
                     self.retry.set(None);
-                    if self.draft.get() == text {
-                        self.draft.set(String::new());
+                }
+                result
+            } else {
+                client.prompt(&m, &id, &text, vec![], &key).await
+            };
+            self.finished(text, kept, result);
+        });
+    }
+    fn finished(self, text: String, kept: bool, result: Result<(), ClientError>) {
+        self.busy.set(false);
+        if kept
+            && matches!(
+                result,
+                Err(ClientError::Closed | ClientError::NotAttached { .. })
+            )
+        {
+            self.failed(ClientError::Closed);
+            return;
+        }
+        self.sending.set(None);
+        match result {
+            Err(error) => {
+                if kept {
+                    self.give_back(text);
+                }
+                self.failed(error);
+            }
+            Ok(()) => {
+                self.retry.set(None);
+                if !kept && self.draft.get() == text {
+                    self.draft.set(String::new());
+                }
+            }
+        }
+    }
+    fn check_delivery(self) {
+        if self.busy.get() || self.sending.with(Option::is_none) {
+            return;
+        }
+        let Some((text, key, _)) = self.retry.get() else {
+            return;
+        };
+        let (m, id) = self.target.get();
+        self.busy.set(true);
+        spawn(async move {
+            match self.client.get().steer_known(&m, &id, &key).await {
+                Ok(known) => {
+                    self.retry.set(None);
+                    self.sending.set(None);
+                    self.error.set(String::new());
+                    if !known {
+                        self.give_back(text);
                     }
                 }
-                Ok(()) => (),
+                Err(error) => self.failed(error),
             }
+            self.busy.set(false);
         });
     }
     pub(crate) fn apply(self, event: ClientEvent) {
@@ -221,6 +317,7 @@ impl Open {
                 self.replay.update(|n| *n += 1);
                 self.inputs.set(timeline.inputs.clone());
                 self.timeline.set(Some(timeline));
+                self.check_delivery();
             }
             SessionDetached { reason, .. } => {
                 self.settings.set(None);
@@ -315,6 +412,172 @@ mod tests {
     }
 
     #[component]
+    fn LostAnswer() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Map");
+        let client = open.client.get();
+        client.connect(&machine.machine("desk".into())).unwrap();
+        let machine = stored(machine);
+        let message = "Wait for the map";
+        spawn(async move {
+            open.attach().await;
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::TimelineReplaced { .. }
+            ) {}
+            client
+                .prompt("desk", "atlas", "flaky", vec![], &PromptKey::new())
+                .await
+                .unwrap();
+            let key = PromptKey::new();
+            client
+                .steer("desk", "atlas", message, vec![], &key, None)
+                .await
+                .unwrap();
+            // The server took it. Deliver only the lost-reply outcome to the app.
+            open.retry.set(Some((message.into(), key, None)));
+            open.sending.set(Some((message.into(), 0)));
+            open.draft.set("Later".into());
+            open.finished(message.into(), true, Err(ClientError::Closed));
+        });
+        view()
+            .child(text(move || open.draft.get()))
+            .child(text(move || open.error.get()))
+            .child(
+                nsh_base::button()
+                    .test_id("reopen")
+                    .child(text("Reopen"))
+                    .on_press(move || {
+                        let client = open.client.get();
+                        spawn(async move {
+                            client.detach("desk", "atlas").await.unwrap();
+                            open.attach().await;
+                            loop {
+                                let event = client.next_event().await;
+                                if matches!(event, ClientEvent::TimelineReplaced { .. }) {
+                                    open.apply(event);
+                                    break;
+                                }
+                            }
+                        });
+                    }),
+            )
+            .child(text(move || {
+                if open.sending.with(Option::is_none)
+                    && open
+                        .timeline
+                        .with(|t| t.as_ref().is_some_and(|t| t.composing.waiting == [message]))
+                {
+                    assert_eq!(machine.with(|m| m.steer_texts("atlas")), [message]);
+                    "Confirmed"
+                } else {
+                    ""
+                }
+            }))
+    }
+
+    /// A reply lost for good must not prepend a possibly accepted message
+    /// to newer typing: Send would give the combined draft a fresh key.
+    #[test]
+    fn an_uncertain_steer_does_not_become_part_of_the_next_message() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LostAnswer>())).unwrap();
+        app.wait_for("text:Disconnected")?;
+        assert!(app.screen().matches("text:Later")?);
+        app.press("id:reopen")?;
+        app.wait_for("text:Confirmed")?;
+        assert!(app.screen().matches("text:Later")?);
+        Ok(())
+    }
+
+    /// A cut before Rho even lists the steer must not hide it while the
+    /// phone is finding out whether the write reached Rho.
+    #[test]
+    fn waiting_before_rho_lists_the_steer() -> Result<(), String> {
+        use std::time::{Duration, Instant};
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Chart routes");
+        let mut app = crate::tests::phone(&machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        machine.hold_prompts();
+        app.type_text("id:composer", "Wait for the map")?;
+        app.press("id:send")?;
+        let start = Instant::now();
+        while !machine.prompt_waiting() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.next_batch(Duration::from_millis(10));
+        }
+        app.wait_for("text:Wait for the map")?;
+        assert!(machine.steer_texts("atlas").is_empty());
+        machine.lose_prompt_reply();
+        app.type_text("id:composer", "Later")?;
+        app.wait_until("receipt", Duration::from_secs(60), |s| {
+            assert_eq!(s.count("text:Wait for the map").unwrap(), 1);
+            s.enabled("id:send").unwrap_or(false)
+        })?;
+        assert_eq!(app.screen().input_text("id:composer")?, Some("Later"));
+        assert_eq!(machine.steer_texts("atlas"), ["Wait for the map"]);
+        Ok(())
+    }
+
+    /// A new app sees the other device's message once. Stop gives both
+    /// back in order without replacing the draft typed while it stops.
+    #[test]
+    fn kept_steers_after_reopening() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Chart routes");
+        let open = || -> Result<Headless, String> {
+            let mut app = crate::tests::phone(&machine, None);
+            app.wait_for("label:Chart routes")?;
+            app.press("label:Chart routes")?;
+            app.wait_for("id:composer")?;
+            Ok(app)
+        };
+        let mut app = open()?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        machine.hold_prompt_answers();
+        app.type_text("id:composer", "Wait for the map")?;
+        app.press("id:send")?;
+        app.wait_for("text:Wait for the map")?;
+        assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+        assert!(!app.screen().enabled("id:send")?);
+        app.type_text("id:composer", "Later")?;
+        assert!(!app.screen().enabled("id:send")?);
+        drop(app);
+        machine.release_prompt_answers();
+        let mut app = open()?;
+        app.wait_for("text:Wait for the map")?;
+        assert_eq!(app.screen().count("text:Wait for the map")?, 1);
+        assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+        app.type_text("id:composer", "Wait for the new route notes too.")?;
+        app.press("id:send")?;
+        app.wait_for("text:Wait for the new route notes too.")?;
+        app.wait(std::time::Duration::from_millis(350))?;
+        app.press("id:send")?;
+        app.type_text("id:composer", "Later")?;
+        app.wait_until(
+            "draft restored",
+            std::time::Duration::from_secs(5),
+            |screen| {
+                screen.input_text("id:composer").ok().flatten()
+                    == Some("Wait for the map\nWait for the new route notes too.\n\nLater")
+            },
+        )?;
+        Ok(())
+    }
+
+    #[component]
     fn ReusedRequest() -> impl IntoElement {
         let open = Open::new(
             signal_with(Arc::new(Client::new()), SignalEquals::Never),
@@ -334,6 +597,7 @@ mod tests {
                     bot_chat: None,
                     composing: rho_mobile_core::Composing {
                         queued: None,
+                        waiting: vec![],
                         writer: SessionWriter::Person,
                         agent: None,
                         model: None,

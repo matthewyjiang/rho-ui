@@ -95,6 +95,8 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                 .child(
                     button()
                         .test_id("send")
+                        // Blurring on press-down can wrap the draft and move Send before release.
+                        .focusable(false)
                         .accessibility_label(move || Some(SharedString::from(label())))
                         .disabled(move || open.busy.get() || (empty() && !open.running()))
                         .active(|s| s.opacity(0.8))

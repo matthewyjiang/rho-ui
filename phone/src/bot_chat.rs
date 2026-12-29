@@ -169,6 +169,7 @@ mod tests {
             inputs: vec![],
             composing: Composing {
                 queued: None,
+                waiting: vec![],
                 writer: SessionWriter::Person,
                 agent: None,
                 model: None,

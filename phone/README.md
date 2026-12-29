@@ -2,6 +2,8 @@
 
 `src/lib.rs` mounts the Rust app on NSH 0.11.1. On iPhone the app reads SwiftUI's saved machines and Keychain tokens. Tap a session to follow it. The arrow sends or steers; clear the draft to stop a running turn. The shield beside the arrow opens the session’s mode, reasoning and model. Focus the editor to see all three. A crossed-out shield means Bypass. During a turn, you can cancel a waiting model switch from the same sheet.
 
+With Rho 3.39 or later, a message sent during a turn stays with the session until the agent reads it. It appears in a faint outline on every phone. Stop puts unread text above your draft. A message sent while a model switch waits for the turn to end still goes to the current turn, as on earlier versions.
+
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
 If the connection ends, so do its shells. The last output stays on screen. On iPhone, a short switch to another app keeps the connection open until iOS ends the background task.

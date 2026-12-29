@@ -86,6 +86,7 @@ enum Item {
     Activity(rho_mobile_core::BotChatActivity),
     Failed(String),
     Stopped,
+    Waiting(String),
 }
 
 // A failure before the turn starts has no row in the projection.
@@ -121,20 +122,25 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     let showing = signal(false);
     let steps = signal(Vec::new());
     let waiting = move || !details && open.messaging.get() != rho_mobile_core::Messaging::Direct;
+    let visible = move |t: &SessionTimeline| {
+        if !details && let Some(chat) = &t.bot_chat {
+            return chat.rows.len() + usize::from(chat_footer(t, chat).is_some());
+        }
+        if waiting() {
+            return 0;
+        }
+        t.rows.len()
+            + usize::from(matches!(
+                t.state,
+                TurnState::Failed { .. } | TurnState::Cancelled
+            ))
+    };
     let count = move || {
         timeline.with(|t| {
             t.as_ref().map_or(0, |t| {
-                if !details && let Some(chat) = &t.bot_chat {
-                    return chat.rows.len() + usize::from(chat_footer(t, chat).is_some());
-                }
-                if waiting() {
-                    return 0;
-                }
-                t.rows.len()
-                    + usize::from(matches!(
-                        t.state,
-                        TurnState::Failed { .. } | TurnState::Cancelled
-                    ))
+                visible(t)
+                    + t.composing.waiting.len()
+                    + usize::from(open.unlisted(&t.composing.waiting).is_some())
             })
         })
     };
@@ -143,6 +149,14 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             timeline.with(|t| {
                 let t = t.as_ref()?;
                 let index = at.index();
+                if let Some(i) = index.checked_sub(visible(t)) {
+                    let messages = &t.composing.waiting;
+                    return messages
+                        .get(i)
+                        .cloned()
+                        .or_else(|| open.unlisted(messages))
+                        .map(Item::Waiting);
+                }
                 if !details && let Some(chat) = &t.bot_chat {
                     return chat
                         .rows
@@ -223,6 +237,20 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     Item::Failed(message) => {
                         line(Icon::Failed, format!("Failed · {message}")).into_element()
                     }
+                    Item::Waiting(message) => view()
+                        .flex_row()
+                        .justify_end()
+                        .child(
+                            view()
+                                .max_w(relative(0.86))
+                                .px(GROUP)
+                                .py(SIBLING)
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .child(text(message).text_size(BODY).text_color(quiet)),
+                        )
+                        .into_element(),
                     Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
                 };
                 Some(view().w_full().max_w(CONTENT_WIDTH).pb(GROUP).child(body))
@@ -711,6 +739,7 @@ mod tests {
                     inputs: vec![],
                     composing: Composing {
                         queued: None,
+                        waiting: vec![],
                         writer: SessionWriter::Person,
                         agent: None,
                         model: None,
@@ -739,6 +768,21 @@ mod tests {
         view()
             .flex_1()
             .child(when(mounted, move || transcript(open, element_ref())))
+            .child(
+                button()
+                    .test_id("loading")
+                    .on_press(move || {
+                        open.timeline.update(|t| {
+                            t.as_mut()
+                                .unwrap()
+                                .composing
+                                .waiting
+                                .push("Wait for me".into())
+                        });
+                        open.messaging.set(rho_mobile_core::Messaging::Unknown);
+                    })
+                    .child(text("Loading")),
+            )
             .child(
                 button()
                     .test_id("toggle")
@@ -802,6 +846,17 @@ mod tests {
             }
         });
         move || starts.load(Ordering::Relaxed)
+    }
+
+    /// Before we know whose chat it is, only the person's waiting text is safe.
+    #[test]
+    fn waiting_while_loading() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        app.wait_for("text:Earlier")?;
+        app.press("id:loading")?;
+        app.wait_for("text:Wait for me")?;
+        assert!(!app.screen().matches("text:Earlier")?);
+        Ok(())
     }
 
     #[test]

@@ -145,6 +145,8 @@ pub struct BotReaction {
 pub struct Composing {
     /// The next message waiting on the daemon, if any.
     pub queued: Option<String>,
+    /// The person's messages waiting for this turn to read them, oldest first.
+    pub waiting: Vec<String>,
     /// Who writes it, and so what the person can send it.
     pub writer: SessionWriter,
     /// The agent it runs as, as the session says it, `default` included:
