@@ -195,7 +195,10 @@ impl SettingsView {
         if other.is_empty() {
             return page;
         }
-        let hint = format!("Install the program on {} to get started.", target.place);
+        let hint = format!(
+            "Install the program on {}. For your own server, use Add forge.",
+            target.place
+        );
         let terms = other.iter().flat_map(|forge| other_keywords(forge));
         let install =
             SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
@@ -287,7 +290,6 @@ fn other_forge(forge: &ListedForge, target: &Where) -> SettingItem {
             .gap(space::SIBLING)
             .text_sm()
             .child(div().flex_1().min_w_0().child(name.clone()))
-            .child(Tone::Muted.text(host.clone(), cx).flex_1().min_w_0())
             .child(status_mark(
                 id.clone(),
                 program.clone(),
