@@ -827,7 +827,10 @@ mod tests {
     fn wait_for_machine(app: &mut Headless, what: &str, done: impl Fn() -> bool) {
         let start = std::time::Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(5), "waiting for {what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "waiting for {what}"
+            );
             app.next_batch(Duration::from_millis(10));
         }
     }
