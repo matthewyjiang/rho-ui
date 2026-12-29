@@ -38,10 +38,9 @@ pub(crate) const GIVEN_TO_PAGE: &str = "attachment:///";
 /// message holds on one line: without any path before it, and with `_` for
 /// each control character.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) fn plain_name(name: &str) -> String {
-    let last = name.rsplit('/').find(|part| !part.is_empty());
-    let last = last.unwrap_or("file");
-    last.replace(char::is_control, "_")
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    let last = name.rsplit('/').find(|part| !part.is_empty())?;
+    (!last.trim().is_empty()).then(|| last.replace(char::is_control, "_"))
 }
 
 /// Attachments that together pass [`MAX_PROMPT_ATTACHMENT_BYTES`], so no
@@ -727,7 +726,10 @@ mod tests {
             ("folder/", "folder"),
             ("", "file"),
         ] {
-            let uri = format!("{GIVEN_TO_PAGE}{}", plain_name(given));
+            let uri = format!(
+                "{GIVEN_TO_PAGE}{}",
+                plain_name(given).as_deref().unwrap_or("file")
+            );
             let prompt = Prompt::from_wire(&[fenced(&uri, "text")]);
             let [Attachment::File(file)] = prompt.attachments() else {
                 panic!("{given:?} is a file: {prompt:?}")

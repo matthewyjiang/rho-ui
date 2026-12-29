@@ -87,7 +87,13 @@ pub(crate) fn file_label(file: &rho_ui_core::AttachedFile) -> SharedString {
     if uri.contains(char::is_control) || uri.contains('\\') || url.scheme() == "file" {
         return "File".into();
     }
-    if url.cannot_be_a_base() && !url.path().is_empty() && !uri.contains(['/', '@', ',']) {
+    if url.cannot_be_a_base()
+        && !url.path().is_empty()
+        && url
+            .path()
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    {
         return uri.to_owned().into();
     }
     if let Some(host) = url.host_str().filter(|_| matches!(url.path(), "" | "/")) {
@@ -696,6 +702,7 @@ mod tests {
     fn pathless_resource_chips() {
         for (uri, want) in [
             ("docs://guide", "guide"),
+            ("docs:%2Fhome%2Fprivate.txt", "File"),
             ("docs:notes", "docs:notes"),
             ("https://host", "host"),
             ("docs:notes?private#section", "docs:notes"),
