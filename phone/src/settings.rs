@@ -51,6 +51,9 @@ pub(crate) fn picker(
             if focused.get_untracked() {
                 restore.set(true);
             }
+            if !needs_probe(choices) {
+                choose(Setting::OpenPicker);
+            }
             editor.blur();
             showing.set(true);
         })
@@ -161,6 +164,16 @@ fn choice(
         .children(checked.then(|| icon(Icon::Check, 20., || theme().primary)))
 }
 
+fn needs_probe(choices: Choices) -> bool {
+    choices.with(|s| {
+        s.as_ref().is_some_and(|s| {
+            s.others.iter().any(|r| {
+                r.runtime == Runtime::Antigravity && r.models.is_empty() && r.unavailable.is_none()
+            })
+        })
+    })
+}
+
 fn panel(
     choices: Choices,
     showing: Signal<bool>,
@@ -182,15 +195,7 @@ fn panel(
     };
     let close = move || showing.set(false);
     effect(move || {
-        if choices.with(|s| {
-            s.as_ref().is_some_and(|s| {
-                s.others.iter().any(|r| {
-                    r.runtime == Runtime::Antigravity
-                        && r.models.is_empty()
-                        && r.unavailable.is_none()
-                })
-            })
-        }) {
+        if needs_probe(choices) {
             choose(Setting::LoadModels);
         }
     });
@@ -359,6 +364,14 @@ fn panel(
             } else {
                 ""
             };
+            let consequence = if target.is_some() && !s.summarizes {
+                warning.trim().to_owned()
+            } else {
+                format!(
+                    "{when}{} will get a summary, not the full conversation.{warning}",
+                    to.label
+                )
+            };
             body = body
                 .pt(GROUP)
                 .child(
@@ -368,13 +381,10 @@ fn panel(
                         .text_color(ink),
                 )
                 .child(
-                    text(format!(
-                        "{when}{} will get a summary, not the full conversation.{warning}",
-                        to.label
-                    ))
-                    .text_color(quiet)
-                    .text_size(BODY)
-                    .py(GROUP),
+                    text(consequence)
+                        .text_color(quiet)
+                        .text_size(BODY)
+                        .py(GROUP),
                 )
                 .child(
                     button()

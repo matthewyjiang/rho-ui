@@ -49,6 +49,8 @@ pub struct SessionSettings {
     pub model: ModelPick,
     /// The session's runtime.
     pub runtime: Runtime,
+    /// A move to another runtime needs a conversation summary.
+    pub summarizes: bool,
     /// Other runtimes, including those the machine says why it can't run.
     pub others: Vec<RuntimeChoice>,
     /// Why this session can't move to another runtime.
@@ -81,6 +83,8 @@ pub enum Setting {
     },
     /// Ask for models the machine only lists on demand.
     LoadModels,
+    /// Reread the machine’s runtime catalog.
+    OpenPicker,
     /// Withdraw a switch held for the turn's end.
     CancelSwitch,
 }
@@ -121,6 +125,7 @@ impl SessionSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelRead {
     List,
+    Picker,
     Refresh,
 }
 
@@ -190,8 +195,20 @@ impl Open {
                 others.push(offer);
             }
         }
+        let summarizes = others
+            .iter()
+            .flat_map(|r| &r.models)
+            .next()
+            .is_some_and(|to| {
+                matches!(
+                    self.session
+                        .switch_to(ModelRef::new(&to.provider, &to.model)),
+                    Switch::Ask(_)
+                )
+            });
         Some(SessionSettings {
             runtime,
+            summarizes,
             others,
             fixed,
             mode: mode.map(|m| pending.mode.map_or(m.current(), |(_, mode)| mode)),
@@ -296,9 +313,16 @@ impl Client {
         session: &str,
         setting: Setting,
     ) -> Result<Option<ModelPick>, ClientError> {
-        if setting == Setting::LoadModels {
+        if matches!(setting, Setting::LoadModels | Setting::OpenPicker) {
             let link = self.inner.machine(machine)?;
-            link.read_models(&self.inner, ModelRead::Refresh);
+            link.read_models(
+                &self.inner,
+                if setting == Setting::LoadModels {
+                    ModelRead::Refresh
+                } else {
+                    ModelRead::Picker
+                },
+            );
             return Ok(None);
         }
         self.with_settings(

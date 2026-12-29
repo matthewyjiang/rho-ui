@@ -2094,7 +2094,7 @@ struct LinkState {
     /// What the machine lists that names its sessions' handoffs. Empty
     /// until a session with one is open ([`MachineLink::read_models`]).
     listed: Arc<Listed>,
-    /// The connection `listed` was last asked on, once it was.
+    /// The connection with a list request in flight.
     listed_on: Option<u64>,
     models_ready: Option<u64>,
     probe: Option<(u64, settings::Probe)>,
@@ -3219,6 +3219,12 @@ impl MachineLink {
         let refresh = read == settings::ModelRead::Refresh;
         let (daemon, generation) = {
             let mut state = self.state();
+            if state.listed_on == Some(state.generation)
+                || (read == settings::ModelRead::List
+                    && state.models_ready == Some(state.generation))
+            {
+                return;
+            }
             if refresh {
                 if state.probe.is_some_and(|(on, _)| on == state.generation)
                     || state.models_ready != Some(state.generation)
@@ -3226,8 +3232,6 @@ impl MachineLink {
                     return;
                 }
                 state.probe = Some((state.generation, settings::Probe::Asking));
-            } else if state.listed_on == Some(state.generation) {
-                return;
             }
             let Some(daemon) = state.daemon.clone() else {
                 return;
@@ -3245,6 +3249,7 @@ impl MachineLink {
             if state.generation != generation {
                 return;
             }
+            state.listed_on = None;
             if refresh {
                 state.probe = Some((generation, settings::Probe::Asked));
             }
@@ -3252,7 +3257,6 @@ impl MachineLink {
                 state.listed = Arc::new(read);
                 state.models_ready = Some(generation);
             } else if !refresh {
-                state.listed_on = None;
                 return;
             }
             let LinkState {

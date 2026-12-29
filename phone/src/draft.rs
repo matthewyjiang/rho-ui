@@ -111,7 +111,7 @@ impl Draft {
                     s.reasoning = s.reasoning.filter(|level| s.levels.contains(level));
                     s.model = to;
                 }
-                Setting::LoadModels | Setting::CancelSwitch => (),
+                Setting::OpenPicker | Setting::LoadModels | Setting::CancelSwitch => (),
             }
         });
         None
@@ -368,6 +368,7 @@ fn picker(choices: &StartChoices) -> Option<SessionSettings> {
         });
     Some(SessionSettings {
         runtime: Runtime::Rho,
+        summarizes: false,
         others: Vec::new(),
         fixed: None,
         mode: choices.mode,
