@@ -42,7 +42,7 @@ private final class PairScanner: NSObject, DataScannerViewControllerDelegate {
         if AVCaptureDevice.authorizationStatus(for: .video) == .denied { return finish(.denied) }
         guard DataScannerViewController.isAvailable,
               let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive }),
+                .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }),
               let root = scene.keyWindow?.rootViewController, root.presentedViewController == nil
         else { return finish(.unavailable) }
 
