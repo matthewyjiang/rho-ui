@@ -65,6 +65,7 @@ fn section<'a>(tree: Option<&'a SurfaceTree>, target: &Target) -> Option<&'a Col
 impl Surfaces {
     pub(super) fn show(&mut self, placed: PlacedSurface) {
         let id = placed.shown().surface().to_owned();
+        self.clear_obscured(&id);
         let form = self.forms.entry(id.clone()).or_default();
         form.call = None;
         if form.answers.is_empty() {
@@ -107,6 +108,7 @@ impl Surfaces {
     }
 
     pub(super) fn finish(&mut self, id: &str) {
+        self.obscured.remove(id);
         self.store.discard_edits(id);
         self.drafts.retain(|(surface, _), _| surface != id);
     }

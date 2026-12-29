@@ -369,6 +369,12 @@ fn a_gallery_serves_its_picture_and_link() {
             })
             .await;
         assert!(!format!("{:?}", phone.surfaces).contains("hunter2"));
+        let original = field(phone.root(GALLERY_SURFACE), "secret").clone();
+        let call = phone.surfaces[GALLERY_SURFACE].call.clone().expect("shown");
+        assert!(phone
+            .client
+            .leave_surface("devbox", phone.session, GALLERY_SURFACE, &call)
+            .is_none());
         phone.edit_text(GALLERY_SURFACE, "secret", "not-for-debug");
         let secret = field(phone.root(GALLERY_SURFACE), "secret");
         assert_eq!(secret.value.len(), "not-for-debug".len());
@@ -377,6 +383,15 @@ fn a_gallery_serves_its_picture_and_link() {
             .await
             .expect_err("not a button");
         assert!(!format!("{secret:?} {refusal:?} {refusal}").contains(&secret.value));
+        let restored = phone
+            .client
+            .leave_surface("devbox", phone.session, GALLERY_SURFACE, &call)
+            .expect("edited field");
+        assert_eq!(
+            field(restored.root.as_ref().expect("gallery"), "secret"),
+            &original
+        );
+        phone.surfaces.insert(restored.id.clone(), restored);
         assert_eq!(
             phone.press(GALLERY_SURFACE, "link").await,
             Ok(vec!["https://a2ui.org".to_owned()])

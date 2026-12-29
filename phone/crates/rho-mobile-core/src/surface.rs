@@ -27,8 +27,8 @@ use rho_ui_core::{
         answers::{AnswerTurn, Marked},
         Action, Align, Axis, Button, ButtonVariant, Child, ChoiceStyle, Choices, Failure, Field,
         FieldKind, ImageFit, ImageSize, Input, Justify, Label, Media, MediaKind, Moment, Node,
-        Placeholder, Problem, SliderRange, Stack, SurfaceAction, SurfaceStore, SurfaceTree, Tabs,
-        Target, TextStyle,
+        Placeholder, Pointer, Problem, SliderRange, Stack, SurfaceAction, SurfaceStore,
+        SurfaceTree, Tabs, Target, TextStyle,
     },
     Image, Session,
 };
@@ -581,6 +581,8 @@ pub(crate) struct Surfaces {
     store: SurfaceStore,
     revisions: HashMap<String, u64>,
     forms: HashMap<String, Form>,
+    /// Bindings, never values: an edit can hide its own field from the tree.
+    obscured: HashMap<String, HashSet<Pointer>>,
     /// What the number fields hold that isn't a number, kept out of the
     /// data model, by surface and control.
     drafts: HashMap<(String, SurfaceTarget), Draft>,
@@ -801,6 +803,31 @@ impl Surfaces {
         }
     }
 
+    fn remember_obscured(&mut self, surface: &str, field: &Field) {
+        if field.kind == FieldKind::Obscured {
+            if let Some(binding) = &field.input.binding {
+                self.obscured
+                    .entry(surface.to_owned())
+                    .or_default()
+                    .insert(binding.clone());
+            }
+        }
+    }
+
+    pub(crate) fn leave(&mut self, surface: &str, call: &str) {
+        if self.store.drawn_under(surface) == Some(call) {
+            self.clear_obscured(surface);
+        }
+    }
+
+    fn clear_obscured(&mut self, surface: &str) {
+        if let Some(places) = self.obscured.remove(surface) {
+            for place in places {
+                self.store.discard_edit(surface, &place);
+            }
+        }
+    }
+
     /// Changes control `target` of `surface` as `edit` says. Nothing for a
     /// control that isn't there, takes no such edit or can't be edited, as
     /// when the surface changed under the tap.
@@ -835,6 +862,7 @@ impl Surfaces {
                     self.drafts.insert(at, Draft { call, text, model });
                     return;
                 }
+                self.remember_obscured(surface, field);
                 self.drafts.remove(&at);
                 (&field.input.binding, Value::String(text))
             }
