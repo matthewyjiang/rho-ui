@@ -50,8 +50,15 @@ def check_backup():
 
     app = xml("manifest", "print").find("application")
     android = "{http://schemas.android.com/apk/res/android}"
-    if app.get(android + "allowBackup") != "false" or app.get(android + "dataExtractionRules") != "@xml/nsh_data_extraction_rules":
-        raise SystemExit("Backup protection missing from APK")
+    if app.get(android + "allowBackup") != "false":
+        raise SystemExit("Backups enabled in APK")
+    # apkanalyzer prints compiled references as @ref/0x…; resolve against this APK.
+    tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
+    aapt = max(tools.glob("*/aapt2"))
+    resources = subprocess.run([aapt, "dump", "resources", apk], capture_output=True, text=True, check=True)
+    resource = re.search(r"resource (0x[0-9a-f]+) xml/nsh_data_extraction_rules\b", resources.stdout)
+    if not resource or app.get(android + "dataExtractionRules") != "@ref/" + resource[1]:
+        raise SystemExit("APK does not reference the migration exclusions")
     rules = xml("resources", "xml", "--file", "res/xml/nsh_data_extraction_rules.xml")
     for mode in ("cloud-backup", "device-transfer"):
         if rules.find(f"{mode}/exclude[@domain='root'][@path='.']") is None:
