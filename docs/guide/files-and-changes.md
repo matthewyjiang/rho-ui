@@ -17,7 +17,7 @@ Files and Changes read the session's folder on its machine when a turn ends, whe
 
 ## Add to prompt
 
-Lines you select in Files or Changes go in the message with their path and line numbers. The composer offers to add them.
+Lines you add to a message from Files or Changes carry their path and line numbers.
 
 - **Lines a change removed** are marked as removed, since the agent can't find them in the file. Unsaved text is marked as unsaved.
 - **Over 64 KB**, only the path and line numbers go in, and the agent reads the rest from the file. Removed and unsaved lines always go in whole.
