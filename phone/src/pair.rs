@@ -61,6 +61,12 @@ impl Pair {
         }
     }
 
+    #[cfg(any(test, target_os = "ios"))]
+    pub(crate) fn dismiss(self) {
+        self.machine.close();
+        self.showing.set(false);
+    }
+
     fn show(self, address: Option<String>) {
         if self.step.get() != Step::Pairing {
             self.step.set(Step::Ready);

@@ -1,16 +1,11 @@
 import CryptoKit
 import Foundation
 
-/// The sealed content rho sends in a push notification (`rho` in
-/// docs/push.md). Fields after `v` are read only once it is 1; later ones
-/// are ignored.
+/// Only the preview goes to the notification center. The app opens the
+/// original envelope again when the user presses the notification.
 struct PushContent: Equatable {
-    var session: String
-    var request: UInt64
-    var fingerprint: String
     var title: String
     var question: String
-    var choices: [String]?
 }
 
 /// Why the clear alert stays as the daemon sent it.
@@ -20,9 +15,9 @@ enum PushOpenFallback: Equatable {
     case noSealedContent
     /// No machine key opened the sealed content.
     case noKeyOpened
-    /// The content opened but isn't version 1.
+    /// The content opened but has an unknown version.
     case unsupportedVersion
-    /// The content opened but isn't the shape version 1 names.
+    /// The content opened but isn't the shape its version names.
     case invalidContent
 }
 
@@ -32,39 +27,6 @@ enum PushOpenResult: Equatable {
     case fallback(PushOpenFallback)
 }
 
-
-/// Where a tapped push opens. The tap path opens the sealed payload again:
-/// the extension may have been skipped or timed out, and plaintext routing
-/// in `userInfo` would be a second, unauthenticated representation.
-enum PushRoute: Equatable {
-    case session(machine: String, id: String)
-    case machines
-}
-
-/// Resolve only when the navigation stack consumes the tap. The machine ID
-/// may survive replacement, but its old decryption key must not.
-enum PendingPush: Equatable {
-    case sealed(enc: String?, ct: String?)
-    #if DEBUG && targetEnvironment(simulator)
-    case simulated(PushRoute)
-    #endif
-
-    func route(
-        machineKeys: [(machine: String, key: Curve25519.KeyAgreement.PrivateKey)],
-        currentMachines: Set<String>
-    ) -> PushRoute {
-        switch self {
-        case let .sealed(enc, ct):
-            guard case let .opened(machine, content) = PushContentOpening.open(
-                encText: enc, ctText: ct, machineKeys: machineKeys
-            ), currentMachines.contains(machine) else { return .machines }
-            return .session(machine: machine, id: content.session)
-        #if DEBUG && targetEnvironment(simulator)
-        case let .simulated(route): return route
-        #endif
-        }
-    }
-}
 
 /// Opens a notification's sealed content with each machine's key in turn.
 /// The key that opens it names both the machine and the notification as
@@ -112,26 +74,22 @@ enum PushContentOpening {
                 var fingerprint: String?
                 var title: String?
                 var question: String?
-                var choices: [String]?
             }
             guard let content = try? JSONDecoder().decode(Content.self, from: plaintext) else {
                 return .fallback(.invalidContent)
             }
-            guard content.v == 1 else { return .fallback(.unsupportedVersion) }
-            guard let session = content.session,
-                  let request = content.request,
-                  let fingerprint = content.fingerprint,
-                  let title = content.title,
-                  let question = content.question
+            switch content.v {
+            case 1:
+                guard content.request != nil, content.fingerprint != nil else {
+                    return .fallback(.invalidContent)
+                }
+            case 2: break // A waiting surface has no request.
+            default: return .fallback(.unsupportedVersion)
+            }
+            guard let session = content.session, !session.isEmpty,
+                  let title = content.title, let question = content.question
             else { return .fallback(.invalidContent) }
-            return .opened(machine: machine, content: PushContent(
-                session: session,
-                request: request,
-                fingerprint: fingerprint,
-                title: title,
-                question: question,
-                choices: content.choices
-            ))
+            return .opened(machine: machine, content: PushContent(title: title, question: question))
         }
         return .fallback(.noKeyOpened)
     }

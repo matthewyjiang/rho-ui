@@ -11,6 +11,8 @@ mod surfaces;
 
 mod live;
 mod machines;
+#[cfg(any(test, target_os = "ios"))]
+mod notifications;
 mod pair;
 #[cfg(target_os = "ios")]
 mod phone;
@@ -29,12 +31,15 @@ use nsh_core::prelude::*;
 /// The app's UI set (`nsh.json` `"rust"`).
 #[native_module("app-nsh/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(target_os = "ios")]
+    notifications::install(registry);
     registry.register::<App>();
     registry.assets(assets!());
 }
 
 use nsh_base::{nav_page, nav_stack};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -75,51 +80,91 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
-    let closing = stored(None::<Spawned<()>>);
-    let opening = signal(false);
-    let open = move |row: rho_mobile_core::ListRow| {
-        if row.heard_only || page.get().is_some() || opening.get() {
+    #[derive(PartialEq)]
+    struct Visit {
+        machine: String,
+        pairing: u64,
+        id: String,
+        title: String,
+        bot: Option<rho_mobile_core::ListBotKind>,
+    }
+    let closing = signal(false);
+    let pending = signal(None::<Rc<Visit>>);
+    let visit = move |machine: String, id, title, bot| {
+        dismiss_keyboard();
+        pending.set(
+            live.client
+                .get_untracked()
+                .machine_pairing(&machine)
+                .map(|pairing| Visit {
+                    machine,
+                    pairing,
+                    id,
+                    title,
+                    bot,
+                })
+                .map(Rc::new),
+        );
+    };
+    // Close once, then open just the most recent destination, on its original pairing.
+    effect(move || {
+        if closing.get() {
             return;
         }
-        opening.set(true);
-        dismiss_keyboard();
+        let Some(request) = pending.get() else { return };
         owner.run(|| {
             spawn(async move {
-                if let Some(task) = closing.with(Option::take) {
-                    task.await;
-                }
-                opening.set(false);
-                let client = live.client.get();
-                let machine = row.machine;
-                let Some(pairing) = client.machine_pairing(&machine) else {
-                    return;
+                let client = live.client.get_untracked();
+                // Equal consecutive taps coalesce, but A → B → A is a new attempt.
+                let current = || {
+                    pending
+                        .get_untracked()
+                        .is_some_and(|latest| Rc::ptr_eq(&latest, &request))
                 };
+                if !current() {
+                    return;
+                }
+                let machine = &request.machine;
+                let pairing = request.pairing;
+                if client.machine_pairing(machine) != Some(pairing) {
+                    pending.set(None);
+                    return;
+                }
                 use rho_mobile_core::ListBotKind;
-                let Ok(id) = (match row.bot {
-                    Some(ListBotKind::Chat { id, .. }) => client.open_bot(&machine, id).await,
+                let id = match request.bot.clone() {
+                    Some(ListBotKind::Chat { id, .. }) => client.open_bot(machine, id).await,
                     Some(ListBotKind::Channel {
                         open_channel_id: Some(channel),
                         owner,
-                    }) => client.open_bot_channel(&machine, &channel, owner).await,
-                    _ => Ok(row.id),
-                }) else {
-                    return;
+                    }) => client.open_bot_channel(machine, &channel, owner).await,
+                    _ => Ok(request.id.clone()),
                 };
-                if page.get().is_some() || client.machine_pairing(&machine) != Some(pairing) {
+                if !current() {
                     return;
                 }
+                pending.set(None);
+                let Ok(id) = id else { return };
+                if page.get().is_some() || client.machine_pairing(machine) != Some(pairing) {
+                    return;
+                }
+                let title = request.title.clone();
                 let open = sessions.with(|map| {
                     *map.entry((pairing, machine.clone(), id.clone()))
                         .or_insert_with(|| {
                             session::Open::new(live.client, machine.clone(), id.clone())
                         })
                 });
-                client.on_screen(&machine, &id);
+                client.on_screen(machine, &id);
                 live.open.set(Some(open));
-                page.set(Some(Page::Session(signal(row.title), open)));
+                page.set(Some(Page::Session(signal(title), open)));
                 open.attach().await;
             });
         });
+    });
+    let open = move |row: rho_mobile_core::ListRow| {
+        if !row.heard_only && page.get().is_none() {
+            visit(row.machine, row.id, row.title, row.bot);
+        }
     };
     let draft = draft::Draft::new(live);
     let new = move || {
@@ -143,12 +188,19 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         page.set(Some(Page::Settings));
     };
     let back = move || {
+        pending.set(None);
         if page.get() == Some(Page::New) {
             draft.leave();
         } else if let Some(open) = live.open.get() {
             live.client.get().off_screen();
             live.open.set(None);
-            closing.with(|task| *task = Some(owner.run(|| spawn(open.close()))));
+            closing.set(true);
+            owner.run(|| {
+                spawn(async move {
+                    open.close().await;
+                    closing.set(false);
+                })
+            });
         }
         page.set(None);
     };
@@ -166,6 +218,30 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             filter.set(None);
         }
     };
+    #[cfg(any(test, target_os = "ios"))]
+    notifications::listen(live, move |destination| {
+        pair.dismiss();
+        shell.set(false);
+        if let Some(open) = live.open.get_untracked() {
+            surfaces::page::leave(open);
+            if let Some(d) = &destination
+                && let Some(pairing) = live.client.get_untracked().machine_pairing(&d.machine)
+                && sessions.with(|map| {
+                    map.get(&(pairing, d.machine.clone(), d.session.clone())) == Some(&open)
+                })
+            {
+                return;
+            }
+        }
+        dismiss_keyboard();
+        back();
+        if let Some(d) = destination {
+            visit(d.machine, d.session, d.title, None);
+        } else {
+            filter.set(None);
+            query.set(String::new());
+        }
+    });
     nav_stack()
         .flex_1()
         .child(
@@ -733,6 +809,15 @@ mod tests {
         app.type_text("id:composer", "flaky")?;
         app.press("id:send")?;
         app.wait_for("label:Opening")?;
+        wait_for_request(&mut app, machine, stage);
+        Ok(app)
+    }
+
+    fn wait_for_request(
+        app: &mut Headless,
+        machine: &FakeMachine,
+        stage: rho_mobile_core::Answers,
+    ) {
         let start = std::time::Instant::now();
         while !machine.waiting(stage) {
             assert!(
@@ -741,7 +826,28 @@ mod tests {
             );
             app.next_batch(Duration::from_millis(10));
         }
-        Ok(app)
+    }
+
+    #[test]
+    fn a_later_row_tap_wins_while_a_bot_is_opening() -> Result<(), String> {
+        use rho_mobile_core::Answers;
+        let desk = FakeMachine::two_bots();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        app.wait_for("label:Chart routes")?;
+        desk.hold(Answers::BotCalls);
+        app.press("label:Pine")?;
+        wait_for_request(&mut app, &desk, Answers::BotCalls);
+        app.press("label:Chart routes")?;
+        let opened = app.wait_for("id:composer");
+        desk.release(Answers::BotCalls);
+        opened?;
+        app.type_text("id:composer", "flaky")?;
+        app.press("id:send")?;
+        app.wait_for("label:Stop")?;
+        assert_eq!(desk.prompts("atlas"), 1);
+        app.wait_for("text:Chart routes")
     }
 
     #[test]
