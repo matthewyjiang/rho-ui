@@ -718,6 +718,15 @@ impl Surfaces {
         let revision = NEXT.fetch_add(1, Ordering::Relaxed);
         self.revisions.insert(surface.to_owned(), revision);
         let tree = self.store.tree(surface);
+        if let Some(tree) = &tree {
+            for node in tree.root.descendants() {
+                if let Node::Field(field) = node {
+                    if !field.value.is_empty() {
+                        self.remember_obscured(surface, field);
+                    }
+                }
+            }
+        }
         let parts = self.parts(surface, tree.as_ref());
         let state = if parts.is_empty() {
             self.state(surface)
@@ -803,6 +812,17 @@ impl Surfaces {
         }
     }
 
+    fn remember_obscured(&mut self, surface: &str, field: &Field) {
+        if field.kind == FieldKind::Obscured {
+            if let Some(binding) = &field.input.binding {
+                self.obscured
+                    .entry(surface.to_owned())
+                    .or_default()
+                    .insert(binding.clone());
+            }
+        }
+    }
+
     pub(crate) fn leave(&mut self, surface: &str, call: &str) {
         if self.store.drawn_under(surface) == Some(call) {
             self.clear_obscured(surface);
@@ -858,14 +878,7 @@ impl Surfaces {
                     self.drafts.insert(at, Draft { call, text, model });
                     return;
                 }
-                if field.kind == FieldKind::Obscured {
-                    if let Some(binding) = &field.input.binding {
-                        self.obscured
-                            .entry(surface.to_owned())
-                            .or_default()
-                            .insert(binding.clone());
-                    }
-                }
+                self.remember_obscured(surface, field);
                 self.drafts.remove(&at);
                 (&field.input.binding, Value::String(text))
             }

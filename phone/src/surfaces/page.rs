@@ -593,6 +593,15 @@ mod tests {
             app.screen().input_field_text("label:Obscured")?,
             Some("")
         ));
+        app.type_text("label:Obscured", "x")
+            .map_err(|_| "masked input failed".to_owned())?;
+        app.set_environment("background", |e| {
+            e.lifecycle = nsh_core::platform::Lifecycle::Background
+        })?;
+        app.wait_until("cleared", std::time::Duration::from_secs(5), |s| {
+            matches!(s.input_field_text("label:Obscured"), Ok(Some("")))
+        })?;
+        assert_eq!(app.screen().input_text("label:Short text")?, Some("draft"));
         Ok(())
     }
 }

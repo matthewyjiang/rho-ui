@@ -369,6 +369,17 @@ fn a_gallery_serves_its_picture_and_link() {
             })
             .await;
         assert!(!format!("{:?}", phone.surfaces).contains("hunter2"));
+        let call = phone.surfaces[GALLERY_SURFACE].call.clone().expect("shown");
+        let cleared = phone
+            .client
+            .leave_surface("devbox", phone.session, GALLERY_SURFACE, &call)
+            .expect("prefilled field");
+        assert!(matches!(
+            field(cleared.root.as_ref().expect("gallery"), "secret")
+                .value
+                .as_str(),
+            ""
+        ));
         phone.edit_text(GALLERY_SURFACE, "secret", "not-for-debug");
         let secret = field(phone.root(GALLERY_SURFACE), "secret");
         assert_eq!(secret.value.len(), "not-for-debug".len());
