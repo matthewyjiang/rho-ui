@@ -8,6 +8,7 @@
 
 pub(crate) mod conversation;
 mod events;
+pub(crate) mod icons;
 pub(crate) mod settings;
 pub(crate) mod terminal;
 
@@ -1399,6 +1400,7 @@ impl Client {
             state: Mutex::new(LinkState::new(machines.link_events())),
             changes,
             reads: AsyncMutex::new(()),
+            icon_reads: AsyncMutex::new(()),
             terminals: Mutex::default(),
             push_writes,
             predecessors,
@@ -1909,11 +1911,18 @@ impl Inner {
     ) {
         let (inner, link) = (Arc::downgrade(self), Arc::clone(link));
         self.spawn(async move {
-            let Ok(daemon) = link.daemon(&link.id) else {
-                return;
+            let (daemon, icons) = {
+                let state = link.state();
+                if state.generation != generation {
+                    return;
+                }
+                let Some(daemon) = state.daemon.clone() else {
+                    return;
+                };
+                (daemon, Arc::clone(&state.icons))
             };
             let Some(host) = daemon.host() else { return };
-            let Ok(read) = host.repos(&folders, Vec::new()).await else {
+            let Ok(read) = icons.repos(host, &folders).await else {
                 return;
             };
             let Some(inner) = inner.upgrade() else { return };
@@ -2124,6 +2133,8 @@ pub(crate) struct MachineLink {
     changes: watch::Sender<u64>,
     /// Held by the file read under way ([`Client::image`]).
     reads: AsyncMutex<()>,
+    /// Bound icon reads and decoding independently of transcript pictures.
+    icon_reads: AsyncMutex<()>,
     terminals: Mutex<Vec<Arc<terminal::Terminal>>>,
     /// Orders this machine's push writes. One whose answer another depends
     /// on, as removal's unregister depends on a registration under way,
@@ -2154,6 +2165,7 @@ struct LinkState {
     /// one ended doesn't pass for the next.
     generation: u64,
     daemon: Option<Daemon>,
+    icons: Arc<icons::Icons>,
     sessions: BTreeMap<String, Open>,
     /// Only while not followed. An open session owns its drafts across reconnects.
     drafts: HashMap<String, Drafts>,
@@ -2189,6 +2201,7 @@ impl LinkState {
             connection: None,
             generation: 0,
             daemon: None,
+            icons: Arc::default(),
             sessions: BTreeMap::new(),
             drafts: HashMap::new(),
             next_follow: 0,
@@ -2960,6 +2973,7 @@ impl MachineLink {
             return (Vec::new(), state.generation);
         }
         state.generation += 1;
+        state.icons = Arc::default();
         let generation = state.generation;
         state.daemon = Some(daemon);
         self.set_connection(&mut state, ConnectionState::Connected);

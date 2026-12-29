@@ -1919,13 +1919,25 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.41.0",
+ "smallvec",
+]
+
+[[package]]
+name = "harfrust"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
@@ -2942,7 +2954,7 @@ dependencies = [
  "nsh-macros",
  "ordered-float",
  "percent-encoding",
- "resvg",
+ "resvg 0.51.0",
  "roxmltree",
  "rust-i18n",
  "rustc-hash 2.1.4",
@@ -2952,7 +2964,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simplecss",
- "skrifa",
+ "skrifa 0.50.0",
  "taffy",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -3028,7 +3040,7 @@ dependencies = [
  "imagesize",
  "proc-macro2",
  "quote",
- "skrifa",
+ "skrifa 0.50.0",
  "syn 2.0.119",
  "wuff",
 ]
@@ -3126,7 +3138,7 @@ dependencies = [
  "pangocairo",
  "rustc-hash 2.1.4",
  "serde_json",
- "skrifa",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -3174,7 +3186,7 @@ dependencies = [
  "nsh-engine",
  "rustc-hash 2.1.4",
  "serde_json",
- "skrifa",
+ "skrifa 0.50.0",
  "unicode-bidi",
  "unicode-properties",
  "url",
@@ -3913,6 +3925,17 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+dependencies = [
+ "bytemuck",
+ "font-types",
+ "once_cell",
+]
+
+[[package]]
+name = "read-fonts"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
@@ -4015,6 +4038,24 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "resvg"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1572844b6727a1bf842190e9947641a68ac44bed83f50afb4bd1407a2564bee8"
+dependencies = [
+ "bytemuck",
+ "gif",
+ "image-webp",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes",
+ "tiny-skia",
+ "usvg 0.49.0",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "resvg"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
@@ -4027,7 +4068,7 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia",
- "usvg",
+ "usvg 0.51.0",
  "zune-jpeg",
 ]
 
@@ -4132,6 +4173,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "regex",
+ "resvg 0.49.0",
  "rho-a2ui",
  "rho-protocol",
  "rustls",
@@ -4706,13 +4748,23 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skrifa"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
 version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
  "once_cell",
- "read-fonts",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
@@ -5622,6 +5674,33 @@ dependencies = [
 
 [[package]]
 name = "usvg"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c"
+dependencies = [
+ "base64 0.23.1",
+ "data-url",
+ "fontdb",
+ "harfrust 0.12.0",
+ "imagesize",
+ "kurbo",
+ "log",
+ "pico-args",
+ "roxmltree",
+ "simplecss",
+ "siphasher",
+ "skrifa 0.44.0",
+ "strict-num",
+ "svgtypes",
+ "tiny-skia-path",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-vo",
+ "xmlwriter",
+]
+
+[[package]]
+name = "usvg"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
@@ -5630,7 +5709,7 @@ dependencies = [
  "data-url",
  "filtra_types",
  "fontdb",
- "harfrust",
+ "harfrust 0.16.2",
  "imagesize",
  "kurbo",
  "log",
@@ -5638,7 +5717,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa",
+ "skrifa 0.50.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",

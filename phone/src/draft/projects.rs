@@ -135,12 +135,12 @@ impl Draft {
                 let compact = rows.len() > 1 && window().width < px(320.) * font_scale();
                 let mut pick = pick
                     .accessibility_label(format!("{names} · {label}"))
-                    .children(
-                        projects
-                            .first()
-                            .filter(|_| !compact)
-                            .map(|p| crate::rows::project_mark(&p.name)),
-                    )
+                    .children(projects.first().filter(|_| !compact).map(|p| {
+                        crate::rows::project_mark(
+                            &p.name,
+                            machine.map(|row| (row.saved.id.as_str(), p.path.as_str())),
+                        )
+                    }))
                     .child(short(names));
                 if rows.len() > 1 && machine.is_some() {
                     pick = pick
@@ -520,7 +520,10 @@ impl Draft {
                                         .gap(SIBLING)
                                         .active(|s| s.opacity(0.65))
                                         .on_press(move || choose(machine.clone(), target.clone()))
-                                        .child(crate::rows::project_mark(&project.name))
+                                        .child(crate::rows::project_mark(
+                                            &project.name,
+                                            Some((&saved.id, &project.path)),
+                                        ))
                                         .child(
                                             view()
                                                 .flex_1()

@@ -103,6 +103,8 @@ pub struct ListRow {
     /// The projects it works in, by folder name: its own folder, or a
     /// lead's projects; none for a lead given none.
     pub projects: Vec<String>,
+    /// Root of the first project on this machine, used for its badge.
+    pub first_project_root: Option<String>,
     /// [`Self::projects`] in words, as rho-ui's sidebar names them: one
     /// alone, two as `rho-ui + rho`, more as `rho-ui + 2 more`; empty with
     /// none.
@@ -536,7 +538,12 @@ pub(super) fn list_row<'a>(
     named: &impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
 ) -> ListRow {
     let mut projects: Vec<String> = Vec::new();
-    for (name, _) in named(row.kind, Some(row.workspace), &row.added) {
+    let names = named(row.kind, Some(row.workspace), &row.added);
+    let first_project_root = names
+        .first()
+        .and_then(|(_, root)| root.to_str())
+        .map(str::to_owned);
+    for (name, _) in names {
         // Two checkouts of one project are one project.
         if !projects.iter().any(|known| known == name) {
             projects.push(name.to_owned());
@@ -547,6 +554,7 @@ pub(super) fn list_row<'a>(
         id: row.id.id.as_str().to_owned(),
         title: row.title().to_string(),
         plain_title: row.display_title().to_string(),
+        first_project_root,
         project_names: project_names(&projects),
         projects,
         status: row.status().map(status_mark),

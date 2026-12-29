@@ -297,7 +297,15 @@ fn session(
         .font_weight(FontWeight::MEDIUM)
         .text_color(TITLE)
         .truncate();
-    let mark = record.projects.first().map(|name| project_mark(name));
+    let mark = record.projects.first().map(|name| {
+        project_mark(
+            name,
+            record
+                .first_project_root
+                .as_deref()
+                .map(|root| (record.machine.as_str(), root)),
+        )
+    });
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
@@ -395,7 +403,27 @@ fn session(
         )
 }
 
-pub(crate) fn project_mark(name: &str) -> impl IntoElement {
+pub(crate) fn project_mark(name: &str, project: Option<(&str, &str)>) -> impl IntoElement {
+    let live = use_context::<Live>().unwrap();
+    let client = live.client.get();
+    let art = signal(None::<ImageSrc>);
+    if let Some((machine, root)) = project {
+        let machine = machine.to_owned();
+        let root = root.to_owned();
+        let dark = dark();
+        spawn(async move {
+            client
+                .watch_project_icon(&machine, &root, dark, |pixels| {
+                    art.set(pixels.map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)));
+                })
+                .await;
+        });
+    }
+    let name = name.to_owned();
+    dynamic(move || project_tile(&name, art.get()))
+}
+
+fn project_tile(name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {
     let tile = view()
         .size(scale(px(18.0)))
         .flex_shrink_0()
@@ -404,6 +432,13 @@ pub(crate) fn project_mark(name: &str) -> impl IntoElement {
         .rounded(scale(PART))
         .border(px(1.))
         .border_color(|| theme().border);
+    if let Some(src) = art {
+        return tile.child(
+            image(src)
+                .size(scale(px(16.0)))
+                .object_fit(nsh_core::ResizeMode::Contain),
+        );
+    }
     let mut words = name
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty());

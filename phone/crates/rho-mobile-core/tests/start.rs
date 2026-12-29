@@ -211,6 +211,64 @@ fn path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A mounted badge follows repository updates, even when neither the
+/// project's name nor its root changes. A broken replacement must not
+/// leave the last good image on screen.
+#[test]
+fn project_icon_follows_the_repository() {
+    let machine = Machine::start();
+    let icon = machine.project().join("favicon.svg");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><style>rect{fill:red} @media (prefers-color-scheme: dark) {rect{fill:blue}}</style><rect width="12" height="12"/></svg>"#;
+    std::fs::write(&icon, svg).unwrap();
+    block_on(async {
+        let client = machine.client().await;
+        let root = path(&machine.project());
+        client.start_choices("devbox").await.unwrap();
+        // Lose the file between discovery and reading. Restoring it keeps
+        // the same timestamp, so the next discovery must retry the read.
+        let hidden = machine.project().join("hidden.svg");
+        std::fs::rename(&icon, &hidden).unwrap();
+        let (tx, rx) = smol::channel::unbounded();
+        let watch = |dark| {
+            let tx = tx.clone();
+            client.watch_project_icon("devbox", &root, dark, move |pixels| {
+                tx.try_send((dark, pixels.map(|(_, _, rgba)| rgba[..4].to_vec())))
+                    .unwrap();
+            })
+        };
+        let verify = async {
+            for _ in 0..2 {
+                assert_eq!(rx.recv().await.unwrap().1, None);
+            }
+            std::fs::rename(&hidden, &icon).unwrap();
+            client.start_choices("devbox").await.unwrap();
+            let mut colors = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+            colors.sort_by_key(|(dark, _)| *dark);
+            assert_eq!(
+                colors,
+                [
+                    (false, Some(vec![255, 0, 0, 255])),
+                    (true, Some(vec![0, 0, 255, 255]))
+                ]
+            );
+            std::fs::write(&icon, "broken").unwrap();
+            client.start_choices("devbox").await.unwrap();
+            for _ in 0..2 {
+                assert_eq!(rx.recv().await.unwrap().1, None);
+            }
+        };
+        let watching = async {
+            futures::join!(watch(false), watch(true));
+            panic!("lost connection")
+        };
+        let timeout = async {
+            smol::Timer::after(WAIT).await;
+            panic!("badge did not update")
+        };
+        smol::future::race(verify, smol::future::race(watching, timeout)).await;
+    });
+}
+
 /// The machine offers the projects its sessions worked in, newest first,
 /// each a repository's main checkout, then the clone folder's; and rho's
 /// own loop first, with its models, then the runtimes it can or can't
