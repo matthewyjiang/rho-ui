@@ -32,6 +32,7 @@ use rho_ui_core::{
 };
 
 use super::{
+    bubble,
     find::{CardPart, Field},
     finished::Cut,
     message_style, message_text, more, reach_line, reason, small_text, Action, ActionHandler,
@@ -663,8 +664,7 @@ impl Transcript {
                         .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
                     (Message::new().header(header), BubbleVariant::Outline)
                 };
-                let bubble = Bubble::new()
-                    .with_variant(variant)
+                let bubble = bubble(variant)
                     .child(text)
                     .when_some(reactions, Bubble::reactions);
                 // A task is the bot's own, in a session not its own.
@@ -821,9 +821,7 @@ impl Transcript {
 
     /// `body` in the bot's bubble, and what is `beside` that.
     fn reply(body: impl IntoElement, beside: Option<OnReach>) -> Message {
-        let bubble = Bubble::new()
-            .with_variant(BubbleVariant::Outline)
-            .child(body);
+        let bubble = bubble(BubbleVariant::Outline).child(body);
         // Size the bubble across first. In a column its height can be set
         // before it shrinks to the longest line, making the reply wrap again.
         let row = MessageContent::new()

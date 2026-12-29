@@ -17,7 +17,7 @@ use futures::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, scroll::ScrollableElement as _, spinner::Spinner, v_flex, ActiveTheme as _,
-    Colorize as _, Icon, Sizable as _,
+    Colorize as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Hsla,
@@ -577,70 +577,8 @@ fn look(window: &Window, cx: &App) -> Look {
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let scale = f32::from(window.rem_size()) / 16.;
-    let clear = theme.transparent;
     let fixed = |pixels: f32| format!("{}px", pixels / scale);
-    // As Kit's ghost button is.
-    let hovered = if dark {
-        theme.accent.opacity(0.5)
-    } else {
-        theme.accent
-    };
-    let colors: serde_json::Map<String, Value> = [
-        ("background", theme.background),
-        ("foreground", theme.foreground),
-        ("popover", theme.popover),
-        ("popover-foreground", theme.popover_foreground),
-        ("popover-ring", theme.foreground.alpha(0.1)),
-        ("primary", theme.button_primary),
-        ("primary-foreground", theme.button_primary_foreground),
-        ("primary-hover", theme.button_primary_hover),
-        ("primary-active", theme.button_primary_active),
-        ("primary-disabled", theme.button_primary.opacity(0.15)),
-        ("danger", theme.button_danger),
-        ("danger-foreground", theme.button_danger_foreground),
-        ("danger-hover", theme.button_danger_hover),
-        ("danger-active", theme.button_danger_active),
-        ("danger-disabled", theme.button_danger.opacity(0.15)),
-        ("secondary-foreground", theme.secondary_foreground),
-        ("field", theme.input_background()),
-        ("field-disabled", theme.input.opacity(0.4)),
-        ("outline-foreground", theme.button_foreground),
-        ("outline-hover", theme.input.mix_oklab(clear, 0.5)),
-        ("outline-active", theme.input.mix_oklab(clear, 0.7)),
-        ("ghost-hover", hovered),
-        ("ghost-active", theme.button_active),
-        ("ghost-open", theme.secondary_active),
-        ("muted-foreground", theme.muted_foreground),
-        ("disabled-foreground", theme.muted_foreground.opacity(0.5)),
-        ("accent", theme.accent),
-        ("accent-foreground", theme.accent_foreground),
-        ("picked", theme.sidebar_accent),
-        ("picked-hover", theme.sidebar_accent.opacity(0.5)),
-        ("row-hover", theme.list_hover),
-        ("row-selected", theme.list_active),
-        ("destructive", theme.danger),
-        ("success", theme.success),
-        ("warning", theme.warning),
-        ("info", theme.info),
-        ("border", theme.border),
-        ("input", theme.input),
-        ("ring", theme.ring),
-        ("focus", theme.ring.alpha(0.5)),
-        ("caret", theme.caret),
-        ("selection", theme.selection),
-        ("overlay", theme.overlay),
-        ("switch", theme.switch),
-        ("switch-thumb", theme.switch_thumb),
-        ("check", theme.primary),
-        ("check-foreground", theme.primary_foreground),
-        ("tab", theme.tab_foreground),
-        ("tab-active", theme.tab_active_foreground),
-        ("thumb", theme.scrollbar_thumb),
-        ("thumb-hover", theme.scrollbar_thumb_hover),
-    ]
-    .into_iter()
-    .map(|(name, color)| (name.to_owned(), css(color).into()))
-    .collect();
+    let colors = colors(theme);
     let radius = f32::from(theme.radius);
     let touch = Room::of(window) == Room::Page;
     let event = json!({
@@ -671,4 +609,82 @@ fn look(window: &Window, cx: &App) -> Look {
         font: theme.font_family.clone(),
         theme: event,
     }
+}
+
+/// The colors of [`look`].
+fn colors(theme: &Theme) -> serde_json::Map<String, Value> {
+    let clear = theme.transparent;
+    // As Kit's ghost button is.
+    let hovered = if theme.mode.is_dark() {
+        theme.accent.opacity(0.5)
+    } else {
+        theme.accent
+    };
+    // On a disabled control's fill, which would show through one less opaque
+    // (gpui-component 1.2.0 `styled.rs`, `disabled_on_fill`).
+    let faded = |color: Hsla| theme.background.alpha(1.).blend(color.opacity(0.5));
+    [
+        ("background", theme.background),
+        ("foreground", theme.foreground),
+        ("popover", theme.popover),
+        ("popover-foreground", theme.popover_foreground),
+        ("popover-ring", theme.foreground.alpha(0.1)),
+        ("primary", theme.button_primary),
+        ("primary-foreground", theme.button_primary_foreground),
+        ("primary-hover", theme.button_primary_hover),
+        ("primary-active", theme.button_primary_active),
+        ("primary-disabled", theme.button_primary.opacity(0.5)),
+        (
+            "primary-disabled-foreground",
+            faded(theme.button_primary_foreground),
+        ),
+        ("danger", theme.button_danger),
+        ("danger-foreground", theme.button_danger_foreground),
+        ("danger-hover", theme.button_danger_hover),
+        ("danger-active", theme.button_danger_active),
+        ("danger-disabled", theme.button_danger.opacity(0.5)),
+        (
+            "danger-disabled-foreground",
+            faded(theme.button_danger_foreground),
+        ),
+        ("secondary-foreground", theme.secondary_foreground),
+        ("field", theme.input_background()),
+        ("outline-foreground", theme.button_foreground),
+        ("outline-hover", theme.input.mix_oklab(clear, 0.5)),
+        ("outline-active", theme.input.mix_oklab(clear, 0.7)),
+        ("ghost-hover", hovered),
+        ("ghost-active", theme.button_active),
+        ("ghost-open", theme.secondary_active),
+        ("muted-foreground", theme.muted_foreground),
+        ("accent", theme.accent),
+        ("accent-foreground", theme.accent_foreground),
+        ("picked", theme.sidebar_accent),
+        ("picked-hover", theme.sidebar_accent.opacity(0.5)),
+        ("row-hover", theme.list_hover),
+        ("row-selected", theme.list_active),
+        ("destructive", theme.danger),
+        ("success", theme.success),
+        ("warning", theme.warning),
+        ("info", theme.info),
+        ("border", theme.border),
+        ("input", theme.input),
+        ("ring", theme.ring),
+        ("focus", theme.ring.alpha(0.5)),
+        ("caret", theme.caret),
+        ("selection", theme.selection),
+        ("overlay", theme.overlay),
+        ("switch", theme.switch),
+        ("switch-thumb", theme.switch_thumb),
+        ("switch-disabled-thumb", faded(theme.switch_thumb)),
+        ("check", theme.primary),
+        ("check-foreground", theme.primary_foreground),
+        ("check-disabled-foreground", faded(theme.primary_foreground)),
+        ("tab", theme.tab_foreground),
+        ("tab-active", theme.tab_active_foreground),
+        ("thumb", theme.scrollbar_thumb),
+        ("thumb-hover", theme.scrollbar_thumb_hover),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.to_owned(), css(color).into()))
+    .collect()
 }

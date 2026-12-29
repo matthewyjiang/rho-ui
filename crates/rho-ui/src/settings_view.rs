@@ -60,7 +60,7 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     input::{Escape, InputState},
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{
@@ -85,7 +85,6 @@ use crate::{
     confirm::holding,
     forge::Forges,
     machines::{unreachable_note, MachineId, MachineStatus, Machines, Place},
-    menus::DropdownMenu as _,
     missing_hooks::{self, OpenHooksFile},
     projects::Projects,
     rho_install::Installs,

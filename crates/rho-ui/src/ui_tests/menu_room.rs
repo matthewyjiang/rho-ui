@@ -37,7 +37,7 @@ fn start(name: &'static str) -> Harness {
     ui
 }
 
-/// Kit lets a menu run off a short window. Its last item is still reached.
+/// A menu's last item is reached in a window shorter than the menu.
 #[test]
 fn a_menu_fits_a_short_window() {
     let mut ui = start("menu-room");

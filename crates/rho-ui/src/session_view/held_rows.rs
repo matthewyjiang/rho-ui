@@ -1,17 +1,16 @@
 //! Keeps text selected in the transcript as it scrolls away.
 //!
-//! GPUI Kit clears the window's whole selection once the text holding
-//! either of its ends is no longer drawn, and copies only from texts that
-//! are (`endpoint_departed` and `copy_items` in gpui-base's
-//! `text_selection.rs`). The transcript's list draws only the rows in view.
+//! GPUI Kit 1.2.0 follows rows that scroll away only while others stay drawn
+//! from one frame to the next (`text_selection/scrolled_out.rs` in gpui-base).
+//! It drops the selection at a jump past them all, and the anchor a click left
+//! as that leaves the view, and a drag stops in the gap between two messages.
 //! So [`Holding`] draws the rows the two ends are in past the list's edges
 //! once the list lets them go, and Copy reads the messages between them
 //! ([`SessionView::selected_text`]). That is two rows at most, or three
 //! during a drag ([`Holding::past_edges`]).
 //!
-//! Delete this once Kit keeps a selection whose ends a virtual list still
-//! has, and asks the list for the text of the rows it doesn't draw. What
-//! [`Holding::listen`] tells `quote.rs` then goes there.
+//! Delete this once Kit does all that by itself. What [`Holding::listen`]
+//! tells `quote.rs` then goes there.
 //!
 //! Kit doesn't say which texts hold the ends, so this finds them as Kit
 //! does: by the pointer, over the bounds the texts were last drawn at. Only
@@ -713,8 +712,8 @@ impl Holding {
     }
 
     /// A text that the lower edge of the list, which is in `area`, cuts off. A
-    /// message won't do: a bubble clips its own text, and Kit then takes the
-    /// edge to be where the bubble is. It is blank, which Copy leaves out.
+    /// message won't do: a step clips its own text, and Kit then takes the
+    /// edge to be where the step is. It is blank, which Copy leaves out.
     fn cut_off(area: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> AnyElement {
         let mut text = SelectableText::new("held-rows-edge", " ").into_any_element();
         text.layout_as_root(AvailableSpace::min_size(), window, cx);

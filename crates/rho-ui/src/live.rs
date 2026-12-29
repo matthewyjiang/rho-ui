@@ -653,7 +653,7 @@ fn over(
 /// The mark of a turn at work, which turns; still under reduced motion.
 fn ring(color: Hsla) -> AnyElement {
     // Not `Svg::with_timed_transformation`, which would draw no view: GPUI Fast
-    // 0.1.24 leaves it still in a window that clips anything to round corners.
+    // 0.1.25 leaves it still in a window that clips anything to round corners.
     let turn = Animation::new(Duration::from_millis(1400))
         .repeat_synced()
         // Enough for something this small.

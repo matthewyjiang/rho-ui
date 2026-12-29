@@ -8,7 +8,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -30,7 +30,6 @@ use crate::{
     configured::{warning_line, ChangeState, Configured, HookChange, HookKey, Outcome},
     design::space,
     machines::MachineId,
-    menus::DropdownMenu as _,
     missing_hooks::problem,
     settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,

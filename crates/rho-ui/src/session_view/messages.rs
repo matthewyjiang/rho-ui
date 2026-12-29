@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    bubble::{Bubble, BubbleVariant},
+    bubble::BubbleVariant,
     button::{Button, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageAvatar, MessageContent, MessageHeader},
@@ -33,6 +33,7 @@ use crate::{
     right_panel::{PanelRequest, Surface},
     time,
     transcript::{
+        bubble,
         chat::why_failed,
         messaged::{aside, mark, Party, MARK},
         Transcript,
@@ -580,7 +581,7 @@ impl SessionView {
                 .child(whom)
         });
         let body = v_flex().children(whom).child(text);
-        let bubble = Bubble::new().with_variant(variant).child(body);
+        let bubble = bubble(variant).child(body);
         let under = post.and_then(|(tool, _)| {
             if tool.status() != ToolStatus::Done {
                 let why = SharedString::from(why_failed(tool)?.to_owned());

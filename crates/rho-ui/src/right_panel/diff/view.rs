@@ -127,6 +127,9 @@ pub(in crate::right_panel) struct ChangesView {
     /// go as far up as asked, so the first draw may start in the file it
     /// went to and the second in one before.
     landing: u8,
+    /// The file whose line goes back to the top of a new state, and how many
+    /// draws are left until it is there ([`Self::show`]).
+    placing: Option<(SharedString, u8)>,
 }
 
 impl ChangesView {
@@ -152,6 +155,7 @@ impl ChangesView {
             at: None,
             sought: None,
             landing: 0,
+            placing: None,
         }
     }
 
@@ -199,6 +203,8 @@ impl ChangesView {
             is_gone
         });
         self.landing = 2;
+        // What is sought goes under the header.
+        self.placing = None;
         cx.emit(AtFile(path));
         if is_gone {
             cx.emit(LineGone);
@@ -274,9 +280,11 @@ impl ChangesView {
     /// Shows the groups in place of the last ones, from the same place, with
     /// the same files folded and the same lines selected.
     ///
-    /// They go in a state of their own: one that has been drawn can only
-    /// scroll a line to under the pinned header, which would move the view
-    /// by the header's height each time, while a new one puts it at the top.
+    /// Kit scrolls a line to under the pinned header, which would move the
+    /// view by the header's height each time. So no header is pinned until
+    /// the line is at the top: Kit places it in the second draw of a state,
+    /// the first that knows its width (gpui-component 1.2.0
+    /// `DiffState::lower_revealed_top`).
     fn show(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.folded = self.folded(cx);
         self.at = None;
@@ -302,6 +310,10 @@ impl ChangesView {
             .and_then(|spot| spot.follow(old.files(), &files));
         // On a file's header too, which goes with the old state.
         let focused = old.focus_handle(cx).contains_focused(window, cx);
+        self.placing = match &spot {
+            Some(Spot::Line(line)) => Some((line.path().clone(), 2)),
+            Some(Spot::File(_)) | None => None,
+        };
         self.state = cx.new(|cx| {
             let mut state = highlight::diff(files, cx);
             state.set_files_collapsed(folded, true, cx);
@@ -510,7 +522,7 @@ fn group_header(name: SharedString, group: &Group, header: &Header, cx: &App) ->
         .gap(space::SIBLING)
         .relative()
         // All of Kit's bar, which has the chevron before this and room
-        // around it (gpui-component 1.1.0 `diff/mod.rs`, `file_header_bar`).
+        // around it (gpui-component 1.2.0 `diff/mod.rs`, `file_header_bar`).
         // See-through, as it is drawn over the chevron.
         .child(
             div()
@@ -691,6 +703,11 @@ impl Render for ChangesView {
         let (forget, drawn) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
         let (at, this) = (self.at.clone(), cx.weak_entity());
         let is_landing = self.landing > 0;
+        let placing = self.placing.take();
+        self.placing = placing
+            .clone()
+            .filter(|(_, draws)| *draws > 1)
+            .map(|(path, draws)| (path, draws - 1));
         let is_on_disk = matches!(*self.files, Files::OnDisk(_));
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
@@ -713,6 +730,7 @@ impl Render for ChangesView {
                 &self.state,
                 Diff::new(&self.state)
                     .soft_wrap(true)
+                    .sticky_header(placing.is_none())
                     .render_header({
                         let header = Rc::clone(&header);
                         move |file, window, cx| match heading(&header.groups, file.path()) {
@@ -740,7 +758,10 @@ impl Render for ChangesView {
                     .size_full(),
             ))
             // After the headers were placed.
-            .child(div().absolute().on_prepaint(move |_, _, cx| {
+            .child(div().absolute().on_prepaint(move |bounds, _, cx| {
+                if let Some((path, _)) = placing {
+                    *drawn.borrow_mut() = Some((bounds.top(), path));
+                }
                 let top = drawn.borrow().as_ref().map(|(_, path)| path.clone());
                 if let Some(top) = top.filter(|top| is_landing || at.as_ref() != Some(top)) {
                     cx.defer(move |cx| {

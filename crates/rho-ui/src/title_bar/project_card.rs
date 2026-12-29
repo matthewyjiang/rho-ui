@@ -40,7 +40,7 @@ use crate::{
     hang_point::HangPoint,
     in_view::InView,
     machines::MachineTag,
-    menus::fit_popover,
+    popovers::fit_popover,
     repo::{self, Head},
     workspaces::Workspace,
 };

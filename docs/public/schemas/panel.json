@@ -1,33 +1,31 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PanelConfig",
-  "description": "A panel's `panel.json`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "title": {
-      "description": "What its tab says.",
-      "type": "string"
+      "type": "string",
+      "description": "What its tab says."
     },
     "command": {
-      "description": "Its program and that one's arguments.",
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "Its program and that one's arguments."
     },
     "windows": {
-      "description": "Its program and that one's arguments on Windows, where they differ.",
       "type": [
         "array",
         "null"
       ],
       "items": {
         "type": "string"
-      }
+      },
+      "description": "Its program and that one's arguments on Windows, where they differ."
     },
     "icon": {
-      "description": "The name of its tab's icon.",
       "type": "string",
+      "description": "The name of its tab's icon.",
       "enum": [
         "a-large-small",
         "alarm-clock",
@@ -208,6 +206,7 @@
         "redo",
         "redo-2",
         "refresh-cw",
+        "regex",
         "replace",
         "resize-corner",
         "rewind",
@@ -275,8 +274,8 @@
       ]
     },
     "showInOpenedSession": {
-      "description": "Whether it also shows in a session it opens with `openSession`, where\nthere is room.",
       "type": "boolean",
+      "description": "Whether it also shows in a session it opens with `openSession`, where\nthere is room.",
       "default": true
     },
     "$schema": {
@@ -291,9 +290,11 @@
       "default": 1
     }
   },
-  "additionalProperties": false,
   "required": [
     "title",
     "command"
-  ]
+  ],
+  "description": "A panel's `panel.json`.",
+  "title": "PanelConfig",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

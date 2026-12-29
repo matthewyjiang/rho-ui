@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
     separator::Separator,
@@ -30,7 +30,6 @@ use crate::{
     design::{space, Touch as _},
     logos,
     machines::Machines,
-    menus::DropdownMenu as _,
     time, title_bar,
     window_chrome::{self, MovesWindow as _},
 };

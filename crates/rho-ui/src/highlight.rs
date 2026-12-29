@@ -2,7 +2,7 @@
 //! as it is edited ([`editor`]).
 //!
 //! Kit has a highlighter of its own, which `Cargo.toml` leaves out. With the
-//! syntaxes that GPUI Kit 1.1.0 uses, a line such as `i++ /* next */` in
+//! syntaxes that GPUI Kit 1.2.0 uses, a line such as `i++ /* next */` in
 //! JavaScript never ends, and the window that draws it freezes for good.
 //!
 //! In an editor this keeps the parser's state after each line, so a change is

@@ -25,7 +25,7 @@ use gpui_kit::{
 use rho_ui_core::Prompt;
 
 use super::{
-    attachment_cell, attachment_row, message_style, message_text, small_text, Transcript,
+    attachment_cell, attachment_row, bubble, message_style, message_text, small_text, Transcript,
     IMAGE_HEIGHT, REACH_LINE,
 };
 use crate::attachments::Preview;
@@ -308,8 +308,7 @@ impl Transcript {
             None => BubbleVariant::Muted,
         };
         let bubble = (text.is_some() || attached.is_some()).then(|| {
-            Bubble::new()
-                .with_variant(variant)
+            bubble(variant)
                 .when_some(most_wide(window), Bubble::max_w)
                 .child(
                     v_flex()

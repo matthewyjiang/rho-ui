@@ -20,27 +20,31 @@ export const Column = (props: { children: JSX.Element }) => (
 
 export const RING = "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-focus";
 
-/** Each look at rest, and what it does under the pointer. A busy button keeps its look and doesn't answer the pointer. */
-const LOOK: Record<Look, { rest: string; live: string; ink: string }> = {
+/** Each look at rest, what it does under the pointer, and the color of its words, also disabled. A busy button keeps its look and doesn't answer the pointer. */
+const LOOK: Record<Look, { rest: string; live: string; ink: string; faded: string }> = {
   primary: {
     rest: "bg-primary disabled:bg-primary-disabled",
     live: "hover:bg-primary-hover active:bg-primary-active",
     ink: "primary-foreground",
+    faded: "primary-disabled-foreground",
   },
   danger: {
     rest: "bg-danger disabled:bg-danger-disabled",
     live: "hover:bg-danger-hover active:bg-danger-active",
     ink: "danger-foreground",
+    faded: "danger-disabled-foreground",
   },
   outline: {
     rest: "border border-input bg-field disabled:border-input/50 disabled:bg-field/50 aria-expanded:bg-outline-active",
     live: "hover:bg-outline-hover active:bg-outline-active",
     ink: "outline-foreground",
+    faded: "outline-foreground/50",
   },
   ghost: {
     rest: "aria-expanded:bg-ghost-open",
     live: "hover:bg-ghost-hover active:bg-ghost-active",
     ink: "secondary-foreground",
+    faded: "secondary-foreground/50",
   },
 };
 
@@ -70,7 +74,7 @@ interface Drawn {
 export function Drawing(props: Drawn) {
   const small = Small();
   const at = self();
-  const ink = () => (props.disabled ? "disabled-foreground" : LOOK[props.look].ink);
+  const ink = () => (LOOK[props.look][props.disabled ? "faded" : "ink"]);
   // Made once: nsh reads `tooltip` again with each other prop that changes, and a new one starts out hidden.
   const hint = computed(() => (props.label ? undefined : <Hint words={props.name} />));
   const room = () => (props.label ? (small ? "h-6 px-2 gap-1" : "h-8 px-2.5 gap-2") : small ? "size-6" : "size-8");

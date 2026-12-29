@@ -44,8 +44,11 @@ export default () => (
     <Button look="danger" icon="trash" label="Danger" onPress={no} />
     <Checkbox label="Off" checked={false} onChange={no} />
     <Checkbox label="On" checked onChange={no} />
+    <Checkbox label="Off" checked={false} disabled onChange={no} />
+    <Checkbox label="On" checked disabled onChange={no} />
     <Switch label="Off" checked={false} onChange={no} />
     <Switch label="On" checked onChange={no} />
+    <Switch label="On" checked disabled onChange={no} />
     <Segmented choices={["All", "Failed"]} value="All" onChange={no} />
     <Field label="Name" value="nightly" onChange={no} />
     <Field label="Empty" value="" placeholder="Anything" onChange={no} />
@@ -110,12 +113,35 @@ impl Twin {
                     .checked(true)
                     .into_any_element(),
             ),
+            (
+                "disabled checkbox",
+                Checkbox::new("p")
+                    .label("Off")
+                    .disabled(true)
+                    .into_any_element(),
+            ),
+            (
+                "checked disabled checkbox",
+                Checkbox::new("q")
+                    .label("On")
+                    .checked(true)
+                    .disabled(true)
+                    .into_any_element(),
+            ),
             ("switch", Switch::new("j").label("Off").into_any_element()),
             (
                 "switch that is on",
                 Switch::new("k")
                     .label("On")
                     .checked(true)
+                    .into_any_element(),
+            ),
+            (
+                "disabled switch",
+                Switch::new("r")
+                    .label("On")
+                    .checked(true)
+                    .disabled(true)
                     .into_any_element(),
             ),
             (
@@ -269,8 +295,9 @@ fn open_twin(ui: &mut Harness, room: gpui_kit::Size<Pixels>) -> (AnyWindowHandle
 /// of its pixels. All that are right have none; a checkbox without its round
 /// corners has 3 %.
 const SHARE: f64 = 0.02;
-/// How much further down the last control may stand, in device pixels.
-const LOWER: u32 = 8;
+/// How much further down the last control may stand, in device pixels: up to
+/// one for each line of text above it.
+const LOWER: u32 = 10;
 /// How far a color may be off, of 255. Fills are the same to 1.
 const OFF: u8 = 8;
 
@@ -280,7 +307,7 @@ const OFF: u8 = 8;
 fn a_panels_components_look_like_kits() {
     alone(|| {
         let (mut ui, _) = open("panel-components", VIEW, Ok(json!({})));
-        scale_window(&mut ui, 100, (1200., 1000.));
+        scale_window(&mut ui, 100, (1200., 1200.));
         ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
         drawn(&mut ui);
         let panel = ui

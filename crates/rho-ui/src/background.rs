@@ -49,7 +49,7 @@ pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
 use crate::design::{space, Touch as _, CHROME, TOOL};
-use crate::menus::fit_popover;
+use crate::popovers::fit_popover;
 use crate::session_list::Status;
 use crate::sidebar::status_icon;
 

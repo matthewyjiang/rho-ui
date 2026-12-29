@@ -75,10 +75,10 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
 use gpui_kit::component::{
     attachment::Attachment,
-    bubble::{Bubble, BubbleReactions, BubbleVariant},
+    bubble::{Bubble, BubbleContent, BubbleReactions, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
@@ -89,8 +89,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, relative, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
+    Hsla, InteractiveElement as _, IntoElement, Overflow, ParentElement as _, Pixels, Rems,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
     surface::SurfaceRef, AnswerText, BotFace, ChildCall, Compaction, CutShort, DaemonId, Entry,
@@ -105,9 +105,7 @@ use crate::{
     attachments::Preview,
     decoded, figures,
     fold::Folding,
-    lightbox, link, link_menu,
-    menus::DropdownMenu as _,
-    motion,
+    lightbox, link, link_menu, motion,
     on_reach::{OnReach, Reach},
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
@@ -230,7 +228,7 @@ const TABLE_CELL_PAD: Pixels = px(12.);
 /// The group a message's hover shows its time through.
 const MESSAGE_GROUP: &str = "message";
 
-/// A Markdown heading's size relative to the body text, by level. Kit 1.1.0
+/// A Markdown heading's size relative to the body text, by level. Kit 1.2.0
 /// steps down from 1.8 and sets `####` at body size, so the `##` and `###`
 /// headings replies use came out barely bigger than their text; these follow
 /// GitHub's 2 / 1.5 / 1.25, a step larger below `#`, and keep `####` above
@@ -288,6 +286,16 @@ fn reply_style(room: Room, cx: &App) -> TextViewStyle {
     style.code_block = style.code_block.w(column);
     style.table = style.table.w(column);
     style
+}
+
+/// Kit's bubble, but for its clip: Kit drops the selection as selected text
+/// that has a clip of its own scrolls out of the list (gpui-base 1.2.0
+/// `text_selection/scrolled_out.rs`).
+pub(crate) fn bubble(variant: BubbleVariant) -> Bubble {
+    let mut content = BubbleContent::new();
+    let overflow = &mut content.style().overflow;
+    (overflow.x, overflow.y) = (Some(Overflow::Visible), Some(Overflow::Visible));
+    Bubble::new().with_variant(variant).content(content)
 }
 
 /// The body size of text in a user's bubble: Kit's `BubbleContent` sets it
@@ -2491,7 +2499,7 @@ fn render_message(
                     .map(|(n, preview)| attachment_cell(ix, n, preview, preview.card())),
             );
             let text = text.map(|text| {
-                Bubble::new().with_variant(BubbleVariant::Muted).child(
+                bubble(BubbleVariant::Muted).child(
                     div()
                         .id(SharedString::from(format!("user-{ix}")))
                         .test_support()

@@ -5,7 +5,7 @@
 //! notify made while it draws. Nothing need draw the pane again soon in a
 //! browser, so there the diff stayed blank.
 //!
-//! Still so in GPUI Kit 1.1.0. Once its `Diff` redraws by itself, use it
+//! Still so in GPUI Kit 1.2.0. Once its `Diff` redraws by itself, use it
 //! bare.
 
 use gpui_kit::component::{

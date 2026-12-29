@@ -5,7 +5,6 @@
 
 use super::{list, set_label, set_local_label, SettingsView};
 use crate::machines::MachineId;
-use crate::menus::DropdownMenu as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -13,7 +12,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::PopupMenuItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{

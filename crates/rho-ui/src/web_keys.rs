@@ -1,4 +1,4 @@
-//! GPUI Kit's keys, for a Mac's or an iPad's browser. Kit 1.1 picks its text
+//! GPUI Kit's keys, for a Mac's or an iPad's browser. Kit 1.2 picks its text
 //! fields' keys and its Copy when it is compiled, so its web build has
 //! Linux's wherever it runs.
 //!
@@ -7,11 +7,12 @@
 
 use gpui_kit::base::input::{
     AddCursorAbove, AddCursorBelow, Backspace, Copy, Cut, Delete, DeleteToBeginningOfLine,
-    DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, Enter, Indent, MoveEnd,
-    MoveHome, MoveLeft, MoveRight, MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart,
-    Outdent, Paste, Redo, Replace, Search, SelectAll, SelectToEnd, SelectToEndOfLine,
-    SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart, SelectToStartOfLine,
-    ShowCharacterPalette, ToggleCodeActions, Undo,
+    DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, Enter, Indent, MoveDown,
+    MoveEnd, MoveHome, MoveLeft, MoveRight, MoveToEnd, MoveToNextWord, MoveToPreviousWord,
+    MoveToStart, MoveUp, Outdent, Paste, Redo, Replace, Search, SelectAll, SelectToEnd,
+    SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
+    SelectToStartOfLine, ShowCharacterPalette, SignatureHelpNext, SignatureHelpPrevious,
+    ToggleCodeActions, Undo,
 };
 use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate, Modifiers};
 
@@ -77,6 +78,7 @@ fn input_keys() -> Vec<KeyBinding> {
         KeyBinding::new("shift-delete", Delete, INPUT),
         KeyBinding::new("ctrl-h", Backspace, INPUT),
         KeyBinding::new("ctrl-backspace", Backspace, INPUT),
+        KeyBinding::new("ctrl-d", Delete, INPUT),
         KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, INPUT),
         KeyBinding::new("ctrl-k", DeleteToEndOfLine, INPUT),
         KeyBinding::new("cmd-delete", DeleteToEndOfLine, INPUT),
@@ -90,6 +92,10 @@ fn input_keys() -> Vec<KeyBinding> {
             },
             INPUT,
         ),
+        KeyBinding::new("ctrl-p", MoveUp, INPUT),
+        KeyBinding::new("ctrl-n", MoveDown, INPUT),
+        KeyBinding::new("alt-up", SignatureHelpPrevious, INPUT),
+        KeyBinding::new("alt-down", SignatureHelpNext, INPUT),
         KeyBinding::new("ctrl-b", MoveLeft, INPUT),
         KeyBinding::new("ctrl-f", MoveRight, INPUT),
         KeyBinding::new("cmd-]", Indent, INPUT),

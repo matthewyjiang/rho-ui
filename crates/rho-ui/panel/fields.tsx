@@ -61,7 +61,7 @@ export function Field(props: Props<typeof Panels.Field>) {
   effect(() => { if (typing() && breaks() && props.onSubmit) keymap.bind("mod+enter", submit, { when: "always" }); });
   return (
     <Labelled label={props.label}>
-      <View class={`${FRAME} ${props.error ? "border-destructive" : "border-input"} ${props.disabled ? "bg-field-disabled" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
+      <View class={`${FRAME} ${props.error ? "border-destructive" : props.disabled ? "border-input/50" : "border-input"} ${props.disabled ? "bg-field/50" : `bg-field ${WITHIN}`} ${tall() ? "" : "h-8 min-h-(--finger)"}`}>
         <Input {...escape} value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} readonly={props.disabled || busy()} focusable={!props.disabled}
           multiline={tall()} submitBehavior={breaks() ? "newline" : "submit"} returnKeyType={props.onSubmit && !breaks() ? "send" : "default"} onSubmit={submit}
           onFocus={() => typing.set(true)} onBlur={() => typing.set(false)}
@@ -81,10 +81,11 @@ export const Checkbox = (props: Props<typeof Panels.Checkbox>) => {
   const at = self();
   return (
   <BaseCheckbox checked={props.checked} disabled={props.disabled} onChange={({ checked }) => props.onChange(checked)} class={`rounded-(--radius-small) ${at} ${ROW} ${RING}`}
-    indicatorClass={`size-4 shrink-0 items-center justify-center rounded-(--radius-box) border border-muted-foreground bg-field checked:border-check checked:bg-check
-      disabled:border-muted-foreground/50 ${props.disabled && props.checked ? "border-check/50 bg-check/50" : ""}`}
-    indicator={props.checked ? <Icon name="check" size={12} class={props.disabled ? "tint-check-foreground opacity-50" : "tint-check-foreground"} /> : null}>
-    <Text class={`min-w-0 shrink text-sm leading-[1.25] ${props.disabled ? "text-muted-foreground" : "text-foreground"}`}>{props.label}</Text>
+    indicatorClass={`size-4 shrink-0 items-center justify-center rounded-(--radius-box) border ${props.checked
+      ? (props.disabled ? "border-transparent bg-check/50" : "border-check bg-check")
+      : (props.disabled ? "border-muted-foreground/50 bg-field/50" : "border-muted-foreground bg-field")}`}
+    indicator={props.checked ? <Icon name="check" size={12} class={props.disabled ? "tint-check-disabled-foreground" : "tint-check-foreground"} /> : null}>
+    <Text class={`min-w-0 shrink text-sm leading-[1.25] text-foreground ${props.disabled ? "opacity-50" : ""}`}>{props.label}</Text>
   </BaseCheckbox>
   );
 };
@@ -93,10 +94,11 @@ export const Switch = (props: Props<typeof Panels.Switch>) => {
   const at = self();
   return (
   <BaseSwitch checked={props.checked} disabled={props.disabled} onChange={({ checked }) => props.onChange(checked)} class={`group ${at} ${ROW}`}
-    trackClass="h-5 w-9 shrink-0 justify-center rounded-(--radius-round) border border-transparent bg-switch p-px transition-colors duration-150 checked:bg-check disabled:opacity-50
-      group-focus-visible:border-ring group-focus-visible:ring-3 group-focus-visible:ring-focus"
-    thumbClass="size-4 rounded-(--radius-round) bg-switch-thumb transition-transform duration-150 checked:translate-x-4">
-    <Text class={`min-w-0 shrink text-sm leading-5 ${props.disabled ? "text-muted-foreground" : "text-foreground"}`}>{props.label}</Text>
+    trackClass={`h-5 w-9 shrink-0 justify-center rounded-(--radius-round) border border-transparent p-px transition-colors duration-150
+      ${props.checked ? (props.disabled ? "bg-check/50" : "bg-check") : (props.disabled ? "bg-switch/50" : "bg-switch")}
+      group-focus-visible:border-ring group-focus-visible:ring-3 group-focus-visible:ring-focus`}
+    thumbClass={`size-4 rounded-(--radius-round) ${props.disabled ? "bg-switch-disabled-thumb" : "bg-switch-thumb"} transition-transform duration-150 checked:translate-x-4`}>
+    <Text class={`min-w-0 shrink text-sm leading-5 text-foreground ${props.disabled ? "opacity-50" : ""}`}>{props.label}</Text>
   </BaseSwitch>
   );
 };
