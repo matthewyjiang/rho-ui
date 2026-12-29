@@ -376,6 +376,7 @@ fn header(
         .child(
             view()
                 .flex_1()
+                .py(SIBLING)
                 .child(
                     text(title)
                         .text_size(BODY)
