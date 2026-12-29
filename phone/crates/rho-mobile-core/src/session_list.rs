@@ -316,6 +316,22 @@ impl Sessions {
         )
     }
 
+    pub(crate) fn agent_questions(&self, machine: &str, session: &str) -> Option<Vec<String>> {
+        let row = self.list.row(&session_key(machine, session))?;
+        if row.bot.is_some() || row.in_channel || !matches!(row.activity, Activity::Waiting(_)) {
+            return None;
+        }
+        Some(
+            row.asks
+                .iter()
+                .filter(|ask| {
+                    !ask.from_bot() && !ask.from_subagent() && !ask.title().trim().is_empty()
+                })
+                .map(|ask| ask.title().to_owned())
+                .collect(),
+        )
+    }
+
     pub(crate) fn folder(&self, machine: &str, session: &str) -> Option<std::path::PathBuf> {
         Some(self.list.row(&session_key(machine, session))?.cwd.clone())
     }

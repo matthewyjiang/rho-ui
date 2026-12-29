@@ -433,31 +433,36 @@ pub(crate) fn status(
     updated: i64,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement {
+    if let Some(mark) = mark.filter(|mark| mark.kind != MarkKind::Idle) {
+        return status_mark(mark.kind, mark.word.clone()).into_element();
+    }
+    text(move || age(updated, now.get()))
+        .text_size(SMALL)
+        .text_color(quiet)
+        .into_element()
+}
+
+pub(crate) fn status_mark(kind: MarkKind, label: String) -> impl IntoElement {
     use MarkKind::*;
-    let (glyph, color) = match mark.map(|s| s.kind) {
-        Some(Working | CiRunning) => (Some(asset!("rows/circle-dashed.svg")), quiet()),
-        Some(Waiting | Queued) => (Some(asset!("rows/hourglass.svg")), quiet()),
-        Some(NeedsYou | CantRestore) => (Some(asset!("rows/info.svg")), WARNING),
-        Some(Asking) => (Some(asset!("rows/chat.svg")), theme().primary),
-        Some(Failed | CiFailing | Conflicts) => (Some(asset!("icons/circle-x.svg")), removed()),
-        Some(Stopped | Closed) => (Some(asset!("icons/circle-x.svg")), quiet()),
-        Some(Done | CiPassed | Merged | Ready) => (Some(asset!("rows/circle-check.svg")), added()),
-        Some(Finished) => (Some(asset!("rows/circle-check.svg")), quiet()),
-        Some(Watching | CiUnknown | Draft | Open) => (Some(asset!("rows/info.svg")), quiet()),
-        None | Some(Idle) => (None, quiet()),
+    let (glyph, color) = match kind {
+        Working | CiRunning => (Some(asset!("rows/circle-dashed.svg")), quiet()),
+        Waiting | Queued => (Some(asset!("rows/hourglass.svg")), quiet()),
+        NeedsYou | CantRestore => (Some(asset!("rows/info.svg")), WARNING),
+        Asking => (Some(asset!("rows/chat.svg")), theme().primary),
+        Failed | CiFailing | Conflicts => (Some(asset!("icons/circle-x.svg")), removed()),
+        Stopped | Closed => (Some(asset!("icons/circle-x.svg")), quiet()),
+        Done | CiPassed | Merged | Ready => (Some(asset!("rows/circle-check.svg")), added()),
+        Finished => (Some(asset!("rows/circle-check.svg")), quiet()),
+        Watching | CiUnknown | Draft | Open => (Some(asset!("rows/info.svg")), quiet()),
+        Idle => (None, quiet()),
     };
-    let label = mark.filter(|m| m.kind != Idle).map(|m| m.word.clone());
     view()
         .flex_row()
         .items_center()
         .gap(scale(PART))
         .flex_shrink_0()
         .children(glyph.map(|asset| image(asset).size(scale(SMALL)).tint_color(color)))
-        .child(
-            text(move || label.clone().unwrap_or_else(|| age(updated, now.get())))
-                .text_size(SMALL)
-                .text_color(color),
-        )
+        .child(text(label).text_size(SMALL).text_color(color))
 }
 
 pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {

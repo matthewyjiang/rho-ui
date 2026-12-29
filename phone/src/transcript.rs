@@ -1,11 +1,13 @@
 //! The transcript, as rho-ui's `transcript.rs` and `work.rs` draw it: the
 //! person's bubbles, runs of work that fold, and replies as Markdown.
 
+mod events;
+
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    BotChatRow, HandoffStage, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact,
-    ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
+    BotChatRow, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact, ToolKind,
+    ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
 };
 
 use crate::design::{
@@ -118,6 +120,8 @@ enum Item {
     Row(TimelineRow, Option<String>),
     Chat(BotChatRow),
     Exchange(rho_mobile_core::MessageLine, Option<Box<TimelineRow>>),
+    Cards(Vec<TimelineRow>),
+    Returns(Vec<(String, Option<String>)>),
     Loading,
     Failed(String),
     Stopped,
@@ -144,6 +148,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
         .flex_1()
         .child(messages(open, handle, false))
         .child(open.surfaces.waiting(open, handle))
+        .child(events::activity(open))
         .child(crate::bot_chat::activity(open))
         .child(crate::panel(
             open.details,
@@ -185,6 +190,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             })
         })
     };
+    let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
     let rows = list(count, move |at| {
         let item = computed(move || {
@@ -217,18 +223,61 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                                 entry,
                                 lines,
                                 detail,
-                            } if !line.news.is_empty() => Some(Box::new(TimelineRow::Notice {
-                                entry: *entry,
-                                lines: line
-                                    .news
-                                    .iter()
-                                    .filter_map(|&i| lines.get(i).cloned())
-                                    .collect(),
-                                detail: detail.clone(),
-                            })),
+                            } if !line.news.is_empty() => {
+                                events::current(open, *entry, lines, detail, &line.news)
+                                    .map(Box::new)
+                            }
                             _ => None,
                         };
                         return Some(Item::Exchange(line, news));
+                    }
+                    if !details
+                        && let TimelineRow::Notice {
+                            entry,
+                            lines,
+                            detail,
+                        } = row
+                    {
+                        let notice = events::current(open, *entry, lines, detail, &[])?;
+                        return Some(Item::Row(notice, None));
+                    }
+                    if !details
+                        && let TimelineRow::Work(work) = row
+                        && !work.steps.iter().any(conversation::is_message)
+                    {
+                        let work = events::work(open, t, index, work)?;
+                        return Some(Item::Row(TimelineRow::Work(work), took(t, index)));
+                    }
+                    if !details
+                        && let TimelineRow::Wake { runs, .. } = row
+                        && !runs.is_empty()
+                    {
+                        let reports = runs
+                            .iter()
+                            .filter_map(|id| {
+                                t.rows[..index].iter().rev().find_map(|row| match row {
+                                    TimelineRow::Child {
+                                        run: Some(run),
+                                        label,
+                                        result,
+                                        ..
+                                    } if run == id => Some((label.clone(), result.clone())),
+                                    _ => None,
+                                })
+                            })
+                            .collect();
+                        return Some(Item::Returns(reports));
+                    }
+                    if !details && matches!(row, TimelineRow::Child { .. }) {
+                        if matches!(t.rows[..index].last(), Some(TimelineRow::Child { .. })) {
+                            return None;
+                        }
+                        let cards = t.rows[index..]
+                            .iter()
+                            .take_while(|row| matches!(row, TimelineRow::Child { .. }))
+                            .cloned()
+                            .collect();
+                        return Some(Item::Cards(cards));
                     }
                     return Some(Item::Row(row.clone(), took(t, index)));
                 }
@@ -314,6 +363,8 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                     {
                         conversation.work(work, took, showing, steps)
                     }
+                    Item::Cards(cards) => events::cards(open, cards, reports),
+                    Item::Returns(reports) => events::returned(reports),
                     Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
@@ -546,60 +597,13 @@ pub(crate) fn draw(
                 .into_element()
         }
         TimelineRow::Agent { text, .. } => reply(text).into_element(),
-        TimelineRow::Work(work) => run(work, took, showing, steps).into_element(),
-        TimelineRow::Notice { lines, detail, .. } => {
-            let title = view().children(
-                lines
-                    .into_iter()
-                    .map(|notice| line(Icon::Mark, notice.text)),
-            );
-            if let Some(detail) = detail {
-                let expanded = signal(false);
-                view()
-                    .gap(SIBLING)
-                    .child(
-                        button()
-                            .test_id("notice")
-                            .min_h(px(44.0))
-                            .active(|s| s.opacity(0.65))
-                            .flex_row()
-                            .items_center()
-                            .on_press(move || expanded.update(|v| *v = !*v))
-                            .child(title.flex_1())
-                            .child(
-                                when(expanded, || icon(Icon::Open, 16.0, quiet))
-                                    .otherwise(|| icon(Icon::Folded, 16.0, quiet)),
-                            ),
-                    )
-                    .child(when(expanded, move || reply(detail.clone())))
-                    .into_element()
-            } else {
-                title.into_element()
-            }
+        TimelineRow::Work(work) => work_run(work, took, showing, steps).into_element(),
+        TimelineRow::Notice { lines, detail, .. } => events::news(lines, detail),
+        TimelineRow::Compaction { before, after, .. } => {
+            events::rule(format!("Compacted {before} messages to {after}"))
         }
-        TimelineRow::Compaction { before, after, .. } => line(
-            Icon::Think,
-            format!("Compacted · {before} to {after} messages"),
-        )
-        .into_element(),
-        TimelineRow::Handoff(row) => {
-            let name = row.to.name;
-            let (glyph, label) = match row.stage {
-                HandoffStage::Running => (Icon::Think, format!("Handing off to {name}")),
-                HandoffStage::Done { .. } => (Icon::Other, format!("Handed off to {name}")),
-                HandoffStage::Failed { reason, .. } => {
-                    (Icon::Failed, format!("Handoff failed · {reason}"))
-                }
-            };
-            line(glyph, label).into_element()
-        }
-        TimelineRow::Child { label, .. } => view()
-            .rounded(GROUP)
-            .p(GROUP)
-            .border_1()
-            .border_color(|| theme().border)
-            .child(line(Icon::Sessions, label))
-            .into_element(),
+        TimelineRow::Handoff(row) => events::handoff(open, row),
+        TimelineRow::Child { label, .. } => line(Icon::Sessions, label).into_element(),
         TimelineRow::Wake { returned, .. } => line(
             Icon::Other,
             match returned {
@@ -683,18 +687,25 @@ pub(crate) fn reply(markdown: String) -> impl IntoElement {
 }
 
 fn run(
+    mut work: WorkRow,
+    took: Option<String>,
+    showing: Signal<bool>,
+    steps: Signal<Vec<WorkStep>>,
+) -> impl IntoElement {
+    if work.steps.len() != 1 {
+        work.summary.text = format!("{} steps", work.steps.len());
+    }
+    work_run(work, took, showing, steps)
+}
+
+fn work_run(
     work: WorkRow,
     took: Option<String>,
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
 ) -> impl IntoElement {
     let pictures = crate::images::tool_tiles(&work.steps);
-    let count = work.steps.len();
-    let mut label = if count == 1 {
-        work.summary.text
-    } else {
-        format!("{count} steps")
-    };
+    let mut label = work.summary.text;
     if let Some(took) = took {
         label.push_str(&format!(" · {took}"));
     }
