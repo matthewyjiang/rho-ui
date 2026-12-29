@@ -11,17 +11,18 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
+    fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started},
     DaemonId, DaemonIdentity, JobFeed, NewSessionMark,
 };
 
 use super::{
-    advance_until, bounds, click_label, is_visible, keep, label_of, menu_labels, restore, says,
-    Harness, Machines,
+    advance_until, bounds, click_label, is_visible, keep, label_of, link_menu, menu_labels,
+    page_update, restore, says, Harness, Machines,
 };
 use crate::{
-    app::{SessionLink, RELIST, REREAD},
+    app::{RELIST, REREAD},
     machines::{MachineId, SessionKey},
+    store::StateDb,
 };
 
 /// Whether element `id` is in sight.
@@ -40,6 +41,7 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
     let script = Script {
         failed_session_lists: usize::MAX,
         failed_job_reads: 1,
+        jobs: JobLists::PushedWithoutActivity,
         ..Script::default()
     };
     let mut ui = Harness::start("stale-lists", script);
@@ -824,12 +826,9 @@ fn a_link_clicked_during_a_read_opens_with_the_next_list() {
     ui.fake().return_folder("linked");
     say_sessions_changed(&mut ui);
     let app = ui.app.clone();
-    ui.act(|window, cx| {
-        let link = SessionLink {
-            session: "linked".into(),
-            machine: None,
-        };
-        app.update(cx, |app, cx| app.open_link(Some(link), window, cx));
+    ui.act(|_, cx| {
+        let link = SessionKey::local("linked");
+        app.update(cx, |app, cx| app.open_link(Some(link), cx));
     });
     ui.fake().release(Answers::SessionLists);
     // The clock stands still, so no pause ends.
@@ -879,6 +878,75 @@ fn a_list_read_waits_for_the_mark_being_saved() {
         "session-local-older",
         "session-local-newest"
     ));
+}
+
+/// A link to a session the list lacks waits while no read is under way but
+/// one is to come: after the list was refused, and while a mark is saved. An
+/// address without a session drops it.
+#[test]
+fn a_link_waits_for_the_list_to_come() {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("first", Path::new("/w/plain"), "first");
+    keep(&daemon, &["first"]);
+    let (tab, _browser) = page_update::browser_tab_at(StateDb::in_memory(), None);
+    let machines = Machines {
+        tab: Some(tab),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("link-waits", daemon.target(), Some(daemon), machines);
+    ui.wait_until("the saved session", |window, _, app| {
+        is_visible(window, "session-local-first") && !app.reads_sessions()
+    });
+    let app = ui.app.clone();
+    let follow = |ui: &mut Harness, id: Option<&str>| {
+        let link = id.map(SessionKey::local);
+        ui.act(|_, cx| app.update(cx, |app, cx| app.open_link(link, cx)));
+    };
+    let shown = |ui: &mut Harness| {
+        let view = ui.cx.update(|cx| app.read(cx).active_session());
+        view.map(|view| ui.cx.update(|cx| view.read(cx).key()))
+    };
+
+    ui.fake().fail_session_lists(usize::MAX);
+    ui.fake()
+        .save_session("refused", Path::new("/w/plain"), "refused");
+    follow(&mut ui, Some("refused"));
+    advance_until(&mut ui, JobFeed::POLL, "the list refused twice", |ui| {
+        shows(ui, "sessions-error-local")
+    });
+    assert_eq!(link_menu::notices(&mut ui), 0);
+    ui.fake().fail_session_lists(0);
+    let refused = Some(SessionKey::local("refused"));
+    advance_until(&mut ui, RELIST, "its session", |ui| shown(ui) == refused);
+
+    ui.wait_until("no list being read", |_, _, app| !app.reads_sessions());
+    ui.fake().hold(Answers::SessionChanges);
+    ui.act(|window, cx| window.right_click("session-local-first", cx));
+    click_label(&mut ui, "Pin");
+    ui.wait_for_daemon("the pin asked for", |fake| {
+        fake.waiting(Answers::SessionChanges) == 1
+    });
+    ui.fake()
+        .save_session("begun", Path::new("/w/plain"), "begun");
+    follow(&mut ui, Some("begun"));
+    assert_eq!(link_menu::notices(&mut ui), 0);
+    ui.fake().release(Answers::SessionChanges);
+    let begun = Some(SessionKey::local("begun"));
+    advance_until(&mut ui, JobFeed::POLL, "its session", |ui| {
+        shown(ui) == begun
+    });
+
+    ui.wait_until("no list being read", |_, _, app| !app.reads_sessions());
+    ui.fake().hold(Answers::SessionLists);
+    ui.fake()
+        .save_session("dropped", Path::new("/w/plain"), "dropped");
+    follow(&mut ui, Some("dropped"));
+    follow(&mut ui, None);
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_until("its row", |window, _, app| {
+        is_visible(window, "session-local-dropped") && !app.reads_sessions()
+    });
+    assert_eq!(shown(&mut ui), begun);
 }
 
 /// A list read again while a new title is typed changes the rows around

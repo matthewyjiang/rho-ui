@@ -1,8 +1,6 @@
 //! A plain launch, as a page's always is, may select one session: a page as
 //! its original connection opens, the desktop app on that connection's first
 //! listing. Never resolve it through a sidebar alias.
-//!
-//! A page's address may ask for another one, as it loads or later.
 
 use std::path::PathBuf;
 
@@ -13,12 +11,8 @@ use gpui_kit::{
 use rho_ui_core::{DaemonId, SessionListing};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    MachineId, MachineStatus, Pane, RhoApp, SessionId, SessionKey, SessionLink, SessionsRead,
-};
+use super::{MachineId, MachineStatus, Pane, RhoApp, SessionId, SessionKey, SessionsRead};
 use crate::{failure, machines::KnownDaemons, store::Key, window_fit::Room};
-
-const NOT_OPENED: &str = "Couldn't open the session";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,131 +26,133 @@ struct Saved {
     cwd: Option<PathBuf>,
 }
 
+/// What is to open once it can, until something else opens.
+#[derive(Default)]
+pub(super) struct Waits {
+    /// The session last on screen, which a press or a key drops.
+    pub(super) last: Option<Pending>,
+    link: Option<Asked>,
+}
+
+/// A session asked for by a link, which its machine's list may still lack.
+struct Asked {
+    /// As the link names it: one of another machine may be on
+    /// [`MachineId::linked`].
+    link: SessionKey,
+    /// The window and the custom panel that asked, rather than the page's
+    /// address. The panel, if named, is to show there too. A press or a key
+    /// drops the link then, so that it takes neither the page nor the
+    /// keyboard from someone who went on meanwhile.
+    panel: Option<(AnyWindowHandle, Option<String>)>,
+}
+
 pub(super) struct Pending {
     pub(super) window: AnyWindowHandle,
     key: SessionKey,
-    from: Source,
+    daemon: DaemonId,
+    epoch: u64,
     cwd: Option<PathBuf>,
-    /// Whether a press or a key drops it, so that it takes neither the page
-    /// nor the keyboard from someone who went on meanwhile.
-    yields: bool,
-    /// The custom panel that asked for it and is to show there too.
-    panel: Option<String>,
-}
-
-enum Source {
-    /// It was on screen as the page went: it reopens on the daemon that had
-    /// it, on this connection.
-    LastRun(DaemonId, u64),
-    /// The page's address asks for it: the next whole list opens it, or
-    /// says that it isn't there.
-    Link(SessionLink),
-}
-
-impl Saved {
-    fn load(app: &RhoApp) -> Option<Self> {
-        serde_json::from_str(&app.own.get(Key::LastSession)?).ok()
-    }
-
-    fn key(&self) -> SessionKey {
-        let machine = MachineId::from(self.machine.as_str());
-        SessionKey::new(machine, SessionId::from(self.session.as_str()))
-    }
 }
 
 impl Pending {
-    fn is_link(&self) -> bool {
-        matches!(self.from, Source::Link(_))
-    }
-
-    fn is_in(&self, list: &SessionListing) -> bool {
-        list.sessions.iter().any(|row| row.id() == &self.key.id)
-    }
-
     pub(super) fn load(app: &RhoApp, window: &Window, cx: &mut App) -> Option<Self> {
         if !app.launch.plain {
             return None;
         }
-        let saved = Saved::load(app)?;
-        let key = saved.key();
-        let epoch = app.connection(&key.machine)?.epoch;
+        let saved: Saved = serde_json::from_str(&app.own.get(Key::LastSession)?).ok()?;
+        let machine = MachineId::from(saved.machine.as_str());
+        let epoch = app.connection(&machine)?.epoch;
+        let key = SessionKey::new(machine, SessionId::from(saved.session.as_str()));
         app.sidebar
             .update(cx, |sidebar, _| sidebar.watch_completion(key.clone()));
         Some(Self {
             window: window.window_handle(),
             key,
-            from: Source::LastRun(saved.daemon, epoch),
+            daemon: saved.daemon,
+            epoch,
             cwd: saved.cwd,
-            yields: true,
-            panel: None,
         })
     }
 }
 
-impl RhoApp {
-    /// The session `link` names, on the machine rho-ui knows its daemon as.
-    fn linked_session(link: &SessionLink, cx: &App) -> SessionKey {
-        let machine = link.machine.as_deref().map_or_else(MachineId::local, |id| {
-            let Ok(daemon) = DaemonId::new(id) else {
-                return MachineId::from(id);
-            };
-            let known = KnownDaemons::all(cx)
-                .into_iter()
-                .find(|(_, known)| *known == daemon);
-            known.map_or_else(|| MachineId::linked(&daemon), |(machine, _)| machine)
-        });
-        SessionKey::new(machine, link.session.clone())
-    }
-
-    /// Whether `link` names the last session on screen when the page went.
-    pub(super) fn was_last(&self, link: &SessionLink, cx: &App) -> bool {
-        Saved::load(self).is_some_and(|saved| saved.key() == Self::linked_session(link, cx))
-    }
-
-    /// Opens the session that the page's address names now, as its row
-    /// does. One that isn't listed, as one just started, waits for its
-    /// machine's next list, unless the user opens something else first.
-    pub(crate) fn open_link(
-        &mut self,
-        link: Option<SessionLink>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(link) = link {
-            let id = Self::linked_session(&link, cx);
-            let listed = self.lists(&id, cx);
-            let status = self.machines.read(cx).status(&id.machine).cloned();
-            match status {
-                Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) if !listed => {
-                    let machine = id.machine.clone();
-                    self.restore = Some(Pending {
-                        window: window.window_handle(),
-                        key: id,
-                        from: Source::Link(link),
-                        cwd: None,
-                        yields: false,
-                        panel: None,
-                    });
-                    self.refresh_sessions(&machine, cx);
-                    return;
-                }
-                Some(_) if !listed => {
-                    self.not_connected(&id.machine, NOT_OPENED, window, cx);
-                }
-                Some(_) => self.go_to_session(Some(&id), window, cx),
-                None => {
-                    let why = "Rho UI doesn't have its machine: it may have been removed.";
-                    failure::tell(NOT_OPENED, why, window, cx);
-                }
-            }
+/// The session `link` names, on the machine that runs its daemon now.
+fn linked(link: &SessionKey, cx: &App) -> SessionKey {
+    let mut id = link.clone();
+    if let Some(daemon) = link.machine.linked_daemon() {
+        let mut known = KnownDaemons::all(cx).into_iter();
+        if let Some((machine, _)) = known.find(|(_, known)| *known == daemon) {
+            id.machine = machine;
         }
-        self.put_address_back(cx);
+    }
+    id
+}
+
+impl RhoApp {
+    /// Opens session `link`, which the page's address names, once its
+    /// machine's list has it, or says why not. The one that is to reopen as
+    /// it was does so. An address without one drops the link before it.
+    pub(crate) fn open_link(&mut self, link: Option<SessionKey>, cx: &mut Context<'_, Self>) {
+        if let Some(link) = link {
+            self.ask(Asked { link, panel: None }, cx);
+        } else {
+            self.restore.link = None;
+            self.show_address(cx);
+        }
+    }
+
+    fn ask(&mut self, asked: Asked, cx: &mut Context<'_, Self>) {
+        let id = linked(&asked.link, cx);
+        self.restore.last.take_if(|last| last.key != id);
+        if self.restore.last.is_some() {
+            return;
+        }
+        if !self.lists(&id, cx) {
+            self.refresh_sessions(&id.machine, cx);
+        }
+        self.restore.link = Some(asked);
+        self.open_asked(cx);
+        // For [`Self::cancel_restore_on_input`].
+        cx.notify();
     }
 
     /// Whether the sidebar lists session `id` as its machine does.
     fn lists(&self, id: &SessionKey, cx: &App) -> bool {
         let row = self.sidebar.read(cx).row(id);
         row.is_some_and(|row| row.listed() && !row.only_heard())
+    }
+
+    /// Opens the session asked for if it is listed, or says why not if no
+    /// list of its machine is on its way.
+    pub(super) fn open_asked(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(asked) = &self.restore.link else {
+            return;
+        };
+        let id = linked(&asked.link, cx);
+        let waits = match self.machines.read(cx).status(&id.machine) {
+            Some(MachineStatus::Connecting) => true,
+            // One follows a change being saved, and one refused.
+            Some(MachineStatus::Ready { .. }) => {
+                self.machines.read(cx).sessions_refused(&id.machine)
+                    || self
+                        .connection(&id.machine)
+                        .is_some_and(|it| it.sessions_read != SessionsRead::Idle || it.saving > 0)
+            }
+            _ => false,
+        };
+        if waits && !self.lists(&id, cx) {
+            return;
+        }
+        let Some(Asked { panel, .. }) = self.restore.link.take() else {
+            return;
+        };
+        self.go_to_session(Some(&id), cx);
+        if let Some((window, panel)) = panel {
+            Self::bring_panel(id, panel, window, cx);
+        }
+        // With nothing on screen the link stays, for a reload.
+        if !matches!(self.pane, Pane::Empty) {
+            self.show_address(cx);
+        }
     }
 
     /// Opens `session` of the machine Rho UI calls `machine`, or of this one,
@@ -180,7 +176,7 @@ impl RhoApp {
                 } else {
                     format!("More than one of your machines is called “{name}”.")
                 };
-                failure::tell(NOT_OPENED, why, window, cx);
+                failure::tell("Couldn't open the session", why, window, cx);
                 return;
             };
             id.clone()
@@ -191,26 +187,15 @@ impl RhoApp {
             self.machines.read(cx).status(&id),
             Some(MachineStatus::Ready { .. })
         );
-        let key = SessionKey::new(id.clone(), session.clone());
+        let key = SessionKey::new(id, session.clone());
         if !ready && !self.lists(&key, cx) {
-            self.not_connected(&id, NOT_OPENED, window, cx);
+            self.go_to_session(Some(&key), cx);
             return;
         }
-        let link = SessionLink {
-            session: session.clone(),
-            machine: (!id.is_local()).then(|| id.to_string()),
-        };
         // What still opens after this is what this asked for.
         self.opening_bot = None;
-        self.open_link(Some(link), window, cx);
-        let waits = self.restore.as_mut();
-        if let Some(waits) = waits.filter(|it| it.is_link() && it.key == key) {
-            waits.yields = true;
-            waits.panel = panel;
-            cx.notify();
-        } else {
-            Self::bring_panel(key, panel, window, cx);
-        }
+        let panel = Some((window.window_handle(), panel));
+        self.ask(Asked { link: key, panel }, cx);
     }
 
     /// Shows the custom `panel` beside session `key` once that is on screen,
@@ -218,87 +203,46 @@ impl RhoApp {
     pub(super) fn bring_panel(
         key: SessionKey,
         panel: Option<String>,
-        window: &Window,
+        window: AnyWindowHandle,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(panel) = panel.filter(|_| Room::of(window) == Room::Sides) else {
+        let Some(panel) = panel else {
             return;
         };
+        let app = cx.entity();
         // After the sidebar's event, which opens it.
-        cx.defer_in(window, move |this, window, cx| {
-            if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == key) {
-                this.panel
-                    .update(cx, |tabs, cx| tabs.pick_panel(&panel, window, cx));
-            } else if let Some(opening) = &mut this.opening_bot {
-                opening.panel = Some(panel);
-            }
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                if Room::of(window) != Room::Sides {
+                    return;
+                }
+                app.update(cx, |this, cx| {
+                    if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == key) {
+                        this.panel
+                            .update(cx, |tabs, cx| tabs.pick_panel(&panel, window, cx));
+                    } else if let Some(opening) = &mut this.opening_bot {
+                        opening.panel = Some(panel);
+                    }
+                });
+            });
         });
     }
 
-    /// Opens the session a link waits for if the first `page` of `machine`'s
-    /// list has it: the rest of a long list can take a minute.
-    pub(super) fn open_link_on(
-        &mut self,
-        machine: &MachineId,
-        page: &SessionListing,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let found = self
-            .restore
-            .take_if(|it| it.is_link() && it.key.machine == *machine && it.is_in(page));
-        if let Some(pending) = found {
-            let app = cx.entity();
-            cx.defer(move |cx| {
-                let _ = pending.window.update(cx, |_, window, cx| {
-                    app.update(cx, |app, cx| app.reopen(pending, window, cx));
-                });
-            });
-        }
-    }
-
-    /// `machine` couldn't be reached: a link that waits for its list says
-    /// so, and no longer waits.
-    pub(super) fn link_failed(
-        &mut self,
-        machine: &MachineId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let waited = self
-            .restore
-            .take_if(|it| it.is_link() && it.key.machine == *machine);
-        if waited.is_some() {
-            self.not_connected(machine, NOT_OPENED, window, cx);
-            self.put_address_back(cx);
-        }
-    }
-
-    /// Has the address name what is on screen after a link. With nothing
-    /// there it keeps the link, for a reload to try again.
-    fn put_address_back(&self, cx: &App) {
-        if !matches!(self.pane, Pane::Empty) {
-            self.show_address(cx);
-        }
-    }
-
     /// Has the page's address name the session on screen: for a subagent's,
-    /// the one it is nested in, as the list holds no subagent.
+    /// the one it is nested in, as the list may hold no subagent.
     pub(super) fn show_address(&self, cx: &App) {
         let Some(tab) = &self.launch.tab else {
             return;
         };
-        let shown = match &self.pane {
-            Pane::Session(view) => {
-                let SessionKey { machine, id } = view.read(cx).root_id(cx);
-                let daemon = || KnownDaemons::of(&machine, cx).map(|daemon| daemon.to_string());
-                Some(SessionLink {
-                    session: id,
-                    machine: (!machine.is_local())
-                        .then(|| daemon().unwrap_or_else(|| machine.to_string())),
-                })
-            }
+        let mut shown = match &self.pane {
+            Pane::Session(view) => Some(view.read(cx).root_id(cx)),
             Pane::Empty | Pane::Draft(_) => None,
         };
+        if let Some(id) = shown.as_mut().filter(|id| !id.machine.is_local()) {
+            if let Some(daemon) = KnownDaemons::of(&id.machine, cx) {
+                id.machine = MachineId::linked(&daemon);
+            }
+        }
         (tab.show)(shown);
     }
 
@@ -368,9 +312,10 @@ impl RhoApp {
         root: E,
         cx: &Context<'_, Self>,
     ) -> E {
-        let Some(waits) = self.restore.as_ref().filter(|it| it.yields) else {
+        let by_panel = (self.restore.link.as_ref()).is_some_and(|asked| asked.panel.is_some());
+        if !by_panel && self.restore.last.is_none() {
             return root;
-        };
+        }
         // A second click, or a key held down, belongs to the first, which may
         // have asked for it.
         let pressed = cx.listener(|this, press: &MouseDownEvent, _, _| {
@@ -378,7 +323,7 @@ impl RhoApp {
                 this.drop_restore();
             }
         });
-        let root = if waits.is_link() {
+        let root = if by_panel {
             // The root hears no press on what lies over it, such as a phone's
             // right panel or a custom panel's view, which may have asked.
             let hook = canvas(
@@ -405,7 +350,8 @@ impl RhoApp {
     /// The user goes on: what waits to open no longer does, but for what a
     /// page's address asks for.
     pub(super) fn drop_restore(&mut self) {
-        self.restore.take_if(|it| it.yields);
+        self.restore.last = None;
+        self.restore.link.take_if(|asked| asked.panel.is_some());
     }
 
     pub(super) fn remember_session(&self, cx: &App) {
@@ -472,14 +418,14 @@ impl RhoApp {
     fn take_restore(&mut self, machine: &MachineId) -> Option<Pending> {
         let pending = self
             .restore
+            .last
             .take_if(|pending| pending.key.machine == *machine)?;
         let connection = self.connection(machine)?;
         let identity = connection.daemon.as_ref()?.info().identity()?;
-        let Source::LastRun(daemon, epoch) = &pending.from else {
-            return None;
-        };
-        (*epoch == connection.epoch && *daemon == identity.id && connection.redial.is_none())
-            .then_some(pending)
+        (pending.epoch == connection.epoch
+            && pending.daemon == identity.id
+            && connection.redial.is_none())
+        .then_some(pending)
     }
 
     pub(super) fn listed_for_restore(
@@ -487,17 +433,9 @@ impl RhoApp {
         machine: &MachineId,
         list: Option<&SessionListing>,
     ) -> Option<Pending> {
-        let lists = |pending: &Pending| list.is_some_and(|list| pending.is_in(list));
-        if self.restore.as_ref().is_some_and(Pending::is_link) {
-            // A list from before it was asked for may lack it.
-            let outdated = self
-                .connection(machine)
-                .is_some_and(|it| it.sessions_read == SessionsRead::Outdated);
-            return self.restore.take_if(|pending| {
-                pending.key.machine == *machine && (lists(pending) || list.is_some() && !outdated)
-            });
-        }
-        self.take_restore(machine).filter(lists)
+        self.take_restore(machine).filter(|pending| {
+            list.is_some_and(|list| list.sessions.iter().any(|row| row.id() == &pending.key.id))
+        })
     }
 
     /// Whether nothing else was opened, or has the keyboard.
@@ -516,7 +454,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(cwd) = (self.restore.as_ref()).and_then(|pending| pending.cwd.clone()) else {
+        let Some(cwd) = (self.restore.last.as_ref()).and_then(|pending| pending.cwd.clone()) else {
             return;
         };
         let Some(pending) = self.take_restore(machine) else {
@@ -552,13 +490,12 @@ impl RhoApp {
             .identity()
             .filter(|_| shown && !matches!(error, super::DaemonError::SessionMissing(_)))
         {
-            self.restore = Some(Pending {
+            self.restore.last = Some(Pending {
                 window: window.window_handle(),
                 key,
-                from: Source::LastRun(identity.id.clone(), attempt.epoch),
+                daemon: identity.id.clone(),
+                epoch: attempt.epoch,
                 cwd: None,
-                yields: true,
-                panel: None,
             });
         }
         self.refresh_sessions(&machine, cx);
@@ -570,17 +507,6 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Source::Link(link) = &pending.from {
-            // Another daemon may answer there now than the link names.
-            if Self::linked_session(link, cx) == pending.key {
-                self.go_to_session(Some(&pending.key), window, cx);
-                self.put_address_back(cx);
-                Self::bring_panel(pending.key, pending.panel, window, cx);
-            } else {
-                self.open_link(Some(link.clone()), window, cx);
-            }
-            return;
-        }
         if !self.has_room_to_reopen(window) {
             return;
         }

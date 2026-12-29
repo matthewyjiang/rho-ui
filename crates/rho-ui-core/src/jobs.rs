@@ -14,7 +14,7 @@ use std::{
 
 use rho_protocol::{
     Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary,
-    ListedSessionBackground, MachineStarter, PromptedBy, SessionAddress,
+    ListedSessionBackground, MachineStarter, PromptedBy, SessionActivity, SessionAddress,
     SessionId as WireSessionId, SessionSeen,
 };
 
@@ -50,7 +50,8 @@ pub struct Jobs {
 
 impl Jobs {
     /// `jobs` is the whole job listing, and `background` each loaded
-    /// session's background work, empty from a daemon that can't list it.
+    /// session's background work, empty from a daemon that can't list it or
+    /// whose jobs say that no session waits.
     /// Only work the session waits on counts: a service it keeps running
     /// doesn't, nor work from a daemon that doesn't say. Work that ended
     /// doesn't either, though the daemon may not have started the turn
@@ -58,7 +59,7 @@ impl Jobs {
     /// show the session at rest until the next one shows that turn.
     pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
         let mut children = HashMap::new();
-        let active = Job::from_list(&jobs, &awaiting(background), &mut children);
+        let active = Job::from_list(&jobs, &awaiting(&jobs, background), &mut children);
         Self {
             active,
             children,
@@ -167,11 +168,27 @@ fn last_turns(jobs: &[JobSummary]) -> HashMap<SessionId, LastTurn> {
         .collect()
 }
 
+/// Whether `job`'s session is settled, when its daemon says. One that isn't
+/// may wait on another session's turn alone, or be about to settle.
+pub(crate) fn activity(job: &JobSummary) -> Option<SessionActivity> {
+    job.live.as_ref()?.activity
+}
+
 /// The sessions in `background`, every loaded session's background work,
-/// that wait on some of it still running.
-pub(crate) fn awaiting(background: &[ListedSessionBackground]) -> HashSet<&WireSessionId> {
+/// that wait on some of it still running, unless their job in `jobs` says
+/// by now that they are settled.
+pub(crate) fn awaiting<'a>(
+    jobs: &[JobSummary],
+    background: &'a [ListedSessionBackground],
+) -> HashSet<&'a WireSessionId> {
+    let settled: HashSet<&WireSessionId> = jobs
+        .iter()
+        .filter(|job| activity(job).is_some_and(SessionActivity::is_settled))
+        .filter_map(|job| job.session.as_ref())
+        .collect();
     background
         .iter()
+        .filter(|session| !settled.contains(&session.session))
         .filter(|session| {
             session
                 .work
@@ -193,8 +210,8 @@ pub enum JobActivity {
     /// them or passes them on ([`crate::InputRequest::holder`]).
     Asking,
     /// No turn runs, but background work a turn started still does: a
-    /// subagent or workflow run the job list shows, or work the session's
-    /// background list says it waits on, such as a task process.
+    /// subagent or workflow run the job list shows, or work its session
+    /// waits on, such as a task process.
     Background,
     /// It waits for a slot in a concurrency budget: where, once the daemon
     /// places it.
@@ -1063,23 +1080,37 @@ mod tests {
     /// waits on it, as its background list says. A service it keeps
     /// running, work that ended whose result the model has yet to read,
     /// and work from a daemon that doesn't say what is awaited keep it
-    /// waiting no longer.
+    /// waiting no longer, nor does any once its job says it is settled.
     #[test]
     fn a_session_waits_on_the_tasks_its_turn_left_running() {
         let cases = [
-            ("running", json!(true), Some(JobActivity::Background)),
-            ("completed", json!(true), None),
-            ("running", json!(false), None),
-            ("running", json!(null), None),
+            (
+                "running",
+                json!(true),
+                "active",
+                Some(JobActivity::Background),
+            ),
+            (
+                "running",
+                json!(true),
+                "later",
+                Some(JobActivity::Background),
+            ),
+            ("running", json!(true), "settled", None),
+            ("completed", json!(true), "active", None),
+            ("running", json!(false), "active", None),
+            ("running", json!(null), "active", None),
         ];
-        for (status, awaited, want) in cases {
+        for (status, awaited, activity, want) in cases {
             let background: ListedSessionBackground = serde_json::from_value(json!({
                 "session": "s-j1",
                 "work": [{"item": {"kind": "process", "id": "p1"}, "title": "sleep 30",
                     "status": status, "awaited": awaited}],
             }))
             .expect("a valid background list");
-            let jobs = vec![summary("j1", "session", "completed", None, &json!(null))];
+            let mut live = live(5, &json!([]));
+            live["activity"] = json!(activity);
+            let jobs = vec![summary("j1", "session", "completed", None, &live)];
             let activities: Vec<_> = Jobs::from_list(jobs, &[background])
                 .active
                 .iter()
@@ -1088,7 +1119,7 @@ mod tests {
             assert_eq!(
                 activities,
                 Vec::from_iter(want),
-                "a {status} process, awaited {awaited}"
+                "a {status} process, awaited {awaited}, session {activity}"
             );
         }
     }

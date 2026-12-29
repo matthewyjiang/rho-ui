@@ -7,6 +7,7 @@
 //! poll, Swift's included, or a plain function.
 
 pub(crate) mod settings;
+pub(crate) mod terminal;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -1202,6 +1203,7 @@ impl Client {
             state: Mutex::new(LinkState::new(machines.link_events())),
             changes,
             reads: AsyncMutex::new(()),
+            terminals: Mutex::default(),
             push_writes,
             predecessors,
         });
@@ -1913,6 +1915,7 @@ pub(crate) struct MachineLink {
     changes: watch::Sender<u64>,
     /// Held by the file read under way ([`Client::image`]).
     reads: AsyncMutex<()>,
+    terminals: Mutex<Vec<Arc<terminal::Terminal>>>,
     /// Orders this machine's push writes. One whose answer another depends
     /// on, as removal's unregister depends on a registration under way,
     /// can't pass it on a daemon that runs one connection's requests

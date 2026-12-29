@@ -5,7 +5,7 @@
 use rho_ui_core::{AwayReason, DaemonId, DaemonIdentity, LinkState};
 
 use super::*;
-use crate::{app::SessionLink, time};
+use crate::{store::Key, time};
 
 /// This machine's daemon, where the lead runs.
 fn workstation() -> DaemonId {
@@ -353,123 +353,88 @@ fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
     ui.wait_for_label("session-card-2", "mac, detached");
 }
 
-/// A page of a server that knows the mac, if it does, as `mac_id`, and
-/// reaches it at `socket`. Its address asks for session "s1" of the mac.
-fn page_with_a_link(
-    name: &'static str,
-    local: &FakeDaemon,
-    db: &StateDb,
-    mac_id: Option<&str>,
-    socket: &std::path::Path,
-) -> (Harness, page_update::Browser) {
-    let link = SessionLink {
-        session: "s1".into(),
-        machine: Some(mac().to_string()),
+/// A link opens the session it names on its machine, whatever the settings
+/// call that, though this machine has one of the same ID: from the first
+/// page of a long list as the page loads, from the whole list in an open
+/// page. One that isn't there, or whose machine isn't, says so, and the
+/// address names the session on screen again. Each says it in its own words,
+/// as a notice of the same words replaces the one before.
+#[test]
+fn a_link_opens_the_session_it_names_or_says_why_not() {
+    let online = LinkState::Online {
+        since: ago(3600),
+        rtt_ms: None,
     };
-    let (tab, browser) = page_update::browser_tab_at(StateDb::in_memory(), Some(link));
+    let local = this_machine(online, None);
+    let remote = FakeDaemon::start(Script::default());
+    remote.set_identity(DaemonIdentity::new(mac(), "mac"));
+    keep(&remote, &["old"]);
+    keep(&remote, &["s1"]);
+    remote.page_sessions_by(1);
+    remote.hold(Answers::SessionLists);
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let db = StateDb::in_memory();
+    let daemon = |last: u8| {
+        DaemonId::new(format!("00000000-0000-4000-8000-00000000000{last}")).expect("a UUID")
+    };
+    let known = format!("laptop\t{}\noffline\t{}", mac(), daemon(3));
+    db.set(Key::MachineDaemons, &known);
+    let on_mac = |id: &str| SessionKey::new(MachineId::linked(&mac()), id.into());
+    let (tab, browser) = page_update::browser_tab_at(StateDb::in_memory(), Some(on_mac("s1")));
     let mut settings = Settings::default();
-    settings.machines = mac_id.into_iter().map(RemoteMachine::new).collect();
+    settings.machines = vec![RemoteMachine::new("laptop"), RemoteMachine::new("offline")];
     let machines = Machines {
         settings,
-        remote_sockets: mac_id
-            .map(|id| (id.to_owned(), socket.to_owned()))
-            .into_iter()
-            .collect(),
+        remote_sockets: vec![
+            ("laptop".to_owned(), socket),
+            ("offline".to_owned(), "/nonexistent/rho.sock".into()),
+        ],
         dir: Some(LaunchDir::Default(None)),
         tab: Some(tab),
         ..Machines::default()
     };
-    let ui = Harness::open_on(name, local.target(), None, machines, db.clone());
-    (ui, browser)
-}
-
-/// Both machines have a session "s1" of the same title. A link to the mac's
-/// opens that one, whatever the settings call the mac, and names it so for
-/// the next device.
-#[test]
-fn a_link_opens_the_session_of_its_machine() {
-    let local = this_machine(
-        LinkState::Online {
-            since: ago(3600),
-            rtt_ms: None,
-        },
-        None,
-    );
-    let remote = FakeDaemon::start(Script::default());
-    remote.set_identity(DaemonIdentity::new(mac(), "mac"));
-    keep(&remote, &["s1"]);
-    let DaemonTarget::Socket(socket) = remote.target() else {
-        panic!("a fake daemon listens on a socket");
+    let mut ui = Harness::open_on("session-link", local.target(), None, machines, db);
+    let app = ui.app.clone();
+    let follow = |ui: &mut Harness, link: SessionKey| {
+        browser.address.replace(Some(link.clone()));
+        ui.act(|_, cx| app.update(cx, |app, cx| app.open_link(Some(link), cx)));
     };
-    for (id, row) in [("mac", "session-mac-s1"), ("laptop", "session-laptop-s1")] {
-        let db = StateDb::in_memory();
-        db.set(Key::MachineDaemons, &format!("{id}\t{}", mac()));
-        let (mut ui, browser) = page_with_a_link("link-to-the-mac", &local, &db, Some(id), &socket);
-        let asked = browser.address.borrow().clone();
-        ui.wait_until("the mac's session", |_, _, app| {
-            app.active_session().is_some()
+    let shows = |ui: &mut Harness, id: SessionKey, address: SessionKey| {
+        ui.wait_until("the link's session", |_, cx, app| {
+            let shown = app.active_session();
+            shown.is_some_and(|view| view.read(cx).key() == id)
+                && *browser.address.borrow() == Some(address.clone())
         });
-        let shown = SessionKey::new(MachineId::remote(id), "s1".into());
-        assert_eq!(active_key(&mut ui), shown);
-        assert_eq!(*browser.address.borrow(), asked);
+    };
+    let on_laptop = |id: &str| SessionKey::new(MachineId::remote("laptop"), id.into());
 
-        ui.click("session-local-s1");
-        ui.wait_until("this machine's", |_, _, _| {
-            *browser.address.borrow()
-                == Some(SessionLink {
-                    session: "s1".into(),
-                    machine: None,
-                })
-        });
-        assert_eq!(active_key(&mut ui), SessionKey::local("s1"));
-        ui.click(row);
-        ui.wait_until("the mac's again", |_, _, _| {
-            *browser.address.borrow() == asked
-        });
-        assert_eq!(active_key(&mut ui), shown);
+    ui.wait_until("its list asked for", |_, _, _| {
+        remote.waiting(Answers::SessionLists) == 1
+    });
+    stale_lists::let_a_page_go(&mut ui, &remote);
+    shows(&mut ui, on_laptop("s1"), on_mac("s1"));
+    assert_eq!(remote.waiting(Answers::SessionLists), 1, "the rest to come");
+
+    follow(&mut ui, on_mac("old"));
+    remote.release(Answers::SessionLists);
+    shows(&mut ui, on_laptop("old"), on_mac("old"));
+
+    // By its name in the settings, as for a Rho that names itself nothing.
+    follow(&mut ui, on_laptop("s1"));
+    shows(&mut ui, on_laptop("s1"), on_mac("s1"));
+
+    follow(&mut ui, SessionKey::local("s1"));
+    shows(&mut ui, SessionKey::local("s1"), SessionKey::local("s1"));
+    assert_eq!(link_menu::notices(&mut ui), 0);
+
+    let on = |last| SessionKey::new(MachineId::linked(&daemon(last)), "s1".into());
+    let (offline, unknown) = (on(3), on(4));
+    for (link, said) in [(on_mac("gone"), 1), (offline, 2), (unknown, 3)] {
+        follow(&mut ui, link);
+        shows(&mut ui, SessionKey::local("s1"), SessionKey::local("s1"));
+        assert_eq!(link_menu::notices(&mut ui), said);
     }
-}
-
-/// A link to a machine that can't be reached, or that rho-ui no longer has,
-/// says so and opens nothing, not even this machine's session of the same
-/// ID: as the page loads, and with a session on screen, which stays.
-#[test]
-fn a_link_to_a_machine_that_is_away_opens_nothing() {
-    let local = this_machine(asleep(ago(3600)), None);
-    let nowhere = std::path::Path::new("/nonexistent/rho.sock");
-    for (name, known, id) in [
-        ("link-offline", true, Some("mac")),
-        ("link-removed", false, None),
-        // Its daemon was another when rho-ui last reached it.
-        ("link-replaced", false, Some("mac")),
-    ] {
-        let db = StateDb::in_memory();
-        if known {
-            db.set(Key::MachineDaemons, &format!("mac\t{}", mac()));
-        }
-        let (mut ui, browser) = page_with_a_link(name, &local, &db, id, nowhere);
-        let asked = browser.address.borrow().clone();
-        ui.wait_until("the notice", |window, _, _| {
-            is_visible(window, "notice-words")
-        });
-        ui.wait_until("this machine's list", |window, _, app| {
-            !app.reads_sessions() || is_visible(window, "session-local-s1")
-        });
-        assert_eq!(link_menu::notices(&mut ui), 1, "{name}");
-        assert_eq!(*browser.address.borrow(), asked, "{name}: for a reload");
-        let app = ui.app.clone();
-        ui.cx
-            .update(|cx| assert!(app.read(cx).active_session().is_none(), "{name}"));
-        ui.shot(name);
-
-        ui.click("session-local-old");
-        ui.wait_until("a session", |_, _, app| app.active_session().is_some());
-        let before = browser.address.borrow().clone();
-        browser.address.replace(asked.clone());
-        ui.act(|window, cx| {
-            app.update(cx, |app, cx| app.open_link(asked, window, cx));
-        });
-        assert_eq!(*browser.address.borrow(), before, "{name}");
-        assert_eq!(active_key(&mut ui), SessionKey::local("old"), "{name}");
-    }
+    ui.shot("away");
 }

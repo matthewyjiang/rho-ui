@@ -3,12 +3,13 @@
 //! what changes in its list (`rho/job/changed`), and an earlier one is
 //! polled.
 //!
-//! Neither kind pushes the sessions' background work
-//! (`rho/session/background/list`), which says what a session whose turn
-//! ended still waits on. A followed list reads it again when a job's state
-//! changes, as when a turn ends and when one starts to give the model a
-//! result, and whenever the app says its timer ran out while a session
-//! waits on such work.
+//! What a session waits on once its turn ended is in the sessions'
+//! background work (`rho/session/background/list`), which neither kind
+//! pushes. A job may say its session is settled, and so waits on nothing:
+//! then a followed list reads that work only as a session comes to rest
+//! unsettled. From a daemon whose jobs don't say, it reads it again when any
+//! job's state changes. Either way it does whenever the app says its timer
+//! ran out while a session waits on such work.
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -18,11 +19,11 @@ use std::{
 use futures::{channel::mpsc, StreamExt};
 use rho_protocol::{
     methods, ErrorCode, FinishedJobs, JobChangedParams, JobListParams, JobListQuery,
-    JobListResponse, ListedSessionBackground, SessionBackgroundListParams,
+    JobListResponse, JobSummary, ListedSessionBackground, SessionBackgroundListParams,
 };
 
 use super::{Daemon, DaemonError};
-use crate::jobs::{awaiting, Jobs};
+use crate::jobs::{activity, awaiting, Jobs};
 
 /// The changes to the job list a connection receives, which
 /// [`super::DaemonEvents`] sends on as they arrive: kept for the
@@ -34,21 +35,15 @@ impl Daemon {
     /// whichever client started them (a turn running or queued, a request
     /// waiting for a person, or background work still under way after the
     /// turn that started it), and the runs each session started. To keep
-    /// them current, use [`Self::follow_jobs`].
-    ///
-    /// The job list says nothing of the processes a session's turn left
-    /// running, so this reads every session's background work too, and
-    /// counts what the session waits on (`awaited`), not a server it keeps
-    /// running. A daemon from before that list (`MethodNotFound`), or one
-    /// that doesn't say what is awaited, shows only the subagent and
-    /// workflow runs.
+    /// them current, use [`Self::follow_jobs`], which also shows a
+    /// session that waits on a process its turn left running.
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects either request or the connection is gone.
+    /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
-        let (list, background) = self.list_jobs().await?;
-        Ok(Jobs::from_list(list.jobs, &background))
+        let list = self.client.request::<methods::JobList>(&JobListParams {});
+        Ok(Jobs::from_list(list.await?.jobs, &[]))
     }
 
     /// Follows the daemon's jobs on this connection, finished ones
@@ -100,19 +95,6 @@ impl Daemon {
         })
     }
 
-    /// The whole job list, read once, and every loaded session's
-    /// background work.
-    async fn list_jobs(
-        &self,
-    ) -> Result<(JobListResponse, Vec<ListedSessionBackground>), DaemonError> {
-        let (list, background) = futures::future::join(
-            self.client.request::<methods::JobList>(&JobListParams {}),
-            self.background(),
-        )
-        .await;
-        Ok((list?, background?))
-    }
-
     /// Every loaded session's background work; none from a daemon that
     /// predates the list.
     async fn background(&self) -> Result<Vec<ListedSessionBackground>, DaemonError> {
@@ -137,7 +119,8 @@ impl Daemon {
 pub struct JobFeed {
     daemon: Daemon,
     source: Source,
-    /// Each loaded session's background work, as last read.
+    /// Each loaded session's background work, as last read; none while the
+    /// jobs say that no session at rest waits.
     background: Vec<ListedSessionBackground>,
     /// Whether the next [`Self::refresh`] has something to read: the
     /// background work, and from a daemon that pushes nothing the list too.
@@ -175,7 +158,7 @@ pub enum FeedWait {
     /// pushed change shouldn't hurry, or from a daemon that pushes nothing.
     Timer(Duration),
     /// [`JobFeed::changed`], or its timer, when this sets one, if that runs
-    /// out first.
+    /// out first. Changes don't start that timer again.
     Changed(Option<Duration>),
 }
 
@@ -233,7 +216,7 @@ impl JobFeed {
     /// read shows ends, such as a task process; [`Self::elapsed`] reads it
     /// again then.
     pub fn awaits_background(&self) -> bool {
-        !awaiting(&self.background).is_empty()
+        !awaiting(&self.list().jobs, &self.background).is_empty()
     }
 
     /// Waits for the daemon's next change and applies it, with every one
@@ -253,7 +236,7 @@ impl JobFeed {
         // A connection that ended after these says so at the next wait.
         let queued = std::iter::from_fn(|| changes.try_recv().ok());
         for changed in std::iter::once(first).chain(queued) {
-            self.stale |= moves_states(list, &changed);
+            self.stale |= changes_waits(list, &changed);
             list.apply(changed);
         }
         Ok(())
@@ -278,10 +261,17 @@ impl JobFeed {
         if !self.stale {
             return Ok(());
         }
-        match &mut self.source {
-            Source::Pushed { .. } => self.background = self.daemon.background().await?,
-            Source::Polled { list } => (*list, self.background) = self.daemon.list_jobs().await?,
+        if let Source::Polled { list } = &mut self.source {
+            let params = JobListParams {};
+            *list = (self.daemon.client.request::<methods::JobList>(&params)).await?;
         }
+        let jobs = &self.list().jobs;
+        let asks = !says_activity(jobs) || jobs.iter().any(may_wait);
+        self.background = if asks {
+            self.daemon.background().await?
+        } else {
+            Vec::new()
+        };
         self.stale = false;
         Ok(())
     }
@@ -293,14 +283,31 @@ impl JobFeed {
     }
 }
 
-/// Whether `changed` adds or removes a job of `list`, or moves one to
-/// another state.
-fn moves_states(list: &JobListResponse, changed: &JobChangedParams) -> bool {
-    !changed.removed.is_empty()
+/// Whether the daemon says on its sessions' jobs whether they are settled.
+fn says_activity(jobs: &[JobSummary]) -> bool {
+    jobs.iter().any(|job| activity(job).is_some())
+}
+
+/// Whether `job`'s session is at rest but not settled. It may wait on work
+/// of its own, or on another session's turn, or be about to settle: only
+/// its background work says which.
+fn may_wait(job: &JobSummary) -> bool {
+    !job.state.in_progress() && activity(job).is_some_and(|activity| !activity.is_settled())
+}
+
+/// Whether `changed` leaves the background work to read again: where jobs
+/// say whether their sessions are settled, as one comes to rest unsettled,
+/// else as a job comes, goes or moves to another state.
+fn changes_waits(list: &JobListResponse, changed: &JobChangedParams) -> bool {
+    let says = says_activity(&list.jobs);
+    let stands = |job: &JobSummary| (job.state, job.updated_at, activity(job));
+    !says && !changed.removed.is_empty()
         || changed.jobs.iter().any(|job| {
-            list.jobs
-                .iter()
-                .find(|listed| listed.id == job.id)
-                .is_none_or(|listed| listed.state != job.state)
+            let listed = list.jobs.iter().find(|listed| listed.id == job.id);
+            if says {
+                may_wait(job) && listed.is_none_or(|listed| stands(listed) != stands(job))
+            } else {
+                listed.is_none_or(|listed| listed.state != job.state)
+            }
         })
 }

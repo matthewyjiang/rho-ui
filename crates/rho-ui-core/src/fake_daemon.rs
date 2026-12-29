@@ -888,7 +888,8 @@ pub struct Script {
     /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
     /// but a follow's first answer: rho-protocol's `rho/job/list` can't
     /// answer an error. None fail on a daemon from before the background
-    /// list ([`SessionLists::Plain`]).
+    /// list ([`SessionLists::Plain`]), nor while its jobs say that every
+    /// session at rest is settled ([`JobLists::Pushed`]).
     pub failed_job_reads: usize,
     /// Whether the daemon serves host calls and terminals, or is from
     /// before rho 3.12 or 3.11.
@@ -965,9 +966,11 @@ pub enum ConversationModel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JobLists {
     /// It names `job_changes`, and pushes changes to a list a client
-    /// follows.
+    /// follows. A session's job says its activity.
     #[default]
     Pushed,
+    /// As a daemon from before a job said that: it pushes the rest.
+    PushedWithoutActivity,
     /// As a daemon from before rho 3.10: it answers every list once, so a
     /// client polls.
     Polled,
@@ -1507,6 +1510,12 @@ impl FakeDaemon {
     /// page and each refusal one.
     pub fn detailed_lists(&self) -> usize {
         self.service.lock().detailed_lists
+    }
+
+    /// How many `rho/session/background/list` requests the daemon got, each
+    /// refusal one.
+    pub fn background_lists(&self) -> usize {
+        self.service.lock().background_lists
     }
 
     /// Tells the clients that follow the jobs that the saved sessions
@@ -4683,6 +4692,7 @@ struct State {
     /// How many `rho/session/list_detailed` requests it got, each page and
     /// each refusal one.
     detailed_lists: usize,
+    background_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
     /// Whether it follows its job list for a client that asks.
@@ -4966,6 +4976,7 @@ impl State {
             session_lists: script.session_lists,
             sessions_page: 1000,
             detailed_lists: 0,
+            background_lists: 0,
             process_reads: 0,
             job_pushes: script.jobs,
             job_lists: 0,
