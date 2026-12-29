@@ -221,6 +221,11 @@ fn restart_after_an_idle_prompt_started_but_before_its_answer() {
     restart().first(&target(), &send).unwrap();
     assert!(has_key(&path, &send.key));
     assert!(send.receipt(false, "new typing").is_none());
+    restart().replace(&target(), &send.text).unwrap();
+    restart().settle(&target(), &send, true).unwrap();
+    assert!(restart().text(&target()) == send.text);
+    restart().replace(&target(), "").unwrap();
+    restart().first(&target(), &send).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()

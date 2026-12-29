@@ -43,7 +43,7 @@ pub(crate) struct Draft {
 
 impl Draft {
     pub fn new(live: Live) -> Self {
-        Self {
+        let draft = Self {
             live,
             text: signal(crate::saved::BoxId::New.restore()),
             attachments: crate::attachments::Attachments::new(),
@@ -56,7 +56,19 @@ impl Draft {
             abandoned: signal(false),
             pending: signal(None),
             filter: signal(None),
-        }
+        };
+        effect(move || {
+            live.machines().get();
+            if draft.pending.with(Option::is_some)
+                && let Some(target) = draft.destination.get()
+                && live.client.get().machine_pairing(&target.machine) != Some(target.pairing)
+            {
+                draft.pending.set(None);
+                draft.text.set(String::new());
+                draft.reset();
+            }
+        });
+        draft
     }
 
     pub fn show(self, filter: Option<Filter>) {
@@ -342,8 +354,8 @@ impl Draft {
                 self.pending.set(None);
             }
             sent?;
-            if retry.is_some() && open.draft.get() == send.text {
-                open.draft.set(String::new());
+            if retry.is_some() {
+                open.draft.set(receipt.restore());
             }
             Ok(Some(open))
         }
