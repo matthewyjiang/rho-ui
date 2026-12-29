@@ -5,7 +5,7 @@ use crate::{
     design::{BODY, GROUP, Icon, SIBLING, icon, ink},
     session::Open,
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, nav_page, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
     Surface, SurfaceEdit, SurfaceField, SurfaceFieldKind, SurfaceNode as Node,
@@ -374,6 +374,7 @@ fn layout(node: &mut Node) {
         Node::Button(action) => {
             action.failures.clear();
             action.enabled = false;
+            action.sends = false;
         }
         Node::Column { children, .. } => children.iter_mut().for_each(layout),
         Node::Row { children, .. } => children
@@ -413,8 +414,7 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         leaving.clear_passwords();
         page.set(None);
     };
-    let heading = form
-        .card()
+    let heading = untracked(|| form.card())
         .as_deref()
         .and_then(title)
         .unwrap_or_else(|| "Form".to_owned());
@@ -567,6 +567,7 @@ mod tests {
         let editor = app.screen().id("label:Service")?;
         app.type_text("label:Service", "api")?;
         assert_eq!(app.screen().id("label:Service")?, editor);
+        assert_eq!(app.screen().input_text("label:Service")?, Some("api"));
         app.press("label:Back")?;
         app.wait_for("label:Answer Deploy a service")?;
         app.press("label:Answer Deploy a service")?;
