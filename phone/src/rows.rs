@@ -306,16 +306,7 @@ fn session(
         .font_weight(FontWeight::MEDIUM)
         .text_color(TITLE)
         .truncate();
-    let mark = record.projects.first().map(|name| {
-        project_mark(
-            live,
-            name,
-            record
-                .first_project_root
-                .as_deref()
-                .map(|root| (record.machine.as_str(), root)),
-        )
-    });
+    let mark = session_mark(live, &record);
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
@@ -413,11 +404,24 @@ fn session(
         )
 }
 
+fn session_mark(live: Live, record: &ListRow) -> Option<impl IntoElement + use<>> {
+    record.projects.first().map(|name| {
+        project_mark(
+            live,
+            name,
+            record
+                .first_project_root
+                .as_deref()
+                .map(|root| (record.machine.as_str(), root)),
+        )
+    })
+}
+
 pub(crate) fn project_mark(
     live: Live,
     name: &str,
     project: Option<(&str, &str)>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let client = live.client.get();
     let art = signal(None::<ImageSrc>);
     if let Some((machine, root)) = project {
