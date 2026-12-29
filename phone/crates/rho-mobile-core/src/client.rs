@@ -2924,6 +2924,10 @@ impl MachineLink {
             set_writer(events, &self.id, session, open, Writer::Person);
         }
         self.apply_change(inner, session, state, |open| {
+            // An attach can beat the connection's first roster update.
+            if !daemon.info().keeps_bot() {
+                open.transcript.set_chat(None);
+            }
             open.transcript.note_workspace(attached.workspace());
             open.workspace = Some(attached.workspace().to_path_buf());
             let continuity = open.session.attached(attached);

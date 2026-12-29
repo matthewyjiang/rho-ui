@@ -156,7 +156,7 @@ impl Transcript {
             self.chat = Some(if channel {
                 bot_chat::Seat::Channel(String::new())
             } else {
-                bot_chat::Seat::Private(Default::default())
+                bot_chat::Seat::Private(HashMap::new())
             });
         }
     }
