@@ -20,7 +20,7 @@ pub(in crate::right_panel) struct Group {
     pub(in crate::right_panel) name: Option<SharedString>,
     /// The folder their paths are from, the top of their repository.
     pub(in crate::right_panel) top: PathBuf,
-    /// The files, each at its [`key`].
+    /// The files, each at its [`key`], by folder.
     pub(in crate::right_panel) files: Vec<DiffFile>,
     /// What to say under the heading, as why its files couldn't be read.
     pub(in crate::right_panel) note: Option<SharedString>,
@@ -44,10 +44,12 @@ impl Group {
             Some(name) => named(name, &patch),
             None => DiffFile::parse(&patch).map_err(|error| error.to_string()),
         };
+        let mut files = files.map_err(|error| format!("Couldn't read git's diff: {error}"))?;
+        files.sort_by(|a, b| by_folder(a).cmp(&by_folder(b)));
         Ok(Self {
             name,
             top,
-            files: files.map_err(|error| format!("Couldn't read git's diff: {error}"))?,
+            files,
             note: None,
         })
     }
@@ -60,11 +62,17 @@ fn key(group: &str, path: &str) -> String {
 
 /// The group and the path `key` was made of; no group in a list without
 /// names.
-pub(super) fn split(key: &str) -> (Option<&str>, &str) {
+pub(in crate::right_panel) fn split(key: &str) -> (Option<&str>, &str) {
     match key.split_once(PART) {
         Some((group, path)) => (Some(group), path),
         None => (None, key),
     }
+}
+
+/// Orders files by folder, a folder's own before those of the folders in it.
+fn by_folder(file: &DiffFile) -> (&str, &str) {
+    let (_, path) = split(file.path());
+    path.rsplit_once('/').unwrap_or(("", path))
 }
 
 /// The files of `patch`, each at its [`key`] in `group`.

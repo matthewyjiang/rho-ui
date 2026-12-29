@@ -97,6 +97,7 @@ mod bridge;
 mod bridge_keys;
 mod browser;
 mod browser_notifications;
+mod changed_files;
 mod claude_children;
 mod claude_leads;
 mod clicked_line;

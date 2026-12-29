@@ -169,6 +169,14 @@ impl ChangesView {
         line: Option<DiffLinePosition>,
         cx: &mut Context<'_, Self>,
     ) {
+        // A folded heading's files are left out of the state.
+        let heading = split(&path).0.map(str::to_owned);
+        self.state.update(cx, |state, cx| {
+            if let Some(heading) = heading.filter(|heading| state.is_file_collapsed(heading)) {
+                state.set_file_collapsed(&heading, false, cx);
+                self.stale = true;
+            }
+        });
         self.sought = Some((path, line));
         cx.notify();
     }
@@ -214,8 +222,8 @@ impl ChangesView {
         }
         if self.at.as_ref() != Some(&path) {
             self.at = Some(path.clone());
-            // Told as it went there.
-            if !is_landing {
+            // Told as it went there, or will be.
+            if !is_landing && self.sought.is_none() {
                 cx.emit(AtFile(path));
             }
         }
@@ -473,6 +481,17 @@ pub(in crate::right_panel) fn line_counts(
         .child(div().text_color(theme.red).child(format!("−{deleted}")))
 }
 
+/// How a file changed, unless only its lines did.
+pub(in crate::right_panel) fn status_word(status: DiffFileStatus) -> Option<&'static str> {
+    match status {
+        DiffFileStatus::Added => Some("Added"),
+        DiffFileStatus::Deleted => Some("Deleted"),
+        DiffFileStatus::Renamed => Some("Renamed"),
+        DiffFileStatus::Copied => Some("Copied"),
+        _ => None,
+    }
+}
+
 /// What the files' headers share.
 struct Header {
     /// Which is drawn above the others, as each notes.
@@ -584,14 +603,7 @@ fn file_header(
         (Some(group), path) => format!("{group}/{path}"),
         (None, path) => path.to_owned(),
     });
-    let status = match file.status() {
-        DiffFileStatus::Added => Some("Added"),
-        DiffFileStatus::Deleted => Some("Deleted"),
-        DiffFileStatus::Renamed => Some("Renamed"),
-        DiffFileStatus::Copied => Some("Copied"),
-        _ if file.is_binary() => Some("Binary"),
-        _ => None,
-    };
+    let status = status_word(file.status()).or_else(|| file.is_binary().then_some("Binary"));
     let counted = file.additions() + file.deletions() > 0;
     let pinned_in = group.and_then(|group| group.name.clone().filter(|_| !header.rows.get()));
     let repository = group.map_or_default(|group| group.top.clone());

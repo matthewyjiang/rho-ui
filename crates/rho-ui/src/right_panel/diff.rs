@@ -1,7 +1,7 @@
 //! The Diff surface: the uncommitted changes in the repository of the
 //! session its tab belongs to, or in each repository in its folder, staged
 //! or not, with untracked files, as `git` on the session's machine reports
-//! them through its daemon ([`read`]), listed by a [`ChangesView`].
+//! them through its daemon ([`read`]), shown by [`ChangedFiles`].
 //! It reads them when it opens, when its session comes back on screen or
 //! its turn ends ([`super::RightPanel`] says when), and on Refresh, and
 //! parses them off the UI thread. A read that fails leaves the last ones
@@ -13,7 +13,6 @@ mod group;
 mod read;
 mod view;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex, ActiveTheme as _,
 };
@@ -26,16 +25,15 @@ use gpui_kit::{
 
 use self::read::{read, Found};
 pub(super) use self::{
-    group::Group,
+    group::{split, Group},
     read::PATCH_LIMIT,
-    view::{line_counts, lines_changed, AtFile, ChangesView, LineGone},
+    view::{line_counts, lines_changed, status_word, AtFile, ChangesView, LineGone},
 };
-use super::{failed_read, links::TabLinks, message, message_with_action, RefreshAt};
-use crate::{
-    design::{space, IconLine, OnIconLine as _},
-    machines::Place,
-    workspaces::Workspaces,
+use super::{
+    changed_files::ChangedFiles, failed_read, links::TabLinks, message, message_with_action,
+    RefreshAt,
 };
+use crate::{machines::Place, workspaces::Workspaces};
 
 /// What the surface shows.
 enum Status {
@@ -54,7 +52,7 @@ pub(super) struct DiffSurface {
     /// The session's folder.
     place: Place,
     /// The changed files; none unless [`Status::Ready`].
-    view: Entity<ChangesView>,
+    files: Entity<ChangedFiles>,
     status: Status,
     /// What was last read.
     found: Found,
@@ -69,12 +67,16 @@ impl DiffSurface {
         workspaces: Entity<Workspaces>,
         place: Place,
         links: TabLinks,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let files = cx.new(|cx| ChangedFiles::on_disk(links, window, cx));
+        // The line over them opens their list.
+        cx.observe(&files, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             workspaces,
             place,
-            view: cx.new(|cx| ChangesView::new(links, cx)),
+            files,
             status: Status::Loading,
             found: Found::default(),
             load: Task::ready(()),
@@ -91,7 +93,7 @@ impl DiffSurface {
         let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
         let executor = cx.background_executor().clone();
-        let empty = self.view.read(cx).groups().is_empty();
+        let empty = self.files.read(cx).is_empty(cx);
         self.load = cx.spawn(async move |this, cx| {
             let landed = |found: &Found| {
                 if empty {
@@ -126,7 +128,8 @@ impl DiffSurface {
     fn show(&mut self, found: Found, cx: &mut Context<'_, Self>) {
         if !found.lists_as(&self.found) {
             let groups = found.groups();
-            self.view.update(cx, |view, cx| view.set_groups(groups, cx));
+            self.files
+                .update(cx, |files, cx| files.set(groups, &[], cx));
         }
         self.found = found;
         self.status = Status::Ready { failed: None };
@@ -136,7 +139,7 @@ impl DiffSurface {
     /// The files changed, for UI tests.
     #[cfg(test)]
     pub(super) fn paths(&self, cx: &gpui_kit::App) -> Vec<String> {
-        let groups = self.view.read(cx).groups().iter();
+        let groups = self.files.read(cx).groups(cx).iter();
         let files = groups.flat_map(|group| &group.files);
         files.map(|file| file.path().to_string()).collect()
     }
@@ -144,12 +147,18 @@ impl DiffSurface {
     /// The text at the top of the view, and the files folded, for UI tests.
     #[cfg(test)]
     pub(super) fn place(&self, cx: &gpui_kit::App) -> (Option<String>, Vec<String>) {
-        self.view.read(cx).place(cx)
+        self.files.read(cx).diff_place(cx)
+    }
+
+    /// The file the list marks, for UI tests.
+    #[cfg(test)]
+    pub(super) fn marked(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.files.read(cx).marked(cx)
     }
 
     /// "3 files changed in 2 repositories, +12 −4", and Refresh.
     fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let groups = self.view.read(cx).groups();
+        let groups = self.files.read(cx).groups(cx);
         let files = groups.iter().flat_map(|group| &group.files);
         let (added, deleted) = lines_changed(files.clone());
         let mut count = match files.count() {
@@ -169,35 +178,24 @@ impl DiffSurface {
             let changed = groups.iter().filter(|group| !group.files.is_empty());
             count = format!("{count} in {}", repositories(changed.count()));
         }
-        let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
-        let theme = cx.theme();
+        let label = count.clone();
+        let count = div()
+            .id("diff-count")
+            .min_w_0()
+            .when(!unread.is_empty(), |this| {
+                let unread = format!("Not read: {}", unread.join(", "));
+                this.tooltip(move |window, cx| Tooltip::new(unread.clone()).build(window, cx))
+            })
+            .child(count);
+        let line = h_flex().child(count).child(line_counts(added, deleted, cx));
+        let files = self.files.read(cx);
+        let summary = files.summary("diff-summary", label, line, window, cx);
         h_flex()
-            .id("diff-summary")
-            .test_support()
-            .aria_label(count.clone())
             .flex_shrink_0()
-            .gap(space::SIBLING)
-            .pl_4()
             .pr_3()
-            .py_1()
             .border_b_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("diff-count")
-                    .flex_1()
-                    .min_w_0()
-                    .on_icon_line(line)
-                    .when(!unread.is_empty(), |this| {
-                        let unread = format!("Not read: {}", unread.join(", "));
-                        this.tooltip(move |window, cx| {
-                            Tooltip::new(unread.clone()).build(window, cx)
-                        })
-                    })
-                    .child(count),
-            )
-            .child(line_counts(added, deleted, cx).on_icon_line(line))
+            .border_color(cx.theme().border)
+            .child(div().flex_1().min_w_0().child(summary))
             .child(self.refresh_button(RefreshAt::Toolbar, cx))
     }
 
@@ -224,7 +222,7 @@ impl DiffSurface {
                 Some(Spinner::new().into_any_element()),
             ),
             Status::Failed(why) => message_with_action(why.clone(), None, refresh()),
-            Status::Ready { .. } if !self.view.read(cx).groups().is_empty() => return None,
+            Status::Ready { .. } if !self.files.read(cx).is_empty(cx) => return None,
             Status::Ready { .. } => match self.found.repositories.as_slice() {
                 [] if self.found.cut_short => {
                     let retry = Button::new("diff-retry").outline().label("Retry");
@@ -274,7 +272,7 @@ impl Render for DiffSurface {
             .child(
                 div()
                     .when(listed, |this| this.flex_1().min_h_0())
-                    .child(self.view.clone()),
+                    .child(self.files.clone()),
             )
             .children(message.map(|message| div().flex_1().min_h_0().child(message)))
     }

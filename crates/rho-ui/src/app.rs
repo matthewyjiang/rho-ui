@@ -5360,6 +5360,12 @@ impl RhoApp {
     pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
         self.panel.read(cx).diff_place(cx)
     }
+    /// The file the right panel's Diff surface marks in its list, for UI
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn diff_marked(&self, cx: &App) -> Option<String> {
+        self.panel.read(cx).diff_marked(cx)
+    }
     /// What the Changes tab of the pull request in the right panel shows,
     /// for UI tests.
     #[cfg(test)]

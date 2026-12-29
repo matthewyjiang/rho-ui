@@ -142,6 +142,7 @@ fn changes_keep_the_readers_place() {
     let line = line.expect("scrolled into z.rs");
     assert!(line.contains("before("), "among the removed lines: {line}");
     ui.shot("before");
+    let list = ui.bounds_of("changed-files");
 
     // A file before the others, and lines above and below the reader's.
     std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
@@ -155,6 +156,7 @@ fn changes_keep_the_readers_place() {
     ui.shot("after");
     let kept = (Some(line.clone()), vec!["m.rs".to_owned()]);
     assert_eq!(changes_at(&mut ui), kept);
+    assert_eq!(ui.bounds_of("changed-files"), list, "the diff stays put");
 
     // The reader's line is no longer changed, nor those around it.
     let number = line.split(['_', '(']).nth(1).unwrap().to_owned();
@@ -206,10 +208,15 @@ fn changes_keep_the_readers_place() {
     // At the very top, nothing scrolls past, with a file folded further down.
     wheel(&mut ui, -100_000.);
     let headers = |ui: &mut Harness| {
+        // The list over them has a row more afterwards.
+        let list = ui.bounds_of("changed-files").bottom();
         let mut tops = Vec::new();
         ui.act(|window, _| {
             let folds = window.find_all("collapse-file");
-            tops = folds.iter().map(|fold| fold.bounds().top()).collect();
+            tops = folds
+                .iter()
+                .map(|fold| fold.bounds().top() - list)
+                .collect();
         });
         tops
     };
