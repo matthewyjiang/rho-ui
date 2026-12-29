@@ -53,6 +53,13 @@ impl Group {
             note: None,
         })
     }
+
+    /// How many files there are. One that turns into a link is one, though
+    /// git writes it as two.
+    pub(in crate::right_panel) fn count(&self) -> usize {
+        let files = self.files.chunk_by(|a, b| a.path() == b.path());
+        files.count()
+    }
 }
 
 /// What a list's `group` calls its file at `path`.

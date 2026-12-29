@@ -142,15 +142,30 @@ fn the_list_moves_only_to_keep_the_diffs_file_in_sight() {
     for path in ["a.rs", "src/f00.rs"] {
         write(&repo, path);
     }
+    std::fs::write(repo.join("src/z.rs"), "// Short.\n").unwrap();
     ui.send("background");
     ui.wait_until("the files the turn added", |_, cx, app| {
-        app.diff_paths(cx).is_some_and(|paths| paths.len() == 32)
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 33)
     });
     settle(&mut ui);
     assert_eq!(diff_at(&mut ui), at);
     assert_eq!(marked(&mut ui).as_ref(), Some(&at));
     assert_eq!(row_at(&mut ui, &at), Some(before));
     assert_eq!(ui.bounds_of("changed-files"), list);
+
+    // The last file, too short to be the one the diff starts in.
+    wheel(&mut ui, "changed-files", 4000.);
+    ui.click("changed-file-src/z.rs");
+    settle(&mut ui);
+    assert_ne!(diff_at(&mut ui), "src/z.rs");
+    assert_eq!(marked(&mut ui).as_deref(), Some("src/z.rs"));
+    write(&repo, "b.rs");
+    ui.send("background");
+    ui.wait_until("the file the next turn added", |_, cx, app| {
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 34)
+    });
+    settle(&mut ui);
+    assert_eq!(marked(&mut ui).as_deref(), Some("src/z.rs"));
 }
 
 /// Tab reaches the list once, at the diff's file. The arrows choose another,
@@ -158,6 +173,8 @@ fn the_list_moves_only_to_keep_the_diffs_file_in_sight() {
 #[test]
 fn the_list_works_from_the_keyboard() {
     let (_dir, _repo, mut ui) = open("changed-files-keys");
+    // Only an active window tells of the keyboard leaving.
+    ui.act(|window, _| window.activate_window());
     let tab_to_list = |ui: &mut Harness| {
         ui.act(|window, cx| {
             for _ in 0..200 {
@@ -195,6 +212,11 @@ fn the_list_works_from_the_keyboard() {
     tab_to_list(&mut ui);
     press(&mut ui, "up");
     assert_eq!(marked(&mut ui), Some(name(12)));
+    press(&mut ui, "tab");
+    assert_eq!(marked(&mut ui), Some(name(13)));
+
+    tab_to_list(&mut ui);
+    press(&mut ui, "up");
     press(&mut ui, "escape");
     assert_eq!(marked(&mut ui), Some(name(13)));
     assert_eq!(diff_at(&mut ui), name(13));

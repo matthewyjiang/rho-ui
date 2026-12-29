@@ -83,12 +83,16 @@ impl File {
         }
     }
 
-    /// Its path in its repository, after the one it had before.
+    /// Its path, with its repository's name where the diff says it, after the
+    /// one it had before.
     fn whole(&self) -> String {
-        let (_, path) = split(&self.key);
+        let path = match split(&self.key) {
+            (Some(group), path) => format!("{group}/{path}"),
+            (None, path) => path.to_owned(),
+        };
         match &self.was {
             Some(was) => format!("{} → {path}", split(was).1),
-            None => path.to_owned(),
+            None => path,
         }
     }
 }
@@ -197,10 +201,6 @@ impl FileList {
             selected: None,
             focus: None,
         }
-    }
-
-    pub(super) fn owner(&self) -> WeakEntity<ChangedFiles> {
-        self.owner.clone()
     }
 
     pub(super) fn set_focus(&mut self, focus: FocusHandle) {
@@ -348,6 +348,16 @@ impl ListDelegate for FileList {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, ListState<Self>>) {
+        // With no diff there is nothing to go back to.
+        if !self
+            .rows
+            .all
+            .iter()
+            .filter_map(Row::file)
+            .any(|file| file.is_shown)
+        {
+            return;
+        }
         // Else it would go on to shut the panel, over a narrow page.
         cx.stop_propagation();
         let owner = self.owner.clone();

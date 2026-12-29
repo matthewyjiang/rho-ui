@@ -89,7 +89,7 @@ pub(super) struct ChangedFiles {
     row: Pixels,
     /// How many rows the list over the diff is tall, where they fit.
     rows: usize,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl ChangedFiles {
@@ -134,6 +134,13 @@ impl ChangedFiles {
                     }
                 }),
                 cx.subscribe(&view, |_, _, LineGone, cx| cx.emit(LineGone)),
+                // The row the arrows were on goes with the keyboard.
+                cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                    if matches!(this.mark, Mark::Done) {
+                        this.mark = Mark::Select(None);
+                        cx.notify();
+                    }
+                }),
             ],
             view,
             list,
@@ -165,15 +172,19 @@ impl ChangedFiles {
     ) {
         let rows = Rows::of(&groups, left_out);
         let list = self.list.read(cx).delegate();
-        let at = self.at.as_ref().and_then(|at| list.row_of(at));
-        let is_at_first = at.is_none_or(|at| list.rows().is_first(at));
+        let is_at_first = self.at.as_ref().is_none_or(|at| {
+            let row = list.row_of(at);
+            row.is_some_and(|row| list.rows().is_first(row))
+        });
         if is_at_first || list.rows().files() <= 1 {
             self.rows = rows.len();
         }
         self.view.update(cx, |view, cx| view.set_groups(groups, cx));
         let row = self.row;
-        let selected = self.list.update(cx, |list, cx| {
-            let selected = list.delegate().selected();
+        if matches!(self.mark, Mark::Done) {
+            self.mark = Mark::Select(self.list.read(cx).delegate().selected());
+        }
+        self.list.update(cx, |list, cx| {
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             // Nothing scrolls past the list's top as files come over it.
@@ -189,9 +200,12 @@ impl ChangedFiles {
                 list.delegate_mut().replace(rows, 0);
             }
             cx.notify();
-            selected
         });
-        self.mark = Mark::Select(selected);
+        let list = self.list.read(cx).delegate();
+        if (self.at.as_ref()).is_some_and(|at| list.row_of(at).is_none()) {
+            // The one picked is gone. The diff may have started in another.
+            self.at = self.view.read(cx).at().cloned();
+        }
         cx.notify();
     }
 
@@ -266,15 +280,16 @@ impl ChangedFiles {
     /// The line that sums the changes up, which opens the list where that
     /// takes the diff's place. `label` is what is read out for `line`.
     pub(super) fn summary(
-        &self,
+        this: &Entity<Self>,
         id: &'static str,
         label: impl Into<SharedString>,
         line: Div,
         window: &Window,
-        cx: &Context<'_, impl Render>,
+        cx: &App,
     ) -> AnyElement {
-        let has_diff = !self.groups(cx).is_empty();
-        let opens = self.place(window) == Place::Instead && has_diff && self.files(cx) > 1;
+        let files = this.read(cx);
+        let has_diff = !files.groups(cx).is_empty();
+        let opens = files.place(window) == Place::Instead && has_diff && files.files(cx) > 1;
         let line = line.w_full().gap(space::SIBLING).text_sm();
         if !opens {
             return h_flex()
@@ -282,11 +297,11 @@ impl ChangedFiles {
                 .test_support()
                 .aria_label(label.into())
                 .min_h_10()
-                .px(self.inset)
+                .px(files.inset)
                 .child(line)
                 .into_any_element();
         }
-        let chevron = if self.is_open {
+        let chevron = if files.is_open {
             Lucide::ChevronDown
         } else {
             Lucide::ChevronRight
@@ -294,18 +309,18 @@ impl ChangedFiles {
         let chevron = Icon::new(chevron)
             .xsmall()
             .text_color(cx.theme().muted_foreground);
-        let list = self.list.read(cx).delegate().owner();
+        let this = this.clone();
         Button::new(id)
             .ghost()
             .w_full()
             .h_auto()
             .min_h_10()
-            .px(self.inset)
+            .px(files.inset)
             .rounded(Pixels::ZERO)
             .accessibility_label(label)
-            .aria_expanded(self.is_open)
+            .aria_expanded(files.is_open)
             .on_click(move |_, window, cx| {
-                let _ = list.update(cx, |this, cx| this.toggle(window, cx));
+                this.update(cx, |this, cx| this.toggle(window, cx));
             })
             .child(line.whitespace_normal().child(chevron))
             .into_any_element()
@@ -394,16 +409,18 @@ impl Render for ChangedFiles {
         if !has_list || place == Place::Instead {
             return body.child(diff.size_full());
         }
-        let list = list.flex_shrink_0().border_color(cx.theme().border);
+        let list = list.flex_shrink_0();
         if place == Place::Beside {
-            let list = list.w(LIST).border_r_1();
+            let border = cx.theme().border;
+            let list = list.w(LIST).border_r_1().border_color(border);
             return body.child(h_flex().size_full().items_stretch().child(list).child(diff));
         }
         let padding = space::SIBLING.to_pixels(window.rem_size()) * 2.;
         let list = list
             .h(self.row * self.rows + padding)
-            .max_h(relative(1. / 3.))
-            .border_b_1();
+            .max_h(relative(1. / 3.));
+        // On the diff's side: it would take a pixel of the rows' height.
+        let diff = diff.border_t_1().border_color(cx.theme().border);
         body.child(v_flex().size_full().child(list).child(diff))
     }
 }

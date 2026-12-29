@@ -118,8 +118,10 @@ pub(in crate::right_panel) struct ChangesView {
     /// how the state was last drawn, which may be several patches ago behind
     /// another tab.
     stale: bool,
-    /// The file last told of ([`AtFile`]).
+    /// The file it started in as last drawn.
     at: Option<SharedString>,
+    /// Whether [`Self::state`] was drawn yet.
+    is_drawn: bool,
     /// The file to go to, and the line of it, once it is drawn.
     sought: Option<(SharedString, Option<DiffLinePosition>)>,
     /// How many draws are left until it is where it went: Kit makes the
@@ -150,6 +152,7 @@ impl ChangesView {
             top_header: TopHeader::default(),
             stale: false,
             at: None,
+            is_drawn: false,
             sought: None,
             landing: 0,
         }
@@ -181,6 +184,11 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// The file it started in as last drawn.
+    pub(in crate::right_panel) fn at(&self) -> Option<&SharedString> {
+        self.at.as_ref()
+    }
+
     /// Gives it the keyboard, to scroll with.
     pub(in crate::right_panel) fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.state.focus_handle(cx), cx);
@@ -189,7 +197,7 @@ impl ChangesView {
     /// Goes to what is sought, but only in a state drawn before: until it
     /// is, Kit doesn't know the height of the header pinned over the line.
     fn seek(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        if self.at.is_none() {
+        if !self.is_drawn {
             let view = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view));
             return;
@@ -215,6 +223,7 @@ impl ChangesView {
 
     /// Tells of the file the view starts in, as it was just drawn.
     fn drawn_at(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
+        self.is_drawn = true;
         let is_landing = self.landing > 0;
         if is_landing {
             self.landing -= 1;
@@ -287,7 +296,7 @@ impl ChangesView {
     /// by the header's height each time, while a new one puts it at the top.
     fn show(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.folded = self.folded(cx);
-        self.at = None;
+        self.is_drawn = false;
         let files: Vec<DiffFile> = self
             .groups
             .iter()
@@ -702,7 +711,8 @@ impl Render for ChangesView {
         }
         let (forget, drawn) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
         let (at, this) = (self.at.clone(), cx.weak_entity());
-        let is_landing = self.landing > 0;
+        // Else only another file is news.
+        let awaited = self.landing > 0 || !self.is_drawn;
         let is_on_disk = matches!(*self.files, Files::OnDisk(_));
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
@@ -754,7 +764,7 @@ impl Render for ChangesView {
             // After the headers were placed.
             .child(div().absolute().on_prepaint(move |_, _, cx| {
                 let top = drawn.borrow().as_ref().map(|(_, path)| path.clone());
-                if let Some(top) = top.filter(|top| is_landing || at.as_ref() != Some(top)) {
+                if let Some(top) = top.filter(|top| awaited || at.as_ref() != Some(top)) {
                     cx.defer(move |cx| {
                         let _ = this.update(cx, |this, cx| this.drawn_at(top, cx));
                     });

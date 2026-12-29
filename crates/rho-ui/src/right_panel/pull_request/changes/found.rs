@@ -34,9 +34,7 @@ impl Parsed {
     /// Fails, in words for people, if the patch isn't one.
     pub(super) fn of(changes: &PullRequestChanges) -> Result<Self, String> {
         let group = Group::parse(None, std::path::PathBuf::new(), &changes.patch)?;
-        // A file that turns into a link is one, though git writes it as two.
-        let shown = group.files.chunk_by(|a, b| a.path() == b.path()).count();
-        let named = shown + changes.left_out.len();
+        let named = group.count() + changes.left_out.len();
         let (added, deleted) = lines_changed(&group.files);
         let left_out = |lines: fn(&LeftOutFile) -> u64| {
             let lines = changes.left_out.iter().map(lines).sum::<u64>();

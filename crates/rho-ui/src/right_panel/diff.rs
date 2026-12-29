@@ -160,8 +160,8 @@ impl DiffSurface {
     fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let groups = self.files.read(cx).groups(cx);
         let files = groups.iter().flat_map(|group| &group.files);
-        let (added, deleted) = lines_changed(files.clone());
-        let mut count = match files.count() {
+        let (added, deleted) = lines_changed(files);
+        let mut count = match groups.iter().map(Group::count).sum::<usize>() {
             1 => "1 file changed".to_owned(),
             count => format!("{count} files changed"),
         };
@@ -188,8 +188,7 @@ impl DiffSurface {
             })
             .child(count);
         let line = h_flex().child(count).child(line_counts(added, deleted, cx));
-        let files = self.files.read(cx);
-        let summary = files.summary("diff-summary", label, line, window, cx);
+        let summary = ChangedFiles::summary(&self.files, "diff-summary", label, line, window, cx);
         h_flex()
             .flex_shrink_0()
             .pr_3()

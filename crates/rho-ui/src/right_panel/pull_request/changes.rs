@@ -421,12 +421,18 @@ impl Changes {
         let line = h_flex()
             .child(files)
             .when(is_whole, |this| this.child(line_counts(added, deleted, cx)));
-        let summary = self.files.read(cx);
         div()
             .flex_shrink_0()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(summary.summary("pull-request-files", label, line, window, cx))
+            .child(ChangedFiles::summary(
+                &self.files,
+                "pull-request-files",
+                label,
+                line,
+                window,
+                cx,
+            ))
     }
 
     /// Opens the pull request's page, for what doesn't show here.
