@@ -1,6 +1,15 @@
 use rho_mobile_core::BridgeRefusal;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "machines/android/files.rs"]
+mod android_files;
+#[cfg(target_os = "android")]
+pub(crate) use android::{forget, keep, load, prepare};
+
 #[derive(Clone, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SavedMachine {
     pub id: String,
     pub address: String,
@@ -14,8 +23,8 @@ pub(crate) struct SavedMachine {
 }
 
 #[cfg_attr(
-    not(target_os = "ios"),
-    allow(dead_code, reason = "only iPhone reads saved credentials")
+    not(any(target_os = "ios", target_os = "android")),
+    allow(dead_code, reason = "only phones read saved credentials")
 )]
 pub(crate) enum Token {
     Kept(String),
@@ -41,12 +50,12 @@ pub(crate) fn forget(id: &str) -> Result<(), ()> {
     })
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) fn forget(_: &str) -> Result<(), ()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) fn load() -> Result<Listing, ()> {
     Ok(Vec::new())
 }
@@ -116,7 +125,7 @@ pub(crate) fn keep(
     })
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) fn prepare(_: bool) -> Result<String, ()> {
     #[cfg(test)]
     return Ok("phone".into());
@@ -124,7 +133,7 @@ pub(crate) fn prepare(_: bool) -> Result<String, ()> {
     Err(())
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) fn keep(paired: &rho_mobile_core::PairedMachine) -> Result<SavedMachine, ()> {
     Ok(SavedMachine {
         id: paired.address.clone(),

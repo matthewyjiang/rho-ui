@@ -158,3 +158,4 @@ jobs:
           home("no", 1.5)
           PY
           adb shell pidof "$id" || { adb logcat -d -b crash; exit 1; }
+          time python3 android_pairing.py "$id"

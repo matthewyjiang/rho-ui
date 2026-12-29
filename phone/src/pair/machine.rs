@@ -232,12 +232,12 @@ impl Page {
         let name = machine.label;
         let (title, description, verb) = match &device {
             None => (
-                format!("Remove {name} from this iPhone?"),
+                format!("Remove {name} from this {DEVICE}?"),
                 format!("Sessions stay on {name}."),
                 "Remove",
             ),
             Some((d, _)) if d.this_device => (
-                "Revoke this iPhone?".into(),
+                format!("Revoke this {DEVICE}?"),
                 format!("{name} will also be removed here."),
                 "Revoke",
             ),
@@ -338,7 +338,7 @@ fn device_row(
     revoke: impl Fn(PairedDevice) + 'static,
 ) -> impl IntoElement {
     let name = if d.this_device {
-        "This iPhone".to_owned()
+        format!("This {DEVICE}")
     } else {
         d.name.clone()
     };
