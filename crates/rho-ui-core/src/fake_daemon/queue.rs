@@ -280,6 +280,10 @@ impl Fake {
     }
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "rho-protocol's service methods are async"
+)]
 impl QueueService for Fake {
     async fn read(
         &self,
