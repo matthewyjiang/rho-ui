@@ -1222,12 +1222,12 @@ impl Client {
             }) {
                 return Err(changed());
             }
-            let inverse = match to {
-                SessionMove::Pin => Some(SessionMove::Unpin),
-                SessionMove::Snooze { .. } | SessionMove::Settle => Some(SessionMove::Restore),
-                _ => None,
-            }
-            .filter(|_| single && undo.is_none() && !row.moves.contains(&SessionMove::Restore));
+            // Only a snooze carries its exact value to the daemon. Pin and Settle
+            // get timestamps on the daemon's clock, not the phone's.
+            let reversible = matches!(to, SessionMove::Snooze { .. })
+                && single
+                && undo.is_none()
+                && !row.moves.contains(&SessionMove::Restore);
             let mut writes = Vec::new();
             for (id, marks) in marks {
                 let entry = machines
@@ -1245,14 +1245,16 @@ impl Client {
             }
             machines.emit_list();
             let key = session_key(machine, session);
-            let undo = inverse.and_then(|step| {
-                Some(UndoMove {
-                    mark: machines.sessions.mark(&key)?,
+            let undo = machines
+                .sessions
+                .mark(&key)
+                .filter(|_| reversible)
+                .map(|mark| UndoMove {
+                    mark,
                     key,
                     pairing,
-                    step,
-                })
-            });
+                    step: SessionMove::Restore,
+                });
             (writes, undo)
         };
         let mut marked = Ok(());
