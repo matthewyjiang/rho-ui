@@ -829,6 +829,16 @@ mod tests {
             app.screen().layout(&selector)?.unwrap().bounds.top(),
             before
         );
-        Ok(())
+        app.wait_for("label:Jump to latest")?;
+        assert!(!app.screen().matches("text:New reply")?);
+        machine.deliver("old", "Found the walker.");
+        app.wait_for("text:New reply")?;
+        assert_eq!(
+            app.screen().layout(&selector)?.unwrap().bounds.top(),
+            before
+        );
+        app.press("label:New reply, jump to latest")?;
+        app.wait_for_gone("id:jump-latest", Duration::from_secs(5))?;
+        app.wait_for("text:Found the walker.")
     }
 }

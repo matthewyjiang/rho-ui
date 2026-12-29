@@ -88,6 +88,7 @@ impl Open {
         self.settings.set(None);
         self.messaging.set(Messaging::Unknown);
         self.timeline.set(None);
+        self.arrivals.set(Default::default());
         self.inputs.set(Vec::new());
     }
     pub(crate) fn earlier(self) {
@@ -312,7 +313,7 @@ impl Open {
                 self.error.set(String::new());
                 self.first.set(0);
                 self.chat_first.set(0);
-                self.arrivals.update(|a| a.pending.clear());
+                self.arrivals.update(|a| a.truncate(0));
                 // The daemon can reuse input IDs after a restart.
                 self.replay.update(|n| *n += 1);
                 self.inputs.set(timeline.inputs.clone());
@@ -337,7 +338,8 @@ impl Open {
                 let Some(t) = t else { return };
                 match event {
                     TimelineChanged { change, .. } => {
-                        self.arrivals.update(|a| a.changed(t, &change));
+                        let direct = self.messaging.get_untracked() == Messaging::Direct;
+                        self.arrivals.update(|a| a.changed(t, &change, direct));
                         t.rows.truncate(change.rows_from as usize);
                         t.rows.extend(change.rows);
                         t.turns.truncate(change.turns_from as usize);
