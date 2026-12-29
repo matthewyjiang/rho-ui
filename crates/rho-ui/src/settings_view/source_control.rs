@@ -102,8 +102,8 @@ impl SourceControlFields {
 }
 
 impl SettingsView {
-    /// The page for the shown machine: the picker and Refresh, then a
-    /// section per forge, or what keeps them from showing.
+    /// The page for the shown machine: the picker and Refresh, then the
+    /// configured and installed forges, followed by the other built-ins.
     pub(super) fn source_control_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
         let view = cx.entity().downgrade();
@@ -155,10 +155,32 @@ impl SettingsView {
             let why = format!("{why}\nRho uses no change to it until it loads.");
             Section::new().item(config_item("Doesn't load", why.into()))
         }));
-        let section = |host: &str, forge: Option<&ListedForge>| {
+        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
+        let none = none.then(|| Section::new().item(nothing("No forges")));
+        // Those rho lists, then the entries it doesn't: one just added, or
+        // every new one while it can't use the file.
+        let known = listed.unwrap_or_default();
+        let unlisted = entries
+            .iter()
+            .filter(|entry| !known.iter().any(|forge| forge.host == entry.key));
+        let rows = known
+            .iter()
+            .map(|forge| (forge.host.as_str(), Some(forge)))
+            .chain(unlisted.map(|entry| (entry.key.as_str(), None)));
+        let mut page = page;
+        let mut other = Vec::new();
+        for (host, forge) in rows {
             let entry = entries.iter().find(|entry| entry.key == host);
             let standing = match forge {
                 _ if forges.checking(&machine, host) => Standing::checking(),
+                Some(forge)
+                    if entry.is_none()
+                        && forge.source == ForgeSource::BuiltIn
+                        && matches!(forge.state, ForgeState::Missing) =>
+                {
+                    other.push(forge);
+                    continue;
+                }
                 Some(forge) if entry.is_none() || forges.uses_entry(&machine, host) => {
                     Standing::of(forge, &target.place)
                 }
@@ -167,21 +189,18 @@ impl SettingsView {
                 _ if listed.is_none() => Standing::unknown("Not checked", None),
                 _ => Standing::unused(),
             };
-            forge_section(host, forge, entry, standing, &target)
-        };
-        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
-        let none = none.then(|| Section::new().item(nothing("No forges")));
-        // Those rho lists, then the entries it doesn't: one just added, or
-        // every new one while it can't use the file.
-        let listed = listed.unwrap_or_default();
-        let unlisted = entries
-            .iter()
-            .filter(|entry| !listed.iter().any(|forge| forge.host == entry.key));
-        page.groups(
-            (listed.iter().map(|forge| section(&forge.host, Some(forge))))
-                .chain(unlisted.map(|entry| section(&entry.key, None)))
-                .chain(none),
-        )
+            page = page.group(forge_section(host, forge, entry, standing, &target));
+        }
+        let page = page.groups(none);
+        if other.is_empty() {
+            return page;
+        }
+        let hint = format!("Install the program on {} to get started.", target.place);
+        let terms = other.iter().flat_map(|forge| other_keywords(forge));
+        let install =
+            SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
+        let rows = other.into_iter().map(|forge| other_forge(forge, &target));
+        page.group(Section::named("Other forges").item(install).items(rows))
     }
 
     /// Where the page's dialogs write.
@@ -245,6 +264,40 @@ fn config_item(says: &'static str, why: SharedString) -> SettingItem {
         status_mark("source-control-config".into(), says, Mark::Bad, says, cx)
     });
     SettingItem::new("config.toml", field).description(why)
+}
+
+fn other_keywords(forge: &ListedForge) -> [SharedString; 4] {
+    [
+        forge.label.clone().into(),
+        forge.host.clone().into(),
+        program_name(&forge.kind).to_owned().into(),
+        "Other forges".into(),
+    ]
+}
+
+/// A built-in forge whose program isn't installed.
+fn other_forge(forge: &ListedForge, target: &Where) -> SettingItem {
+    let program = program_name(&forge.kind).to_owned();
+    let offer = Offer::of(Some(forge), None);
+    let (name, host, target) = (forge.label.clone(), forge.host.clone(), target.clone());
+    let id = SharedString::from(format!("source-control-{host}"));
+    SettingItem::render(move |options, _, cx| {
+        h_flex()
+            .w_full()
+            .gap(space::SIBLING)
+            .text_sm()
+            .child(div().flex_1().min_w_0().child(name.clone()))
+            .child(Tone::Muted.text(host.clone(), cx).flex_1().min_w_0())
+            .child(status_mark(
+                id.clone(),
+                program.clone(),
+                Mark::Off,
+                program.clone(),
+                cx,
+            ))
+            .children(offer.control(&host, &target, options))
+    })
+    .keywords(other_keywords(forge))
 }
 
 /// The section of `host`: its row, which says how it stands, then its

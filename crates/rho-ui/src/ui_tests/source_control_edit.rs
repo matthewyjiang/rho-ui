@@ -347,7 +347,7 @@ fn a_row_offers_what_its_forge_takes() {
     let mut ui = open_page("source-control-rows", rows, &entries);
     // Tall enough to draw every forge.
     scale_window(&mut ui, 100, (1024., 1500.));
-    wait_status(&mut ui, "codeberg.org", "Not found");
+    wait_status(&mut ui, "codeberg.org", "tea");
     ui.act(|window, _| {
         assert!(window
             .try_find("source-control-codeberg.org-menu")
