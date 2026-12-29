@@ -11,8 +11,11 @@ use crate::{
 pub(crate) fn details(open: Open) -> impl IntoElement {
     when(
         move || {
-            open.timeline
-                .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
+            open.timeline.with(|t| {
+                t.as_ref()
+                    .and_then(|t| t.bot_chat.as_ref())
+                    .is_some_and(|chat| chat.activity != Some(BotChatActivity::Loading))
+            })
         },
         move || {
             button()
@@ -31,6 +34,7 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
 
 pub(crate) fn activity(activity: BotChatActivity) -> AnyElement {
     let label = match activity {
+        BotChatActivity::Loading => "Loading…",
         BotChatActivity::Working => "Working…",
         BotChatActivity::Typing => "Typing…",
     };
@@ -70,10 +74,6 @@ pub(crate) fn draw(
                 _ => None,
             }))
             .children((!mentions.is_empty()).then(|| line(Icon::Send, mentions)))
-            .child(reply(text))
-            .into_element(),
-        BotChatRow::Unsent { text, .. } => body
-            .child(line(Icon::Mark, "Not sent as a message".into()))
             .child(reply(text))
             .into_element(),
         BotChatRow::Detail { row } => {
@@ -126,6 +126,15 @@ mod tests {
 
     #[component]
     fn Chat() -> impl IntoElement {
+        fixture(true)
+    }
+
+    #[component]
+    fn BeforeRoster() -> impl IntoElement {
+        fixture(false)
+    }
+
+    fn fixture(known: bool) -> impl IntoElement {
         let open = crate::session::Open::new(
             signal_with(Arc::new(Client::new()), SignalEquals::Never),
             "desk".into(),
@@ -136,7 +145,7 @@ mod tests {
                 entry: 0,
                 text: "Check the forecast".into(),
             }],
-            bot_chat: Some(BotChat {
+            bot_chat: known.then_some(BotChat {
                 rows: vec![
                     BotChatRow::Post {
                         entry: 1,
@@ -146,7 +155,7 @@ mod tests {
                     },
                     BotChatRow::Ending {
                         entry: 2,
-                        text: "Ended without an answer.".into(),
+                        text: "Stopped".into(),
                         failed: false,
                     },
                 ],
@@ -176,7 +185,7 @@ mod tests {
     #[test]
     fn a_failure_before_the_turn_starts_survives_an_older_ending() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
-        app.wait_for("text:Ended without an answer.")?;
+        app.wait_for("text:Stopped")?;
         app.wait_for("text:Failed · Connection closed")?;
         Ok(())
     }
@@ -226,6 +235,15 @@ mod tests {
         app.wait_for("id:chat-details")?;
         app.wait_for("text:Pine")?;
         assert!(!app.screen().matches("id:composer")?);
+        Ok(())
+    }
+
+    // A link can finish replay before the machine tells us this is a bot.
+    #[test]
+    fn the_transcript_does_not_show_notes_while_waiting_for_the_roster() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<BeforeRoster>())).unwrap();
+        app.wait_for("id:transcript")?;
+        assert!(!app.screen().matches("text:Check the forecast")?);
         Ok(())
     }
 

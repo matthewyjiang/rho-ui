@@ -132,12 +132,33 @@ impl Transcript {
         }
     }
 
-    /// Marks the session as a bot chat, or as any other. Says whether that
-    /// changed.
+    /// A reconnect can lose the roster, but not which session this is.
     pub(crate) fn set_chat(&mut self, chat: Option<bot_chat::Seat>) -> bool {
-        let changed = self.chat != chat;
+        use bot_chat::Seat;
+        if self.chat == chat
+            || (matches!(chat, None | Some(Seat::Reading))
+                && matches!(self.chat, Some(Seat::Private(_) | Seat::Channel(_))))
+        {
+            return false;
+        }
         self.chat = chat;
-        changed
+        true
+    }
+
+    pub(crate) fn note_workspace(&mut self, path: &std::path::Path) {
+        if matches!(self.chat, None | Some(bot_chat::Seat::Reading))
+            && rho_ui_core::session_list::is_in_bot_folder(path)
+        {
+            let path = path.to_string_lossy();
+            let mut parts = path.rsplit(['/', '\\']);
+            let leaf = parts.next().unwrap_or_default();
+            let channel = leaf.parse::<u64>().is_ok() && parts.next() != Some("bots");
+            self.chat = Some(if channel {
+                bot_chat::Seat::Channel(String::new())
+            } else {
+                bot_chat::Seat::Private(Default::default())
+            });
+        }
     }
 
     /// The attach replay has been shown: later posts may arrive.
@@ -162,6 +183,12 @@ impl Transcript {
 
     fn bot_chat(&self, session: &Session) -> Option<BotChat> {
         let seat = self.chat.as_ref()?;
+        if matches!(seat, bot_chat::Seat::Reading) {
+            return Some(BotChat {
+                rows: Vec::new(),
+                activity: Some(crate::timeline::BotChatActivity::Loading),
+            });
+        }
         let entries = self.entries(session);
         let writing = if bot_chat::typing(&self.sending, entries) {
             bot_chat::Writing::Yes

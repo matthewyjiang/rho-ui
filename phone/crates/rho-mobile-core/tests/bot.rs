@@ -369,62 +369,10 @@ fn bot_chat_shows_a_post_and_a_reaction() {
                 row,
                 BotChatRow::Person { text, .. }
                     | BotChatRow::Post { text, .. }
-                    | BotChatRow::Unsent { text, .. }
                     | BotChatRow::Ending { text, .. }
                     if text == "I looked it up."
             )),
             "the ordinary reply is not chat content: {rows:?}"
-        );
-    });
-}
-
-#[test]
-fn a_private_turn_that_sent_nothing_shows_its_last_reply() {
-    block_on(async {
-        let (daemon, _bridge, client) = connected_served("devbox").await;
-        added_bot(&client).await;
-        let chat = client.open_bot("devbox", None).await.expect("open_bot");
-        wait_for_bots(&client, |bots| {
-            matches!(
-                bots.first().map(|b| &b.listing),
-                Some(BotListing::Present { bot }) if bot.chat_session.as_deref() == Some(chat.as_str())
-            )
-        })
-        .await;
-        client.attach("devbox", &chat).await.expect("chat attaches");
-        replaced(&client, &chat).await;
-        daemon.deliver_messages(
-            &SessionId::from(chat.as_str()),
-            &[Delivered::Prompt("And now?")],
-            "I wrote this.",
-        );
-        let rows = within("unsent reply", async {
-            loop {
-                let rows = client
-                    .timeline("devbox", &chat)
-                    .expect("chat")
-                    .bot_chat
-                    .expect("chat")
-                    .rows;
-                if rows
-                    .iter()
-                    .any(|row| matches!(row, BotChatRow::Unsent { .. }))
-                {
-                    return rows;
-                }
-                let _ = client.next_event().await;
-            }
-        })
-        .await;
-        assert!(
-            matches!(
-                rows.as_slice(),
-                [
-                    BotChatRow::Person { text, .. },
-                    BotChatRow::Unsent { text: reply, .. }
-                ] if text == "And now?" && reply == "I wrote this."
-            ),
-            "{rows:?}"
         );
     });
 }
@@ -683,7 +631,7 @@ fn opening_a_new_channel_uses_its_bots_selector() {
 }
 
 #[test]
-fn only_turns_the_owner_took_part_in_show_unsent_text_live_and_on_replay() {
+fn only_the_prompt_shows_when_the_bot_sends_nothing_live_and_on_replay() {
     block_on(async {
         let (daemon, _bridge, client) = connected_served("devbox").await;
         added_bot(&client).await;
@@ -700,7 +648,8 @@ fn only_turns_the_owner_took_part_in_show_unsent_text_live_and_on_replay() {
             "Updated",
         );
         daemon.deliver_messages(&id, &[news.clone(), Delivered::Prompt("Ready?")], "Ready");
-        daemon.deliver_messages(&id, &[news], "Note to self");
+        daemon.deliver_messages(&id, &[news.clone()], "Note to self");
+        daemon.deliver_messages(&id, &[news], "");
         daemon.deliver_messages(
             &id,
             &[Delivered::Card(&rho_ui_core::fake_daemon::ANSWERED)],
@@ -710,11 +659,9 @@ fn only_turns_the_owner_took_part_in_show_unsent_text_live_and_on_replay() {
         let live = within("surface answer", async {
             loop {
                 let t = timeline();
-                if t.bot_chat.as_ref().is_some_and(|chat| {
-                    chat.rows.iter().any(
-                        |row| matches!(row, BotChatRow::Unsent{text,..} if text == "Blue it is"),
-                    )
-                }) {
+                if t.state == rho_mobile_core::TurnState::Idle && t.rows.iter().any(
+                    |row| matches!(row, rho_mobile_core::TimelineRow::Agent{text,..} if text == "Blue it is"),
+                ) {
                     break t;
                 }
                 let _ = client.next_event().await;
@@ -726,7 +673,7 @@ fn only_turns_the_owner_took_part_in_show_unsent_text_live_and_on_replay() {
         ));
         let rows = live.bot_chat.unwrap().rows;
         assert!(
-            matches!(&rows[..], [BotChatRow::Person{..}, BotChatRow::Unsent{text,..}, BotChatRow::Unsent{text: answer,..}] if text == "Ready" && answer == "Blue it is"),
+            matches!(&rows[..], [BotChatRow::Person{text,..}] if text == "Ready?"),
             "{rows:?}"
         );
         client.detach("devbox", &chat).await.unwrap();

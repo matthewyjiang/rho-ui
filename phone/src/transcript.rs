@@ -120,11 +120,15 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     let timeline = open.timeline;
     let showing = signal(false);
     let steps = signal(Vec::new());
+    let waiting = move || !details && open.messaging.get() != rho_mobile_core::Messaging::Direct;
     let count = move || {
         timeline.with(|t| {
             t.as_ref().map_or(0, |t| {
                 if !details && let Some(chat) = &t.bot_chat {
                     return chat.rows.len() + usize::from(chat_footer(t, chat).is_some());
+                }
+                if waiting() {
+                    return 0;
                 }
                 t.rows.len()
                     + usize::from(matches!(
@@ -146,6 +150,9 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
                         .cloned()
                         .map(Item::Chat)
                         .or_else(|| chat_footer(t, chat));
+                }
+                if waiting() {
+                    return None;
                 }
                 if let Some(row) = t.rows.get(index) {
                     return Some(Item::Row(row.clone(), took(t, index)));
@@ -659,6 +666,7 @@ mod tests {
             "desk".into(),
             "work".into(),
         );
+        open.messaging.set(rho_mobile_core::Messaging::Direct);
         let reply = |entry, text: &str| TimelineRow::Agent {
             entry,
             text: text.into(),
