@@ -272,8 +272,7 @@ impl UploadSource for Upload {
     }
 
     fn name(&self) -> Option<&str> {
-        let name = self.0.name();
-        (!name.is_empty()).then_some(name)
+        crate::daemon::uploads::upload_name(self.0.name())
     }
 
     async fn open(self) -> io::Result<Reader> {

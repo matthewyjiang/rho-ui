@@ -75,7 +75,7 @@ impl Attached {
     /// A file's name; `None` for a picture.
     pub(crate) fn name(&self) -> Option<SharedString> {
         match self {
-            Self::Whole(Attachment::File(file)) => Some(file.name().to_owned().into()),
+            Self::Whole(Attachment::File(file)) => Some(crate::attachments::file_label(file)),
             Self::Whole(Attachment::Image(_)) => None,
             Self::ByPath(path) => Some(path.file_name()?.to_string_lossy().into_owned().into()),
         }

@@ -95,10 +95,11 @@ async fn send(
         .iter()
         .map(|source| {
             let UploadFile { bytes, extension } = source.descriptor();
-            let name = source.name();
             let mut file = NamedUploadFile::new(bytes);
             file.extension = extension;
-            file.name = (names && name.len() <= 255).then(|| name.to_owned());
+            if names {
+                file.name = super::uploads::upload_name(source.name()).map(str::to_owned);
+            }
             file
         })
         .collect();

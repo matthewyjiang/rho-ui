@@ -159,7 +159,11 @@ impl Source {
         static GIVEN: AtomicU64 = AtomicU64::new(0);
         Self {
             id: GIVEN.fetch_add(1, Ordering::Relaxed),
-            name: crate::prompt::plain_name(name),
+            name: if name.trim_matches('/').is_empty() {
+                String::new()
+            } else {
+                crate::prompt::plain_name(name)
+            },
             kind,
         }
     }

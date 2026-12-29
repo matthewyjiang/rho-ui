@@ -74,25 +74,54 @@ pub(crate) enum Preview {
     },
 }
 
+/// A pathless resource can label a chip without supplying a filename for upload.
+pub(crate) fn file_label(file: &rho_ui_core::AttachedFile) -> SharedString {
+    let name = file.name();
+    if !name.is_empty() {
+        return name.to_owned().into();
+    }
+    let uri = file.uri().split(['?', '#']).next().unwrap_or_default();
+    let Ok(url) = url::Url::parse(uri) else {
+        return "File".into();
+    };
+    if uri.contains(char::is_control) || uri.contains('\\') || url.scheme() == "file" {
+        return "File".into();
+    }
+    if url.cannot_be_a_base() && !url.path().is_empty() && !uri.contains(['/', '@', ',']) {
+        return uri.to_owned().into();
+    }
+    if let Some(host) = url.host_str().filter(|_| matches!(url.path(), "" | "/")) {
+        return host.to_owned().into();
+    }
+    "File".into()
+}
+
 impl Preview {
     /// The preview of `attachment`; `None` for an image whose header
     /// doesn't read as its format.
     pub(crate) fn new(attachment: &Attachment) -> Option<Self> {
         match attachment {
             Attachment::Image(image) => Self::of_image(image),
-            Attachment::File(file) => Some(Self::File {
-                name: file.name().to_owned().into(),
-                detail: match file.text() {
-                    Some(text) => match text.lines().count() {
-                        0 | 1 => "1 line".into(),
-                        lines => format!("{lines} lines").into(),
+            Attachment::File(file) => {
+                let name = file_label(file);
+                Some(Self::File {
+                    detail: match file.text() {
+                        Some(text) => match text.lines().count() {
+                            0 | 1 => "1 line".into(),
+                            lines => format!("{lines} lines").into(),
+                        },
+                        None => "Sent by path".into(),
                     },
-                    None => "Sent by path".into(),
-                },
-                tooltip: file.place().into(),
-                icon: file_icon(file.name()),
-                image: None,
-            }),
+                    tooltip: if file.name().is_empty() || file.uri().contains(['?', '#', '@']) {
+                        name.clone()
+                    } else {
+                        file.place().into()
+                    },
+                    icon: file_icon(&name),
+                    name,
+                    image: None,
+                })
+            }
         }
     }
 
@@ -660,6 +689,27 @@ mod tests {
         }
         let mislabelled = b"\xff\xd8\xff\xfe\0\x20\0\0\0\0\0\0VP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0";
         assert_eq!(webp_dimensions(mislabelled), None);
+    }
+
+    /// A resource without a path still needs a readable chip, not its credentials.
+    #[test]
+    fn pathless_resource_chips() {
+        for (uri, want) in [
+            ("docs://guide", "guide"),
+            ("docs:notes", "docs:notes"),
+            ("https://host", "host"),
+            ("docs:notes?private#section", "docs:notes"),
+            ("https://user:secret@host?token=x#section", "host"),
+            ("file:///private?folder/notes", "File"),
+        ] {
+            let file = rho_ui_core::AttachedFile::resource(uri.to_owned(), "text");
+            let Some(Preview::File { name, tooltip, .. }) = Preview::new(&Attachment::File(file))
+            else {
+                panic!("expected file chip");
+            };
+            assert_eq!(name.as_ref(), want, "{uri}");
+            assert_eq!(tooltip, name);
+        }
     }
 
     fn image_preview(attachment: &Attachment) -> ImagePreview {

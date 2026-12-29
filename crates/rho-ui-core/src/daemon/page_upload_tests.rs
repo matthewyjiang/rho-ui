@@ -14,6 +14,7 @@ use crate::{
 /// A file in memory; `len` is what it said it had when it was picked. A read
 /// from `stalls_at` or after never ends, so its upload can't either.
 struct Picked {
+    name: &'static str,
     bytes: Vec<u8>,
     len: usize,
     stalls_at: u64,
@@ -23,6 +24,7 @@ impl Picked {
     fn of(len: usize) -> Self {
         let bytes = (0..=u8::MAX).cycle().take(len).collect();
         Self {
+            name: "guide.pdf",
             bytes,
             len,
             stalls_at: u64::MAX,
@@ -39,7 +41,7 @@ impl Picked {
 
 impl Slices for Picked {
     fn name(&self) -> &'static str {
-        "guide.pdf"
+        self.name
     }
 
     fn descriptor(&self) -> UploadFile {
@@ -111,12 +113,17 @@ fn page_names_follow_the_connection() {
         }
         block_on(async {
             let (daemon, _events) = Daemon::connect(fake.target()).await.unwrap();
-            let files = upload_to(&daemon, &[Picked::of(1)], pending(), |_| {})
-                .await
-                .unwrap();
+            let picks = ["guide.pdf", "", "   ", "../private", ".."].map(|name| Picked {
+                name,
+                ..Picked::of(1)
+            });
+            let files = upload_to(&daemon, &picks, pending(), |_| {}).await.unwrap();
             assert!(files[0]
                 .uri
                 .ends_with(if named { "/guide.pdf" } else { "/0" }));
+            for (index, file) in files.iter().enumerate().skip(1) {
+                assert!(file.uri.ends_with(&format!("/{index}")), "{}", file.uri);
+            }
         });
     }
 }
