@@ -1,5 +1,6 @@
 //! rho's phone home and live sessions on Native Shell.
 
+mod attachments;
 mod bot_chat;
 mod bubble;
 mod cards;
@@ -39,7 +40,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     New,
-    Session(Signal<String>, session::Open),
+    Session(Signal<String>, Signal<session::Open>),
     Settings,
 }
 
@@ -116,7 +117,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 });
                 client.on_screen(&machine, &id);
                 live.open.set(Some(open));
-                page.set(Some(Page::Session(signal(row.title), open)));
+                page.set(Some(Page::Session(signal(row.title), signal(open))));
                 open.attach().await;
             });
         });
@@ -136,7 +137,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         }
         dismiss_keyboard();
         client.on_screen(&machine, &id);
-        page.set(Some(Page::Session(signal(title), open)));
+        page.set(Some(Page::Session(signal(title), signal(open))));
     };
     let settings = move || {
         dismiss_keyboard();
@@ -180,6 +181,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                                     body.pb_keyboard().child(draft.screen(back, owner, started))
                                 }
                                 Page::Session(title, open) => {
+                                    let open = open.get();
                                     let list = element_ref();
                                     let queued = move || {
                                         open.timeline.with(|t| t.as_ref()?.composing.queued.clone())
