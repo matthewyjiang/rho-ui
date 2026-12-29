@@ -312,6 +312,10 @@ impl Sessions {
         )
     }
 
+    pub(crate) fn folder(&self, machine: &str, session: &str) -> Option<std::path::PathBuf> {
+        Some(self.list.row(&session_key(machine, session))?.cwd.clone())
+    }
+
     /// Whether session `session` of `machine` is a subagent's, as the list
     /// last read it: rho-ui's desktop observes one rather than attach to
     /// it (`app.rs` `open_subagent`), as its run writes it.

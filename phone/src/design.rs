@@ -54,6 +54,11 @@ pub(crate) fn chrome() -> AdaptiveColor {
     token("chrome")
 }
 
+/// Selected terminal cells.
+pub(crate) fn selection() -> AdaptiveColor {
+    token("selection")
+}
+
 /// Links.
 pub(crate) fn link() -> AdaptiveColor {
     token("link")

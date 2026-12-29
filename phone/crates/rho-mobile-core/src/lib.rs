@@ -37,12 +37,14 @@ mod timeline;
 mod transcript;
 mod words;
 
+pub use alacritty_terminal as alacritty;
 pub use bot::{
     BotAccountSummary, BotChannelEdit, BotChannelSummary, BotConnectionState, BotDiscordSummary,
     BotFace, BotFolderSummary, BotLevel, BotListing, BotPartKind, BotRemovalSummary, BotSummary,
     BotVisibleChannelSummary, MachineBotEntry,
 };
 pub use client::settings::{Messaging, SessionSettings, Setting};
+pub use client::terminal::{Replies, Terminal};
 pub use client::{Client, Focus, InputReply, Machine, PromptKey, PushOwnership, WriteLease};
 pub use devices::{PairedDevice, PairedDevices, PairingCode};
 pub use event::{ClientError, ClientEvent, ConnectionState, DetachReason, ListState, Resume};

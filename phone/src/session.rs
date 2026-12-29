@@ -31,7 +31,7 @@ pub struct Open {
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
     client: Signal<Arc<Client>>,
-    target: Signal<(String, String)>,
+    pub(crate) target: Signal<(String, String)>,
     retry: Signal<Option<Submission>>,
 }
 

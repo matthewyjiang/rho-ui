@@ -23,7 +23,8 @@
       "thought": "#8b4fc4",
       "added": "#19734e",
       "removed": "#b52c21",
-      "chrome": "#f3f3f5"
+      "chrome": "#f3f3f5",
+      "selection": "#4a6fd033"
     },
     "dark": {
       "background": "#1c1d21",
@@ -48,7 +49,8 @@
       "thought": "#b48ce0",
       "added": "#79d5ab",
       "removed": "#ff7f71",
-      "chrome": "#151619"
+      "chrome": "#151619",
+      "selection": "#6b8fe04d"
     },
     "theme": {
       "radius": "6px"
