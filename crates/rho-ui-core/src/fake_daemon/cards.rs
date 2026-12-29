@@ -45,6 +45,8 @@ pub enum FakeSubject {
     /// What the person answered on a surface: each question, if it had one,
     /// and the answer. None from a rho that says it as text alone.
     Answer(&'static [(Option<&'static str>, &'static str)]),
+    /// That a bot sent nothing in its turn.
+    Reminder,
 }
 
 impl FakeSubject {
@@ -84,6 +86,7 @@ impl FakeSubject {
                     .map(|id| DaemonId::try_from(id.to_owned()).expect("a daemon's id")),
             },
             Self::Answer(_) => NotificationSubject::Answer,
+            Self::Reminder => NotificationSubject::Reminder,
         }
     }
 
@@ -121,6 +124,7 @@ impl FakeSubject {
             }
             Self::BotApproval(..) => ("Rho", "you", None, None),
             Self::Answer(_) => ("user", "session", None, Some("on surface plan")),
+            Self::Reminder => ("rho", "bot", None, None),
         }
     }
 }
@@ -331,6 +335,20 @@ pub const ANSWERED: FakeCard = FakeCard {
         NotificationUrgency::Routine,
         NotificationTone::Neutral,
         "Which color? Blue",
+    )],
+    body: "",
+};
+
+/// Rho's reminder to a bot, once in a turn, that it sent its person nothing.
+pub const REMINDED: FakeCard = FakeCard {
+    id: "n-reminder",
+    title: "Reminded about message_channel",
+    subject: FakeSubject::Reminder,
+    items: &[(
+        NotificationOutcome::Update,
+        NotificationUrgency::Routine,
+        NotificationTone::Neutral,
+        "Reminded about message_channel",
     )],
     body: "",
 };

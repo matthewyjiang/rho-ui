@@ -287,7 +287,6 @@ fn a_bots_chat_is_told_nothing_while_the_bot_says_nothing() {
     scale_window(&mut ui, 100, (1000., 1600.));
     let quiet = [Delivered::Card(card("n-pr-102")), Delivered::Tool("ls")];
     assert_eq!(told(&mut ui, &id, &quiet, ""), []);
-    assert!(!ui.labels_seen().contains("Ended without an answer."));
     let quiet = [from(MENU, "Done.")];
     assert_eq!(told(&mut ui, &id, &quiet, ""), []);
     let says = [
@@ -355,19 +354,21 @@ fn page_in_before(ui: &mut Harness, id: &SessionId, call: &str) {
 fn a_bots_chat_has_the_line_after_its_first_turn() {
     let (mut ui, id) = bot::open_chat("told-bot-first");
     scale_window(&mut ui, 100, (1000., 1600.));
-    // What the bot wrote shows in a turn that its person wrote in.
-    let first = [Delivered::Prompt("Hello."), from(SCROLL, "Done.")];
-    told(&mut ui, &id, &first, "Nothing to do.");
     let posts = Delivered::Post("", "It is done.", Ok(()));
+    let hello = Delivered::Prompt("Hello.");
+    let first = [hello, from(SCROLL, "Done."), posts.clone()];
+    told(&mut ui, &id, &first, "");
     told(&mut ui, &id, &[from(MENU, "Done."), posts.clone()], "");
     told(&mut ui, &id, &[Delivered::Prompt("Thanks."), posts], "");
     let all = lines(&mut ui);
     assert_eq!(all.len(), 2, "{all:?}");
-    let call = ui.session().entries().iter().find_map(|entry| match entry {
+    let session = ui.session();
+    let mut posts = session.entries().iter().filter_map(|entry| match entry {
         Entry::Tool(tool) => Some(tool.id().to_owned()),
         _ => None,
     });
-    page_in_before(&mut ui, &id, &call.expect("a post"));
+    let second = posts.nth(1).expect("the second turn's post");
+    page_in_before(&mut ui, &id, &second);
     assert_eq!(lines(&mut ui), all);
 }
 

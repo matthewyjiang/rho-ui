@@ -2621,6 +2621,33 @@ fn only_the_persons_answers_are_theirs() {
     }
 }
 
+/// Rho's reminder to a bot that it sent nothing.
+fn reminder() -> SessionUpdate {
+    let info = json!({"id": "n1", "urgency": "routine",
+        "subject": {"kind": "reminder"}, "items": []});
+    SessionUpdate {
+        notification: Some(serde_json::from_value(info).expect("a valid notification")),
+        ..update(json!({"type": "card", "title": "Reminded", "markdown": "",
+            "plain": "", "tone": "neutral"}))
+    }
+}
+
+/// Rho reminds a bot once it has answered, unlike any other card within the
+/// turn: what the bot does next is no turn of its own.
+#[test]
+fn a_reminder_begins_no_turn() {
+    let reply =
+        |id: &str| update(json!({"type": "agent_message_chunk", "message": id, "text": id}));
+    let mut session = session();
+    let prompt = update(json!({"type": "user_message", "message": "u0",
+        "content": [{"type": "text", "text": "go"}]}));
+    for event in [prompt, reply("m0"), reminder(), reply("m1")] {
+        session.apply(event);
+    }
+    let shown: Vec<&str> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(shown, ["user", "agent", "notice", "agent"]);
+}
+
 /// A window that starts in rho's own turn, after the result card that
 /// woke it or at it, opens that turn with its wake once older history comes,
 /// as a whole replay does: its work isn't the prompt's turn before.
@@ -2630,6 +2657,7 @@ fn older_history_wakes_the_turn_the_window_starts_in() {
         json!({"type": "card", "title": "Done", "markdown": "", "plain": "",
             "tone": "neutral"})
     };
+    let live = |events: Vec<serde_json::Value>| events.into_iter().map(update).collect::<Vec<_>>();
     let reply = |id: &str| json!({"type": "agent_message_chunk", "message": id, "text": id});
     let prompt = json!({"type": "user_message", "message": "u0",
         "content": [{"type": "text", "text": "go"}]});
@@ -2637,14 +2665,20 @@ fn older_history_wakes_the_turn_the_window_starts_in() {
         (
             "the window starts after the card",
             vec![prompt.clone(), reply("m0"), card()],
-            vec![reply("m1")],
-            ["user", "agent", "notice", "wake", "agent"],
+            live(vec![reply("m1")]),
+            &["user", "agent", "notice", "wake", "agent"][..],
         ),
         (
             "the window starts at the card",
+            vec![prompt.clone(), reply("m0")],
+            live(vec![card(), reply("m1")]),
+            &["user", "agent", "wake", "notice", "agent"],
+        ),
+        (
+            "the window starts at Rho's reminder, within the turn",
             vec![prompt, reply("m0")],
-            vec![card(), reply("m1")],
-            ["user", "agent", "wake", "notice", "agent"],
+            vec![reminder(), update(reply("m1"))],
+            &["user", "agent", "notice", "agent"],
         ),
     ];
     for (case, paged, windowed, kinds) in cases {
@@ -2655,7 +2689,7 @@ fn older_history_wakes_the_turn_the_window_starts_in() {
         for (n, event) in windowed.into_iter().enumerate() {
             session.apply(SessionUpdate {
                 after_entry: (n == 0).then(|| EntryId::new("e0")),
-                ..update(event)
+                ..event
             });
         }
         let through = session

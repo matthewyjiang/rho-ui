@@ -3,13 +3,12 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, MeshMethods, NextHandoff, Pose, StreamPart, ANSWERED, CARDS,
-        REFUSED_BOT_TOKEN, WORK_STARTED,
+        BotMethods, Delivered, FakeCard, MeshMethods, NextHandoff, Pose, StreamPart, ANSWERED,
+        CARDS, REFUSED_BOT_TOKEN, REMINDED, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
     DiscordMessage, HandoffState, Origin, RhoNotice,
 };
-use serde_json::json;
 
 use super::{
     handoff,
@@ -782,9 +781,29 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     assert!(!seen.contains("[Rho] Account"), "the model's text");
     assert!(!seen.contains("matt: it went missing"), "it folds");
     assert!(!seen.contains(LIMIT), "it looks like nothing was sent");
+    ui.act(|window, _| assert!(window.try_find("ending-0").is_none(), "it answered"));
     show_details(&mut ui);
     let refused = format!("Couldn't send: {LIMIT}");
     assert!(ui.labels_seen().contains(&refused));
+
+    // A reaction is an answer, and nobody waits for one in a turn that Rho
+    // began.
+    let thanks = from_discord("john", &[("john", "thanks", false)]);
+    let reacted = vec![
+        Delivered::Message(thanks, "[Rho] Account 1 wrote:"),
+        Delivered::React("\u{1f44d}", Ok(())),
+    ];
+    let restart = Delivered::Message(Origin::Rho(RhoNotice::Restart), "Go on.");
+    for (turn, wrote) in [(reacted, "Reacted."), (vec![restart], "All done.")] {
+        let before = ui.session().entries().len();
+        ui.fake().deliver_messages(&id, &turn, wrote);
+        ui.wait_for_session("the turn", |session| {
+            session.entries().len() > before && !session.state().is_busy()
+        });
+    }
+    ui.settle();
+    let seen = ui.labels_seen();
+    assert!(!seen.contains("Ended without an answer."));
 
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("went missing", cx));
@@ -1044,9 +1063,6 @@ fn the_private_chat_shows_only_what_was_said() {
     ui.act(|window, _| assert_eq!(has_details(window), (false, false)));
     ui.act(|window, _| {
         assert!(window.try_find("post-1").is_some());
-        assert!(window
-            .find_all_by_label("Ended without an answer.")
-            .is_empty());
     });
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("about", cx));
@@ -1066,9 +1082,7 @@ fn the_private_chat_shows_only_what_was_said() {
 }
 
 /// What the bot posts on Discord from its private chat is a line there, one
-/// for those in a row, that says if it failed and opens the whole of it. It is
-/// no answer to its person: what the bot wrote last still shows. Nothing says
-/// that a turn that only posted ended without one.
+/// for those in a row, that says if it failed and opens the whole of it.
 #[test]
 fn a_post_to_a_channel_is_a_line_that_opens_it() {
     const FIXED: &str = "The fix is out in **0.34.1**.";
@@ -1088,8 +1102,8 @@ fn a_post_to_a_channel_is_a_line_that_opens_it() {
         ],
         "I posted it. John also asked for a changelog, so tell me if you want one.",
     );
-    ui.wait_until("what it wrote", |window, _, _| {
-        is_visible(window, "unsent-3")
+    ui.wait_for_session("its end", |session| {
+        session.entries().len() > 3 && !session.state().is_busy()
     });
     ui.fake().deliver_messages(
         &id,
@@ -1106,7 +1120,6 @@ fn a_post_to_a_channel_is_a_line_that_opens_it() {
     ui.shot("wide");
     assert_eq!(ui.label("posted-1").as_deref(), Some("2 posts to #agents"));
     assert_eq!(ui.label("posted-6").as_deref(), Some("Posted to #agents"));
-    ui.act(|window, _| assert!(window.try_find("ending-1").is_none()));
 
     let open = |ui: &mut Harness, line| {
         ui.click(line);
@@ -1382,7 +1395,7 @@ fn reconnect_chat(ui: &mut Harness, id: &SessionId) {
     ui.wait_for_session("caught up", |session| !session.is_replaying());
 }
 
-/// What the bot wrote while the chat followed nothing shows once it is back.
+/// What the bot sent while the chat followed nothing shows once it is back.
 #[test]
 fn an_answer_that_came_while_away_shows() {
     let (mut ui, id) = open_chat("bot-away");
@@ -1396,11 +1409,14 @@ fn an_answer_that_came_while_away_shows() {
     let entries = ui.session().entries().len();
     let attached = ui.fake().attaches(id.as_str());
     ui.fake().fall_behind(&id);
-    let asked = [Delivered::Prompt("And now?")];
-    ui.fake().deliver_messages(&id, &asked, "I wrote this.");
+    let asked = [
+        Delivered::Prompt("And now?"),
+        Delivered::Post("", "Now too.", Ok(())),
+    ];
+    ui.fake().deliver_messages(&id, &asked, "Done");
     ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
-    let wrote = SharedString::from(format!("unsent-{}", entries + 1));
-    ui.wait_until("what it wrote", |w, _, _| is_visible(w, wrote.clone()));
+    let sent = SharedString::from(format!("post-{}", entries + 1));
+    ui.wait_until("what it sent", |w, _, _| is_visible(w, sent.clone()));
 }
 
 /// Dots end with the post, not the turn. Only a new live delivery moves,
@@ -1592,70 +1608,87 @@ fn start_on_unsaid(ui: Harness, name: &'static str, chat: &SessionId) -> Harness
     ui
 }
 
-/// A turn that sent nothing is never left unsaid: what the bot wrote shows,
-/// with details as not sent, or that it ended so. So does a failed turn, and
-/// what it asks of the person.
+/// The private chat adds nothing to a turn that sent nothing, whoever began
+/// it: not what the bot wrote, that it wasn't sent, nor Rho's reminder of
+/// that, which details show. What it sends after the reminder shows.
 #[test]
-fn a_turn_that_sends_nothing_says_so_without_details() {
+fn a_turn_that_sends_nothing_shows_only_with_details() {
     let (mut ui, id) = open_chat("bot-silent");
-    let refused = Delivered::Post("", "Nobody got this.", Err("It is too long."));
-    let turn = |ui: &Harness, delivered: &[Delivered<'_>], reply| {
-        ui.fake().deliver_messages(&id, delivered, reply);
+    // The list draws only what is in view.
+    scale_window(&mut ui, 100, (1000., 2400.));
+    let session = Origin::Session {
+        id: "w1".into(),
+        title: Some("Fix the scrolling".to_owned()),
+        on: None,
     };
-    turn(
-        &ui,
-        &[Delivered::Prompt("And now?"), refused],
-        "I wrote this.",
-    );
-    ui.wait_until("what it wrote", |window, _, _| {
-        is_visible(window, "unsent-2")
-    });
-    assert!(!ui.labels_seen().contains("Not sent as a message"));
-    ui.act(|window, _| assert!(window.try_find("post-1").is_none()));
-    let react = Delivered::React(":custom:", Err("Unknown emoji."));
-    turn(&ui, &[Delivered::Prompt("Hello?"), react], "");
-    ui.wait_until("that it ended so", |window, _, _| {
-        !window
-            .find_all_by_label("Ended without an answer.")
-            .is_empty()
-    });
-    assert!(!ui.labels_seen().contains("Reacted with"));
-
-    // A card alone is an answer.
-    ui.send("stream");
-    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    let card = json!({"version":"1.0", "createSurface":{"surfaceId":"plan",
-        "catalogId":surfaces::BASIC_CATALOG, "components":[
-            {"id":"root","component":"Text","text":"Merged on Monday"}]}});
-    ui.fake()
-        .stream(&id, StreamPart::Surface("show", "plan", &[card]));
-    ui.fake().stream(&id, StreamPart::Done(""));
-    ui.wait_for_session("its end", |session| !session.state().is_busy());
-    ui.wait_until("the card", |window, _, _| {
-        !window.find_all_by_label("plan").is_empty()
-    });
+    let refused = Delivered::Post("", "Nobody got this.", Err("It is too long."));
+    let again = FakeCard {
+        id: "n-reminder-2",
+        ..REMINDED
+    };
+    // What came in each turn, and what the bot wrote last.
+    let silent = [
+        (vec![Delivered::Prompt("Ok, thanks."), refused], "Noted."),
+        (
+            vec![Delivered::Prompt("Good night."), Delivered::Card(&REMINDED)],
+            "No answer needed.",
+        ),
+        (vec![Delivered::Prompt("Hm.")], ""),
+        (vec![Delivered::Card(&ANSWERED)], "Blue it is."),
+        (vec![Delivered::Message(session, "It's merged.")], "Merged."),
+    ];
+    let says = Delivered::Post("", "They pass.", Ok(()));
+    let answered = vec![
+        Delivered::Prompt("And the tests?"),
+        Delivered::Card(&again),
+        says,
+    ];
+    for (delivered, reply) in silent.iter().chain([&(answered, "I told him.")]) {
+        let before = ui.session().entries().len();
+        ui.fake().deliver_messages(&id, delivered, reply);
+        ui.wait_for_session("the turn", |session| {
+            session.entries().len() > before && !session.state().is_busy()
+        });
+    }
     ui.settle();
+    ui.shot("plain");
+    let shown = |ui: &mut Harness| {
+        let mut shown = Vec::new();
+        ui.act(|window, _| {
+            let drawn = gpui_kit::base::test_support::texts(window);
+            shown.extend(drawn.iter().map(|text| text.text().to_string()));
+        });
+        shown
+    };
+    let has = |texts: &[String], text: &str| texts.iter().any(|it| it == text);
+    let plain = shown(&mut ui);
+    let hidden = ["Noted.", "No answer needed.", "Blue it is.", "Merged."];
+    for text in hidden {
+        assert!(!has(&plain, text), "{text}");
+    }
+    assert!(has(&plain, "They pass."));
+    let reminders = |window: &Window| window.find_all_by_label(REMINDED.title).len();
     ui.act(|window, _| {
-        let ended = window.find_all_by_label("Ended without an answer.");
-        assert_eq!(ended.len(), 1, "the turn before");
+        assert_eq!(reminders(window), 0);
+        let endings = (0..=silent.len()).map(|turn| format!("ending-{turn}"));
+        let mut endings = endings.map(SharedString::from);
+        assert!(endings.all(|ending| window.try_find(ending).is_none()));
     });
 
-    // Of a turn that a steer joined, too.
-    ui.send("stream");
-    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.fake().stream(&id, StreamPart::Reply("I'll look."));
-    ui.send("keep going");
-    ui.wait_for_session("the steer", |session| {
-        matches!(session.entries().last(), Some(Entry::User(m)) if m.text() == "keep going")
-    });
-    ui.fake().stream(&id, StreamPart::Done(""));
     show_details(&mut ui);
-    ui.wait_until("that neither was an answer", |window, _, _| {
-        let count = |label| window.find_all_by_label(label).len();
-        count("Not sent as a message") == 2 && count("Ended without an answer.") == 2
-    });
-    show_details(&mut ui);
+    ui.shot("details");
+    let whole = shown(&mut ui);
+    for text in hidden {
+        assert!(has(&whole, text), "{text}");
+    }
+    ui.act(|window, _| assert!(reminders(window) > 0));
+}
 
+/// A failed turn says so without details, and so does what waits for the
+/// person.
+#[test]
+fn the_private_chat_says_what_failed_and_what_waits() {
+    let (mut ui, id) = open_chat("bot-failed");
     ui.send("stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
     ui.fake()
@@ -1672,70 +1705,6 @@ fn a_turn_that_sends_nothing_says_so_without_details() {
     ui.fake().pose(id.as_str(), Pose::Approval("rm -r build"));
     ui.wait_until("what it asks", |window, _, _| {
         is_visible(window, "approval-allow-once")
-    });
-}
-
-/// What the bot wrote in a turn its person had no part in is a note of its
-/// own, which only details show. It still shows in place of a message in a
-/// turn they joined, or began on a surface.
-#[test]
-fn only_a_turn_its_person_wrote_in_shows_unsent_text() {
-    let (mut ui, id) = open_chat("bot-notes");
-    // The list draws only what is in view.
-    scale_window(&mut ui, 100, (1000., 2400.));
-    let session = Origin::Session {
-        id: "w1".into(),
-        title: Some("Fix the scrolling".to_owned()),
-        on: None,
-    };
-    let session = Delivered::Message(session, "It's merged.");
-    let restart = Delivered::Message(Origin::Rho(RhoNotice::Restart), "Go on.");
-    let (own, theirs) = (false, true);
-    let turns = [
-        (vec![Delivered::Card(&CARDS[0])], "The test failed.", own),
-        (vec![restart], "It still fails.", own),
-        (
-            vec![session.clone(), Delivered::Prompt("And the tests?")],
-            "They pass.",
-            theirs,
-        ),
-        // The answer right after it began the next turn, not this one.
-        (vec![session], "Noted.", own),
-        (vec![Delivered::Card(&ANSWERED)], "Blue it is.", theirs),
-        (vec![Delivered::Card(&CARDS[4])], "Nothing to do.", own),
-    ];
-    for (delivered, reply, _) in &turns {
-        let before = ui.session().entries().len();
-        ui.fake().deliver_messages(&id, delivered, reply);
-        ui.wait_for_session("the turn", |session| {
-            session.entries().len() > before && !session.state().is_busy()
-        });
-    }
-    ui.settle();
-    ui.shot("plain");
-    let shown = |ui: &mut Harness| {
-        let mut texts = Vec::new();
-        ui.act(|window, _| {
-            let drawn = gpui_kit::base::test_support::texts(window);
-            texts.extend(drawn.iter().map(|text| text.text().to_string()));
-        });
-        turns
-            .each_ref()
-            .map(|(_, reply, _)| texts.iter().any(|text| text == reply))
-    };
-    let theirs = turns.each_ref().map(|(_, _, theirs)| *theirs);
-    assert_eq!(shown(&mut ui), theirs);
-    assert!(!ui.labels_seen().contains("Ended without an answer."));
-
-    show_details(&mut ui);
-    ui.shot("details");
-    assert_eq!(shown(&mut ui), turns.each_ref().map(|_| true));
-    ui.act(|window, _| {
-        let unsent = window.find_all_by_label("Not sent as a message");
-        assert_eq!(
-            unsent.len(),
-            theirs.iter().filter(|theirs| **theirs).count()
-        );
     });
 }
 
