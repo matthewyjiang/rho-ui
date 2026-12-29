@@ -6,7 +6,7 @@ use nsh_core::{AccessibilityActionDef, prelude::*};
 use rho_mobile_core::{
     ClientError, ListRow,
     SessionMove::{self, *},
-    Snooze as Period,
+    Snooze as Period, UndoMove,
 };
 use std::time::Duration;
 
@@ -25,15 +25,7 @@ pub(super) struct Actions {
 #[derive(Clone, PartialEq)]
 struct Notice {
     message: &'static str,
-    undo: Option<Undo>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Undo {
-    key: Key,
-    step: SessionMove,
-    wakes: Option<i64>,
-    pairing: u64,
+    undo: Option<(Key, UndoMove)>,
 }
 
 fn words(step: SessionMove) -> (&'static str, &'static str, &'static str) {
@@ -100,7 +92,7 @@ impl Actions {
         })
     }
 
-    fn apply(self, key: Key, step: SessionMove, undo: Option<Undo>) {
+    fn apply(self, key: Key, step: SessionMove, undo: Option<UndoMove>) {
         if self.saving.get_untracked() {
             return;
         }
@@ -112,56 +104,20 @@ impl Actions {
         self.owner.run(move || {
             spawn(async move {
                 let (machine, id) = &key;
-                let current = || {
-                    client
-                        .sessions()
-                        .rows
-                        .into_iter()
-                        .find(|r| &r.machine == machine && &r.id == id)
-                };
-                let pairing = client.machine_pairing(machine);
                 let family = client.agents(machine, id).is_some();
-                let valid = current().filter(|r| {
-                    !r.heard_only
-                        && r.moves.contains(&step)
-                        && undo.as_ref().is_none_or(|back| {
-                            !family && r.wakes == back.wakes && Some(back.pairing) == pairing
-                        })
-                });
                 let mut back = None;
-                let message = if let Some(row) = valid {
-                    match client.move_session(machine, id, step).await {
-                        Ok(()) => {
-                            if undo.is_none() && !family && !row.moves.contains(&Restore) {
-                                let inverse = match step {
-                                    Pin => Some(Unpin),
-                                    Settle | Snooze { .. } => Some(Restore),
-                                    Unpin | Restore => None,
-                                };
-                                if let Some(pairing) = pairing
-                                    && let Some(action) = inverse
-                                    && let Some(after) = current()
-                                    && after.moves.contains(&action)
-                                {
-                                    back = Some(Undo {
-                                        key,
-                                        step: action,
-                                        wakes: after.wakes,
-                                        pairing,
-                                    });
-                                }
-                            }
-                            words(step).2
-                        }
-                        Err(
-                            ClientError::NotConnected { .. } | ClientError::UnknownMachine { .. },
-                        ) => "Machine offline",
-                        Err(_) if family => "Couldn’t update every session",
-                        Err(ClientError::Daemon { .. }) => "Rho refused the change",
-                        Err(_) => "Couldn’t confirm the change",
+                let message = match client.move_with_undo(machine, id, step, undo).await {
+                    Ok(inverse) => {
+                        back = inverse.map(|receipt| (key, receipt));
+                        words(step).2
                     }
-                } else {
-                    "Session changed"
+                    Err(ClientError::NotConnected { .. } | ClientError::UnknownMachine { .. }) => {
+                        "Machine offline"
+                    }
+                    Err(ClientError::Busy { .. }) => "Session changed",
+                    Err(_) if family => "Couldn’t update every session",
+                    Err(ClientError::Daemon { .. }) => "Rho refused the change",
+                    Err(_) => "Couldn’t confirm the change",
                 };
                 self.saving.set(false);
                 self.notice.set(Some(Notice {
@@ -196,22 +152,19 @@ impl Actions {
                                 .pl_4()
                                 .child(
                                     text(notice.message)
+                                        .py(SIBLING)
                                         .flex_1()
                                         .text_size(BODY)
                                         .text_color(|| theme().background),
                                 )
-                                .children(notice.undo.map(|back| {
+                                .children(notice.undo.map(|(key, back)| {
                                     button()
                                         .accessibility_label("Undo")
                                         .min_h(px(48.))
                                         .px_4()
                                         .justify_center()
                                         .on_press(move || {
-                                            self.apply(
-                                                back.key.clone(),
-                                                back.step,
-                                                Some(back.clone()),
-                                            )
+                                            self.apply(key.clone(), back.step, Some(back.clone()))
                                         })
                                         .child(
                                             text("Undo")
@@ -243,14 +196,10 @@ impl Actions {
                     .cloned()
             })
         });
-        effect(move || {
-            if selection.with(Option::is_none) {
-                self.held.set(None);
-            }
-        });
         sheet()
             .open(move || Some(selection.with(Option::is_some)))
             .close_on_swipe(true)
+            .on_close(move || self.held.set(None))
             .accessibility_label("Session actions")
             .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
             .on_open_change(move |event: &SheetEvent| {

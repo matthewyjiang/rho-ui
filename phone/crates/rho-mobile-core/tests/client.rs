@@ -4866,10 +4866,11 @@ fn a_snooze_shelves_a_session_and_restore_brings_it_back() {
             ]
         );
 
-        client
-            .move_session("devbox", "fresh", snooze(Snooze::Hour))
+        let undo = client
+            .move_with_undo("devbox", "fresh", snooze(Snooze::Hour), None)
             .await
-            .expect("the daemon keeps the snooze");
+            .expect("the daemon keeps the snooze")
+            .expect("undo");
         let mark = machine.fake.mark("fresh");
         assert!(
             matches!(mark, Some(SessionMark::Snoozed { .. })),
@@ -4889,6 +4890,28 @@ fn a_snooze_shelves_a_session_and_restore_brings_it_back() {
         let row = list.rows.iter().find(|row| row.id == "fresh");
         assert!(row.is_some_and(|row| row.wakes.is_some()));
 
+        // A different snooze still offers Restore. Undo must leave it alone.
+        let Some(SessionMark::Snoozed { until }) = mark else {
+            unreachable!()
+        };
+        let later = until + 3600;
+        machine
+            .fake
+            .set_mark("fresh", &NewSessionMark::Snoozed { until: later });
+        listed(&client, "newer snooze", |list| {
+            list.rows
+                .iter()
+                .any(|r| r.id == "fresh" && r.wakes == i64::try_from(later).ok())
+        })
+        .await;
+        assert!(client
+            .move_with_undo("devbox", "fresh", undo.step, Some(undo))
+            .await
+            .is_err());
+        assert_eq!(
+            machine.fake.mark("fresh"),
+            Some(SessionMark::Snoozed { until: later })
+        );
         client
             .move_session("devbox", "fresh", Restore)
             .await

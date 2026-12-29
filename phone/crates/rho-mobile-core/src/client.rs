@@ -391,47 +391,9 @@ impl Client {
         session: &str,
         to: SessionMove,
     ) -> Result<(), ClientError> {
-        // Every machine's write is counted before the first begins, so a
-        // suspend can't fall between one family's marks.
-        let writes = {
-            let mut machines = lock(&self.inner.machines);
-            let starter =
-                machines
-                    .entries
-                    .get(machine)
-                    .ok_or_else(|| ClientError::UnknownMachine {
-                        machine: machine.to_owned(),
-                    })?;
-            if starter.list_state != Some(ListState::Current) {
-                return Err(ClientError::NotConnected {
-                    machine: machine.to_owned(),
-                });
-            }
-            let mut writes = Vec::new();
-            for (id, marks) in machines.sessions.marks(machine, session, to) {
-                let entry = machines
-                    .entries
-                    .get(&id)
-                    .filter(|entry| entry.list_state == Some(ListState::Current))
-                    .ok_or_else(|| ClientError::NotConnected {
-                        machine: id.clone(),
-                    })?;
-                let (daemon, write) = entry.link.daemon_for_write(&id)?;
-                writes.push((Arc::clone(&entry.link), daemon, write, marks));
-            }
-            for (link, _, _, marks) in &writes {
-                machines.sessions.show_marks(&link.id, marks);
-            }
-            machines.emit_list();
-            writes
-        };
-        let mut marked = Ok(());
-        for (link, daemon, write, marks) in writes {
-            let on = self.inner.mark_on(&link, &daemon, marks).await;
-            drop(write);
-            marked = marked.and(on);
-        }
-        marked
+        self.move_with_undo(machine, session, to, None)
+            .await
+            .map(|_| ())
     }
 
     /// Puts session `session` of `machine` on screen, in place of any
@@ -1201,9 +1163,110 @@ impl Client {
     }
 }
 
-/// What UniFFI doesn't export: a test's hooks, and the dialing they share
-/// with [`Client::connect`].
+/// The exact single-session mark shown for a move before any other client can change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoMove {
+    key: SessionKey,
+    pairing: u64,
+    mark: rho_ui_core::SessionMark,
+    /// The inverse offered for this mark.
+    pub step: SessionMove,
+}
+
 impl Client {
+    /// Like [`Self::move_session`], returning an inverse for a reversible single move.
+    /// When undoing, pass the original mark so a newer change wins.
+    ///
+    /// # Errors
+    /// As [`Self::move_session`], or if this move is no longer available.
+    pub async fn move_with_undo(
+        &self,
+        machine: &str,
+        session: &str,
+        to: SessionMove,
+        undo: Option<UndoMove>,
+    ) -> Result<Option<UndoMove>, ClientError> {
+        // Every machine's write is counted before the first begins, so a
+        // suspend can't fall between one family's marks.
+        let (writes, undo) = {
+            let mut machines = lock(&self.inner.machines);
+            let starter =
+                machines
+                    .entries
+                    .get(machine)
+                    .ok_or_else(|| ClientError::UnknownMachine {
+                        machine: machine.to_owned(),
+                    })?;
+            if starter.list_state != Some(ListState::Current) {
+                return Err(ClientError::NotConnected {
+                    machine: machine.to_owned(),
+                });
+            }
+            let pairing = starter.link.pairing;
+            let sessions = &machines.sessions;
+            let row = sessions.listing().rows.iter().find(|r| {
+                r.machine == machine && r.id == session && !r.heard_only && r.moves.contains(&to)
+            });
+            let changed = || ClientError::Busy {
+                message: "Session changed".into(),
+            };
+            let row = row.ok_or_else(changed)?;
+            let marks = sessions.marks(machine, session, to);
+            let single = matches!(&marks[..], [(_, entries)] if entries.len() == 1 && entries[0].0.as_str() == session);
+            if undo.as_ref().is_some_and(|expected| {
+                !single
+                    || expected.pairing != pairing
+                    || expected.key != session_key(machine, session)
+                    || expected.step != to
+                    || sessions.mark(&expected.key) != Some(expected.mark)
+            }) {
+                return Err(changed());
+            }
+            let inverse = match to {
+                SessionMove::Pin => Some(SessionMove::Unpin),
+                SessionMove::Snooze { .. } | SessionMove::Settle => Some(SessionMove::Restore),
+                _ => None,
+            }
+            .filter(|_| single && undo.is_none() && !row.moves.contains(&SessionMove::Restore));
+            let mut writes = Vec::new();
+            for (id, marks) in marks {
+                let entry = machines
+                    .entries
+                    .get(&id)
+                    .filter(|entry| entry.list_state == Some(ListState::Current))
+                    .ok_or_else(|| ClientError::NotConnected {
+                        machine: id.clone(),
+                    })?;
+                let (daemon, write) = entry.link.daemon_for_write(&id)?;
+                writes.push((Arc::clone(&entry.link), daemon, write, marks));
+            }
+            for (link, _, _, marks) in &writes {
+                machines.sessions.show_marks(&link.id, marks);
+            }
+            machines.emit_list();
+            let key = session_key(machine, session);
+            let undo = inverse.and_then(|step| {
+                Some(UndoMove {
+                    mark: machines.sessions.mark(&key)?,
+                    key,
+                    pairing,
+                    step,
+                })
+            });
+            (writes, undo)
+        };
+        let mut marked = Ok(());
+        for (link, daemon, write, marks) in writes {
+            let on = self.inner.mark_on(&link, &daemon, marks).await;
+            drop(write);
+            marked = marked.and(on);
+        }
+        marked?;
+        Ok(undo.filter(|expected| {
+            lock(&self.inner.machines).sessions.mark(&expected.key) == Some(expected.mark)
+        }))
+    }
+
     /// As [`Self::connect`], to a bridge target a test built, such as one
     /// with a quick heartbeat.
     #[cfg(feature = "test-support")]
