@@ -496,3 +496,30 @@ fn fields_take_only_values_of_their_kind() {
         assert_eq!(FieldKind::Number.problem(text), problem, "{text:?}");
     }
 }
+
+#[test]
+fn a_nested_question_has_its_own_answer_even_when_collapsed() {
+    let section = |id: &str, content: &str| {
+        json!({
+            "id": id, "component": "Collapsible", "@catalogId": a2ui::Catalog::rho().id(),
+            "title": id, "content": content, "waits": true
+        })
+    };
+    let store = store_of(vec![
+        create(),
+        components(&json!([
+            section("root", "both"),
+            {"id":"both", "component":"Column", "children":["first", "inner"]},
+            {"id":"first", "component":"CheckBox", "label":"First", "value":false},
+            section("inner", "second"),
+            {"id":"second", "component":"CheckBox", "label":"Second", "value":false}
+        ])),
+    ]);
+    let tree = store.tree("s").expect("two questions");
+    let parts = tree.marked();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].section, Target::new("root"));
+    assert_eq!(parts[0].controls, [Target::new("first")]);
+    assert_eq!(parts[1].section, Target::new("inner"));
+    assert_eq!(parts[1].controls, [Target::new("second")]);
+}
