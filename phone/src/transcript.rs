@@ -923,7 +923,6 @@ mod tests {
     fn a_tap_on_answer_survives_replay_of_the_same_question() -> Result<(), String> {
         use nsh_core::platform::Lifecycle;
         use rho_mobile_core::{Answers, FakeMachine};
-        use std::time::Duration;
 
         let desk = FakeMachine::start();
         desk.save_session("atlas", "Release");
@@ -936,9 +935,7 @@ mod tests {
         app.wait_for("text:Here is every component.")?;
 
         app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
-        app.wait_until("detached", Duration::from_secs(5), |_| {
-            desk.followers("atlas") == 0
-        })?;
+        crate::tests::wait_for_followers(&mut app, &desk, "atlas", 0);
         desk.deliver("atlas", "Caught up.");
         desk.hold(Answers::Attaches);
         app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
