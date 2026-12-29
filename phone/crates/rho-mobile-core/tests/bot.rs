@@ -697,3 +697,36 @@ fn only_a_channel_marks_a_silent_turn_live_and_on_replay() {
         }
     });
 }
+
+#[test]
+fn a_bot_surface_is_sent_but_its_work_and_final_note_are_not() {
+    use rho_mobile_core::{PromptKey, TimelineRow};
+    block_on(async {
+        let (_daemon, _bridge, client) = connected_served("devbox").await;
+        added_bot(&client).await;
+        let chat = client.open_bot("devbox", None).await.expect("open bot");
+        wait_for_bots(&client, |bots| matches!(bots.first().map(|b| &b.listing), Some(BotListing::Present { bot }) if bot.chat_session.as_deref()==Some(chat.as_str()))).await;
+        client.attach("devbox", &chat).await.expect("chat attaches");
+        replaced(&client, &chat).await;
+        client
+            .prompt("devbox", &chat, "gallery", vec![], &PromptKey::new())
+            .await
+            .expect("show gallery");
+        let rows = within("gallery and its note", async {
+            loop {
+                let t = client.timeline("devbox", &chat).expect("chat");
+                if t.rows
+                    .iter()
+                    .any(|row| matches!(row, TimelineRow::Agent { .. }))
+                {
+                    return t.bot_chat.expect("chat").rows;
+                }
+                let _ = client.next_event().await;
+            }
+        })
+        .await;
+        assert!(
+            matches!(rows.as_slice(), [BotChatRow::Person{..},BotChatRow::Detail{row:TimelineRow::Surface{surface,..}}] if surface == "gallery")
+        );
+    });
+}

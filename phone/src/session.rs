@@ -35,7 +35,7 @@ pub struct Open {
     pub messaging: Signal<Messaging>,
     pub settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     pub replay: Signal<u64>,
-    pub surfaces: Signal<std::collections::HashMap<String, String>>,
+    pub(crate) surfaces: crate::surfaces::Cards,
     pub inputs: Signal<Vec<InputPrompt>>,
     pub error: Signal<String>,
     pub busy: Signal<bool>,
@@ -44,7 +44,7 @@ pub struct Open {
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
-    client: Signal<Arc<Client>>,
+    pub(crate) client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
     retry: Signal<Option<Submission>>,
     sending: Signal<Option<(String, usize)>>,
@@ -60,7 +60,7 @@ impl Open {
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
             replay: signal(0),
-            surfaces: signal(Default::default()),
+            surfaces: crate::surfaces::Cards::new(),
             inputs: signal(Vec::new()),
             error: signal(String::new()),
             busy: signal(false),
@@ -328,13 +328,7 @@ impl Open {
                     DetachReason::Failed { message } => message,
                 });
             }
-            SurfaceChanged { surface, .. } => self.surfaces.update(|calls| {
-                if let Some(call) = surface.call {
-                    calls.insert(surface.id, call);
-                } else {
-                    calls.remove(&surface.id);
-                }
-            }),
+            SurfaceChanged { surface, .. } => self.surfaces.changed(surface),
             InputAsked { input, .. } => self.inputs.update(|inputs| inputs.push(input)),
             InputResolved { input, .. } => self
                 .inputs

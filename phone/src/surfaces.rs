@@ -1,0 +1,404 @@
+//! A live card belongs to one showing of one call. Keep the press outside
+//! virtual rows: scrolling, replay or a second tap must not send it twice.
+
+mod tree;
+
+use crate::{
+    composer::DOUBLE_TAP,
+    design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink},
+    session::Open,
+    transcript::line,
+};
+use nsh_base::{button, theme};
+use nsh_core::{prelude::*, time};
+use rho_mobile_core::{BotChatRow, Surface, SurfaceNode, SurfaceState, SurfaceTarget, TimelineRow};
+use std::{collections::HashMap, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Cards {
+    owner: Owner,
+    shown: Signal<HashMap<String, Rc<Surface>>>,
+    pub(crate) visible: Signal<Option<(usize, usize)>>,
+    sending: Signal<HashMap<String, SurfaceTarget>>,
+    last: Signal<Option<time::Instant>>,
+}
+
+enum Activation {
+    Press(SurfaceTarget),
+    Link(String),
+}
+
+impl Cards {
+    pub(crate) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            shown: signal(HashMap::new()),
+            visible: signal(None),
+            sending: signal(HashMap::new()),
+            last: signal(None),
+        }
+    }
+
+    pub(crate) fn changed(self, mut surface: Surface) {
+        self.shown.update(|cards| {
+            if let Some(old) = cards.get(&surface.id) {
+                if old.revision >= surface.revision {
+                    return;
+                }
+                if surface.call.is_none() && surface.state == SurfaceState::Closed {
+                    surface.call.clone_from(&old.call);
+                }
+            }
+            cards.insert(surface.id.clone(), Rc::new(surface));
+        });
+    }
+
+    pub(crate) fn row(self, open: Open, id: &str, call: &str) -> Option<AnyElement> {
+        let key = id.to_owned();
+        let current = computed(move || self.shown.with(|all| all.get(&key).cloned()));
+        let card = current.get()?;
+        if card.call.as_deref() != Some(call) {
+            return None;
+        }
+        let title = title(&card);
+        let label = |status: &str| match &title {
+            Some(name) => format!("{name} · {status}"),
+            None => status.to_owned(),
+        };
+        match card.state {
+            SurfaceState::Answered => {
+                return Some(line(Icon::Check, label("Answered")).into_element());
+            }
+            SurfaceState::Closed => {
+                return Some(line(Icon::Stopped, label("Form closed")).into_element());
+            }
+            _ => {}
+        }
+        let Some(root) = card.root.as_ref().filter(|node| inline(node)) else {
+            return Some(
+                line(Icon::Edit, title.unwrap_or_else(|| "Form".to_owned())).into_element(),
+            );
+        };
+        let key = id.to_owned();
+        let pending = computed(move || self.sending.with(|all| all.get(&key).cloned()));
+        let busy = pending.get();
+        let revision = card.revision;
+        let id = id.to_owned();
+        let press = move |action| {
+            if !self.begin(&id, revision, &action) {
+                return;
+            }
+            let target = match action {
+                Activation::Press(target) => target,
+                Activation::Link(url) => {
+                    drop(open_url(url));
+                    return;
+                }
+            };
+            let id = id.clone();
+            // Sending redraws the button. Its task belongs to the session, not the button.
+            self.owner.run(|| {
+                spawn(async move {
+                    let (machine, session) = open.target.get();
+                    let result = open
+                        .client
+                        .get()
+                        .press_surface(&machine, &session, &id, &target, revision)
+                        .await;
+                    self.sending.update(|pending| {
+                        pending.remove(&id);
+                    });
+                    match result {
+                        Ok(links) => {
+                            for link in links {
+                                drop(open_url(link));
+                            }
+                        }
+                        Err(_) => open.error.set("Couldn’t send answer".to_owned()),
+                    }
+                });
+            });
+        };
+        Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
+    }
+
+    fn begin(self, id: &str, revision: u64, action: &Activation) -> bool {
+        let now = time::now();
+        if self
+            .sending
+            .with_untracked(|pending| pending.contains_key(id))
+            || self
+                .last
+                .get_untracked()
+                .is_some_and(|at| now.duration_since(at) < DOUBLE_TAP)
+            || self
+                .shown
+                .with_untracked(|all| all.get(id).is_none_or(|s| s.revision != revision))
+        {
+            return false;
+        }
+        self.last.set(Some(now));
+        if let Activation::Press(target) = action {
+            self.sending.update(|pending| {
+                pending.insert(id.to_owned(), target.clone());
+            });
+        }
+        true
+    }
+
+    pub(crate) fn waiting(self, open: Open, list: ElementRef) -> impl IntoElement {
+        let waiting = computed(move || {
+            if !open.inputs.with(Vec::is_empty) {
+                return None;
+            }
+            self.shown.with(|cards| {
+                if !cards.values().any(|s| s.state == SurfaceState::Waiting) {
+                    return None;
+                }
+                let find = |index: usize, row: &TimelineRow| {
+                    let TimelineRow::Surface { surface, call, .. } = row else {
+                        return None;
+                    };
+                    let card = cards.get(surface)?;
+                    if card.state != SurfaceState::Waiting || card.call.as_ref() != Some(call) {
+                        return None;
+                    }
+                    Some((index, title(card).unwrap_or_else(|| "Form".to_owned())))
+                };
+                open.timeline.with(|timeline| {
+                    let timeline = timeline.as_ref()?;
+                    if let Some(chat) = &timeline.bot_chat {
+                        chat.rows.iter().enumerate().find_map(|(i, row)| match row {
+                            BotChatRow::Detail { row } => find(i, row),
+                            _ => None,
+                        })
+                    } else {
+                        timeline
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, row)| find(i, row))
+                    }
+                })
+            })
+        });
+        dynamic(move || {
+            let (index, title) = waiting.get()?;
+            if self
+                .visible
+                .get()
+                .is_none_or(|(first, last)| (first..=last).contains(&index))
+            {
+                return None;
+            }
+            let index = u32::try_from(index).ok()?;
+            Some(
+                view().px_4().pb(SIBLING).child(
+                    button()
+                        .accessibility_label(format!("View {title}"))
+                        .on_press(move || {
+                            list.scroll_to_index(index, percentage(0.5), px(0.), !reduce_motion())
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap(SIBLING)
+                        .min_h(px(56.))
+                        .px(GROUP)
+                        .rounded(px(20.))
+                        .border_1()
+                        .border_color(|| theme().input)
+                        .bg(|| theme().card)
+                        .active(|s| s.opacity(0.65))
+                        .child(icon(Icon::Edit, 19., || theme().primary))
+                        .child(
+                            text(title)
+                                .flex_1()
+                                .text_size(BODY)
+                                .text_color(ink)
+                                .number_of_lines(1),
+                        )
+                        .child(text("View").text_size(SMALL).text_color(|| theme().primary))
+                        .child(icon(Icon::Folded, 18., || theme().primary)),
+                ),
+            )
+        })
+    }
+}
+
+fn title(card: &Surface) -> Option<String> {
+    let mut node = card.root.as_ref()?;
+    loop {
+        node = match node {
+            SurfaceNode::Card { child } => child,
+            SurfaceNode::Column { children, .. } => children.first()?,
+            SurfaceNode::Text { text, .. } => {
+                let heading = text.lines().next()?.trim_start_matches('#').trim();
+                return (!heading.is_empty()).then(|| heading.to_owned());
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn inline(node: &SurfaceNode) -> bool {
+    match node {
+        SurfaceNode::Card { child } => inline(child),
+        SurfaceNode::Column { children, .. } => children.iter().all(inline),
+        SurfaceNode::Row { children, .. } => children.iter().all(|child| inline(&child.node)),
+        SurfaceNode::Field(_)
+        | SurfaceNode::CheckBox { .. }
+        | SurfaceNode::Moment { .. }
+        | SurfaceNode::Choices { .. }
+        | SurfaceNode::Slider { .. }
+        | SurfaceNode::Tabs { .. }
+        | SurfaceNode::Modal { .. }
+        | SurfaceNode::Collapsible { .. } => false,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use rho_mobile_core::{ButtonVariant, SurfaceButton, SurfaceLabel};
+
+    #[component]
+    fn LiveCard() -> impl IntoElement {
+        use rho_mobile_core::{Client, ClientEvent, FakeMachine, PromptKey};
+        let desk = FakeMachine::start();
+        desk.save_session("proof", "Print");
+        let client = std::sync::Arc::new(Client::new());
+        client.connect(&desk.machine("desk".into())).unwrap();
+        let open = Open::new(
+            signal_with(std::sync::Arc::clone(&client), SignalEquals::Never),
+            "desk".into(),
+            "proof".into(),
+        );
+        let call = signal(None);
+        spawn(async move {
+            let _desk = desk;
+            client.attach("desk", "proof").await.unwrap();
+            while !matches!(
+                client.next_event().await,
+                ClientEvent::TimelineReplaced { .. }
+            ) {}
+            client
+                .prompt("desk", "proof", "ui", vec![], &PromptKey::new())
+                .await
+                .unwrap();
+            loop {
+                let ClientEvent::SurfaceChanged { mut surface, .. } = client.next_event().await
+                else {
+                    continue;
+                };
+                call.set(surface.call.clone());
+                // Present the fake form's Cancel as a one-button result card.
+                surface.root = Some(SurfaceNode::Button(SurfaceButton {
+                    target: SurfaceTarget {
+                        component: "cancel".into(),
+                        item: None,
+                    },
+                    label: SurfaceLabel {
+                        text: "Cancel".into(),
+                        icon: None,
+                    },
+                    accessible_name: "Cancel".into(),
+                    variant: ButtonVariant::Default,
+                    enabled: true,
+                    sends: true,
+                    failures: vec![],
+                }));
+                open.surfaces.changed(surface);
+            }
+        });
+        dynamic(move || open.surfaces.row(open, "deploy", &call.get()?))
+    }
+
+    #[test]
+    fn a_card_press_finishes_after_the_button_redraws() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LiveCard>())).unwrap();
+        app.wait_for("label:Cancel")?;
+        app.press("label:Cancel")?;
+        app.wait_for("text:Answered")
+    }
+
+    #[component]
+    fn Results() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(
+                std::sync::Arc::new(rho_mobile_core::Client::new()),
+                SignalEquals::Never,
+            ),
+            "desk".into(),
+            "work".into(),
+        );
+        let cards = open.surfaces;
+        let shown = |revision| Surface {
+            id: "proof".into(),
+            revision,
+            call: Some(format!("show-{revision}")),
+            state: SurfaceState::Waiting,
+            parts: vec![],
+            stale: None,
+            refused: vec![],
+            root: Some(SurfaceNode::Button(SurfaceButton {
+                target: SurfaceTarget {
+                    component: "print".into(),
+                    item: None,
+                },
+                label: SurfaceLabel {
+                    text: "Print".into(),
+                    icon: None,
+                },
+                accessible_name: "Print".into(),
+                variant: ButtonVariant::Primary,
+                enabled: true,
+                sends: true,
+                failures: vec![],
+            })),
+        };
+        cards.changed(shown(1));
+        let sent = signal(0);
+        view()
+            .child(dynamic(move || {
+                let card = cards.shown.with(|all| all["proof"].clone());
+                let revision = card.revision;
+                tree::draw(
+                    open,
+                    card.root.clone().expect("button"),
+                    move |target| {
+                        if cards.begin("proof", revision, &target) {
+                            sent.update(|n| *n += 1);
+                            cards.changed(shown(revision + 1));
+                        }
+                    },
+                    None,
+                )
+            }))
+            .child(
+                button()
+                    .test_id("finish")
+                    .on_press(move || cards.sending.set(HashMap::new()))
+                    .child(text("Finish")),
+            )
+            .child(text(move || format!("Sent {}", sent.get())))
+    }
+
+    #[test]
+    fn a_second_tap_never_answers_the_replacement() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Results>())).unwrap();
+        app.wait_for("label:Print")?;
+        app.press("label:Print")?;
+        app.press("id:finish")?;
+        app.press("label:Print")?;
+        app.wait(DOUBLE_TAP)?;
+        assert!(app.screen().matches("text:Sent 1")?);
+        app.press("label:Print")?;
+        app.wait(DOUBLE_TAP)?;
+        app.press("label:Print")?;
+        assert!(app.screen().matches("text:Sent 2")?);
+        Ok(())
+    }
+}

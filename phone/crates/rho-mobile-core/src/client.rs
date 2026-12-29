@@ -1064,7 +1064,7 @@ impl Client {
         Ok(changed.into_iter().find(|changed| changed.id == surface))
     }
 
-    /// Presses button `target` of surface `surface` of attached `session`,
+    /// Presses button `target` of surface `surface` at the revision the user saw,
     /// and returns the links it opens, already checked. An event goes to
     /// the session: this returns once the daemon took it, and the surface's
     /// buttons wait meanwhile. One the daemon refuses because the session no
@@ -1085,6 +1085,7 @@ impl Client {
         session: &str,
         surface: &str,
         target: &SurfaceTarget,
+        revision: u64,
     ) -> Result<Vec<String>, ClientError> {
         let link = self.inner.machine(machine)?;
         let (pressed, writable, serial) = {
@@ -1092,7 +1093,9 @@ impl Client {
             let writable = state.writable(session);
             let (events, open) = state.followed(session)?;
             let serial = open.serial;
-            let pressed = open.surfaces.press(surface, target, &open.session);
+            let pressed = open
+                .surfaces
+                .press(surface, target, revision, &open.session);
             note_surfaces(events, machine, session, open);
             (pressed?, writable, serial)
         };
