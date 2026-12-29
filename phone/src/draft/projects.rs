@@ -43,12 +43,13 @@ impl Draft {
                 let preferred = choices.projects.iter().find(|p| matches!(&filter, Some(Filter::Project(name)) if name == &p.name));
                 let project = preferred.or_else(|| choices.projects.first());
                 let matched = preferred.is_some() || matches!(&filter, Some(Filter::Machine { id: selected, .. }) if selected == id);
-                Some(((matched, project.is_some(), project.and_then(|p| p.used)), id, project, choices))
+                Some(((matched, project.is_some(), project.and_then(|p| p.used)), &row.saved, project, choices))
             }).max_by_key(|(rank, ..)| *rank);
             if let Some((_, machine, project, choices)) = best {
                 self.select(
                     Destination {
-                        machine: machine.clone(),
+                        machine: machine.id.clone(),
+                        label: machine.label.clone(),
                         supports_lead: choices.home.is_some(),
                         projects: project.cloned().into_iter().collect(),
                     },
@@ -68,6 +69,16 @@ impl Draft {
                 let machine = rows
                     .iter()
                     .find(|r| target.as_ref().is_some_and(|d| d.machine == r.saved.id));
+                if let Some(d) = &target
+                    && self.pending.with(Option::is_some)
+                    && (!self.busy.get()
+                        || machine.is_none_or(|row| row.state != ConnectionState::Connected))
+                {
+                    return view()
+                        .min_h(px(44.))
+                        .justify_center()
+                        .child(status(format!("Waiting for {}", d.label)));
+                }
                 let mut error = self.error.get();
                 if let Some(row) = machine.filter(|r| r.state != ConnectionState::Connected) {
                     error = format!("{} is offline", row.saved.label);
@@ -214,8 +225,16 @@ impl Draft {
             } else {
                 projects.push(project);
             }
+            let Some(label) = self.live.machines().with(|rows| {
+                rows.iter()
+                    .find(|r| r.saved.id == machine)
+                    .map(|r| r.saved.label.clone())
+            }) else {
+                return;
+            };
             self.select(
                 Destination {
+                    label,
                     machine,
                     projects,
                     supports_lead: choices.home.is_some(),

@@ -17,6 +17,7 @@ mod projects;
 #[derive(Clone, PartialEq)]
 struct Destination {
     machine: String,
+    label: String,
     projects: Vec<Project>,
     supports_lead: bool,
 }
@@ -239,13 +240,18 @@ impl Draft {
             if self.abandoned.get() {
                 return Ok(None);
             }
+            // An attach can finish after its follow was lost. A loose prompt
+            // would not retry and its timeline would have no reader.
+            client.timeline(machine, &opened.session)?;
             let key = retry.map_or_else(PromptKey::new, |(_, key)| key);
+            self.pending.set(Some((opened.clone(), key.clone())));
             let sent = client
                 .prompt(machine, &opened.session, &text, vec![], &key)
                 .await;
-            if matches!(sent, Err(ClientError::Closed)) {
-                self.pending.set(Some((opened.clone(), key)));
-            } else {
+            if matches!(
+                sent,
+                Ok(()) | Err(ClientError::Daemon { .. } | ClientError::Busy { .. })
+            ) {
                 self.pending.set(None);
             }
             sent?;
@@ -366,3 +372,6 @@ fn picker(choices: &StartChoices) -> Option<SessionSettings> {
         error: None,
     })
 }
+
+#[cfg(test)]
+mod tests;
