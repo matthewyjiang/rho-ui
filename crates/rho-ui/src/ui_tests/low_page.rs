@@ -203,6 +203,53 @@ fn a_request_can_be_answered_over_a_phones_keyboard() {
     }
 }
 
+/// Above a small phone's keyboard, a request shows the command it asks to run,
+/// and nothing lies over its answers: once opened where the page is too low for
+/// it and the message, and at once where it isn't.
+#[test]
+fn a_request_shows_its_command_on_a_small_phone() {
+    let mut ui = start("phone-small-request");
+    let _phone = OnPhone::new();
+    run_in_background(&mut ui, 0..1);
+    ui.type_in("half a message");
+    let id = active_key(&mut ui).id;
+    ui.fake().pose(id.as_str(), Pose::Approval("cargo test"));
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-header")
+    });
+    for height in [290., 340., 383., 384.] {
+        scale_window(&mut ui, 100, (375., height));
+        ui.shot(&format!("{height}-writing"));
+        assert_whole(&mut ui, &["input-header", "composer", "composer-send"]);
+        let (mut folded, mut shows) = (false, false);
+        ui.act(|window, _| folded = is_visible(window, "questions-toggle"));
+        if folded {
+            tap(&mut ui, &"questions-toggle".into());
+            ui.settle();
+            ui.shot(&format!("{height}-opened"));
+        }
+        ui.act(|window, _| shows = is_visible(window, "approval-subject"));
+        assert!(shows, "the command isn't in view at {height}");
+        let (words, middle) = (
+            ui.bounds_of("approval-subject"),
+            ui.bounds_of("input-card-body"),
+        );
+        assert!(
+            words.top() >= middle.top() && words.bottom() <= middle.bottom() + px(1.),
+            "{words:?} is cut by {middle:?} at {height}"
+        );
+        let (deny, row) = (ui.bounds_of("approval-deny"), ui.bounds_of("background-0"));
+        assert!(
+            deny.bottom() <= row.top(),
+            "{row:?} lies over {deny:?} at {height}"
+        );
+        if folded {
+            tap(&mut ui, &"questions-toggle".into());
+            ui.settle();
+        }
+    }
+}
+
 /// Running work leaves an open request its room on a phone's short page: it
 /// covers neither the request's header, where the tap that opens the request
 /// would stop it, nor the command to approve. All of it is back once the
@@ -584,6 +631,7 @@ fn what_is_added_to_a_message_gives_way_in_a_low_page() {
         (TYPING, true),
         // A phone on its side, its keyboard away.
         ((667., 320.), true),
+        ((375., 290.), true),
         ((320., 228.), false),
         (STRIP, false),
     ] {
@@ -686,6 +734,64 @@ fn a_message_takes_one_row_under_a_request_on_a_phones_side() {
             assert_eq!(composer_attachments(window).len(), 1, "the image again");
         });
         assert_eq!(ui.composer_text(), DRAFT);
+    }
+}
+
+/// Where the notice that hooks are off gives way to a request, the request's own
+/// line says it, folded and open: that a hook is missing, or that a project's
+/// aren't trusted. Where the notice keeps its place, it alone does, however much
+/// work runs.
+#[test]
+fn a_request_says_that_hooks_are_off_on_a_short_page() {
+    const MARK: &str = "input-hooks-off";
+    for (kind, notice, says) in [
+        ("missing", "missing-hooks", "Blocking hook off: guard"),
+        ("untrusted", "hooks-notice", "Project hooks are off"),
+    ] {
+        let mut ui = if kind == "missing" {
+            super::hooks_notice::open_with("phone-hook-mark", &[super::hooks_notice::GUARD])
+        } else {
+            let mut ui = Harness::start("phone-hook-mark", Script::default());
+            let old = SessionId::from("old");
+            ui.fake().set_hooks_file(&old, ProjectHooks::Untrusted);
+            super::hooks_notice::open_old(&mut ui);
+            super::hooks_notice::skips_hooks(&mut ui);
+            ui
+        };
+        let _phone = OnPhone::new();
+        ui.cx.update(|cx| cx.set_global(AsPage));
+        ui.act(|window, _| window.activate_window());
+        scale_window(&mut ui, 100, PAGE);
+        run_in_background(&mut ui, 0..9);
+        ui.type_in("half a message");
+        ui.fake().pose("old", Pose::Approval("cargo test"));
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "input-header")
+        });
+        for size in [STRIP, (320., 228.), (750., 320.)] {
+            scale_window(&mut ui, 100, size);
+            for state in ["writing", "opened"] {
+                ui.settle();
+                ui.shot(&format!("{kind}-{}x{}-{state}", size.0, size.1));
+                assert_whole(&mut ui, &[MARK, "input-header"]);
+                ui.act(|window, _| {
+                    let label = window.find(MARK).label().map(str::to_owned);
+                    assert!(
+                        label.as_ref().is_some_and(|it| it.starts_with(says)),
+                        "{label:?} isn't {says:?}"
+                    );
+                });
+                if size.1 < 300. {
+                    tap(&mut ui, &"questions-toggle".into());
+                }
+            }
+        }
+        for size in [(375., 553.), PAGE] {
+            scale_window(&mut ui, 100, size);
+            ui.shot(&format!("{kind}-{}x{}", size.0, size.1));
+            assert_whole(&mut ui, &[notice]);
+            ui.act(|window, _| assert!(!is_visible(window, MARK), "said twice"));
+        }
     }
 }
 

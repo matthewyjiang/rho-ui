@@ -156,6 +156,33 @@ fn text_in_a_session_is_kept_without_a_quit_until_it_is_sent() {
     wait_for_kept(&mut ui, "old", None);
 }
 
+/// A steer that Rho lists before it answers is Rho's to keep: closing the app
+/// in between leaves no second copy in the composer.
+#[test]
+fn a_steer_listed_before_its_answer_comes_back_once() {
+    let mut ui = Harness::start("unsent-listed", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.wait_for_answer();
+    ui.type_in("Wait for the review");
+    wait_for_kept(&mut ui, "s1", Some("Wait for the review"));
+    ui.fake().hold(Answers::PromptAnswers);
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("it listed", |window, _, _| {
+        is_visible(window, "edit-unread-0")
+    });
+    wait_for_kept(&mut ui, "s1", None);
+
+    let mut ui = ui.reopen("unsent-listed-back");
+    open_session(&mut ui, "session-local-s1");
+    ui.wait_until("it still waiting", |window, _, _| {
+        is_visible(window, "edit-unread-0")
+    });
+    assert_eq!(ui.composer_text(), "");
+    assert_eq!(ui.session().queue().messages.len(), 1);
+}
+
 /// A new session's first message, which the daemon hasn't taken, is a draft
 /// again: the daemon saved nothing of the session to open it in.
 #[test]

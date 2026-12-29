@@ -219,8 +219,7 @@ const CODE_BLOCK_PAD_TOP: Pixels = px(26.);
 )]
 const CODE_BLOCK_PAD_BOTTOM: Pixels = px(21.);
 
-/// Kit measures 12 px per side but paints 0.75 rem. Increasing the measured
-/// padding also widens the column minimums, clipping the last columns.
+/// Kit measures 12 px per side but paints 0.75 rem.
 #[expect(
     clippy::disallowed_methods,
     reason = "match Kit's table column measurement in pixels"
@@ -257,7 +256,8 @@ pub(crate) fn message_style(body: Pixels, cx: &App) -> TextViewStyle {
     };
     TextViewStyle {
         heading_base_font_size: body,
-        table_cell,
+        // Kit's least width, 4 rem, would cut off a wide table's last columns.
+        table_cell: table_cell.min_w_0(),
         code_block: StyleRefinement::default()
             .pt(CODE_BLOCK_PAD_TOP)
             .pb(CODE_BLOCK_PAD_BOTTOM),
@@ -287,6 +287,9 @@ fn reply_style(room: Room, cx: &App) -> TextViewStyle {
     let column = relative(1. / prose_share(room));
     style.code_block = style.code_block.w(column);
     style.table = style.table.w(column);
+    if room == Room::Page {
+        style.table_cell = style.table_cell.px_1p5();
+    }
     style
 }
 

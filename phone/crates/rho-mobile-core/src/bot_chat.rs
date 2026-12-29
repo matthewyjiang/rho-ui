@@ -1,7 +1,6 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
 //! and a box for each message the bot sent. What it did for that stays out
-//! while details are hidden, as rho-ui's default bot chat hides them. Only a turn its person
-//! took part in can show text the bot never sent.
+//! while details are hidden.
 
 use std::collections::HashSet;
 
@@ -25,6 +24,8 @@ const REACTION: usize = 12;
 /// Where the bot speaks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Seat {
+    /// The replay arrived before the roster.
+    Reading,
     /// To its person alone.
     Private(std::collections::HashMap<String, String>),
     /// The bot answering in this Discord channel.
@@ -148,10 +149,6 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
             images: image::attached(view.base + ix, message),
             reaction: reaction_to(ix, view.timeline, entries),
         }),
-        Entry::Agent(message) if unsent(ix, at, view) => Some(BotChatRow::Unsent {
-            entry: id,
-            text: message.text().to_owned(),
-        }),
         Entry::Surface(_) | Entry::Handoff(_) => Some(BotChatRow::Detail {
             row: TimelineRow::of(&source[at], &source[..at], entries, view.base, view.names),
         }),
@@ -202,16 +199,6 @@ fn sent_post(ix: usize, view: &View<'_>) -> Option<BotChatRow> {
     })
 }
 
-fn unsent(ix: usize, at: usize, view: &View<'_>) -> bool {
-    let Some(turn) = view.timeline.turn_of(at) else {
-        return false;
-    };
-    matches!(
-        ending(turn, view),
-        Some(Ending::Silent(Some(written))) if written == ix
-    )
-}
-
 fn ending_after(at: usize, view: &View<'_>) -> Option<BotChatRow> {
     let timeline = view.timeline;
     let turn = timeline.turn_of(at)?;
@@ -219,13 +206,24 @@ fn ending_after(at: usize, view: &View<'_>) -> Option<BotChatRow> {
     if joined.end != turn + 1 || timeline.turn_rows(turn).end != at + 1 {
         return None;
     }
-    let (text, failed) = match ending(turn, view)? {
-        Ending::Silent(Some(ix)) if timeline.entries_of(turn..turn + 1).contains(&ix) => {
-            return None;
+    let (text, failed) = match timeline.cut_short(turn, view.entries) {
+        Some(CutShort::Failed { reason }) => (failure(reason.as_deref()), true),
+        Some(cut) => (cut_words(cut), false),
+        None => {
+            let whole = joined.start > 0 || matches!(view.history, History::Complete);
+            if matches!(view.seat, Seat::Private(_))
+                || !whole
+                || !timeline.is_answered(turn, view.entries)
+                || !asked_here(view, &joined)
+            {
+                return None;
+            }
+            let mut ran = view.entries[timeline.entries_of(joined)].iter();
+            if ran.any(|entry| sent(entry).is_some() || reaction(entry).is_some()) {
+                return None;
+            }
+            ("Ended without an answer.".to_owned(), false)
         }
-        Ending::Silent(_) => ("Ended without an answer.".to_owned(), false),
-        Ending::Cut(CutShort::Failed { reason }) => (failure(reason.as_deref()), true),
-        Ending::Cut(cut) => (cut_words(cut), false),
     };
     let entry = timeline
         .rows()
@@ -261,42 +259,6 @@ impl BotChat {
             _ => false,
         }
     }
-}
-
-enum Ending<'a> {
-    Cut(&'a CutShort),
-    Silent(Option<usize>),
-}
-
-fn ending<'a>(turn: usize, view: &View<'a>) -> Option<Ending<'a>> {
-    let timeline = view.timeline;
-    let entries = view.entries;
-    let private = matches!(view.seat, Seat::Private(_));
-    let joined = timeline.joined(turn, entries);
-    let last = joined.end.checked_sub(1)?;
-    if let Some(cut) = timeline.cut_short(last, entries) {
-        return Some(Ending::Cut(cut));
-    }
-    let whole = joined.start > 0 || matches!(view.history, History::Complete);
-    if !whole || !timeline.is_answered(last, entries) || !asked_here(view, &joined) {
-        return None;
-    }
-    let mut ran = timeline.entries_of(joined);
-    let said = entries.get(ran.clone())?;
-    let shown = |entry: &Entry| private && matches!(entry, Entry::Surface(_));
-    if said.iter().any(|entry| {
-        sent(entry).is_some_and(|post| post.destination.is_none())
-            || reaction(entry).is_some()
-            || shown(entry)
-    }) {
-        return None;
-    }
-    let wrote = |ix: &usize| matches!(entries.get(*ix), Some(Entry::Agent(message)) if !message.text().trim().is_empty());
-    let written = ran.rfind(wrote).filter(|_| private);
-    if written.is_none() && said.iter().any(|entry| sent(entry).is_some()) {
-        return None;
-    }
-    Some(Ending::Silent(written))
 }
 
 // As in rho-ui's daemon_turn, adjacent cards belong to the turn they open,

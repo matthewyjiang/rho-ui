@@ -62,6 +62,8 @@ pub struct BotChat {
 /// Whether the bot is working or writing a post.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum BotChatActivity {
+    /// Waiting for the machine to identify this conversation.
+    Loading,
     /// Internal progress. The mascot shows above the composer.
     Working,
     /// A post is being written or sent. The mascot shows with typing dots.
@@ -107,13 +109,6 @@ pub enum BotChatRow {
         mentions: String,
         /// Whether this delivery just arrived, so it may rise in once.
         arrived: bool,
-    },
-    /// What the bot wrote last in a private chat that sent nothing.
-    Unsent {
-        /// The entry it is.
-        entry: u32,
-        /// The reply, as Markdown.
-        text: String,
     },
     /// A row the chat still shows as the session transcript does: a
     /// surface, or how work the bot asked for ended.

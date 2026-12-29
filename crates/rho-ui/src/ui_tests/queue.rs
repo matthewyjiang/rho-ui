@@ -11,6 +11,7 @@ fn open_session(ui: &mut Harness, row: &'static str) {
 
 /// Sends `text` for after the turn, with the key that does.
 fn queue(ui: &mut Harness, text: &str, row: &'static str) {
+    ui.wait_for_answer();
     ui.type_in(text);
     ui.act(|window, cx| window.press("alt-enter", cx));
     ui.wait_until("it waits", |window, _, _| is_visible(window, row));
@@ -121,6 +122,7 @@ fn unread_steers_come_back_after_a_reopen_and_a_stop() {
     ui.wait_until("all three", |window, _, _| {
         is_visible(window, "edit-unread-2")
     });
+    ui.wait_for_answer();
 
     let mut ui = ui.reopen("queue-steers-reopened");
     open_session(&mut ui, "session-local-s1");

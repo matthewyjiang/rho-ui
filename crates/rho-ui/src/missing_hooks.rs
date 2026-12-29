@@ -13,7 +13,7 @@ use gpui_kit::component::{
     button::Button, h_flex, tooltip::Tooltip, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
 use rho_ui_core::{HooksFileStatus, HooksListResponse, MissingHook};
@@ -147,7 +147,7 @@ pub(crate) struct Says {
     more: String,
     wrong: String,
     /// All of them, one to a line, on hover and for a screen reader.
-    whole: SharedString,
+    pub(crate) whole: SharedString,
     may_block: bool,
     /// The first one's file, and as it shows.
     path: PathBuf,
@@ -222,6 +222,14 @@ impl Says {
         }
     }
 
+    pub(crate) fn color(&self, cx: &App) -> Hsla {
+        if self.may_block {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        }
+    }
+
     /// The notice, on one line, with `action` and, for hooks that only
     /// observe, `close`. Short of room, it loses what is wrong first, then
     /// the hook's name, and never how many there are. A press on it opens
@@ -234,11 +242,7 @@ impl Says {
         cx: &App,
     ) -> impl Styled + IntoElement {
         let theme = cx.theme();
-        let color = if self.may_block {
-            theme.danger
-        } else {
-            theme.muted_foreground
-        };
+        let color = self.color(cx);
         let wrong = div()
             .flex_shrink(WRONG_SHRINKS)
             .min_w_0()

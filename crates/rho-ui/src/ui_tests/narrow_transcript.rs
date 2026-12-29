@@ -12,14 +12,15 @@ use super::{
 const PHONE: (f32, f32) = (390., 844.);
 
 /// The words in view in element `id`, read by selecting across each of its
-/// lines both ways, as a selection keeps to the cell of a table it starts in.
+/// lines, and across the end of a table's last cell: a selection keeps to the
+/// cell it starts in, and needs an end on text.
 fn words_in_view(ui: &mut Harness, id: &SharedString) -> String {
     let bounds = ui.bounds_of(id.clone());
     let (left, right) = (bounds.left() + px(1.), bounds.right() - px(1.));
     let mut words = String::new();
     let mut y = bounds.top() + px(6.);
     while y < bounds.bottom() {
-        for (from, to) in [(left, right), (right, left)] {
+        for (from, to) in [(left, right), (right - px(20.), right)] {
             ui.act(|window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
                 window.drag(point(from, y), point(to, y), cx);
@@ -79,8 +80,44 @@ fn a_tap_on_a_phones_page_shows_what_hovering_would() {
     assert_eq!(copied.as_deref(), Some(reply.text()));
 }
 
-/// Code and tables have the whole width too, and wrap in it. A table has room
-/// for five columns: Kit makes none narrower than 4 rem, and cuts off the rest.
+/// The ids of the last message and its text, once it is `reply`.
+fn delivered(ui: &mut Harness, reply: &str) -> (SharedString, SharedString) {
+    let id = ui.session().id().clone();
+    ui.fake().deliver(&id, reply);
+    ui.wait_for_session("the reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(last)) if last.text() == reply)
+    });
+    let ix = ui.session().entries().len() - 1;
+    (
+        SharedString::from(format!("reply-{ix}")),
+        SharedString::from(format!("reply-{ix}-text")),
+    )
+}
+
+/// Six columns of short words fit a phone's page: no cell takes a second line,
+/// so the table is as tall as one of two columns.
+#[test]
+fn six_short_columns_break_no_word_on_a_phones_page() {
+    let mut ui = Harness::start("narrow-six", Script::default());
+    replied(&mut ui);
+    scale_window(&mut ui, 100, (402., 731.));
+    let mut height = |columns: usize| {
+        let row = |cells: [&str; 6]| format!("| {} |", cells[..columns].join(" | "));
+        let rows = [
+            row(["Crate", "Size", "Owner", "State", "Lines", "Tests"]),
+            row(["---"; 6]),
+            row(["atlas", "12 KB", "mara", "ready", "912", "48"]),
+        ];
+        let (_, text) = delivered(&mut ui, &rows.join("\n"));
+        ui.settle();
+        ui.bounds_of(text).size.height
+    };
+    assert_eq!(height(2), height(6));
+}
+
+/// Code and tables have the whole width too, and wrap in it, a table however
+/// many columns it has.
 #[test]
 fn wide_code_and_tables_wrap_in_a_phones_whole_width() {
     let mut ui = Harness::start("narrow-wide", Script::default());
@@ -88,23 +125,19 @@ fn wide_code_and_tables_wrap_in_a_phones_whole_width() {
     let words = "the measure was taken before the list laid the row out";
     let reply = format!(
         "```text\n{words} codeend\n```\n\nBetween.\n\n\
-         | Crate | Slowest test | Owner | Lines | Last |\n| --- | --- | --- | --- | --- |\n\
-         | rho-ui | reopened session | views | 912 | zulu |"
+         | Crate | Slowest test | Owner | Lines | State | Machine | Note | Last |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+         | rho-ui | reopened session | views team | nine hundred | in review | build host | none yet | 77777777 |"
     );
-    let id = ui.session().id().clone();
-    ui.fake().deliver(&id, &reply);
-    ui.wait_for_session("the wide reply", |session| {
-        session.state() == &RunState::Idle
-            && matches!(session.entries().last(), Some(Entry::Agent(last)) if last.text() == reply)
-    });
     scale_window(&mut ui, 100, PHONE);
-    let ix = ui.session().entries().len() - 1;
-    let text = SharedString::from(format!("reply-{ix}-text"));
-    let row = ui.bounds_of(SharedString::from(format!("reply-{ix}")));
-    assert_eq!(ui.bounds_of(text.clone()).size.width, row.size.width);
+    let (row, text) = delivered(&mut ui, &reply);
+    assert_eq!(
+        ui.bounds_of(text.clone()).size.width,
+        ui.bounds_of(row).size.width
+    );
     shots(&mut ui, "wrapped");
     let seen = words_in_view(&mut ui, &text);
-    for end in ["codeend", "zulu"] {
+    for end in ["codeend", "7"] {
         assert!(seen.contains(end), "{end} is in view: {seen}");
     }
 }
