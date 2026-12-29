@@ -302,6 +302,12 @@ impl QueueService for Fake {
         &self,
         params: SessionQueueMessageParams,
     ) -> Result<SessionQueueRemoveResponse, RpcError> {
+        let request = self
+            .lock()
+            .answer_holds
+            .of(Answers::QueueRemoveRequests)
+            .arrive();
+        hold::released(request).await?;
         let wait = {
             let mut state = self.lock();
             let session = state.session(&params.session)?;

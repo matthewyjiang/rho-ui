@@ -2372,66 +2372,94 @@ fn a_steer_cut_mid_send_is_staged_once() {
 /// Back can end a follow while the last removal reply is still on the wire.
 #[test]
 fn reopening_recovers_a_steer_removed_before_disconnect() {
-    let machine = Machine1::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    let client = Arc::new(Client::new());
-    client
-        .connect(&machine.machine(TOKEN))
-        .expect("a valid machine");
-    block_on(async {
-        connected(&client).await;
+    for (hold, continued, expected) in [
+        (Answers::QueueRemovals, false, "wait"),
+        (Answers::QueueRemoveRequests, true, ""),
+        (Answers::QueueRemovals, true, "wait"),
+    ] {
+        let machine = Machine1::start(Script {
+            tui_job: TuiJob::Running,
+            ..Script::default()
+        });
+        let client = Arc::new(Client::new());
         client
-            .attach("devbox", TUI_SESSION)
-            .await
-            .expect("running session attaches");
-        let (_, timeline) = replaced(&client, TUI_SESSION).await;
-        let TurnState::Running { turn } = timeline.state else {
-            panic!("expected a running turn");
-        };
-        client
-            .steer(
-                "devbox",
-                TUI_SESSION,
-                "wait",
-                Vec::new(),
-                &PromptKey::new(),
-                turn.key.clone(),
-            )
-            .await
-            .expect("the steer waits");
-        machine.fake.hold(Answers::QueueRemovals);
-        let stopping = {
-            let client = Arc::clone(&client);
-            std::thread::spawn(move || block_on(client.stop("devbox", TUI_SESSION, Some(turn))))
-        };
-        until_fact("removal awaiting acknowledgement", || {
-            machine.fake.waiting(Answers::QueueRemovals) == 1
-        })
-        .await;
-        client.detach("devbox", TUI_SESSION).await.expect("leave");
-        client.suspend_now();
-        until(&client, "suspended", |event| {
-            matches!(
-                event,
-                ClientEvent::Connection {
-                    state: ConnectionState::Suspended,
-                    ..
+            .connect(&machine.machine(TOKEN))
+            .expect("a valid machine");
+        block_on(async {
+            connected(&client).await;
+            client
+                .attach("devbox", TUI_SESSION)
+                .await
+                .expect("running session attaches");
+            let (_, timeline) = replaced(&client, TUI_SESSION).await;
+            let TurnState::Running { turn } = timeline.state else {
+                panic!("expected a running turn");
+            };
+            client
+                .steer(
+                    "devbox",
+                    TUI_SESSION,
+                    "wait",
+                    Vec::new(),
+                    &PromptKey::new(),
+                    turn.key.clone(),
+                )
+                .await
+                .expect("the steer waits");
+            machine.fake.hold(hold);
+            let stopping = {
+                let client = Arc::clone(&client);
+                std::thread::spawn(move || block_on(client.stop("devbox", TUI_SESSION, Some(turn))))
+            };
+            until_fact("removal awaiting acknowledgement", || {
+                machine.fake.waiting(hold) == 1
+            })
+            .await;
+            client.detach("devbox", TUI_SESSION).await.expect("leave");
+            client.suspend_now();
+            until(&client, "suspended", |event| {
+                matches!(
+                    event,
+                    ClientEvent::Connection {
+                        state: ConnectionState::Suspended,
+                        ..
+                    }
+                )
+                .then_some(())
+            })
+            .await;
+            if continued {
+                let (other, _events) = Daemon::connect(machine.fake.target())
+                    .await
+                    .expect("desktop");
+                let id = SessionId::from(TUI_SESSION);
+                other.attach(&id, None).await.expect("desktop opens");
+                other
+                    .prompt(
+                        &id,
+                        &Prompt::from("flaky"),
+                        &rho_ui_core::PromptKey::generate(),
+                    )
+                    .await
+                    .expect("desktop continues");
+                if matches!(hold, Answers::QueueRemoveRequests) {
+                    machine.fake.read_steer(TUI_SESSION, "wait");
                 }
-            )
-            .then_some(())
-        })
-        .await;
-        machine.fake.release(Answers::QueueRemovals);
-        client.resume_now();
-        connected(&client).await;
-        client.attach("devbox", TUI_SESSION).await.expect("reopen");
-        let (_, timeline) = replaced(&client, TUI_SESSION).await;
-        assert_eq!(timeline.composing.waiting, Vec::<String>::new());
-        until_fact("stop returns", || stopping.is_finished()).await;
-        assert_eq!(stopping.join().unwrap().expect("stop"), "wait");
-    });
+            }
+            machine.fake.release(hold);
+            client.resume_now();
+            connected(&client).await;
+            client.attach("devbox", TUI_SESSION).await.expect("reopen");
+            let (_, timeline) = replaced(&client, TUI_SESSION).await;
+            assert_eq!(timeline.composing.waiting, Vec::<String>::new());
+            until_fact("stop returns", || stopping.is_finished()).await;
+            assert_eq!(
+                stopping.join().unwrap().expect("stop"),
+                expected,
+                "continued={continued}"
+            );
+        });
+    }
 }
 
 /// `suspend_now` closes without waiting for a prompt's answer, as when
