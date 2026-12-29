@@ -84,7 +84,7 @@ impl Client {
         if own.to.is_empty() && own.from.is_empty() {
             return None;
         }
-        let mut line = MessageLine {
+        let mut group = MessageLine {
             news: own.news.into_iter().map(|item| item.item).collect(),
             ..MessageLine::default()
         };
@@ -97,13 +97,13 @@ impl Client {
         };
         for block in grouping.scope(row, entries).blocks.into_values() {
             if block.to.first().is_some_and(|first| first.entry == ix) {
-                line.to.extend(block.to.into_iter().map(contact));
+                group.to.extend(block.to.into_iter().map(contact));
             }
             if block.from.first().is_some_and(|first| first.entry == ix) {
-                line.from.extend(block.from.into_iter().map(contact));
+                group.from.extend(block.from.into_iter().map(contact));
             }
         }
-        Some(line)
+        Some(group)
     }
 
     /// Read only the attached ordinary session, using the same replay window as the transcript.
