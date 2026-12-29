@@ -1,29 +1,43 @@
 //! The messages that wait in a session's queue, as rho 3.37 keeps them: a
-//! busy session's prompt waits, unless it is a command. Each runs once the
+//! busy session's prompt waits, unless it is a command. One for the turn
+//! under way (`prompt_steers`) waits first, and that turn reads it as it does
+//! a steer, unless a person is asked something. Each other runs once the
 //! turn before it completed, as a turn that asks to run `ls`. After any
 //! other end they are held until the next prompt, which runs first. The
 //! daemon names `prompt_queue` unless told to act as one from before it
 //! ([`super::FakeDaemon::keep_no_queue`]).
 
 use rho_protocol::{
-    ContentBlock, ErrorCode, MessageOrigin, QueueRemoval, QueueService, QueuedMessage, RpcError,
-    SessionCancelParams, SessionCancelResponse, SessionEvent, SessionPromptAnswer,
-    SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
-    SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse, TurnId,
+    ContentBlock, ErrorCode, IdempotencyKey, MessageOrigin, QueueRemoval, QueueService,
+    QueuedMessage, RpcError, SessionCancelParams, SessionCancelResponse, SessionCapability,
+    SessionEvent, SessionPromptAnswer, SessionPromptParams, SessionPromptQuery,
+    SessionPromptResponse, SessionQueue, SessionQueueMessageParams, SessionQueueReadResponse,
+    SessionQueueRemoveResponse, SteerId, TurnId,
 };
 
 use super::{
+    hold,
     origins::wire,
     service::{ls_approval, refused_prompt, Fake},
-    FakeDaemon, FakeSession, Holders, Prompter, Turn,
+    steers::stays_unread,
+    Answers, FakeDaemon, FakeSession, Holders, Prompter, Turn,
 };
-use crate::Origin;
+use crate::{hold::Wait, During, Origin};
 
-/// What waits in one session.
+/// A message that waits.
+#[derive(Debug)]
+struct Waiting {
+    turn: Turn,
+    params: SessionPromptParams,
+    during: During,
+}
+
+/// What waits in one session. Those the turn under way is to read come
+/// first.
 #[derive(Debug, Default)]
 pub(super) struct FakeQueue {
     held: bool,
-    waiting: Vec<(Turn, SessionPromptParams)>,
+    waiting: Vec<Waiting>,
     /// The turn of a message the person didn't write, and who did.
     from: Option<(TurnId, MessageOrigin)>,
     /// Whether the first left for its turn, which clients hear once the
@@ -37,7 +51,8 @@ impl FakeQueue {
     }
 
     pub(super) fn to_wire(&self) -> SessionQueue {
-        let messages = self.waiting.iter().map(|(turn, params)| {
+        let messages = self.waiting.iter().map(|waiting| {
+            let Waiting { turn, params, .. } = waiting;
             let text = params.content.iter().find_map(|block| match block {
                 ContentBlock::Text { text } => text.lines().next(),
                 _ => None,
@@ -45,12 +60,17 @@ impl FakeQueue {
             let attached = (params.content.iter())
                 .filter(|block| !matches!(block, ContentBlock::Text { .. }))
                 .count();
-            QueuedMessage::new(
+            let message = QueuedMessage::new(
                 turn.id.clone(),
                 text.unwrap_or_default(),
                 u32::try_from(attached).unwrap_or(u32::MAX),
                 self.writer(&turn.id),
-            )
+            );
+            if waiting.during == During::Steer {
+                message.steering()
+            } else {
+                message
+            }
         });
         SessionQueue::new(self.held, messages.collect(), None)
     }
@@ -61,8 +81,35 @@ impl FakeQueue {
         from.map(|(_, origin)| origin.clone())
     }
 
+    /// Adds a message, and returns where it waits.
+    fn add(&mut self, message: Waiting) -> usize {
+        let at = match message.during {
+            During::Steer => self.steers(),
+            During::Wait => self.waiting.len(),
+        };
+        self.waiting.insert(at, message);
+        at
+    }
+
+    /// How many the turn under way is to read.
+    fn steers(&self) -> usize {
+        let steers = self.waiting.iter();
+        steers
+            .take_while(|waiting| waiting.during == During::Steer)
+            .count()
+    }
+
+    /// The turn that names the message sent with `key`, if it waits.
+    pub(super) fn sent_with(&self, key: &IdempotencyKey) -> Option<TurnId> {
+        let sent = |waiting: &&Waiting| waiting.params.idempotency_key.as_ref() == Some(key);
+        self.waiting
+            .iter()
+            .find(sent)
+            .map(|sent| sent.turn.id.clone())
+    }
+
     fn at(&self, turn: &TurnId) -> Option<usize> {
-        self.waiting.iter().position(|(waits, _)| waits.id == *turn)
+        self.waiting.iter().position(|waits| waits.turn.id == *turn)
     }
 }
 
@@ -75,8 +122,8 @@ impl FakeDaemon {
     pub fn queued_by(&self, id: &str, origin: &Origin) {
         let mut state = self.service.lock();
         let session = state.sessions.get_mut(id).expect("a test session");
-        let (turn, _) = session.messages.waiting.last().expect("one waits");
-        session.messages.from = Some((turn.id.clone(), wire(origin)));
+        let last = session.messages.waiting.last().expect("one waits");
+        session.messages.from = Some((last.turn.id.clone(), wire(origin)));
         session.publish_queue();
     }
 }
@@ -94,6 +141,25 @@ impl FakeSession {
         self.publish(SessionEvent::Queue(Box::new(queue)));
     }
 
+    /// The turn under way reads the first message kept for it, if there is
+    /// one, and returns it.
+    pub(super) fn read_first_kept(&mut self) -> Option<Vec<ContentBlock>> {
+        (self.messages.steers() > 0).then(|| self.read_kept(0))
+    }
+
+    /// The turn under way reads the message at `at`, which it shows as a
+    /// steer named by the turn it waited as, before it leaves the queue.
+    fn read_kept(&mut self, at: usize) -> Vec<ContentBlock> {
+        let Waiting { turn, params, .. } = self.messages.waiting.remove(at);
+        if let (Some(key), Some(running)) = (params.idempotency_key, &self.turn) {
+            self.prompt_receipts.insert(key, running.id.clone());
+        }
+        let id = SteerId::new(turn.id.as_str());
+        self.show_steer(&id, params.content.clone());
+        self.publish_queue();
+        params.content
+    }
+
     /// The turn before didn't complete: they wait for the next prompt.
     pub(super) fn hold_queued(&mut self) {
         if !self.messages.waiting.is_empty() {
@@ -107,7 +173,7 @@ impl FakeSession {
         if self.messages.waiting.is_empty() {
             return;
         }
-        let (turn, params) = self.messages.waiting.remove(0);
+        let Waiting { turn, params, .. } = self.messages.waiting.remove(0);
         self.messages.starting = true;
         self.prompts += 1;
         let ask = ls_approval(&self.cwd);
@@ -121,32 +187,29 @@ impl Fake {
         &self,
         query: SessionPromptQuery,
     ) -> Result<SessionPromptAnswer, RpcError> {
-        let SessionPromptQuery { params, queue, .. } = query;
-        let queues = queue && self.lock().steers.keeps_queue();
-        let text = match params.content.first() {
-            Some(ContentBlock::Text { text }) => text.as_str(),
-            _ => "",
+        let SessionPromptQuery {
+            params,
+            queue,
+            steer,
+            ..
+        } = query;
+        let (queues, during) = {
+            let keeps = &self.lock().steers;
+            let steers = steer && keeps.keeps_steers();
+            let during = if steers { During::Steer } else { During::Wait };
+            (queue && keeps.keeps_queue(), during)
         };
-        let waits = queues && !text.starts_with('/') && refused_prompt(text).is_none();
+        let text = match params.content.first() {
+            Some(ContentBlock::Text { text }) => text.clone(),
+            _ => String::new(),
+        };
+        let waits = queues && refused_prompt(&text).is_none();
         let id = params.session.clone();
         match rho_protocol::Service::prompt_session(self, params.clone()).await {
             Err(error) if waits && error.error_code() == Some(ErrorCode::SessionBusy) => {
-                let mut state = self.lock();
-                let turn = state.next_turn();
-                let answer = SessionPromptAnswer::new(
-                    SessionPromptResponse {
-                        turn: turn.id.clone(),
-                    },
-                    None,
-                );
-                let session = state.session(&id)?;
-                session.messages.waiting.push((turn, params));
-                if session.turn.is_none() {
-                    session.run_queued();
-                    return Ok(answer);
-                }
-                session.publish_queue();
-                Ok(answer.waiting())
+                let (answer, wait) = self.keep(params, &text, during, error)?;
+                hold::released(wait).await?;
+                Ok(answer)
             }
             Err(error) => Err(error),
             Ok(response) => {
@@ -158,6 +221,62 @@ impl Fake {
                 Ok(SessionPromptAnswer::new(response, None))
             }
         }
+    }
+
+    /// Keeps `params`, which says `text` and which the session refused with
+    /// `busy`, unless it is a command. Returns when its answer may go.
+    fn keep(
+        &self,
+        params: SessionPromptParams,
+        text: &str,
+        during: During,
+        busy: RpcError,
+    ) -> Result<(SessionPromptAnswer, Wait), RpcError> {
+        let id = params.session.clone();
+        let mut state = self.lock();
+        let command = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split(' ').next());
+        let listed = state.session(&id)?.settings.options().commands;
+        if command.is_some_and(|name| listed.iter().any(|listed| listed.name == name)) {
+            return Err(busy);
+        }
+        let turn = state.next_turn();
+        let content = params.content.clone();
+        let during =
+            if during == During::Steer && state.require(&id, SessionCapability::Steer).is_ok() {
+                state.steers.record_kept(id.as_str(), &content);
+                During::Steer
+            } else {
+                During::Wait
+            };
+        let date = state.next_date();
+        let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
+        let answer = SessionPromptAnswer::new(
+            SessionPromptResponse {
+                turn: turn.id.clone(),
+            },
+            None,
+        );
+        let session = state.session(&id)?;
+        let at = session.messages.add(Waiting {
+            turn,
+            params,
+            during,
+        });
+        if session.turn.is_none() {
+            session.run_queued();
+            return Ok((answer, wait));
+        }
+        session.publish_queue();
+        let free = (session.turn.as_ref()).is_some_and(|turn| turn.input.is_none());
+        if during == During::Steer && free && !stays_unread(text) {
+            let kept = SteerId::new(answer.response.turn.as_str());
+            session.read_kept(at);
+            session.updated_at = date;
+            session.answer_steer(&kept, text);
+        }
+        Ok((answer.waiting(), wait))
     }
 }
 
@@ -175,7 +294,7 @@ impl QueueService for Fake {
         let at = messages.at(&params.turn).ok_or_else(|| {
             RpcError::new(ErrorCode::InvalidParams, "that message no longer waits")
         })?;
-        let content = messages.waiting[at].1.content.clone();
+        let content = messages.waiting[at].params.content.clone();
         Ok(SessionQueueReadResponse::new(content))
     }
 

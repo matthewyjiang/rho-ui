@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use rho_protocol::{ContentBlock, ErrorCode, RpcError, SessionSteerQuery, SteerId};
+use rho_protocol::{ContentBlock, DaemonFeature, ErrorCode, RpcError, SessionSteerQuery, SteerId};
 
 use super::FakeDaemon;
 use crate::Prompt;
@@ -22,6 +22,8 @@ pub(super) struct FakeSteers {
     text_alone: bool,
     /// Whether a busy session's messages are refused, not kept.
     no_queue: bool,
+    /// Whether it keeps no message for the turn under way.
+    not_kept: bool,
     /// What each carried, by session, oldest first.
     received: HashMap<String, Vec<Prompt>>,
 }
@@ -37,6 +39,22 @@ impl FakeSteers {
     /// `prompt_queue`, which came after `steer_attachments`.
     pub(super) fn keeps_queue(&self) -> bool {
         self.reads_attachments() && !self.no_queue
+    }
+
+    /// Whether its queue keeps a message until the turn under way reads it,
+    /// and it names `prompt_steers`, which came after `prompt_queue`.
+    pub(super) fn keeps_steers(&self) -> bool {
+        self.keeps_queue() && !self.not_kept
+    }
+
+    /// The features it names in its hello.
+    pub(super) fn features(&self) -> impl Iterator<Item = DaemonFeature> {
+        let named = [
+            (self.reads_attachments(), DaemonFeature::SteerAttachments),
+            (self.keeps_queue(), DaemonFeature::PromptQueue),
+            (self.keeps_steers(), DaemonFeature::PromptSteers),
+        ];
+        (named.into_iter()).filter_map(|(names, feature)| names.then_some(feature))
     }
 
     pub(super) fn record(&mut self, query: &SessionSteerQuery) {
@@ -62,6 +80,18 @@ impl FakeSteers {
         self.sequence += 1;
         Ok(SteerId::new(format!("steer-{}", self.sequence)))
     }
+
+    /// Records a message kept for the turn under way.
+    pub(super) fn record_kept(&mut self, session: &str, content: &[ContentBlock]) {
+        let received = self.received.entry(session.to_owned()).or_default();
+        received.push(Prompt::from_wire(content));
+    }
+}
+
+/// Whether the model leaves a steer that says `text` unread, until
+/// [`FakeDaemon::read_steer`].
+pub(super) fn stays_unread(text: &str) -> bool {
+    text == "wait" || text.starts_with("Wait ")
 }
 
 /// The user message `query` becomes: its text, unless empty, then its
@@ -98,6 +128,12 @@ impl FakeDaemon {
             .map_or(0, |turn| turn.queued.len())
     }
 
+    /// Has the daemon act as a rho from before `prompt_steers`: its hellos
+    /// don't name it, and a message kept with it runs as a turn of its own.
+    pub fn keep_no_steers(&self) {
+        self.service.lock().steers.not_kept = true;
+    }
+
     /// Has the model of session `id` read `text`, its first unread steer.
     ///
     /// # Panics
@@ -106,6 +142,10 @@ impl FakeDaemon {
     pub fn read_steer(&self, id: &str, text: &str) {
         let mut state = self.service.lock();
         let session = state.sessions.get_mut(id).expect("a test session");
+        if let Some(read) = session.read_first_kept() {
+            assert_eq!(Prompt::from_wire(&read).text(), text, "the first unread");
+            return;
+        }
         let turn = session.turn.as_mut().expect("a turn");
         let steer = turn.queued.remove(0);
         session.publish(rho_protocol::SessionEvent::UserMessage {

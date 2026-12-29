@@ -166,7 +166,7 @@ impl Fake {
         if let Some(key) = query.idempotency_key {
             session.staged.insert(key, id.clone());
         }
-        if params.text == "wait" || params.text.starts_with("Wait ") {
+        if steers::stays_unread(&params.text) {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });
         }
@@ -176,20 +176,10 @@ impl Fake {
             session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
             return Ok(SessionSteerResponse { id });
         }
-        session.publish(SessionEvent::UserMessage {
-            message: MessageId::new(format!("u-{id}")),
-            content,
-            steer: Some(id.clone()),
-        });
         // The steer is saved with the session, as a prompt is.
         session.updated_at = date;
-        if params.text == "keep going" {
-            return Ok(SessionSteerResponse { id });
-        }
-        if let Some((start, _)) = starts_process(&params.text) {
-            start(session, format!("p-{id}"));
-        }
-        session.answer(&format!("m-{id}"), &format!("steered: {}", params.text));
+        session.show_steer(&id, content);
+        session.answer_steer(&id, &params.text);
         Ok(SessionSteerResponse { id })
     }
 
@@ -724,6 +714,28 @@ fn busy() -> RpcError {
         ErrorCode::SessionBusy,
         "session already has a turn in progress",
     )
+}
+
+impl FakeSession {
+    /// The conversation has steer `id`.
+    pub(super) fn show_steer(&mut self, id: &rho_protocol::SteerId, content: Vec<ContentBlock>) {
+        self.publish(SessionEvent::UserMessage {
+            message: MessageId::new(format!("u-{id}")),
+            content,
+            steer: Some(id.clone()),
+        });
+    }
+
+    /// The model answers steer `id`, which says `text`.
+    pub(super) fn answer_steer(&mut self, id: &rho_protocol::SteerId, text: &str) {
+        if text == "keep going" {
+            return;
+        }
+        if let Some((start, _)) = starts_process(text) {
+            start(self, format!("p-{id}"));
+        }
+        self.answer(&format!("m-{id}"), &format!("steered: {text}"));
+    }
 }
 
 fn not_steerable() -> RpcError {
@@ -1525,12 +1537,7 @@ impl Service for Fake {
                 DaemonFeature::SteerRetries,
             ]);
         }
-        if state.steers.reads_attachments() {
-            features.insert(DaemonFeature::SteerAttachments);
-        }
-        if state.steers.keeps_queue() {
-            features.insert(DaemonFeature::PromptQueue);
-        }
+        features.extend(state.steers.features());
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
@@ -1711,9 +1718,13 @@ impl Service for Fake {
         let answer = state
             .sessions
             .get(params.session.as_str())
-            .and_then(|session| session.prompt_receipts.get(&params.idempotency_key))
-            .map(|turn| {
-                SessionPromptAnswer::retry(SessionPromptResponse { turn: turn.clone() }, None)
+            .and_then(|session| {
+                let key = &params.idempotency_key;
+                let answer =
+                    |turn| SessionPromptAnswer::retry(SessionPromptResponse { turn }, None);
+                let ran = session.prompt_receipts.get(key).cloned().map(answer);
+                let waits = || Some(answer(session.messages.sent_with(key)?).waiting());
+                ran.or_else(waits)
             });
         Ok(rho_protocol::SessionPromptSentResponse::new(answer))
     }

@@ -16,7 +16,7 @@ use gpui_kit::{
     div, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Attached, DaemonError, Prompt, Runtime};
+use rho_ui_core::{Attached, DaemonError, During, Prompt, Runtime};
 
 use super::{runs_as, Outgoing, Role, SessionEvent, SessionView, Unsent};
 use crate::{design::space, session_settings::model_summary};
@@ -235,7 +235,7 @@ impl SessionView {
             by: Joins::User,
         };
         self.error = None;
-        self.outgoing = Some(Outgoing::Waiting(Unsent::new(prompt, cx)));
+        self.outgoing = Some(Outgoing::Waiting(Unsent::new(prompt, During::Wait, cx)));
         cx.emit(SessionEvent::FollowAgain);
         self.after_change(window, cx);
     }

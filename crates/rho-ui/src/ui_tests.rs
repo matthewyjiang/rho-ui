@@ -600,7 +600,18 @@ impl Harness {
 
     /// [`Self::start`] with only the sessions `kept` kept ([`keep`]).
     fn start_with(name: &'static str, script: Script, kept: &[&str]) -> Self {
+        Self::start_on(name, FakeDaemon::start(script), kept)
+    }
+
+    /// [`Self::start_with`] a Rho from before `prompt_steers`, which leaves
+    /// it to the app to keep a steer the turn hasn't read.
+    fn start_before_kept_steers(name: &'static str, script: Script, kept: &[&str]) -> Self {
         let daemon = FakeDaemon::start(script);
+        daemon.keep_no_steers();
+        Self::start_on(name, daemon, kept)
+    }
+
+    fn start_on(name: &'static str, daemon: FakeDaemon, kept: &[&str]) -> Self {
         keep(&daemon, kept);
         Self::open(name, daemon.target(), Some(daemon), Projects::default())
     }
@@ -6022,13 +6033,9 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     ui.wait_until("the queued steer", |window, _, _| {
         is_visible(window, "edit-unread-0") && composer_attachments(window).is_empty()
     });
-    let pending: Vec<_> = ui
-        .session()
-        .pending_steers()
-        .map(|steer| steer.prompt().clone())
-        .collect();
-    assert_eq!(pending.len(), 1, "{pending:?}");
-    assert_eq!(image_bytes(pending[0].attachments()), [blue.as_slice()]);
+    let queue = ui.session().queue().clone();
+    assert_eq!(queue.messages.len(), 1, "{queue:?}");
+    assert!(queue.messages[0].steer && queue.messages[0].attachments == 1);
     ui.shot("queued");
     ui.click("edit-unread-0");
     ui.wait_until("the steer back in the composer", |window, _, _| {
@@ -6161,7 +6168,7 @@ fn a_steer_the_provider_took_offers_no_withdraw() {
         tui_job: TuiJob::Running,
         ..Script::default()
     };
-    let mut ui = Harness::start_with("steer-taken", script, &[]);
+    let mut ui = Harness::start_before_kept_steers("steer-taken", script, &[]);
     ui.wait_until("the running job", |window, _, _| {
         is_visible(window, "session-local-tui-1")
     });

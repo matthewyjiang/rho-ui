@@ -467,6 +467,44 @@ fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
     assert_eq!(remote.steers("old"), []);
 }
 
+/// A steer whose answer the link lost is Rho's by then. Taken back elsewhere
+/// before the link returns, it is not sent again: it goes back in the box.
+#[test]
+fn a_steer_taken_back_elsewhere_while_the_link_was_down_stays_unsent() {
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect-steer", Script::default());
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    remote.hold(Answers::PromptAnswers);
+    ui.send("Wait for the tests");
+    ui.wait_until("the steer taken", |_, _, _| {
+        remote.waiting(Answers::PromptAnswers) == 1
+    });
+    let turn = ui.session().queue().messages[0].turn.clone();
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    remote.release(Answers::PromptAnswers);
+    let removed = futures::executor::block_on(async {
+        let (daemon, _events) = Daemon::connect(remote.target()).await.expect("connects");
+        daemon.remove_queued(&SessionId::from("old"), &turn).await
+    });
+    assert_eq!(removed, Ok(rho_ui_core::Unqueued::Removed));
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the steer back in the box",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            ui.composer_text() == "Wait for the tests"
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(ui.session().queue().messages, []);
+    assert_eq!(remote.steers("old").len(), 1, "it went once");
+    assert_eq!(ui.label("unread-0"), None);
+}
+
 /// The sidebar follows a remote machine's jobs on the connection that took
 /// over from a stalled one: a turn that ends after the take-over leaves
 /// its row, where a feed left on the stalled connection would keep it

@@ -1771,8 +1771,18 @@ impl Session {
         if !attached.observed || !answer.missing.is_empty() {
             self.missing_hooks = answer.missing;
         }
-        self.queue = answer.queue.map_or_default(MessageQueue::from_wire);
         let response = answer.response;
+        // A new stream is a new daemon, or the session reloaded: a turn
+        // that was under way lost the steers it had not read, and what it
+        // had of those the daemon keeps is told anew.
+        let was = self.stream.as_ref();
+        if was.is_some_and(|was| *was != response.stream) {
+            self.drop_steers();
+            self.early_steers.clear();
+            self.early_deliveries.clear();
+        }
+        self.queue = answer.queue.map_or_default(MessageQueue::from_wire);
+        self.settle_queue();
         let continuity = match rewind {
             None => Continuity::Kept,
             Some(mark) => {
@@ -1785,15 +1795,6 @@ impl Session {
                 }
             }
         };
-        // A new stream is a new daemon, or the session reloaded: a turn
-        // that was under way lost the steers it had not read.
-        if self
-            .stream
-            .as_ref()
-            .is_some_and(|was| *was != response.stream)
-        {
-            self.drop_steers();
-        }
         self.stream = Some(response.stream);
         self.workspace = Some(response.workspace);
         if response.title.is_some() {
@@ -2346,9 +2347,22 @@ impl Session {
         self.state.is_busy() || self.ended_turn.as_ref() != ended
     }
 
-    /// The messages the daemon keeps for turns of their own.
+    /// The messages the daemon keeps, for turns of their own or for the turn
+    /// under way to read.
     pub fn queue(&self) -> &MessageQueue {
         &self.queue
+    }
+
+    /// Drops what the conversation has by now from the queue: the daemon
+    /// shows a message that the turn read, as a steer named by the turn that
+    /// message would have started, before it says that it left the queue.
+    fn settle_queue(&mut self) {
+        let names = |ids: &[SteerId], turn: &TurnId| ids.iter().any(|id| id.0 == turn.0);
+        let messages = &mut self.queue.messages;
+        messages.retain(|message| !names(&self.early_steers, &message.turn));
+        for message in messages {
+            message.delivered = names(&self.early_deliveries, &message.turn);
+        }
     }
 
     /// Holds `prompt`, a message sent while a turn was under way that the
@@ -2467,11 +2481,21 @@ impl Session {
     /// changes no entry, so it returns `None` for [`Self::apply_change`].
     fn steer_delivered(&mut self, id: &rho_protocol::SteerId) -> Option<usize> {
         let id = SteerId(id.as_str().to_owned());
-        match self.steers.iter_mut().find(|steer| steer.id == id) {
-            Some(steer) => steer.delivered = true,
-            None => self.early_deliveries.push(id),
+        if let Some(steer) = self.steers.iter_mut().find(|steer| steer.id == id) {
+            steer.delivered = true;
+        } else {
+            self.early_deliveries.push(id);
+            self.settle_queue();
         }
         None
+    }
+
+    /// Steer `id` reached the conversation.
+    fn steer_applied(&mut self, id: SteerId) {
+        if self.withdraw_steer(&id).is_none() {
+            self.early_steers.push(id);
+            self.settle_queue();
+        }
     }
 
     /// Forgets pending steer `id`, once the daemon withdrew it, and returns
@@ -2684,10 +2708,7 @@ impl Session {
             } => {
                 let is_steer = steer.is_some();
                 if let Some(steer) = steer {
-                    let steer = SteerId(steer.as_str().to_owned());
-                    if self.withdraw_steer(&steer).is_none() {
-                        self.early_steers.push(steer);
-                    }
+                    self.steer_applied(SteerId(steer.as_str().to_owned()));
                 }
                 Some(self.put_user(UserMessage {
                     id: message.as_str().to_owned(),
@@ -2793,7 +2814,10 @@ impl Session {
             SessionEvent::Agent { id } => self.agent = Some(id),
             SessionEvent::Activity { state } => self.activity = state,
             SessionEvent::Suggestion { text } => self.suggestion = text,
-            SessionEvent::Queue(queue) => self.queue = MessageQueue::from_wire(*queue),
+            SessionEvent::Queue(queue) => {
+                self.queue = MessageQueue::from_wire(*queue);
+                self.settle_queue();
+            }
             SessionEvent::StartedSessionsSource(source) => {
                 self.started_source = source.session.map(|session| StartedSessionsSource {
                     session: session.into(),

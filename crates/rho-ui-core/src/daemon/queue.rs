@@ -2,18 +2,29 @@
 //! ([`crate::MessageQueue`]).
 
 use rho_protocol::{
-    methods, ContentBlock, QueueRemoval, SessionPromptAnswer, SessionQueueMessageParams,
+    methods, ContentBlock, QueueRemoval, SessionPromptAnswer, SessionPromptSentParams,
+    SessionQueueMessageParams,
 };
 
-use super::{Daemon, DaemonError, SessionId};
+use super::{Daemon, DaemonError, PromptKey, SessionId};
 use crate::{prompt::Prompt, session::TurnId};
+
+/// What a message sent while a turn runs does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum During {
+    /// The turn reads it, at its next model request.
+    Steer,
+    /// It waits for the turn's end.
+    Wait,
+}
 
 /// What the daemon did with a prompt it took.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompted {
     /// Its turn began.
     Began(TurnId),
-    /// It waits in the session's queue, under the turn it will start.
+    /// It waits in the session's queue, under the turn it will start if no
+    /// turn under way reads it first.
     Queued(TurnId),
 }
 
@@ -33,12 +44,33 @@ impl Prompted {
 pub enum Unqueued {
     /// It left the queue and never runs.
     Removed,
-    /// It had left the queue already: its turn began, or another client
-    /// took it out.
+    /// It had left the queue already: its turn began, the turn under way
+    /// read it, or another client took it out.
     Gone,
 }
 
 impl Daemon {
+    /// What became of the prompt named `key` in session `id`, sending
+    /// nothing; `None` if the daemon knows none, as once it was taken out of
+    /// the queue. It must name `prompt_retries`, as one that
+    /// [`crate::DaemonInfo::keeps_steers`] does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses, or the connection is gone.
+    pub async fn prompt_known(
+        &self,
+        id: &SessionId,
+        key: &PromptKey,
+    ) -> Result<Option<Prompted>, DaemonError> {
+        let params = SessionPromptSentParams::new(id.to_wire(), key.0.clone());
+        let result = self
+            .client
+            .request::<methods::SessionPromptSent>(&params)
+            .await?;
+        Ok(result.answer.as_ref().map(Prompted::from_wire))
+    }
+
     /// The message that waits as `turn` in session `id`'s queue, whole.
     ///
     /// # Errors

@@ -11,19 +11,19 @@ use std::{
 #[cfg(not(target_family = "wasm"))]
 use rho_protocol::UploadError;
 use rho_protocol::{
-    methods::{self, SessionPromptSentParams, UploadBudget, UploadLimit},
+    methods::{self, UploadBudget, UploadLimit},
     Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptQuery,
     SessionSteerParams, SessionSteerQuery, TurnOutcome,
 };
 
 use super::{hook_trust::OTHER_TRUST, Daemon, DaemonInfo, PromptKey, SessionId};
-use crate::{AttachedFile, Attachment, Prompt, Prompted, SteerId, TurnId};
+use crate::{AttachedFile, Attachment, During, Prompt, Prompted, SteerId, TurnId};
 
 /// What the person chose to send, before transfer starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadAction {
-    /// Begin a turn.
-    Prompt,
+    /// Begin a turn, or join a busy session's queue.
+    Prompt(During),
     /// Stage input only in the named turn.
     Steer(TurnId),
 }
@@ -255,7 +255,9 @@ impl Daemon {
         let message = Prompt::new(text, attachments);
         let key = PromptKey::generate();
         let request = match action {
-            UploadAction::Prompt => Request::Prompt(self.prompt_query(id, message.to_wire(), &key)),
+            UploadAction::Prompt(during) => {
+                Request::Prompt(self.prompt_query(id, message.to_wire(), &key, during))
+            }
             UploadAction::Steer(turn) => {
                 let mut query = SessionSteerQuery::new(
                     SessionSteerParams {
@@ -344,18 +346,12 @@ impl Daemon {
             .idempotency_key
             .clone()
             .ok_or(RemoteSendError::Unsupported)?;
-        let params = SessionPromptSentParams::new(id.to_wire(), key);
-        let result = self
-            .client
-            .request::<methods::SessionPromptSent>(&params)
-            .await
-            .map_err(|error| match super::DaemonError::from(error) {
-                super::DaemonError::Closed | super::DaemonError::Stopping(_) => {
-                    RemoteSendError::Interrupted
-                }
-                _ => RemoteSendError::Uncertain,
-            })?;
-        Ok(result.answer.as_ref().map(Prompted::from_wire))
+        (self.prompt_known(id, &PromptKey(key)).await).map_err(|error| match error {
+            super::DaemonError::Closed | super::DaemonError::Stopping(_) => {
+                RemoteSendError::Interrupted
+            }
+            _ => RemoteSendError::Uncertain,
+        })
     }
 }
 

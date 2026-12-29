@@ -1,17 +1,24 @@
-//! The messages that wait in the daemon's queue for a turn of their own:
-//! every client that shows the session has them ([`super::unread`]). Each can
-//! be edited, which takes it out of the queue into the composer, or removed.
+//! The messages that wait in the daemon's queue, for the turn under way to
+//! read ([`QueuedMessage::steer`]) or for a turn of their own: every client
+//! that shows the session has them ([`super::unread`]). Each can be edited,
+//! which takes it out of the queue into the composer, or removed.
 //!
-//! After the user stops a turn the queue is held. Its first message then
-//! goes into the composer, if that is empty and the person wrote it; the
-//! rest follow whatever is sent next, as in rho's terminal UI.
+//! After the user stops a turn the queue is held. The person's messages the
+//! turn was to read, and didn't, then all go into the composer. With none of
+//! those, the first message does, if the composer is empty and the person
+//! wrote it. The rest follow whatever is sent next.
 
 use std::rc::Rc;
 
 use gpui_kit::{App, Context, Window};
-use rho_ui_core::{DaemonError, RunState, TurnId, Unqueued};
+use rho_ui_core::{DaemonError, Prompt, QueuedMessage, RunState, TurnId, Unqueued};
 
 use super::{side_chat::Discarding, SessionView};
+
+/// Whether the connection went before rho said what it did.
+fn is_lost(answer: &Result<Unqueued, DaemonError>) -> bool {
+    matches!(answer, Err(DaemonError::Closed | DaemonError::Stopping(_)))
+}
 
 impl SessionView {
     /// Whether a message sent now would wait in the daemon's queue behind
@@ -32,9 +39,9 @@ impl SessionView {
         self.turn_runs() && self.holds() && self.daemon.info().keeps_queue()
     }
 
-    /// Steers a turn that completed never read go as a message, as the
-    /// person may have walked away. After any other end, or a stop that came
-    /// as it completed, they go back in the composer.
+    /// For a daemon that keeps no steers: those a completed turn never read go
+    /// as a message, as the person may have walked away. After any other end,
+    /// or a stop that came as it completed, they go back in the composer.
     pub(super) fn send_unread_steers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let goes = self.daemon.info().keeps_queue()
             && self.stopped.is_none()
@@ -48,9 +55,9 @@ impl SessionView {
         }
     }
 
-    /// Once the turn the user stopped here has ended, takes the first
-    /// message that waits into the composer.
-    pub(super) fn take_back_first(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Once the turn the user stopped here has ended, takes what it didn't
+    /// read into the composer, or else the first message that waits.
+    pub(super) fn take_back_stopped(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(stopped) = &self.stopped else {
             return;
         };
@@ -69,57 +76,104 @@ impl SessionView {
             return;
         }
         self.stopped = None;
+        let own = |message: &&QueuedMessage| message.from.is_none();
+        let turn = |message: &QueuedMessage| message.turn.clone();
+        let unread = queue.messages.iter().filter(|message| message.steer);
+        let mut turns: Vec<_> = unread.filter(own).map(turn).collect();
         let free = self.composer.read(cx).is_empty(cx)
             && self.outgoing.is_none()
             && self.in_flight.is_empty();
-        let own = first.filter(|message| free && message.from.is_none());
-        if let Some(turn) = own.map(|message| message.turn.clone()) {
-            self.edit_queued(turn, window, cx);
+        if turns.is_empty() && free {
+            turns.extend(first.filter(own).map(turn));
         }
+        self.edit_queued(turns, window, cx);
     }
 
-    /// Moves the message that waits as `turn` into the composer. It is
-    /// kept here before it leaves the queue, so a crash can't lose it.
+    /// Moves the messages that wait as `turns` into the composer, together.
+    /// Each is kept here before it leaves the queue, so a crash can't lose
+    /// it.
     pub(super) fn edit_queued(
         &mut self,
-        turn: TurnId,
+        turns: Vec<TurnId>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if turns.is_empty() {
+            return;
+        }
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let message = match daemon.read_queued(&id, &turn).await {
-                Ok(message) => Rc::new(message),
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| this.not_unqueued(&turn, &error, cx));
-                    return;
-                }
-            };
-            let kept = Rc::clone(&message);
-            if (this.update(cx, |this, _| this.in_flight.push(kept))).is_err() {
-                return;
-            }
-            let removed = daemon.remove_queued(&id, &turn).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.finish_message(&message) {
-                    return;
-                }
-                let message = Rc::unwrap_or_clone(message);
-                match removed {
-                    Ok(Unqueued::Removed) => this.give_back(message, window, cx),
-                    // Its turn shows it, or whoever took it has it.
-                    Ok(Unqueued::Gone) => {}
-                    Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
-                        this.give_back(message, window, cx);
-                        this.warn_maybe_sent(cx);
+            let mut taken = Vec::new();
+            for turn in turns {
+                let here = this.read_with(cx, |this, _| this.whole_queued(&turn));
+                let read = match here {
+                    Ok(Some(message)) => Ok(message),
+                    Ok(None) => daemon.read_queued(&id, &turn).await,
+                    Err(_) => return,
+                };
+                let message = match read {
+                    Ok(message) => Rc::new(message),
+                    Err(error) => {
+                        let _ = this.update(cx, |this, cx| this.not_unqueued(&turn, &error, cx));
+                        continue;
                     }
-                    Err(error) => this.not_unqueued(&turn, &error, cx),
+                };
+                let kept = Rc::clone(&message);
+                if (this.update(cx, |this, _| this.in_flight.push(kept))).is_err() {
+                    return;
                 }
-                cx.notify();
-            });
+                let removed = daemon.remove_queued(&id, &turn).await;
+                // The rest still wait, for a later connection to show.
+                let lost = is_lost(&removed);
+                taken.push((turn, message, removed));
+                if lost {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| this.took(taken, window, cx));
         })
         .detach();
+    }
+
+    /// Puts the messages that left the queue in the composer, of those in
+    /// `asked`, each with its turn and what rho answered.
+    fn took(
+        &mut self,
+        asked: Vec<(TurnId, Rc<Prompt>, Result<Unqueued, DaemonError>)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut unanswered = false;
+        let mut all: Option<Prompt> = None;
+        for (turn, message, removed) in asked {
+            // One no longer kept went back already.
+            if !self.finish_message(&message) {
+                continue;
+            }
+            match removed {
+                // A turn shows it, or whoever took it has it.
+                Ok(Unqueued::Gone) => continue,
+                Ok(Unqueued::Removed) => {}
+                Err(_) if is_lost(&removed) => unanswered = true,
+                Err(error) => {
+                    self.not_unqueued(&turn, &error, cx);
+                    continue;
+                }
+            }
+            let message = Rc::unwrap_or_clone(message);
+            match &mut all {
+                Some(all) => all.append(message),
+                None => all = Some(message),
+            }
+        }
+        if let Some(all) = all {
+            self.give_back(all, window, cx);
+            if unanswered {
+                self.warn_maybe_sent(cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn remove_queued(&self, turn: TurnId, cx: &mut Context<'_, Self>) {

@@ -12,12 +12,12 @@
 //!
 //! While a turn runs, whoever started it, the composer steers it: Enter adds
 //! the message, with its attachments, to the turn's next model request, and
-//! it waits above the box until the model reads it. A message the turn
+//! it waits above the box until the model reads it, kept in the session's
+//! queue by a daemon that keeps steers ([`queue`]). A message the turn
 //! can't take, as one sent just as the daemon began a turn of its own to
 //! deliver background work, waits above the box too, and goes as a prompt
 //! once that turn ends. So does one the user sends for after the turn. The
-//! daemon keeps these in the session's queue ([`queue`]); for a daemon
-//! from before it, the view holds one ([`Session::hold`]), and so does a
+//! daemon keeps these in the queue too; for a daemon from before it, the view holds one ([`Session::hold`]), and so does a
 //! message with attachments for a daemon whose steers carry text alone, and
 //! any message after one waiting, which would otherwise overtake it.
 //!
@@ -122,10 +122,10 @@ use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
     BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
-    Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef,
-    PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime, Session, SessionId,
-    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
-    TurnInstant, TurnState, Unsteered, UploadAction,
+    Delay, During, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
+    ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime, Session,
+    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
+    TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
 };
 
 use self::back::Back;
@@ -308,14 +308,6 @@ enum StoppingTurn {
     Named(TurnId),
 }
 
-/// What a message sent while a turn runs does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum During {
-    Steer,
-    /// It waits for the turn's end.
-    Wait,
-}
-
 /// When a message was sent, for one its turn may turn away.
 struct SentAt {
     /// The turn that had ended last ([`Session::ended_turn`]).
@@ -341,6 +333,8 @@ enum Outgoing {
 /// A prompt the daemon has yet to say it took.
 struct Unsent {
     prompt: Prompt,
+    /// What it does if a turn runs.
+    during: During,
     /// Names every try of it, so that the daemon runs it once.
     key: PromptKey,
     /// When the user sent it.
@@ -357,9 +351,10 @@ struct Unsent {
 
 impl Unsent {
     /// `prompt`, sent now and not tried yet.
-    fn new(prompt: Prompt, cx: &App) -> Self {
+    fn new(prompt: Prompt, during: During, cx: &App) -> Self {
         Self {
             prompt,
+            during,
             key: PromptKey::generate(),
             since: cx.background_executor().now(),
             tried: false,
@@ -1951,7 +1946,11 @@ impl SessionView {
     ) {
         let asked = !self.session.inputs().is_empty();
         let replay = self.session.is_replaying();
+        let waited = self.session.queue().messages.len();
         let changed = self.session.apply(update);
+        if self.session.queue().messages.len() != waited {
+            self.queue_changed(cx);
+        }
         let building = matches!(self.loading, Loading::Ready);
         // A saved session's history goes into the session alone, with no
         // redraw per event; the event that catches up builds the
@@ -2552,7 +2551,7 @@ impl SessionView {
             }
         }
         self.send_held(window, cx);
-        self.take_back_first(window, cx);
+        self.take_back_stopped(window, cx);
         self.discard_when_idle(cx);
         self.read_rail_tree(cx);
         if self.holds() {
@@ -2845,7 +2844,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.send_prompt(Unsent::new(prompt, cx), window, cx);
+        self.send_prompt(Unsent::new(prompt, During::Wait, cx), window, cx);
     }
 
     /// Sends the prompt that waits for an attach or the settings to be
@@ -2887,10 +2886,8 @@ impl SessionView {
             || self.waits_on_settings(cx)
     }
 
-    /// Tries `message`. A try that reached
-    /// a daemon that was stopping, or a connection that ended, waits to go
-    /// again (see [`Outgoing::Waiting`]), as one sent while a settings
-    /// change waits does; one the daemon refused goes back in the composer.
+    /// Sends `message`, once a settings change that waits and its uploads let
+    /// it go.
     fn send_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.in_channel() {
             return self.return_channel_message(message, window, cx);
@@ -2901,11 +2898,21 @@ impl SessionView {
             return;
         }
         if self.needs_upload(&message.prompt) {
-            self.start_upload(message.prompt, UploadAction::Prompt, window, cx);
+            let action = UploadAction::Prompt(message.during);
+            self.start_upload(message.prompt, action, window, cx);
             return;
         }
+        self.try_prompt(message, window, cx);
+    }
+
+    /// Tries `message` now. A try that reached a daemon that was stopping, or
+    /// a connection that ended, waits to go again (see
+    /// [`Outgoing::Waiting`]); one the daemon refused goes back in the
+    /// composer.
+    fn try_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Unsent {
             prompt,
+            during,
             key,
             since,
             tried,
@@ -2914,7 +2921,7 @@ impl SessionView {
         } = message;
         let after = if tried { after } else { self.newest_message() };
         let prompt = Rc::new(prompt);
-        self.prompts_early(&prompt, after.clone());
+        self.prompts_early(&prompt, during, after.clone());
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         // What the user wants next is this, not what waits.
@@ -2928,7 +2935,13 @@ impl SessionView {
         let sent = self.sent_now();
         let attachments = self.attachments;
         cx.spawn_in(window, async move |this, cx| {
-            let result = daemon.prompt(&id, &prompt, &key).await;
+            // A steer that may have reached the daemon isn't sent again: it
+            // may have been taken back or stopped elsewhere since.
+            let result = if tried && during == During::Steer {
+                daemon.prompt_known(&id, &key).await
+            } else {
+                (daemon.prompt_during(&id, &prompt, &key, during).await).map(Some)
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 if !matches!(&this.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, &prompt)) { return; }
                 this.outgoing = None;
@@ -2938,13 +2951,21 @@ impl SessionView {
                     this.stopping_turn = None;
                 }
                 let waits = this.goes_again(&result, sent.stops);
-                this.took_early(&prompt, &result);
+                if let Ok(Some(Prompted::Began(turn) | Prompted::Queued(turn))) = &result {
+                    this.took_early(&prompt, turn);
+                }
                 let mut prompt = Rc::unwrap_or_clone(prompt);
-                if result.is_err() && !waits {
+                if !matches!(result, Ok(Some(_))) && !waits {
                     prompt = this.with_held(prompt);
                 }
                 match result {
-                    Ok(prompted) => {
+                    Ok(None) => {
+                        this.give_back(prompt, window, cx);
+                        if unanswered {
+                            this.warn_maybe_sent(cx);
+                        }
+                    }
+                    Ok(Some(prompted)) => {
                         // Of one tried before, the attach since and the
                         // events say whether its turn runs.
                         if let (Prompted::Began(turn), false) = (&prompted, tried) {
@@ -2974,6 +2995,7 @@ impl SessionView {
                     Err(error @ (DaemonError::Stopping(_) | DaemonError::Closed)) => {
                         let message = Unsent {
                             prompt,
+                            during,
                             key,
                             since,
                             tried: true,
@@ -3026,7 +3048,7 @@ impl SessionView {
 
     /// Whether a prompt with this `result` goes again by itself: not once
     /// the user stopped it, nor if nothing will follow the session by itself.
-    fn goes_again(&self, result: &Result<Prompted, DaemonError>, stops: usize) -> bool {
+    fn goes_again<T>(&self, result: &Result<T, DaemonError>, stops: usize) -> bool {
         matches!(result, Err(DaemonError::Stopping(_) | DaemonError::Closed))
             && stops == self.stops
             && !matches!(self.link, Link::Lost | Link::Refused(_))
@@ -3051,8 +3073,15 @@ impl SessionView {
     }
 
     /// Adds `steer` to the running turn. It shows as unread until the
-    /// model reads it; a refused steer goes back in the composer.
+    /// model reads it. The daemon keeps it until then, and would run it next
+    /// if the turn doesn't read it. So with a daemon that keeps none, or
+    /// behind a settings change that is still here, the view keeps it, and a
+    /// refused steer goes back in the composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.daemon.info().keeps_steers() && self.queues(cx) {
+            self.send_prompt(Unsent::new(steer, During::Steer, cx), window, cx);
+            return;
+        }
         if self.needs_upload(&steer) {
             if let Some(turn) = self.session.running_turn().cloned() {
                 self.start_upload(steer, UploadAction::Steer(turn), window, cx);

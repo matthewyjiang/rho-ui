@@ -1491,6 +1491,36 @@ fn a_steer_the_provider_took_cannot_be_withdrawn() {
     );
 }
 
+/// A daemon killed before the provider's request ended lists a steer that the
+/// provider had already taken as unread again. It can be taken back then.
+#[test]
+fn a_new_daemon_says_anew_which_steers_were_taken() {
+    let attach = |stream: &str| {
+        let mut attached = attach_response(JobState::Running, 0);
+        attached.answer.response.stream = StreamId::new(stream);
+        let steer = rho_protocol::methods::QueuedMessage::new(
+            rho_protocol::TurnId::new("t2"),
+            "use tabs",
+            0,
+            None,
+        );
+        let queue = rho_protocol::methods::SessionQueue::new(false, vec![steer.steering()], None);
+        *attached.answer = attached.answer.with_queue(queue);
+        attached
+    };
+    let delivered = |session: &Session| session.queue().messages[0].delivered;
+    let mut session = session();
+    session.attached(attach("before"));
+    session.apply(update(json!({"type": "steering_delivered", "id": "t2"})));
+    assert!(delivered(&session), "the provider has it");
+    session.reattach();
+    session.attached(attach("before"));
+    assert!(delivered(&session), "the same daemon says no more of it");
+    session.reattach();
+    session.attached(attach("after"));
+    assert!(!delivered(&session));
+}
+
 /// A steer's answer can arrive after its whole turn. One the model read
 /// must not come back as dropped, and one it never read must not wait on.
 #[test]

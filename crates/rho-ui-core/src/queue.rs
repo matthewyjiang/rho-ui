@@ -1,6 +1,6 @@
 //! A session's queue: the messages sent while it was busy, which the
-//! daemon keeps and runs in order, each as a turn of its own, whether or
-//! not a client is connected ([`crate::DaemonInfo::keeps_queue`]). Every
+//! daemon keeps and runs in order, each as a turn of its own or as part of
+//! the one under way, whether or not a client is connected ([`crate::DaemonInfo::keeps_queue`]). Every
 //! client gets the whole list at each change.
 
 use rho_protocol::SessionQueue;
@@ -30,6 +30,12 @@ pub struct QueuedMessage {
     pub attachments: u32,
     /// Who sent it, when the person did not.
     pub from: Option<Origin>,
+    /// Whether the turn under way is to read it, at its next model request
+    /// ([`crate::During::Steer`]).
+    pub steer: bool,
+    /// Whether the provider took it for the turn under way: it can no longer
+    /// be taken out, and reaches the conversation shortly.
+    pub delivered: bool,
 }
 
 impl MessageQueue {
@@ -39,6 +45,8 @@ impl MessageQueue {
             text: message.text,
             attachments: message.attachments,
             from: message.from.map(Origin::from_wire),
+            steer: message.steer,
+            delivered: false,
         });
         Self {
             held: queue.held,
