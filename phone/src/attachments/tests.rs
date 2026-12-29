@@ -220,6 +220,8 @@ fn Resend() -> impl IntoElement {
         ))
         .child(text(move || {
             if !open.busy.get()
+                && !open.attachments.loading()
+                && open.attachments.editing_uncertain()
                 && open.draft.get() == "Check the map"
                 && machine.with(|m| m.prompts("atlas")) == 0
             {
@@ -278,7 +280,11 @@ fn files_count_original_sizes_and_report_a_single_excess_byte() {
 /// A renamed photo we can't normalize must not fall back to a verbatim file upload.
 #[test]
 fn unsupported_photos_do_not_bypass_metadata_removal() {
-    for data in [b"II*\0\x08\0\0\0".as_slice(), b"\0\0\0\x18ftypheic"] {
+    for data in [
+        b"II*\0\x08\0\0\0".as_slice(),
+        b"\0\0\0\x18ftypheic",
+        b"BM\0\0\0\0",
+    ] {
         let file = PickedFile::new("map.bin", "application/octet-stream", data.to_vec().into());
         assert!(super::prepare(Source::Files, &file).is_err());
     }

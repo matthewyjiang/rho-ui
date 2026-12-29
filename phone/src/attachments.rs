@@ -58,7 +58,7 @@ fn over(size: u64, limit: u64) -> String {
 }
 
 fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
-    use ::image::ImageFormat::{Avif, Gif, Jpeg, Png, Tiff, WebP};
+    use ::image::ImageFormat::{Gif, Jpeg, Png, WebP};
 
     let limits = attachment_limits();
     if file.status != PickedStatus::Read {
@@ -76,12 +76,10 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
     } else {
         0
     };
+    let format = ::image::guess_format(&file.data).ok();
     if matches!(source, Source::Files)
         && !file.mime.starts_with("image/")
-        && !matches!(
-            ::image::guess_format(&file.data),
-            Ok(Gif | Jpeg | Png | WebP | Tiff | Avif)
-        )
+        && !matches!(format, Some(Gif | Jpeg | Png | WebP))
     {
         if matches!(
             file.data.get(4..12),
@@ -93,6 +91,9 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
             .ok()
             .filter(|s| !s.contains('\0') && s.len() as u64 <= limits.resource_text_bytes)
         else {
+            if format.is_some() {
+                return Err("unsupported picture".into());
+            }
             return Ok(Item::File(file.clone()));
         };
         let name = &file.name;
