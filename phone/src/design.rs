@@ -2,6 +2,10 @@
 
 use nsh_core::prelude::*;
 
+pub(crate) fn clock(at: chrono::DateTime<chrono::Local>) -> String {
+    at.format("%-I:%M %p").to_string()
+}
+
 pub(crate) const SWAP_MS: f32 = 160.0;
 pub(crate) const SEND_RISE: f32 = 36.0;
 pub(crate) const REPLY_RISE: f32 = 8.0;

@@ -508,6 +508,13 @@ mod tests {
                         mentions: String::new(),
                         arrived: false,
                     },
+                    BotChatRow::Post {
+                        at: None,
+                        entry: 3,
+                        text: "[Forecast](https://example.org/weather)".into(),
+                        mentions: String::new(),
+                        arrived: false,
+                    },
                     BotChatRow::Ending {
                         entry: 2,
                         text: "Stopped".into(),
@@ -621,6 +628,22 @@ mod tests {
         app.wait_until("clipboard", std::time::Duration::from_secs(5), |screen| {
             screen.clipboard() == Some("Clear skies")
         })
+    }
+
+    #[test]
+    fn links_and_selection_do_not_toggle_copy() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
+        app.wait_for("text:Forecast")?;
+        app.drag(
+            "text:Clear skies",
+            point(px(-32.), px(0.)),
+            nsh_testing::DragOptions::default().hold(std::time::Duration::from_secs(1)),
+        )?;
+        assert!(!app.screen().matches("text:Copy")?);
+        app.press("text:Forecast >> nth=1")?;
+        assert!(!app.screen().matches("text:Copy")?);
+        assert_eq!(app.screen().opened_urls(), ["https://example.org/weather"]);
+        Ok(())
     }
 
     #[test]

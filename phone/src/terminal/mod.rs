@@ -246,7 +246,7 @@ fn opened_at(seconds: u64) -> Option<String> {
     let opened = DateTime::from_timestamp(seconds.try_into().ok()?, 0)?.with_timezone(&Local);
     let today = Local::now().date_naive();
     Some(if opened.date_naive() == today {
-        opened.format("%-I:%M %p").to_string()
+        crate::design::clock(opened)
     } else if Some(opened.date_naive()) == today.pred_opt() {
         "Yesterday".to_owned()
     } else {

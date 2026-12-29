@@ -482,6 +482,7 @@ fn bubble(markdown: String) -> impl IntoElement {
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
     text_view()
         .markdown(markdown)
+        .links(nsh_base::TextViewLinks::Open)
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
             ..Default::default()
@@ -495,6 +496,7 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
     text_view()
         .markdown(markdown)
+        .links(nsh_base::TextViewLinks::Open)
         .selectable(true)
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),

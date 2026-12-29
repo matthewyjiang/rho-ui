@@ -1,7 +1,6 @@
 //! A conversation message with actions below it, never over the text.
 use std::time::SystemTime;
 
-use chrono::{DateTime, Local};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -62,7 +61,7 @@ pub(crate) fn message(
                 .items_center()
                 .gap(SIBLING)
                 .children(at.map(|at| {
-                    text(DateTime::<Local>::from(at).format("%H:%M").to_string())
+                    text(crate::design::clock(at.into()))
                         .text_size(XSMALL)
                         .text_color(quiet)
                 }))
