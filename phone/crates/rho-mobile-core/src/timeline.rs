@@ -9,6 +9,8 @@
 //! as entries arrive and older ones change: a fold the app keeps is keyed
 //! by it.
 
+mod events;
+
 use std::{
     ops::Range,
     time::{Duration, SystemTime},
@@ -458,6 +460,10 @@ pub enum TimelineRow {
         /// What titles it: its run, or the call that started it, in one
         /// line.
         label: String,
+        /// How the run ended, or whether it still runs. Absent for a session start.
+        status: Option<ToolState>,
+        /// The returned report, when available.
+        result: Option<String>,
     },
     /// The daemon began a turn of its own, as to give the model background
     /// work's result or a subagent's: it opens that turn, as a prompt
@@ -467,6 +473,8 @@ pub enum TimelineRow {
         entry: u32,
         /// How many subagents' results began it.
         returned: u32,
+        /// The agents whose work resumed the turn.
+        labels: Vec<String>,
         /// Whether a card right above it says why rho went on, as a
         /// report does: it draws no line of its own, only its turn's
         /// header (rho-ui's `is_explained_wake`).
@@ -971,15 +979,8 @@ impl TimelineRow {
                 &entries[ix + 1..],
                 names,
             )),
-            Some(Entry::Child(child)) => Self::Child {
-                entry: at,
-                label: child.label().to_owned(),
-            },
-            Some(Entry::Wake(wake)) => Self::Wake {
-                entry: at,
-                returned: index(wake.children(entries).count()),
-                explained: explained(above, entries),
-            },
+            Some(Entry::Child(child)) => events::child(at, child),
+            Some(Entry::Wake(wake)) => events::wake(at, wake, entries, explained(above, entries)),
             Some(Entry::Surface(shown)) => Self::Surface {
                 entry: at,
                 surface: shown.surface().to_owned(),

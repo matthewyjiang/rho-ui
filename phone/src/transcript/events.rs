@@ -1,0 +1,350 @@
+use std::time::Duration;
+
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use rho_mobile_core::{
+    HandoffRow, HandoffStage, NoticeLine, NoticeTone, RunningTurn, TimelineRow, ToolState,
+    TurnDelay, Urgency, running_text, tokens_text,
+};
+
+use crate::design::{self, BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
+
+pub(super) fn working(turn: RunningTurn) -> AnyElement {
+    let label = match turn.delay {
+        None => "Working",
+        Some(TurnDelay::Queued) => "Queued",
+        Some(TurnDelay::Compacting) => "Compacting",
+        Some(TurnDelay::Retrying { .. }) => "Retrying",
+    };
+    let elapsed = move || running_text(turn.since.elapsed().unwrap_or_default());
+    let time = signal(elapsed());
+    let timer = set_interval(Duration::from_secs(1), move || time.set(elapsed()));
+    cleanup(move || timer.cancel());
+    view()
+        .flex_row()
+        .items_center()
+        .gap(SIBLING)
+        .child(icon(Icon::Think, 16., quiet))
+        .child(text(label).text_size(SMALL).text_color(quiet))
+        .child(text(move || time.get()).text_size(SMALL).text_color(quiet))
+        .into_element()
+}
+
+pub(super) fn news(lines: Vec<NoticeLine>, detail: Option<String>) -> AnyElement {
+    let title = view()
+        .items_center()
+        .children(lines.into_iter().map(|notice| {
+            let urgent = notice.urgency == Urgency::NeedsYou || notice.tone == NoticeTone::Error;
+            let tint = if urgent { design::removed } else { quiet };
+            let glyph = match notice.tone {
+                NoticeTone::Success => Icon::Check,
+                NoticeTone::Error => Icon::Failed,
+                _ if notice.is_process => Icon::Execute,
+                _ => Icon::Mark,
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap(SIBLING)
+                .child(icon(glyph, 16., tint))
+                .child(text(notice.text).text_size(SMALL).text_color(tint))
+        }));
+    let Some(detail) = detail else {
+        return title.into_element();
+    };
+    disclosure(title, detail, "notice")
+}
+
+fn disclosure(title: impl IntoElement, detail: String, id: &'static str) -> AnyElement {
+    let expanded = signal(false);
+    view()
+        .gap(SIBLING)
+        .child(
+            button()
+                .test_id(id)
+                .min_h(px(44.))
+                .active(|s| s.opacity(0.65))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(SIBLING)
+                .on_press(move || expanded.update(|v| *v = !*v))
+                .child(title)
+                .child(
+                    when(expanded, || icon(Icon::Open, 16., quiet))
+                        .otherwise(|| icon(Icon::Folded, 16., quiet)),
+                ),
+        )
+        .child(when(expanded, move || super::reply(detail.clone())))
+        .into_element()
+}
+
+pub(super) fn returned(labels: Vec<String>) -> AnyElement {
+    let label = match labels.as_slice() {
+        [] => "Rho continued on its own".into(),
+        [name] => format!("↳ {name} returned"),
+        names => format!("↳ {} returned", names.join(", ")),
+    };
+    view()
+        .items_center()
+        .child(text(label).text_size(SMALL).text_color(quiet))
+        .into_element()
+}
+
+pub(super) fn cards(rows: Vec<TimelineRow>) -> AnyElement {
+    let mut group = view()
+        .rounded(GROUP)
+        .px(GROUP)
+        .border_1()
+        .border_color(|| theme().border);
+    for (i, row) in rows.into_iter().enumerate() {
+        if let TimelineRow::Child {
+            label,
+            status,
+            result,
+            ..
+        } = row
+        {
+            if i > 0 {
+                group = group.child(view().h(px(1.)).bg(|| theme().border));
+            }
+            group = group.child(card(label, status, result));
+        }
+    }
+    group.into_element()
+}
+
+fn card(label: String, status: Option<ToolState>, result: Option<String>) -> AnyElement {
+    let mut heading = view().flex_row().items_center().gap(SIBLING).child(
+        text(label)
+            .flex_1()
+            .text_size(BODY)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink),
+    );
+    if let Some(status) = status {
+        let (label, tint): (_, fn() -> AdaptiveColor) = match status {
+            ToolState::Done => ("Done", design::added),
+            ToolState::Failed => ("Failed", design::removed),
+            ToolState::Cancelled => ("Stopped", quiet),
+            ToolState::Pending | ToolState::Running => ("Working", quiet),
+        };
+        heading = heading.child(text(label).text_size(SMALL).text_color(tint));
+    }
+    view()
+        .py(GROUP)
+        .gap(SIBLING)
+        .child(heading)
+        .children(result.map(|body| {
+            text(body)
+                .number_of_lines(2)
+                .text_size(SMALL)
+                .text_color(quiet)
+        }))
+        .into_element()
+}
+
+pub(super) fn rule(label: String) -> AnyElement {
+    let divider = || view().flex_1().h(px(1.)).bg(|| theme().border);
+    view()
+        .flex_row()
+        .items_center()
+        .gap(SIBLING)
+        .py(SIBLING)
+        .child(divider())
+        .child(text(label).text_size(SMALL).text_color(quiet))
+        .child(divider())
+        .into_element()
+}
+
+pub(super) fn handoff(row: HandoffRow) -> AnyElement {
+    let name = row.to.name;
+    match row.stage {
+        HandoffStage::Running => rule(format!("Handing off to {name}")),
+        HandoffStage::Failed { reason, .. } => {
+            super::line(Icon::Failed, format!("Handoff failed · {reason}")).into_element()
+        }
+        HandoffStage::Done { before, after, .. } => {
+            let change = match row.from {
+                Some(from) => format!("{} → {name}", from.name),
+                None => format!("Handed off to {name}"),
+            };
+            let seam = rule(format!(
+                "{change} · {} → {} tokens",
+                tokens_text(before),
+                tokens_text(after)
+            ));
+            let Some(summary) = row.summary.filter(|body| !body.trim().is_empty()) else {
+                return seam;
+            };
+            view()
+                .child(seam)
+                .child(disclosure(
+                    text("Summary").text_size(SMALL).text_color(quiet),
+                    summary,
+                    "handoff-summary",
+                ))
+                .into_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Open;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use rho_mobile_core::{
+        BotChat, BotChatRow, Client, ClientEvent, Composing, HandoffModel, Messaging, Resume,
+        SessionTimeline, SessionWriter, TimelineChange, TurnState,
+    };
+    use std::{sync::Arc, time::SystemTime};
+
+    #[component]
+    fn Events() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "work".into(),
+        );
+        open.messaging.set(Messaging::Direct);
+        let child = |status, result| TimelineRow::Child {
+            entry: 0,
+            label: "Review changes".into(),
+            status: Some(status),
+            result,
+        };
+        let replay = move || {
+            open.apply(ClientEvent::TimelineReplaced {
+                machine: "desk".into(),
+                session: "work".into(),
+                resume: Resume::Reset,
+                timeline: SessionTimeline {
+                    rows: vec![child(ToolState::Running, None)],
+                    turns: vec![],
+                    inputs: vec![],
+                    earlier: None,
+                    bot_chat: None,
+                    state: TurnState::Running {
+                        turn: RunningTurn {
+                            key: None,
+                            index: None,
+                            since: SystemTime::now(),
+                            delay: Some(TurnDelay::Queued),
+                        },
+                    },
+                    composing: Composing {
+                        queued: None,
+                        waiting: vec![],
+                        writer: SessionWriter::Person,
+                        agent: None,
+                        model: None,
+                        reasoning: None,
+                        context: None,
+                    },
+                },
+            })
+        };
+        replay();
+        let handoff = TimelineRow::Handoff(HandoffRow {
+            entry: 1,
+            from: None,
+            to: HandoffModel {
+                name: "Large".into(),
+                logo: None,
+            },
+            stage: HandoffStage::Done {
+                before: 800,
+                after: 100,
+                mode: None,
+            },
+            summary: Some("Private notes".into()),
+        });
+        view()
+            .flex_1()
+            .child(super::super::transcript(open, element_ref()))
+            .child(
+                button()
+                    .test_id("finish")
+                    .on_press(move || {
+                        open.apply(ClientEvent::TimelineChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            change: TimelineChange {
+                                rows_from: 0,
+                                rows: vec![child(ToolState::Done, Some("No clipping".into()))],
+                                truncated_entry: None,
+                                turns_from: 0,
+                                turns: vec![],
+                                bot_chat: None,
+                            },
+                        });
+                        open.apply(ClientEvent::TurnChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            state: TurnState::Idle,
+                        });
+                    })
+                    .child(text("Finish")),
+            )
+            .child(
+                button()
+                    .test_id("reset")
+                    .on_press(replay)
+                    .child(text("Replay")),
+            )
+            .child(
+                button()
+                    .test_id("chat")
+                    .on_press(move || {
+                        open.apply(ClientEvent::TimelineChanged {
+                            machine: "desk".into(),
+                            session: "work".into(),
+                            change: TimelineChange {
+                                rows_from: 0,
+                                rows: vec![handoff.clone()],
+                                truncated_entry: None,
+                                turns_from: 0,
+                                turns: vec![],
+                                bot_chat: Some(BotChat {
+                                    header: None,
+                                    activity: None,
+                                    rows: vec![BotChatRow::Detail {
+                                        row: handoff.clone(),
+                                    }],
+                                }),
+                            },
+                        });
+                    })
+                    .child(text("Chat")),
+            )
+    }
+
+    /// A bot shares its handoff marker, not the model's private summary.
+    #[test]
+    fn a_bot_handoff_never_offers_the_summary() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
+        app.wait_for("text:Queued")?;
+        app.press("id:chat")?;
+        app.wait_for("text:Handed off to Large · 800 → 100 tokens")?;
+        assert!(!app.screen().matches("id:handoff-summary")?);
+        assert!(!app.screen().matches("text:Private notes")?);
+        Ok(())
+    }
+
+    /// Finishing updates the mounted card and clears the live line. A replay
+    /// can reuse that same entry without inheriting the old result.
+    #[test]
+    fn a_returned_agent_updates_in_place_until_replay() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
+        app.wait_for("text:Queued")?;
+        app.press("id:finish")?;
+        app.wait_for("text:No clipping")?;
+        assert!(!app.screen().matches("text:Queued")?);
+        app.press("id:reset")?;
+        app.wait_for("text:Working")?;
+        assert!(!app.screen().matches("text:No clipping")?);
+        Ok(())
+    }
+}
