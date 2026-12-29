@@ -2355,6 +2355,18 @@ impl Session {
         &self.queue
     }
 
+    /// Whether this session saw the queued message start a turn or reach a
+    /// running one. A replay without steer IDs cannot confirm the latter.
+    pub fn took_queued(&self, turn: &TurnId) -> bool {
+        self.running_turn() == Some(turn)
+            || self.ended_turn() == Some(turn)
+            || self
+                .early_steers
+                .iter()
+                .chain(&self.early_deliveries)
+                .any(|id| id.0 == turn.0)
+    }
+
     /// Drops what the conversation has by now from the queue: the daemon
     /// shows a message that the turn read, as a steer named by the turn that
     /// message would have started, before it says that it left the queue.

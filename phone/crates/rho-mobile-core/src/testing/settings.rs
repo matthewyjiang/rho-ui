@@ -268,8 +268,7 @@ fn a_switch_held_across_suspend_runs_after_replay() {
             client.next_event().await,
             ClientEvent::TimelineReplaced { .. }
         ) {}
-        until(&client, |s| s.switching.is_none()).await;
-        assert_eq!(read(&client).model, to);
+        until(&client, |s| s.switching.is_none() && s.model == to).await;
     });
 }
 
