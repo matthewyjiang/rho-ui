@@ -258,6 +258,3 @@ fn decode_image(bytes: Vec<u8>, full: bool) -> Result<::image::RgbaImage, ImageE
     decoded.apply_orientation(orientation);
     Ok(decoded.into_rgba8())
 }
-
-#[cfg(test)]
-mod tests {}
