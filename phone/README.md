@@ -8,6 +8,8 @@ Result cards appear where the session sent them. Tap a button to reply. A waitin
 
 Tap the pencil on Home to start a session. Pick a recent project or browse to a folder, then choose whether to work there or in a new worktree. For a goal that spans several projects on the same machine, tap New lead. Send opens the session with your first message.
 
+Tap a picture in a message or a tool result to open it full screen. Pinch to zoom and drag to move around. In a bot chat, tool pictures stay in Details.
+
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
 With Rho 3.39 or later, the phone reconnects to its shells automatically. After restarting the app, opening a terminal resumes the most recent running shell in that folder. Terminals lists shells across folders on that machine. Tap × to end one. The machine can run ten kept shells and keeps the last 2 MiB of each shell’s output. A line in the terminal marks any missing output.

@@ -7,6 +7,7 @@ mod composer;
 mod design;
 mod draft;
 mod surfaces;
+mod images;
 
 mod live;
 mod machines;
