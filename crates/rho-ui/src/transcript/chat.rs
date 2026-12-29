@@ -1,8 +1,8 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
-//! and a box for each message it sent. What it did for
-//! that shows only with details; how a turn ended that gave no answer to
-//! someone who wrote always does, as does one cut short. Others' messages are
-//! drawn as they were typed, never as Markdown.
+//! and a box for each message it sent. What it did for that, and wrote
+//! without sending it, shows only with details; that a turn was cut short
+//! always does, as does in a channel that one gave no answer to someone who
+//! wrote. Others' messages are drawn as they were typed, never as Markdown.
 
 mod participant;
 
@@ -76,9 +76,6 @@ enum ChatRow {
     /// Said in it, by whomever, a surface to use, how what the bot asked for
     /// ended, or a handoff to another model.
     Said,
-    /// What the bot wrote last in a turn that gave no answer to its person,
-    /// who wrote in it: it shows in place of a message.
-    Unsent,
     /// A message on its way or refused, which shows with details alone.
     NotSent,
     /// What was done for the messages: likewise, and under the boxes.
@@ -89,9 +86,10 @@ enum ChatRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ending<'a> {
     Cut(&'a CutShort),
-    /// It sent nothing here, not even a reaction, though someone wrote. In a
-    /// private chat, with the entry of what it wrote last, if anything.
-    Silent(Option<usize>),
+    /// It sent nothing, not even a reaction, though someone in the channel
+    /// wrote. In the private chat that is the bot's to decide: Rho reminded
+    /// it once.
+    Silent,
 }
 
 /// Whether someone wrote `entry` in the chat, or answered so on a surface.
@@ -360,8 +358,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row)?;
         let stays = self.is_plain_chat()
             || !self.timeline.folds_in_working(turn, row, entries)
-            || self.stays_told(row, entries)
-            || (self.chat.is_some() && self.chat_row(row, entries) == ChatRow::Unsent);
+            || self.stays_told(row, entries);
         (!stays).then_some(turn)
     }
 
@@ -392,15 +389,6 @@ impl Transcript {
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
             Entry::Tool(tool) if tool.sent().is_some() => ChatRow::Said,
-            Entry::Agent(_) => {
-                let turn = self.timeline.turn_of(row);
-                let ending = turn.and_then(|turn| self.ending(turn, entries));
-                if ending == Some(Ending::Silent(Some(ix))) {
-                    ChatRow::Unsent
-                } else {
-                    ChatRow::Detail
-                }
-            }
             _ => ChatRow::Detail,
         }
     }
@@ -415,40 +403,32 @@ impl Transcript {
         matches!(ending, Some(Ending::Cut(cut)) if self.boxed.as_ref() == Some(cut))
     }
 
-    /// How the daemon's turn that `turn` is of ended, if not well.
+    /// How the daemon's turn that `turn` is of ended, if not well: said under
+    /// the last that joined it.
     fn ending<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<Ending<'a>> {
         let chat = self.chat.as_ref()?;
         let joined = self.timeline.joined(turn, entries);
-        let last = joined.end.checked_sub(1)?;
-        if let Some(cut) = self.timeline.cut_short(last, entries) {
+        if joined.end != turn + 1 {
+            return None;
+        }
+        if let Some(cut) = self.timeline.cut_short(turn, entries) {
             return Some(Ending::Cut(cut));
         }
         // It may have begun, and sent something, in older history.
         let is_whole = joined.start > 0 || self.older == super::Older::None;
-        if !is_whole
-            || !self.timeline.is_answered(last, entries)
+        if chat.private
+            || !is_whole
+            || !self.timeline.is_answered(turn, entries)
             // Nobody here waits for an answer of a turn that Rho or a
             // session began: what the bot wrote is a note of its own.
-            || !self.asked_here(last, entries)
+            || !self.asked_here(turn, entries)
         {
             return None;
         }
-        let mut ran = self.timeline.entries_of(joined);
-        let mut said = entries[ran.clone()].iter();
-        // A card is for the person alone.
-        let shown = |entry: &Entry| chat.private && matches!(entry, Entry::Surface(_));
-        let here = |entry| sent(entry).is_some_and(|post| post.destination.is_none());
-        let answers = |entry| here(entry) || reaction(entry).is_some() || shown(entry);
-        if said.clone().any(answers) {
-            return None;
-        }
-        let wrote = |ix: &usize| matches!(&entries[*ix], Entry::Agent(message) if !message.text().trim().is_empty());
-        let wrote = ran.rfind(wrote).filter(|_| chat.private);
-        match wrote {
-            // A post elsewhere is no answer, but says enough alone.
-            None if said.any(|entry| sent(entry).is_some()) => None,
-            wrote => Some(Ending::Silent(wrote)),
-        }
+        let mut ran = entries[self.timeline.entries_of(joined)].iter();
+        // A post elsewhere is no answer, but says enough alone.
+        let acted = ran.any(|entry| sent(entry).is_some() || reaction(entry).is_some());
+        (!acted).then_some(Ending::Silent)
     }
 
     /// Whether someone wrote in the daemon's turn that `turn` is of.
@@ -523,8 +503,7 @@ impl Transcript {
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
-        let row = place.row;
-        let Row::Message(ix) = *self.timeline.rows().get(row)? else {
+        let Row::Message(ix) = *self.timeline.rows().get(place.row)? else {
             return None;
         };
         match &entries[ix] {
@@ -537,14 +516,6 @@ impl Transcript {
                 Some(SentMessage::Failed(to)) => Some(self.render_undelivered(ix, tool, to, cx)),
                 None => Some(self.render_post(ix, tool, &handlers.copy_text, window, cx)),
             },
-            Entry::Agent(message) if self.chat_row(row, entries) == ChatRow::Unsent => {
-                Some(if place.ends_row {
-                    self.render_unsent(ix, message.arrived(), &handlers.copy_text, window, cx)
-                } else {
-                    // Its last part has it whole, in one box.
-                    div().into_any_element()
-                })
-            }
             Entry::Notice(notice) if notice.ends_bot_approval() => {
                 Some(self.render_work_ended(ix, notice, &handlers.open, cx))
             }
@@ -750,7 +721,7 @@ impl Transcript {
             ToolStatus::Done => {
                 // The call's last news is that it was sent.
                 let (ix, sent) = (self.ix(ix), tool.updated());
-                let bubble = Self::bot_box("post", ix, (body, None), sent, copy_text, window, cx);
+                let bubble = Self::post_box(ix, body, sent, copy_text, window, cx);
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };
@@ -797,39 +768,6 @@ impl Transcript {
             .into_any_element()
     }
 
-    /// Entry `ix`, at `row`: what the bot wrote and sent to nobody. That it
-    /// wasn't sent is of no use to its reader, so only the details say it.
-    fn render_unsent(
-        &self,
-        ix: usize,
-        arrived: Option<DateTime<Utc>>,
-        copy_text: &CopyText,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
-        let written = self.written(ix, cx);
-        let muted = cx.theme().muted_foreground;
-        let note = (!self.is_plain_chat()).then(|| {
-            note(
-                format!("unsent-{}-note", self.ix(ix)).into(),
-                Lucide::CircleMinus,
-                "Not sent as a message".to_owned(),
-                muted,
-            )
-            .into_any_element()
-        });
-        let ix = self.ix(ix);
-        Self::bot_box(
-            "unsent",
-            ix,
-            (written, note),
-            arrived,
-            copy_text,
-            window,
-            cx,
-        )
-    }
-
     /// The Markdown of entry `ix`, whole.
     pub(super) fn written(&self, ix: usize, cx: &App) -> gpui_kit::Div {
         let parts = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
@@ -848,35 +786,33 @@ impl Transcript {
             }))
     }
 
-    /// The box of `kind` message `ix`, the bot's, with `note` under it, and what
-    /// shows once it is reached for ([`more`]): in the room the bubble leaves
-    /// beside it, or on a phone's page on a line under it.
-    fn bot_box(
-        kind: &str,
+    /// The box of message `ix`, which the bot sent, with what shows once it is
+    /// reached for ([`more`]): in the room the bubble leaves beside it, or on a
+    /// phone's page on a line under it.
+    fn post_box(
         ix: Ix,
-        (body, note): (impl IntoElement, Option<AnyElement>),
+        body: impl IntoElement,
         arrived: Option<DateTime<Utc>>,
         copy_text: &CopyText,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let id = SharedString::from(format!("{kind}-{ix}"));
+        let id = SharedString::from(format!("post-{ix}"));
         let reach = Reach::new(MESSAGE_GROUP);
         let body = div()
             .id(SharedString::from(format!("{id}-text")))
             .test_support()
             .child(body);
-        let more = more(kind, ix, &reach, copy_text, None, arrived, cx);
+        let more = more("post", ix, &reach, copy_text, None, arrived, cx);
         let row = v_flex()
             .id(id.clone())
             .test_support()
             .w_full()
             .gap(space::PART);
         let row = match Room::of(window) {
-            Room::Sides => row.child(Self::reply(body, Some(more))).children(note),
+            Room::Sides => row.child(Self::reply(body, Some(more))),
             Room::Page => row
                 .child(Self::reply(body, None))
-                .children(note)
                 .mb(-REACH_LINE_IN_GAP)
                 .child(reach_line(more)),
         };
@@ -908,31 +844,18 @@ impl Transcript {
         )
     }
 
-    /// How `turn` ended, if [`Self::render_ending`] says so.
-    fn said_ending<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<Ending<'a>> {
-        // Under the last that joined it.
-        if self.timeline.joined(turn, entries).end != turn + 1 {
-            return None;
-        }
-        // What it wrote stands for an answer, unless a message came after.
-        self.ending(turn, entries).filter(|ending| {
-            !matches!(ending, Ending::Silent(Some(ix))
-                if self.timeline.entries_of(turn..turn + 1).contains(ix))
-        })
-    }
-
     /// Whether a plain chat shows nothing of `row`, nor under it.
     pub(super) fn is_left_out(&self, row: usize, entries: &[Entry]) -> bool {
         let ends = |turn: usize| {
-            self.ending_row(turn, entries) == Some(row) && self.said_ending(turn, entries).is_some()
+            self.ending_row(turn, entries) == Some(row) && self.ending(turn, entries).is_some()
         };
         self.is_plain_chat()
             && self.is_hidden(row, entries)
             && !self.timeline.turn_of(row).is_some_and(ends)
     }
 
-    /// Under [`Self::ending_row`] of `turn`: that it failed, stopped or sent
-    /// nothing.
+    /// Under [`Self::ending_row`] of `turn`: that it failed or stopped, or in
+    /// a channel sent nothing.
     pub(super) fn render_ending(
         &self,
         turn: usize,
@@ -942,8 +865,8 @@ impl Transcript {
         let theme = cx.theme();
         let id = SharedString::from(format!("ending-{}", self.turn_ix(turn)));
         let muted = theme.muted_foreground;
-        let (icon, said, color, whole) = match self.said_ending(turn, entries)? {
-            Ending::Silent(_) => {
+        let (icon, said, color, whole) = match self.ending(turn, entries)? {
+            Ending::Silent => {
                 let said = "Ended without an answer.".to_owned();
                 (Lucide::CircleMinus, said, muted, None)
             }

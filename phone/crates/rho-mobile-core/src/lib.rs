@@ -77,12 +77,12 @@ pub use snapshot::{
 };
 pub use start::{
     prompt_hint, start_title, Folders, ModelPick, NewSession, Opened, Project, RuntimeChoice,
-    StartChoices, Subfolder,
+    StartChoices, StartSettings, Subfolder,
 };
 pub use surface::{
     Surface, SurfaceButton, SurfaceChild, SurfaceEdit, SurfaceFailure, SurfaceField,
     SurfaceFieldKind, SurfaceInput, SurfaceLabel, SurfaceMoment, SurfaceMomentKind, SurfaceNode,
-    SurfaceOption, SurfaceTarget, SurfaceWidth,
+    SurfaceOption, SurfacePart, SurfaceState, SurfaceTarget, SurfaceWidth,
 };
 #[cfg(feature = "test-support")]
 pub use testing::{recorded_timeline, FakeDevice, FakeMachine};

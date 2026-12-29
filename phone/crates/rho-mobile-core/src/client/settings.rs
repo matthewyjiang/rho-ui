@@ -123,6 +123,7 @@ impl Open {
             .find(|m| m.provider == current.provider() && m.model == current.model())
             .cloned()
             .unwrap_or_else(|| ModelPick {
+                levels: Vec::new(),
                 provider: current.provider().to_owned(),
                 model: current.model().to_owned(),
                 label: choices

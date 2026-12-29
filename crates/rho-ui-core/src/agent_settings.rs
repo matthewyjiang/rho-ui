@@ -104,6 +104,36 @@ impl AgentSettings {
         }
     }
 
+    /// Permission mode new sessions inherit from the agent configuration.
+    pub fn permission_mode(&self) -> Option<crate::PermissionMode> {
+        match self.value(&SettingKey::new(crate::sync::PERMISSION_MODE)) {
+            Some(SettingValue::Text(mode)) => crate::PermissionMode::from_slug(mode),
+            _ => None,
+        }
+    }
+
+    /// The configured conversation model on Rho's own loop, if known.
+    pub fn conversation_model(&self) -> Option<crate::ModelRef> {
+        match self.value(&SettingKey::new(crate::CONVERSATION_MODEL)) {
+            Some(SettingValue::Model(ModelSelection::Rho { provider, model })) => {
+                Some(crate::ModelRef::new(provider, model))
+            }
+            _ => None,
+        }
+    }
+
+    /// Rho's model choices from the same read as these settings.
+    pub fn model_choices(&self) -> Vec<crate::ModelChoice> {
+        match self.models() {
+            ListedModels::Listed(list) => list
+                .models
+                .iter()
+                .map(crate::ModelChoice::from_wire)
+                .collect(),
+            ListedModels::Unsupported | ListedModels::Failed(_) => Vec::new(),
+        }
+    }
+
     /// The models a model setting may take, or why there are none.
     pub fn models(&self) -> &ListedModels {
         &self.models

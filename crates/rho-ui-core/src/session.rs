@@ -935,7 +935,7 @@ pub struct Notice {
     title: String,
     description: Option<String>,
     arrived: Option<DateTime<Utc>>,
-    /// Whether rho sent it as a card ([`Self::is_card`]).
+    /// Whether it tells news ([`Self::is_card`]).
     card: bool,
     /// What a notification card is about, typed, when rho says.
     notification: Option<Box<NotificationInfo>>,
@@ -988,6 +988,8 @@ impl Notice {
         arrived: Option<DateTime<Utc>>,
     ) -> Self {
         let bodies = Self::bodies(texts, shown, notification.as_deref());
+        let is_reminder = (notification.as_ref())
+            .is_some_and(|info| matches!(info.subject, NotificationSubject::Reminder));
         let tone = NoticeTone::from_wire(tone);
         let urgency = notification.as_ref().map_or_else(
             || Urgency::of_tone(tone),
@@ -999,7 +1001,7 @@ impl Notice {
             title,
             description: bodies.into_iter().find(|body| !body.is_empty()),
             arrived,
-            card: true,
+            card: !is_reminder,
             notification,
             absorbed: false,
         }
@@ -1039,10 +1041,10 @@ impl Notice {
         }
     }
 
-    /// Whether rho sent it as a card, which tells of something that
-    /// happened, such as the result that woke the session; not a plain
-    /// notice, the daemon's or rho-ui's own. Every rho sends a card as its
-    /// card event, typed notification or not.
+    /// Whether it tells of something that happened, such as the result that
+    /// woke the session, as every card of rho's does but its reminder to a
+    /// bot that it sent nothing: that comes within a turn, which goes on. A
+    /// plain notice, the daemon's or rho-ui's own, doesn't.
     pub fn is_card(&self) -> bool {
         self.card
     }
@@ -2745,7 +2747,7 @@ impl Session {
                 // A result delivered after the agent answered starts model
                 // work of its own: the next turn, or the rest of this one
                 // once the model reads it, which a replay can't tell apart.
-                if self.answered() || self.is_between_told_turns() {
+                if card.card && (self.answered() || self.is_between_told_turns()) {
                     self.unopen(arrived);
                 }
                 // Joined to its child's card, it changes that card.

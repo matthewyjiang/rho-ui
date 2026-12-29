@@ -37,7 +37,7 @@ use super::{
 
 /// A value the user entered on a surface and hasn't sent, for an app to save
 /// and put back ([`super::SurfaceStore::put_back`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entered {
     surface: String,
     #[serde(with = "place")]
@@ -51,6 +51,12 @@ pub struct Entered {
     asked: Option<Fingerprint>,
     #[serde(skip)]
     taken: bool,
+}
+
+impl std::fmt::Debug for Entered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entered").finish_non_exhaustive()
+    }
 }
 
 impl Entered {

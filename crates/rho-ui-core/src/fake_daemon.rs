@@ -509,7 +509,9 @@ pub use auth::{
 };
 pub use bot::{BotMethods, REFUSED_BOT_TOKEN};
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
-pub use cards::{FakeCard, FakeSubject, ANSWERED, CARDS, HOOKS_OFF, REPORTED, WORK_STARTED};
+pub use cards::{
+    FakeCard, FakeSubject, ANSWERED, CARDS, HOOKS_OFF, REMINDED, REPORTED, WORK_STARTED,
+};
 use config::FakeConfig;
 pub use config::{AgentCap, Compaction, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
@@ -4270,14 +4272,22 @@ impl FakeSession {
 
     /// Publishes `ui` call `id` in `status`, carrying the `messages` that
     /// show `surface`, as every update of a real daemon's call does.
-    fn ui(&mut self, id: &ToolCallId, status: ToolStatus, surface: &str, messages: Vec<Value>) {
+    fn ui(
+        &mut self,
+        id: &ToolCallId,
+        status: ToolStatus,
+        surface: &str,
+        messages: Vec<Value>,
+        answer: Option<Value>,
+    ) {
         let header = ToolHeader::call("ui", Some(surface.to_owned()));
         let mut content = vec![ToolContent::Surface {
             surface: surface.to_owned(),
             messages,
         }];
         if status == ToolStatus::Completed {
-            content.insert(0, text(&json!({"surfaceId": surface}).to_string()));
+            let result = answer.unwrap_or_else(|| json!({"surfaceId": surface}));
+            content.insert(0, text(&result.to_string()));
         }
         self.tool(
             id,

@@ -418,12 +418,7 @@ impl Onboarding {
             },
         };
         let opens_in = match loaded {
-            Some(Loaded::Ready(settings)) => {
-                match settings.value(&SettingKey::new("behavior.permission_mode")) {
-                    Some(SettingValue::Text(mode)) => PermissionMode::from_slug(mode),
-                    _ => None,
-                }
-            }
+            Some(Loaded::Ready(settings)) => settings.permission_mode(),
             None | Some(Loaded::Reading | Loaded::Failed(_)) => None,
         };
         let mode = reopened.and_then(|stuck| stuck.mode).or(opens_in);

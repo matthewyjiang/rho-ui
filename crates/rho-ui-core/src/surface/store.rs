@@ -87,7 +87,7 @@ impl PlacedSurface {
 
 /// What the user did on a surface, for the daemon:
 /// [`crate::Daemon::surface_action`] sends it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SurfaceAction {
     /// The surface, and the call it was drawn under when the user acted.
     pub(crate) shown: SurfaceRef,
@@ -95,6 +95,12 @@ pub struct SurfaceAction {
     pub(crate) data_model: Option<Value>,
     /// What the user entered that it carries, by place.
     pub(crate) carried: Vec<(Pointer, Value)>,
+}
+
+impl std::fmt::Debug for SurfaceAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurfaceAction").finish_non_exhaustive()
+    }
 }
 
 impl SurfaceAction {
@@ -118,7 +124,7 @@ pub struct Acted {
 }
 
 /// The surfaces of one session.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SurfaceStore {
     /// Made for the first surface shown: most sessions show none, and the
     /// first one made compiles the catalogs' schemas on the UI's thread.
@@ -137,6 +143,12 @@ pub struct SurfaceStore {
     unsent: Unsent,
     /// The surfaces shown or given values since [`Self::settle`].
     unsettled: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for SurfaceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurfaceStore").finish_non_exhaustive()
+    }
 }
 
 /// The surfaces of the session's calls.
@@ -251,6 +263,20 @@ impl SurfaceStore {
             self.stale.insert(action.shown.surface.clone(), message);
             self.changed.insert(action.shown.surface.clone());
         }
+    }
+
+    /// A form was answered or closed. Drop edits, including values that
+    /// never entered the unsent set, without deleting the agent's surface.
+    pub fn discard_edits(&mut self, surface: &str) {
+        self.unsent.forget_all(surface);
+        if let Some(p) = &mut self.processors {
+            if let Some((shown, original)) =
+                p.drawn.surface_mut(surface).zip(p.agent.surface(surface))
+            {
+                shown.clone_from(original);
+            }
+        }
+        self.changed.insert(surface.to_owned());
     }
 
     /// Writes what the user entered at `binding`, as a two-way binding

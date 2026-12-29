@@ -73,12 +73,11 @@ use gpui_kit::{
     ParentElement as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText,
     Subscription, Task, WeakEntity, Window,
 };
-use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
     ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry, ReasoningLevel, Runtime,
     RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, Switch, CONVERSATION_MODEL,
+    StartedSessionDefaults, Switch,
 };
 
 use crate::agent_sign_in;
@@ -306,12 +305,7 @@ impl Config {
         let Some(Loaded::Ready(settings)) = self.settings.read(cx).loaded(&self.machine) else {
             return None;
         };
-        match settings.value(&SettingKey::new(CONVERSATION_MODEL))? {
-            SettingValue::Model(ModelSelection::Rho { provider, model }) => {
-                Some(ModelRef::new(provider, model))
-            }
-            _ => None,
-        }
+        settings.conversation_model()
     }
 }
 

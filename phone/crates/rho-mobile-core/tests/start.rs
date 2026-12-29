@@ -12,8 +12,9 @@ use std::{
 
 use futures::FutureExt as _;
 use rho_mobile_core::{
-    Checkout, Client, ClientError, ClientEvent, ConnectionState, ListItem, NewSession, PromptKey,
-    Runtime, SessionListing, StartChoices, TimelineRow, TurnState,
+    Checkout, Client, ClientError, ClientEvent, ConnectionState, ListItem, NewSession,
+    PermissionMode, PromptKey, ReasoningLevel, Runtime, SessionListing, StartChoices,
+    StartSettings, TimelineRow, TurnState,
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
@@ -226,6 +227,7 @@ fn offers_recent_projects_and_runtimes() {
         let StartChoices {
             projects,
             runtimes,
+            mode,
             home,
         } = client
             .start_choices("devbox")
@@ -248,6 +250,10 @@ fn offers_recent_projects_and_runtimes() {
             "a lead's folder is no project: {projects:#?}"
         );
 
+        assert_eq!(mode, Some(PermissionMode::Auto));
+        assert!(runtimes[0].modes.contains(&PermissionMode::Plan));
+        assert_eq!(runtimes[0].default_model.as_deref(), Some("Small"));
+        assert!(runtimes[0].models[1].levels.contains(&ReasoningLevel::High));
         assert_eq!(runtimes[0].runtime, Runtime::Rho);
         assert_eq!(runtimes[0].label, "Rho");
         let models: Vec<&str> = runtimes[0]
@@ -292,7 +298,11 @@ fn starts_a_session_in_a_new_worktree_on_the_model_picked() {
                     folder: choices.projects[0].path.clone(),
                     checkout: Checkout::NewWorktree,
                     runtime: Runtime::Rho,
-                    model: large,
+                    settings: StartSettings {
+                        model: large,
+                        mode: Some(PermissionMode::Plan),
+                        reasoning: Some(ReasoningLevel::High),
+                    },
                 },
             )
             .await
@@ -303,6 +313,9 @@ fn starts_a_session_in_a_new_worktree_on_the_model_picked() {
         assert!(cwd.starts_with("/rho/worktrees"), "it works there: {cwd:?}");
 
         assert_eq!(run(&client, &id, "move").await, "Moved.");
+        let settings = client.session_settings("devbox", &id).expect("settings");
+        assert_eq!(settings.mode, Some(PermissionMode::Plan));
+        assert_eq!(settings.reasoning, Some(ReasoningLevel::High));
         assert_eq!(machine.fake.prompts(&id), 1, "one turn");
         assert_eq!(machine.model(&id).await, ModelRef::new("fake", "large"));
         listed(&client, &id, |item| match *item {
@@ -324,7 +337,7 @@ fn starts_a_session_in_its_project_on_another_runtime() {
             folder: path(&machine.project()),
             checkout: Checkout::Local,
             runtime: Runtime::Antigravity,
-            model: None,
+            settings: StartSettings::default(),
         };
         let refused = client.open_session("devbox", new()).await;
         assert!(
@@ -358,7 +371,16 @@ fn starts_a_lead_in_a_folder_named_from_its_first_prompt() {
         let client = machine.client().await;
         let first = "Ship the parser fix";
         let id = client
-            .open_lead("devbox", vec![path(&machine.project())], first)
+            .open_lead(
+                "devbox",
+                vec![path(&machine.project())],
+                first,
+                StartSettings {
+                    mode: Some(PermissionMode::Plan),
+                    reasoning: Some(ReasoningLevel::Low),
+                    ..StartSettings::default()
+                },
+            )
             .await
             .expect("the lead opens")
             .session;
@@ -369,6 +391,9 @@ fn starts_a_lead_in_a_folder_named_from_its_first_prompt() {
         assert_eq!(machine.fake.added_dirs(&id), Some(vec![machine.project()]));
 
         assert_eq!(run(&client, &id, "move").await, "Moved.");
+        let settings = client.session_settings("devbox", &id).expect("settings");
+        assert_eq!(settings.mode, Some(PermissionMode::Plan));
+        assert_eq!(settings.reasoning, Some(ReasoningLevel::Low));
         listed(&client, &id, |item| match *item {
             ListItem::Lead { row, .. } => Some(row),
             _ => None,
@@ -377,7 +402,7 @@ fn starts_a_lead_in_a_folder_named_from_its_first_prompt() {
 
         // Another of the same name takes the next.
         let again = client
-            .open_lead("devbox", Vec::new(), first)
+            .open_lead("devbox", Vec::new(), first, StartSettings::default())
             .await
             .expect("another lead opens")
             .session;
@@ -405,7 +430,7 @@ fn a_suspend_during_a_start_waits_for_its_first_prompt() {
                     folder: path(&machine.project()),
                     checkout: Checkout::Local,
                     runtime: Runtime::Rho,
-                    model: None,
+                    settings: StartSettings::default(),
                 },
             )
             .await
@@ -462,7 +487,7 @@ fn a_start_cut_before_its_first_prompt_ends_it() {
                     folder: path(&machine.project()),
                     checkout: Checkout::Local,
                     runtime: Runtime::Rho,
-                    model: None,
+                    settings: StartSettings::default(),
                 },
             )
             .await
@@ -525,7 +550,12 @@ fn a_lead_that_wont_open_leaves_no_folder() {
     block_on(async {
         let client = machine.client().await;
         let refused = client
-            .open_lead("devbox", vec!["/nowhere/at/all".to_owned()], "Ship it")
+            .open_lead(
+                "devbox",
+                vec!["/nowhere/at/all".to_owned()],
+                "Ship it",
+                StartSettings::default(),
+            )
             .await;
         assert!(
             matches!(refused, Err(ClientError::Daemon { .. })),
@@ -544,7 +574,7 @@ fn a_lead_given_up_leaves_no_folder() {
     block_on(async {
         let client = machine.client().await;
         let opened = client
-            .open_lead("devbox", Vec::new(), "Ship it")
+            .open_lead("devbox", Vec::new(), "Ship it", StartSettings::default())
             .await
             .expect("the lead opens");
         let folder = machine.rho_home().join("leads/ship-it");
@@ -559,7 +589,7 @@ fn a_lead_given_up_leaves_no_folder() {
         assert_eq!(machine.fake.followers(&opened.session), 0, "let go");
         assert!(!folder.exists(), "its folder went");
         let again = client
-            .open_lead("devbox", Vec::new(), "Ship it")
+            .open_lead("devbox", Vec::new(), "Ship it", StartSettings::default())
             .await
             .expect("another lead opens");
         assert_eq!(again.folder, Some(path(&folder)), "the same name");
