@@ -294,25 +294,28 @@ fn connection(state: &ConnectionState) -> (&'static str, ImageAsset, AdaptiveCol
 }
 
 fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::element::View {
+    let body = view().flex_1().p_4();
     let center = view().flex_1().items_center().justify_center().gap_4();
     let (center, line) = match step {
         Step::Denied => {
-            return center
-                .child(text("Camera access is off").text_size(BODY).text_color(ink))
-                .child(
-                    button()
-                        .accessibility_label("Open Settings")
-                        .min_h(px(48.))
-                        .justify_center()
-                        .on_press(|| {
-                            drop(open_app_settings());
-                        })
-                        .child(
-                            text("Open Settings")
-                                .text_size(BODY)
-                                .text_color(|| theme().primary),
-                        ),
-                );
+            return body.child(
+                center
+                    .child(text("Camera access is off").text_size(BODY).text_color(ink))
+                    .child(
+                        button()
+                            .accessibility_label("Open Settings")
+                            .min_h(px(48.))
+                            .justify_center()
+                            .on_press(|| {
+                                drop(open_app_settings());
+                            })
+                            .child(
+                                text("Open Settings")
+                                    .text_size(BODY)
+                                    .text_color(|| theme().primary),
+                            ),
+                    ),
+            );
         }
         Step::Manual | Step::Scanning => return center,
         Step::Pairing => (
@@ -337,10 +340,7 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::eleme
             },
         ),
     };
-    let body = view()
-        .flex_1()
-        .p_4()
-        .child(center.child(text(line).text_size(BODY).text_color(ink)));
+    let body = body.child(center.child(text(line).text_size(BODY).text_color(ink)));
     if step == Step::Pairing {
         return body;
     }
@@ -386,8 +386,7 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::eleme
 fn enter(press: impl Fn() + 'static) -> impl IntoElement {
     button()
         .accessibility_label("Enter code")
-        .mx_4()
-        .mb_4()
+        .mt_2()
         .min_h(px(54.))
         .rounded(px(18.))
         .bg(design::chrome)
