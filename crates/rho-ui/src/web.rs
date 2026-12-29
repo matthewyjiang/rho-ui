@@ -345,10 +345,12 @@ const TOKEN_KEY: &str = "rho-ui-token";
 /// and the page says it can't reach the machine.
 fn token(window: &web_sys::Window) -> String {
     let storage = window.session_storage().ok().flatten();
-    if let Some(token) = address::take_token(window) {
+    let (token, session) = address::read(window);
+    if let Some(token) = token {
         if let Some(storage) = &storage {
             let _ = storage.set_item(TOKEN_KEY, &token);
         }
+        address::show(window, session.as_ref());
         return token;
     }
     storage
@@ -365,7 +367,7 @@ fn token(window: &web_sys::Window) -> String {
 fn reload_on_new_token(window: &web_sys::Window) {
     let page = window.clone();
     let changed = Closure::<dyn Fn()>::new(move || {
-        if address::read(&page).token.is_some() {
+        if address::read(&page).0.is_some() {
             let _ = page.location().reload();
         }
     });

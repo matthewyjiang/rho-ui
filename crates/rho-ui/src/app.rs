@@ -83,7 +83,6 @@ mod opening;
 mod over;
 mod page;
 pub(crate) use page::Kept;
-pub(crate) use page::SessionLink;
 pub(crate) use page::Tab;
 mod relist;
 mod restore;
@@ -670,7 +669,7 @@ pub(crate) struct RhoApp {
     page: Option<page::Page>,
     /// The page's last export, to say whether it goes on.
     export: Option<WeakEntity<export::Export>>,
-    restore: Option<restore::Pending>,
+    restore: restore::Waits,
     /// The machines the settings ask for, shared with the views that label
     /// things with them.
     machines: Entity<Machines>,
@@ -849,7 +848,7 @@ impl RhoApp {
             own,
             page,
             export: None,
-            restore: None,
+            restore: restore::Waits::default(),
             machines,
             connections: Vec::new(),
             rho_settings,
@@ -938,16 +937,12 @@ impl RhoApp {
     fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.keep_unsent(window, cx);
         self.follow_server(window, cx);
-        let asked = self.launch.tab.as_ref().and_then(|tab| tab.asked.clone());
-        // The one a reload finds on screen opens as before, without the list.
-        if let Some(asked) = asked.clone().filter(|link| !self.was_last(link, cx)) {
-            // Once the window has the app in it, for a notice.
-            cx.defer_in(window, |this, window, cx| {
-                this.open_link(Some(asked), window, cx);
-            });
-        } else if asked.is_some() || !self.reopen_draft(window, cx) {
-            self.restore = restore::Pending::load(self, window, cx);
+        let asked = self.launch.tab.as_mut().and_then(|tab| tab.asked.take());
+        if asked.is_none() && self.reopen_draft(window, cx) {
+            return;
         }
+        self.restore.last = restore::Pending::load(self, window, cx);
+        self.open_link(asked, cx);
     }
 
     /// Connects to a machine whose rho was installed or updated.
@@ -1507,7 +1502,7 @@ impl RhoApp {
             (failure, _) => failure.into(),
         };
         self.set_status(machine, status, cx);
-        self.link_failed(machine, window, cx);
+        self.open_asked(cx);
         // A machine without rho can't connect: say so, and offer it. After
         // `set_status`: `Installs` checks a bridge machine through its
         // daemon only once the status says it refused rho-ui as older.
@@ -2051,8 +2046,8 @@ impl RhoApp {
             },
             open_session: {
                 let this = cx.entity().downgrade();
-                Rc::new(move |id, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.go_to_session(Some(id), window, cx));
+                Rc::new(move |id, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.go_to_session(Some(id), cx));
                 })
             },
             open_bot: {
@@ -2630,6 +2625,7 @@ impl RhoApp {
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
                 this.sessions_read(&id, took, cx);
+                this.open_asked(cx);
                 Some(relist_after(sessions, took))
             });
             if let Ok(Some(pending)) = pending {
@@ -2668,7 +2664,7 @@ impl RhoApp {
     ) {
         if !self.sidebar.read(cx).list().has_whole_list(machine) {
             self.set_saved(machine, page.clone(), Extent::Page, cx);
-            self.open_link_on(machine, page, cx);
+            self.open_asked(cx);
         }
     }
 
@@ -4115,7 +4111,7 @@ impl RhoApp {
     /// shows its session in the right panel, leaving the keyboard where it
     /// is. A draft it replaces is left; see [`Self::leave_draft`].
     fn set_pane(&mut self, pane: Pane, cx: &mut Context<'_, Self>) {
-        self.restore = None;
+        self.restore = restore::Waits::default();
         let session = match &pane {
             Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
@@ -4456,6 +4452,7 @@ impl RhoApp {
                         then(this, &id, window, cx);
                         // Which may have shown a subagent of it.
                         if let Pane::Session(view) = &this.pane {
+                            let window = window.window_handle();
                             Self::bring_panel(view.read(cx).key(), panel, window, cx);
                         }
                     }
@@ -4810,27 +4807,26 @@ impl RhoApp {
     }
 
     /// Opens session `id` as its row in the sidebar does, or says why not.
-    fn go_to_session(
-        &self,
-        id: Option<&SessionKey>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn go_to_session(&self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
         let why = match id {
             Some(id) if self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) => return,
             Some(id)
-                if id.machine.linked_daemon().is_none()
+                if self.daemon(&id.machine).is_some()
                     && !self
                         .sidebar
                         .read(cx)
                         .row(id)
                         .is_some_and(rho_ui_core::session_list::Row::only_heard) =>
             {
-                "It isn't in the session list: it may have been deleted."
+                "It isn't in the session list: it may have been deleted.".into()
             }
-            _ => "Not connected",
+            Some(id) => self.machines.read(cx).name(&id.machine).map_or_else(
+                || "Rho UI doesn't have its machine: it may have been removed.".into(),
+                |name| format!("Not connected to {name}").into(),
+            ),
+            None => SharedString::from("Not connected"),
         };
-        failure::tell("Couldn't open the session", why, window, cx);
+        failure::tell_app("Couldn't open the session", why, cx);
     }
 
     fn update_live_row(&mut self, view: &Entity<SessionView>, cx: &mut Context<'_, Self>) {
@@ -4903,12 +4899,12 @@ impl RhoApp {
                 SessionEvent::Back => this.go_back(window, cx),
                 SessionEvent::GoToSession(id) => {
                     let id = view.read(cx).session_targets(cx)(id);
-                    this.go_to_session(id.as_ref(), window, cx);
+                    this.go_to_session(id.as_ref(), cx);
                 }
-                SessionEvent::GoToRow(id) => this.go_to_session(Some(id), window, cx),
+                SessionEvent::GoToRow(id) => this.go_to_session(Some(id), cx),
                 SessionEvent::GoToSessionOn(on, id) => {
                     let machine = this.sidebar.read(cx).list().machine_of(on);
-                    this.go_to_session(Some(&SessionKey::new(machine, id.clone())), window, cx);
+                    this.go_to_session(Some(&SessionKey::new(machine, id.clone())), cx);
                 }
                 SessionEvent::Show(target) => {
                     // A side chat shows in the panel, beside its session.
