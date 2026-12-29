@@ -14,7 +14,7 @@ type Key = (String, String);
 
 #[derive(Clone, Copy)]
 pub(super) struct Actions {
-    live: Live,
+    pub(super) live: Live,
     owner: Owner,
     held: Signal<Option<Key>>,
     saving: Signal<bool>,

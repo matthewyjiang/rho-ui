@@ -175,29 +175,21 @@ pub fn rows(
                             } else {
                                 None
                             };
-                            let content =
-                                if let Some(ListBotKind::Chat { face, unread, .. }) = row.bot {
-                                    let frame = bot_face_still(face, 144);
-                                    bot(
-                                        row.title.clone(),
-                                        unread,
-                                        ImageSrc::rgba(frame.width, frame.height, frame.rgba),
-                                        move || open(row.clone()),
-                                    )
+                            let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
+                                row.bot
+                            {
+                                let frame = bot_face_still(face, 144);
+                                bot(
+                                    row.title.clone(),
+                                    unread,
+                                    ImageSrc::rgba(frame.width, frame.height, frame.rgba),
+                                    move || open(row.clone()),
+                                )
+                                .into_element()
+                            } else {
+                                session(row, label, compact, open, now, actions, badge.is_some())
                                     .into_element()
-                                } else {
-                                    session(
-                                        live,
-                                        row,
-                                        label,
-                                        compact,
-                                        open,
-                                        now,
-                                        actions,
-                                        badge.is_some(),
-                                    )
-                                    .into_element()
-                                };
+                            };
                             cell = cell
                                 .flex_row()
                                 .items_center()
@@ -284,7 +276,6 @@ fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) ->
 }
 
 fn session(
-    live: Live,
     record: ListRow,
     label: String,
     compact: bool,
@@ -306,7 +297,7 @@ fn session(
         .font_weight(FontWeight::MEDIUM)
         .text_color(TITLE)
         .truncate();
-    let mark = session_mark(live, &record);
+    let mark = session_mark(actions.live, &record);
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
@@ -423,25 +414,23 @@ pub(crate) fn project_mark(
     project: Option<(&str, &str)>,
 ) -> impl IntoElement + use<> {
     let client = live.client.get();
-    let art = signal(None::<ImageSrc>);
-    if let Some((machine, root)) = project {
-        let machine = machine.to_owned();
-        let root = root.to_owned();
-        let scheme = if dark() {
-            rho_mobile_core::IconScheme::Dark
-        } else {
-            rho_mobile_core::IconScheme::Light
-        };
-        spawn(async move {
-            client
-                .watch_project_icon(&machine, &root, scheme, |pixels| {
-                    art.set(pixels.map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)));
-                })
-                .await;
-        });
+    let scheme = if dark() {
+        rho_mobile_core::IconScheme::Dark
+    } else {
+        rho_mobile_core::IconScheme::Light
+    };
+    let badge = project.and_then(|(machine, root)| client.project_badge(machine, root, scheme));
+    let art = signal(badge.as_ref().and_then(|badge| badge.current()));
+    if let Some(badge) = badge {
+        spawn(badge.watch(move |pixels| art.set(pixels)));
     }
     let name = name.to_owned();
-    dynamic(move || project_tile(&name, art.get()))
+    dynamic(move || {
+        project_tile(
+            &name,
+            art.get().map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)),
+        )
+    })
 }
 
 fn project_tile(name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {

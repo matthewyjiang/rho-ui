@@ -2818,6 +2818,7 @@ impl MachineLink {
     fn silence(&self) {
         let mut state = self.state();
         state.gone = true;
+        state.icons.clear();
         state.sessions.clear();
         state.drafts.clear();
         drop(state);
@@ -2973,7 +2974,7 @@ impl MachineLink {
             return (Vec::new(), state.generation);
         }
         state.generation += 1;
-        state.icons = Arc::default();
+        state.icons = Arc::new(state.icons.reconnect());
         let generation = state.generation;
         state.daemon = Some(daemon);
         self.set_connection(&mut state, ConnectionState::Connected);

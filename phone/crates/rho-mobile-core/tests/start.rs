@@ -236,10 +236,13 @@ fn project_icon_follows_the_repository() {
                 rho_mobile_core::IconScheme::Light
             };
             let tx = tx.clone();
-            client.watch_project_icon("devbox", &root, scheme, move |pixels| {
-                tx.try_send((dark, pixels.map(|(_, _, rgba)| rgba[..4].to_vec())))
-                    .unwrap();
-            })
+            client
+                .project_badge("devbox", &root, scheme)
+                .unwrap()
+                .watch(move |pixels| {
+                    tx.try_send((dark, pixels.map(|(_, _, rgba)| rgba[..4].to_vec())))
+                        .unwrap();
+                })
         };
         let verify = async {
             for _ in 0..2 {
@@ -271,6 +274,56 @@ fn project_icon_follows_the_repository() {
             panic!("badge did not update")
         };
         smol::future::race(verify, smol::future::race(watching, timeout)).await;
+    });
+}
+
+/// A remounted row needs its pixels before the first paint, including
+/// while the pairing is offline and before a fresh repository answer.
+#[test]
+fn project_icon_survives_reconnect_but_not_removal() {
+    use rho_mobile_core::IconScheme::Light;
+    let machine = Machine::start();
+    let root = path(&machine.project());
+    let icon = machine.project().join("favicon.svg");
+    std::fs::write(&icon, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#).unwrap();
+    block_on(async {
+        let client = machine.client().await;
+        client.start_choices("devbox").await.unwrap();
+        let (tx, rx) = smol::channel::unbounded();
+        let watch = client
+            .project_badge("devbox", &root, Light)
+            .unwrap()
+            .watch(|pixels| {
+                tx.try_send(pixels.is_some()).unwrap();
+            });
+        let verify = async {
+            assert!(rx.recv().await.unwrap());
+            let cached = || {
+                client
+                    .project_badge("devbox", &root, Light)
+                    .unwrap()
+                    .current()
+            };
+            let first = cached().expect("initial art");
+            client.begin_suspend();
+            client.suspend().await;
+            assert_eq!(cached().as_ref(), Some(&first), "disconnected");
+            client.resume_now();
+            assert!(rx.recv().await.unwrap(), "before the fresh read");
+            assert_eq!(cached().as_ref(), Some(&first), "reconnected");
+            std::fs::remove_file(&icon).unwrap();
+            client.start_choices("devbox").await.unwrap();
+            while rx.recv().await.unwrap() {}
+            assert!(cached().is_none(), "confirmed removal");
+        };
+        within(
+            "badge across reconnect",
+            smol::future::race(verify, async {
+                watch.await;
+                panic!("lost pairing")
+            }),
+        )
+        .await;
     });
 }
 
