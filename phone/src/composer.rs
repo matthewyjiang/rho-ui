@@ -137,6 +137,7 @@ pub(crate) fn compose(
                     move || expanded() && !focused.get(),
                     || view().flex_1(),
                 ))
+                .child(attachments.cancel_button())
                 .child(
                     button()
                         .test_id("send")

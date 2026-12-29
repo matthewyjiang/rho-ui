@@ -5,7 +5,7 @@
 //! connects to each machine's WebSocket bridge with the token it keeps,
 //! reads one stream of events ([`Client::next_event`]), and acts with
 //! plain async methods, among them listing, pairing and revoking each
-//! machine's devices ([`Client::devices`]). Every type here is owned and
+//! machine's devices ([`Client::devices`]). Apart from Rust-only uploads, every type here is owned and
 //! `Send + Sync`, and binds to Swift and Kotlin through UniFFI's proc macros: the
 //! [`Client`], [`PromptKey`] and [`WriteLease`] as objects, the rest as
 //! records and enums.
@@ -47,6 +47,7 @@ pub use client::conversation::{ConversationMessage, MessageContact, MessageLine,
 pub use client::icons::ProjectBadge;
 pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::terminal::{Replies, ShellForeground, Terminal};
+pub use client::upload::{UploadError, UploadPart, UploadTicket};
 pub use client::{
     Client, Focus, InputReply, Machine, PromptKey, PushOwnership, UndoMove, WriteLease,
 };

@@ -115,7 +115,7 @@ fn sent_message_keeps_the_text_filename_and_rotates_all_four_photo_inputs_withou
 }
 
 #[test]
-fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
+fn larger_text_files_need_uploads_and_scans_fit_from_files_or_paste() {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let text = "P1: fix the crash";
     let file = PickedFile::new("todo.txt", "text/plain", text.as_bytes().to_vec().into());
@@ -125,10 +125,10 @@ fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
         rho_mobile_core::OutgoingAttachment::Resource { text: body, .. } if body == text
     ));
     let notes = PickedFile::new("notes.txt", "text/plain", vec![b'a'; 312 << 10].into());
-    assert_eq!(
-        super::prepare(Source::Files, &notes).err().as_deref(),
-        Some("312 KiB · limit 200 KiB")
-    );
+    assert!(matches!(
+        super::prepare(Source::Files, &notes),
+        Ok(super::Item::File(_))
+    ));
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
         .write_image(&[0; 8192 * 2], 8192, 2, image::ExtendedColorType::L8)
@@ -136,7 +136,8 @@ fn files_measure_the_contents_and_long_scans_fit_from_files_or_paste() {
     let scan = PickedFile::new("scan.png", "image/png", bytes.into());
     for source in [Source::Files, Source::Paste] {
         let item = super::prepare(source, &scan).unwrap();
-        let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } = item.attachment.as_ref()
+        let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } =
+            item.inline().unwrap().as_ref()
         else {
             panic!("not a picture")
         };

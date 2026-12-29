@@ -12,17 +12,30 @@ mod photo;
 mod pick;
 #[cfg(test)]
 mod tests;
+pub(crate) mod upload;
 
 #[derive(Clone)]
-struct Item {
-    attachment: Arc<OutgoingAttachment>,
-    preview: Option<ImageSrc>,
+enum Item {
+    Inline {
+        attachment: Arc<OutgoingAttachment>,
+        preview: Option<ImageSrc>,
+    },
+    File(PickedFile),
 }
 impl Item {
+    fn inline(&self) -> Option<&Arc<OutgoingAttachment>> {
+        match self {
+            Self::Inline { attachment, .. } => Some(attachment),
+            Self::File(_) => None,
+        }
+    }
     fn size(&self) -> u64 {
-        match self.attachment.as_ref() {
-            OutgoingAttachment::Resource { text, .. } => text.len() as u64,
-            OutgoingAttachment::Image { bytes, .. } => encoded_image_bytes(bytes.len() as u64),
+        match self.inline().map(AsRef::as_ref) {
+            Some(OutgoingAttachment::Resource { text, .. }) => text.len() as u64,
+            Some(OutgoingAttachment::Image { bytes, .. }) => {
+                encoded_image_bytes(bytes.len() as u64)
+            }
+            None => 0,
         }
     }
 }
@@ -45,18 +58,17 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
             Ok(Gif | Jpeg | Png | WebP)
         )
     {
-        let text = std::str::from_utf8(&file.data)
+        let Some(text) = std::str::from_utf8(&file.data)
             .ok()
-            .filter(|s| !s.contains('\0'))
-            .ok_or("unsupported file")?;
-        if text.len() as u64 > limits.resource_text_bytes {
-            return Err(over(text.len() as u64, limits.resource_text_bytes));
-        }
+            .filter(|s| !s.contains('\0') && s.len() as u64 <= limits.resource_text_bytes)
+        else {
+            return Ok(Item::File(file.clone()));
+        };
         let name = &file.name;
         if name.is_empty() || name.contains(['?', '#']) || name.contains(char::is_control) {
             return Err("rename this file".into());
         }
-        return Ok(Item {
+        return Ok(Item::Inline {
             attachment: Arc::new(OutgoingAttachment::Resource {
                 uri: format!("file:///{name}"),
                 text: text.into(),
@@ -65,7 +77,7 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
         });
     }
     let (attachment, preview) = photo::normalize(&file.data)?;
-    Ok(Item {
+    Ok(Item::Inline {
         attachment: Arc::new(attachment),
         preview: Some(ImageSrc::rgba(
             preview.width(),
@@ -81,6 +93,7 @@ pub(crate) struct Attachments {
     loading: Signal<bool>,
     errors: Signal<Vec<(String, String)>>,
     owner: Owner,
+    transfer: Signal<upload::State>,
 }
 impl Attachments {
     pub fn new() -> Self {
@@ -89,6 +102,7 @@ impl Attachments {
             loading: signal(false),
             errors: signal(Vec::new()),
             owner: Owner::current(),
+            transfer: signal_with(upload::State::Idle, SignalEquals::Never),
         }
     }
     #[cfg(test)]
@@ -104,9 +118,10 @@ impl Attachments {
     }
     pub fn snapshot(self) -> Vec<Arc<OutgoingAttachment>> {
         self.items
-            .with(|items| items.iter().map(|i| i.attachment.clone()).collect())
+            .with(|items| items.iter().filter_map(Item::inline).cloned().collect())
     }
     pub fn clear(self) {
+        self.transfer.set(upload::State::Idle);
         self.items.set(Vec::new());
         self.errors.set(Vec::new());
     }
@@ -328,36 +343,28 @@ impl Attachments {
                     scroll().horizontal().h(px(68.)).child(
                         view().flex_row().gap(SIBLING).p(SIBLING).children(
                             items.iter().enumerate().map(|(i, item)| {
-                                let preview = match item.attachment.as_ref() {
-                                    OutgoingAttachment::Image { .. } => {
-                                        image(item.preview.clone().unwrap())
-                                            .size(px(56.))
-                                            .rounded(px(10.))
-                                            .into_element()
-                                    }
-                                    OutgoingAttachment::Resource {
-                                        uri,
-                                        text: contents,
-                                    } => view()
-                                        .w(px(124.))
-                                        .h(px(56.))
-                                        .justify_center()
-                                        .pl(SIBLING)
-                                        .pr(px(20.) + SIBLING)
+                                let preview = match item {
+                                    Item::Inline {
+                                        preview: Some(src), ..
+                                    } => image(src.clone())
+                                        .size(px(56.))
                                         .rounded(px(10.))
-                                        .bg(|| theme().background)
-                                        .child(
-                                            text(uri.trim_start_matches("file:///").to_owned())
-                                                .truncate()
-                                                .text_color(ink)
-                                                .text_size(SMALL),
-                                        )
-                                        .child(
-                                            text(byte_count(contents.len() as u64))
-                                                .text_size(SMALL)
-                                                .text_color(quiet),
-                                        )
                                         .into_element(),
+                                    Item::Inline { attachment, .. } => {
+                                        let OutgoingAttachment::Resource { uri, text } =
+                                            attachment.as_ref()
+                                        else {
+                                            unreachable!()
+                                        };
+                                        self.chip(
+                                            i,
+                                            uri.trim_start_matches("file:///"),
+                                            text.len() as u64,
+                                        )
+                                    }
+                                    Item::File(file) => {
+                                        self.chip(i, &file.name, file.data.len() as u64)
+                                    }
                                 };
                                 self.tile(preview, i, locked)
                             }),

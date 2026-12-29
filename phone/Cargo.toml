@@ -8,6 +8,7 @@ publish = false
 members = ["ios", "crates/rho-mobile-core"]
 
 [dependencies]
+tempfile = "3"
 base64 = "0.22"
 nsh-extra = { version = "=0.11.1", features = ["camera"] }
 url = "2"
@@ -67,7 +68,6 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 rho-mobile-core = { path = "crates/rho-mobile-core", features = ["test-support"] }
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }
-tempfile = "3"
 nsh-engine = { version = "0.11.1", default-features = false }
 nsh-testing = { version = "0.11.1", default-features = false }
 serde = { version = "1", features = ["derive"] }

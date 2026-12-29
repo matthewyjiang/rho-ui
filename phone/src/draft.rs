@@ -159,6 +159,12 @@ impl Draft {
                 self.live.retry();
                 return;
             }
+            if !self
+                .attachments
+                .supported(&self.live.client.get(), &target.machine)
+            {
+                return;
+            }
             self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());
@@ -276,6 +282,16 @@ impl Draft {
             // would not retry and its timeline would have no reader.
             client.timeline(machine, &opened.session)?;
             self.pending.set(Some((opened.clone(), send.clone())));
+            if self.attachments.has_files() {
+                let sent = self
+                    .attachments
+                    .upload(&client, machine, &opened.session, &send.text, None)
+                    .await;
+                if !self.attachments.uncertain() || sent {
+                    self.pending.set(None);
+                }
+                return Ok(sent.then_some(open));
+            }
             let sent = client
                 .prompt(
                     machine,
