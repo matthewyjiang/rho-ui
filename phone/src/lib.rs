@@ -1,5 +1,6 @@
 //! rho's phone home and live sessions on Native Shell.
 
+mod agents;
 mod attachments;
 mod bot_chat;
 mod bubble;
@@ -81,15 +82,77 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
+    let closing = signal(false);
+    let children = signal(Vec::<(String, session::Open)>::new());
+    let active = move || match page.get() {
+        Some(Page::Session(_, root)) => {
+            Some(children.with(|stack| stack.last().map_or(root.get(), |item| item.1)))
+        }
+        _ => None,
+    };
+    // A late attach can create a subscription after detach. Order operations for
+    // the same session without blocking Back on another session's network reply.
+    let follows = stored(HashMap::<_, Spawned<()>>::new());
+    let revision = stored(0_u64);
+    let switch = move |from: Option<session::Open>, to: Option<session::Open>| {
+        let client = live.client.get();
+        live.open.set(None);
+        let ticket = revision.with(|n| {
+            *n += 1;
+            *n
+        });
+        if let Some(old) = from {
+            let key = old.target.get();
+            let pairing = client.machine_pairing(&key.0);
+            let leaving = to.is_none() && old.timeline.with_untracked(Option::is_some);
+            if leaving {
+                closing.set(true);
+            }
+            let attaching = follows.with(|tasks| tasks.remove(&key));
+            let task = owner.run(|| {
+                spawn(async move {
+                    if let Some(attaching) = attaching {
+                        attaching.await;
+                    }
+                    if old.client.get().machine_pairing(&old.target.get().0) == pairing {
+                        old.close().await;
+                    }
+                    if leaving {
+                        closing.set(false);
+                    }
+                })
+            });
+            follows.with(|tasks| tasks.insert(key, task));
+        }
+        if let Some(next) = to {
+            let key = next.target.get();
+            client.on_screen(&key.0, &key.1);
+            let closing = follows.with(|tasks| tasks.remove(&key));
+            let task = owner.run(|| {
+                spawn(async move {
+                    if let Some(closing) = closing {
+                        closing.await;
+                    }
+                    if revision.with(|n| *n == ticket) && active() == to {
+                        live.open.set(to);
+                        next.attach().await;
+                    }
+                })
+            });
+            follows.with(|tasks| tasks.insert(key, task));
+        } else {
+            client.off_screen();
+        }
+    };
     #[derive(PartialEq)]
     struct Visit {
+        from: Option<session::Open>,
         machine: String,
         pairing: u64,
         id: String,
         title: String,
         bot: Option<rho_mobile_core::ListBotKind>,
     }
-    let closing = signal(false);
     let pending = signal(None::<Rc<Visit>>);
     let visit = move |machine: String, id, title, bot| {
         dismiss_keyboard();
@@ -98,6 +161,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 .get_untracked()
                 .machine_pairing(&machine)
                 .map(|pairing| Visit {
+                    from: untracked(active),
                     machine,
                     pairing,
                     id,
@@ -145,7 +209,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 }
                 pending.set(None);
                 let Ok(id) = id else { return };
-                if page.get().is_some() || client.machine_pairing(machine) != Some(pairing) {
+                if active() != request.from
+                    || (request.from.is_none() && page.get().is_some())
+                    || client.machine_pairing(machine) != Some(pairing)
+                {
                     return;
                 }
                 let title = request.title.clone();
@@ -155,10 +222,12 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                             session::Open::new(live.client, machine.clone(), id.clone())
                         })
                 });
-                client.on_screen(machine, &id);
-                live.open.set(Some(open));
-                page.set(Some(Page::Session(signal(title), signal(open))));
-                open.attach().await;
+                if request.from.is_some() {
+                    children.update(|stack| stack.push((title, open)));
+                } else {
+                    page.set(Some(Page::Session(signal(title), signal(open))));
+                }
+                switch(request.from, Some(open));
             });
         });
     });
@@ -167,9 +236,19 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             visit(row.machine, row.id, row.title, row.bot);
         }
     };
+    let browser = agents::Browser::new(
+        move |row| {
+            if !row.heard_only {
+                visit(row.machine, row.id, row.title, row.bot);
+            }
+        },
+        move || pending.set(None),
+    );
+    provide_context(browser);
     let draft = draft::Draft::new(live);
     let new = move || {
         if page.get().is_none() {
+            pending.set(None);
             draft.show(filter.get());
             page.set(Some(Page::New));
         }
@@ -186,33 +265,42 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     };
     let settings = move || {
         dismiss_keyboard();
+        pending.set(None);
         page.set(Some(Page::Settings));
     };
-    let back = move || {
+    let leave = move || {
         pending.set(None);
+        browser.dismiss();
         if page.get() == Some(Page::New) {
             draft.leave();
-        } else if let Some(open) = live.open.get() {
-            live.client.get().off_screen();
-            live.open.set(None);
-            closing.set(true);
-            owner.run(|| {
-                spawn(async move {
-                    open.close().await;
-                    closing.set(false);
-                })
-            });
+        } else if let Some(open) = active() {
+            switch(Some(open), None);
+            children.set(Vec::new());
         }
         page.set(None);
     };
+    let back = move || {
+        if let Some(open) = active()
+            && !children.with(Vec::is_empty)
+        {
+            pending.set(None);
+            children.update(|stack| {
+                stack.pop();
+            });
+            switch(Some(open), active());
+        } else {
+            leave();
+        }
+    };
     let removed = move |id: &str| {
-        if let Some(open) = live.open.get_untracked()
+        if let Some(open) = untracked(active)
             && open.target.with_untracked(|(machine, _)| machine == id)
         {
             shell.set(false);
             dismiss_keyboard();
-            back();
+            leave();
         }
+        follows.with(|tasks| tasks.retain(|(machine, _), _| machine != id));
         sessions.with(|map| map.retain(|(_, machine, _), _| machine != id));
         if matches!(filter.get(),Some(search::Filter::Machine{id: ref selected,..}) if selected==id)
         {
@@ -222,8 +310,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     #[cfg(any(test, target_os = "ios"))]
     notifications::listen(live, move |destination| {
         pair.dismiss();
+        pending.set(None);
+        browser.dismiss();
         shell.set(false);
-        if let Some(open) = live.open.get_untracked() {
+        if let Some(open) = untracked(active) {
             surfaces::page::leave(open);
             if let Some(d) = &destination
                 && let Some(pairing) = live.client.get_untracked().machine_pairing(&d.machine)
@@ -235,7 +325,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             }
         }
         dismiss_keyboard();
-        back();
+        leave();
         if let Some(d) = destination {
             visit(d.machine, d.session, d.title, None);
         } else {
@@ -271,41 +361,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                                     body.pb_keyboard().child(draft.screen(back, owner, started))
                                 }
                                 Page::Session(title, open) => {
-                                    let open = open.get();
-                                    let list = element_ref();
-                                    let queued = move || {
-                                        open.timeline.with(|t| t.as_ref()?.composing.queued.clone())
-                                    };
-                                    body.pb_keyboard()
-                                        .child(header(title.get(), back, Some(open)))
-                                        .child(transcript::transcript(open, list))
-                                        .child(cards::cards(open))
-                                        .child(when(
-                                            move || queued().is_some(),
-                                            move || {
-                                                text(move || {
-                                                    queued()
-                                                        .unwrap_or_default()
-                                                        .replace(['\r', '\n'], " ")
-                                                })
-                                                .px_4()
-                                                .text_size(SMALL)
-                                                .text_color(quiet)
-                                                .truncate()
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || !open.error.get().is_empty(),
-                                            move || {
-                                                text(move || open.error.get())
-                                                    .text_color(|| theme().destructive)
-                                                    .px_4()
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || open.writable(),
-                                            move || composer::composer(open, list, owner),
-                                        ))
+                                    body.child(conversation(title.get(), open.get(), owner, back))
                                 }
                                 Page::Settings => body
                                     .bg(design::chrome)
@@ -315,6 +371,27 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                             }
                         })
                     }))
+            },
+        ))
+        .child(each(
+            children,
+            |(_, open)| open.target.get_untracked(),
+            move |item, _| {
+                let (title, open) = item.get_untracked();
+                nav_page()
+                    .header_visible(false)
+                    .on_dismiss(move || {
+                        if active() == Some(open) {
+                            back()
+                        }
+                    })
+                    .child(
+                        view()
+                            .flex_1()
+                            .pt_safe_area()
+                            .bg(|| theme().background)
+                            .child(conversation(title, open, owner, back)),
+                    )
             },
         ))
         .child(when(
@@ -454,6 +531,44 @@ fn terminal_button(open: session::Open) -> impl IntoElement {
     )
 }
 
+fn conversation(
+    title: String,
+    open: session::Open,
+    owner: Owner,
+    back: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let list = element_ref();
+    let queued = move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
+    view()
+        .flex_1()
+        .pb_keyboard()
+        .child(header(title, back, Some(open)))
+        .child(transcript::transcript(open, list))
+        .child(cards::cards(open))
+        .child(when(
+            move || queued().is_some(),
+            move || {
+                text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
+                    .px_4()
+                    .text_size(SMALL)
+                    .text_color(quiet)
+                    .truncate()
+            },
+        ))
+        .child(when(
+            move || !open.error.get().is_empty(),
+            move || {
+                text(move || open.error.get())
+                    .text_color(|| theme().destructive)
+                    .px_4()
+            },
+        ))
+        .child(when(
+            move || open.writable(),
+            move || composer::composer(open, list, owner),
+        ))
+}
+
 fn header(
     title: String,
     back: impl Fn() + 'static,
@@ -489,6 +604,7 @@ fn header(
                 .number_of_lines(2)
                 .into_element()
         })
+        .children(session.map(agents::header))
         .children(session.map(terminal_button))
         .children(session.map(bot_chat::details))
 }
@@ -708,7 +824,12 @@ mod tests {
     }
 
     // A change at the fake daemon need not produce a screen batch to wake wait_until.
-    fn wait_for_followers(app: &mut Headless, machine: &FakeMachine, session: &str, count: u64) {
+    pub(super) fn wait_for_followers(
+        app: &mut Headless,
+        machine: &FakeMachine,
+        session: &str,
+        count: u64,
+    ) {
         let start = std::time::Instant::now();
         while machine.followers(session) != count {
             assert!(
@@ -815,7 +936,7 @@ mod tests {
         Ok(app)
     }
 
-    fn wait_for_request(
+    pub(super) fn wait_for_request(
         app: &mut Headless,
         machine: &FakeMachine,
         stage: rho_mobile_core::Answers,

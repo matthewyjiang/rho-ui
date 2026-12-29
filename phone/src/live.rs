@@ -31,7 +31,7 @@ impl Live {
         let live = Self {
             client: signal_with(client.clone(), SignalEquals::Never),
             machines: signal(Vec::new()),
-            sessions: signal(SessionListing::default()),
+            sessions: signal_with(SessionListing::default(), SignalEquals::Never),
             unreadable_bots: signal(Vec::new()),
             retiring: stored(HashMap::new()),
             open: signal(None),

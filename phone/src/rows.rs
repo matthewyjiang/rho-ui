@@ -12,12 +12,12 @@ use rho_mobile_core::{
 };
 
 const TITLE: AdaptiveColor = AdaptiveColor::rgb(0x303341, 0xdbdde5);
-const WARNING: AdaptiveColor = AdaptiveColor::rgb(0xa35a00, 0xffbd68);
+pub(crate) const WARNING: AdaptiveColor = AdaptiveColor::rgb(0xa35a00, 0xffbd68);
 
 #[derive(Clone, PartialEq)]
 enum Line {
     Heading(String, u32, bool, Option<ListToggle>),
-    Session(u32, bool),
+    Session(u32, bool, Option<rho_mobile_core::InboxActivity>),
     More(u32, ListToggle),
 }
 
@@ -37,6 +37,18 @@ pub fn rows(
         live.sessions.with(|listing| {
             let mut lines = Vec::new();
             if !searching && let Some(Filter::Project(name)) = &filter {
+                let mut activities = vec![None; listing.rows.len()];
+                for line in listing.sections.iter().flat_map(|section| &section.lines) {
+                    match &line.item {
+                        ListItem::Lead { row, activity, .. } => {
+                            activities[*row as usize] = Some(activity);
+                        }
+                        ListItem::Session { row, activity, .. } => {
+                            activities[*row as usize] = activity.as_ref();
+                        }
+                        _ => (),
+                    }
+                }
                 return listing
                     .rows
                     .iter()
@@ -45,7 +57,7 @@ pub fn rows(
                     .map(|(i, row)| {
                         (
                             format!("{}:{}", row.machine, row.id),
-                            Line::Session(i as u32, false),
+                            Line::Session(i as u32, false, activities[i].cloned()),
                         )
                     })
                     .collect();
@@ -104,7 +116,15 @@ pub fn rows(
                             {
                                 continue;
                             }
-                            Line::Session(*row, compact)
+                            Line::Session(
+                                *row,
+                                compact,
+                                match &line.item {
+                                    ListItem::Lead { activity, .. } => Some(activity.clone()),
+                                    ListItem::Session { activity, .. } => activity.clone(),
+                                    _ => None,
+                                },
+                            )
                         }
                         ListItem::More { count, toggle } => Line::More(*count, toggle.clone()),
                     };
@@ -138,7 +158,7 @@ pub fn rows(
                                 .child(text(format!("More · {count}")).text_color(quiet)),
                         )
                     }
-                    Some(Line::Session(i, compact)) => {
+                    Some(Line::Session(i, compact, activity)) => {
                         if let Some(row) = live.sessions.with(|s| s.rows.get(i as usize).cloned()) {
                             let label = live
                                 .machines()
@@ -148,17 +168,33 @@ pub fn rows(
                                         .map(|m| m.saved.label.clone())
                                 })
                                 .unwrap_or_else(|| row.machine.clone());
-                            if let Some(ListBotKind::Chat { face, unread, .. }) = row.bot {
+                            let badge = if activity.is_some()
+                                || matches!(filter.get(), Some(Filter::Project(_)))
+                            {
+                                crate::agents::activity(live, &row, activity)
+                            } else {
+                                None
+                            };
+                            let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
+                                row.bot
+                            {
                                 let frame = bot_face_still(face, 144);
-                                cell = cell.child(bot(
+                                bot(
                                     row.title.clone(),
                                     unread,
                                     ImageSrc::rgba(frame.width, frame.height, frame.rgba),
                                     move || open(row.clone()),
-                                ));
+                                )
+                                .into_element()
                             } else {
-                                cell = cell.child(session(row, label, compact, open, now, actions));
-                            }
+                                session(row, label, compact, open, now, actions, badge.is_some())
+                                    .into_element()
+                            };
+                            cell = cell
+                                .flex_row()
+                                .items_center()
+                                .child(content)
+                                .children(badge);
                         }
                     }
                     None => (),
@@ -177,6 +213,7 @@ pub fn rows(
         .flex_1()
         .child(list)
         .child(actions.sheet())
+        .child(crate::agents::sheet_for(None))
         .child(actions.feedback(controls))
 }
 
@@ -209,6 +246,7 @@ fn heading(
 
 fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) -> impl IntoElement {
     let row = button()
+        .flex_1()
         .accessibility_label(name.clone())
         .on_press(open)
         .min_h(scale(px(60.0)))
@@ -244,11 +282,13 @@ fn session(
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
     actions: moves::Actions,
+    has_agents: bool,
 ) -> impl IntoElement {
     let title = record.title.clone();
     let target = record.clone();
     let row = actions
         .row(&record)
+        .flex_1()
         .label(title.clone())
         .on_press(move || open(target.clone()))
         .px(px(16.0));
@@ -289,6 +329,10 @@ fn session(
             .child(title.flex_1())
             .child(trailing);
     }
+    let request = record
+        .status
+        .as_ref()
+        .filter(|mark| has_agents && matches!(mark.kind, MarkKind::NeedsYou | MarkKind::Asking));
     let machine = asset!("rows/laptop.svg");
     row.min_h(scale(px(60.0)))
         .flex_col()
@@ -303,6 +347,12 @@ fn session(
                     image(asset!("rows/pin.svg"))
                         .size(scale(BODY))
                         .tint_color(|| theme().primary)
+                }))
+                .children(request.map(|mark| {
+                    image(asset!("rows/info.svg"))
+                        .size(scale(SMALL))
+                        .tint_color(WARNING)
+                        .label(mark.word.clone())
                 }))
                 .child(title.flex_1()),
         )
@@ -339,7 +389,9 @@ fn session(
                                 .truncate(),
                         ),
                 )
-                .child(status(record.status.as_ref(), record.updated, now)),
+                .children(
+                    (!has_agents).then(|| status(record.status.as_ref(), record.updated, now)),
+                ),
         )
 }
 
@@ -376,7 +428,7 @@ pub(crate) fn project_mark(name: &str) -> impl IntoElement {
                 .text_color(color),
         )
 }
-fn status(
+pub(crate) fn status(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
