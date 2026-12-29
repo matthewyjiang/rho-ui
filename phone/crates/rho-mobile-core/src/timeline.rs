@@ -98,7 +98,7 @@ pub enum BotChatRow {
         text: String,
         /// The images attached to it.
         images: Vec<ImageRef>,
-        #[doc = "Attached file names in message order."]
+        /// Attached file names in message order.
         files: Vec<String>,
         /// The bot's reaction on this message, capped for display.
         reaction: Option<BotReaction>,
@@ -399,7 +399,7 @@ pub enum TimelineRow {
         text: String,
         /// The images attached to it, in order.
         images: Vec<ImageRef>,
-        #[doc = "Attached file names in message order."]
+        /// Attached file names in message order.
         files: Vec<String>,
         /// Who wrote it, when the person did not: rho-ui's desktop draws
         /// such a message as a row on its rail, not as a bubble. None for

@@ -173,23 +173,25 @@ pub(crate) fn file_names(message: &UserMessage) -> Vec<String> {
             let Attachment::File(file) = attachment else {
                 return None;
             };
-            let (uri, suffix) = file
-                .uri()
-                .split_once(['?', '#'])
-                .unwrap_or((file.uri(), ""));
-            // Desktop file URLs can contain raw delimiters in a directory name.
-            if suffix.contains(['/', '\\']) {
-                return None;
-            }
-            let path = match uri.split_once("://") {
-                Some((_, rest)) => rest.split_once('/')?.1,
-                None if uri.contains(':') && !uri.contains(":\\") => return None,
-                None => uri,
-            };
-            let name = path.rsplit(['/', '\\']).next()?.trim();
-            (!name.is_empty() && !name.contains(char::is_control)).then(|| name.to_owned())
+            let path = file.daemon_path().or_else(|| uri_path(file.uri()))?;
+            let name = path.rsplit(['/', '\\']).next()?;
+            (!name.trim().is_empty() && !name.contains(char::is_control))
+                .then(|| name.trim().to_owned())
         })
         .collect()
+}
+
+fn uri_path(uri: &str) -> Option<&str> {
+    let (uri, suffix) = uri.split_once(['?', '#']).unwrap_or((uri, ""));
+    // Desktop file URLs can contain raw delimiters in a directory name.
+    if suffix.contains(['/', '\\']) {
+        return None;
+    }
+    match uri.split_once("://") {
+        Some((_, rest)) => Some(rest.split_once('/')?.1),
+        None if uri.contains(':') && !uri.contains(":\\") => None,
+        None => Some(uri),
+    }
 }
 
 fn attached_images(message: &UserMessage) -> impl Iterator<Item = &Image> {

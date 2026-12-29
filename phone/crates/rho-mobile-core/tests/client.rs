@@ -5179,10 +5179,13 @@ fn images_reach_the_app_whole() {
         let other = machine.other_client().await;
         let prompt = Prompt::new(
             "pictures".to_owned(),
-            vec![Attachment::Image(Image::new(
-                ImageFormat::Png,
-                PLOT.to_vec(),
-            ))],
+            vec![
+                Attachment::Image(Image::new(ImageFormat::Png, PLOT.to_vec())),
+                Attachment::File(rho_ui_core::AttachedFile::on_daemon(
+                    "file:///C:/uploads/K%C3%BCste%202.pdf".into(),
+                    r"C:\uploads\Küste 2.pdf",
+                )),
+            ],
         );
         other
             .prompt(
@@ -5204,7 +5207,13 @@ fn images_reach_the_app_whole() {
             .rows
             .iter()
             .find_map(|row| match row {
-                TimelineRow::User { entry, images, .. } if !images.is_empty() => {
+                TimelineRow::User {
+                    entry,
+                    images,
+                    files,
+                    ..
+                } if !images.is_empty() => {
+                    assert_eq!(files.as_slice(), ["Küste 2.pdf"]);
                     Some((*entry, images.clone()))
                 }
                 _ => None,
