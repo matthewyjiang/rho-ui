@@ -1,5 +1,11 @@
 mod machine;
 mod scan;
+
+#[cfg(target_os = "android")]
+const DEVICE: &str = "Android phone";
+#[cfg(not(target_os = "android"))]
+const DEVICE: &str = "iPhone";
+
 use crate::{
     design::{self, BODY, Icon, SMALL, icon, ink, quiet},
     live::{Live, LiveMachine},
@@ -201,10 +207,7 @@ impl Pair {
                             }
                             panel(step, false, move || self.start(live, done))
                                 .child(when(
-                                    move || {
-                                        os() != Os::Android
-                                            && !matches!(step, Step::Pairing | Step::Scanning)
-                                    },
+                                    move || !matches!(step, Step::Pairing | Step::Scanning),
                                     move || enter(move || self.step.set(Step::Manual)),
                                 ))
                                 .into_element()
@@ -505,9 +508,12 @@ async fn redeem(
     if expected.is_some_and(|address_expected| address_expected != address) {
         return Err("Use a pairing code for this machine.");
     }
+    #[cfg(target_os = "android")]
+    let client = machines::prepare(&address).await?;
+    #[cfg(not(target_os = "android"))]
     let client = machines::prepare(rho_mobile_core::pairing_needs_client_id(&code))
         .map_err(|_| "Can't read saved machines.")?;
-    let paired = rho_mobile_core::pair(code, "iPhone".into(), client)
+    let paired = rho_mobile_core::pair(code, DEVICE.into(), client)
         .await
         .map_err(problem)?;
     // Redemption outlives the sheet, not a removal during the network call.
