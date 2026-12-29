@@ -3422,7 +3422,7 @@ impl Open {
             shown_composing: None,
             settings: settings::Settings::default(),
             session: Session::new(SessionId::from(session)),
-            transcript: Transcript::default(),
+            transcript: Transcript::new(),
             surfaces: Surfaces::default(),
             loading: Weak::new(),
             cursor: None,

@@ -132,12 +132,19 @@ impl Transcript {
         }
     }
 
+    pub(crate) fn new() -> Self {
+        Self {
+            chat: Some(bot_chat::Seat::Reading),
+            ..Self::default()
+        }
+    }
+
     /// A reconnect can lose the roster, but not which session this is.
     pub(crate) fn set_chat(&mut self, chat: Option<bot_chat::Seat>) -> bool {
         use bot_chat::Seat;
         if self.chat == chat
-            || (matches!(chat, None | Some(Seat::Reading))
-                && matches!(self.chat, Some(Seat::Private(_) | Seat::Channel(_))))
+            || matches!(chat, Some(Seat::Reading))
+            || (chat.is_none() && matches!(self.chat, Some(Seat::Private(_) | Seat::Channel(_))))
         {
             return false;
         }
