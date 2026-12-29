@@ -42,6 +42,8 @@ fn a_panel_is_added_updated_and_removed() {
     ui.wait_for_label("panel-build", "Build: Loaded");
     assert_eq!(ui.cx.update(|cx| Panels::all(cx).len()), 1);
     shots(&mut ui, "added");
+    // The dialog is gone before it opens again.
+    ui.cx.advance_clock(Duration::from_secs(1));
 
     add(&mut ui, &rig.url());
     ui.wait_until("why not twice", |window, _, _| {
