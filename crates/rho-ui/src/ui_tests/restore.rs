@@ -70,6 +70,88 @@ fn the_last_session_replays_without_joining() {
     assert_eq!(local.prompts("old"), 0);
 }
 
+/// The state of an app that quit while a turn in "old" asks for approval.
+pub(super) fn left_asking(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
+    let state = saved(local, remote);
+    let mut ui = launch(local, remote, &state);
+    ui.click("session-box-old");
+    ui.send("list files");
+    asks(&mut ui);
+    state
+}
+
+pub(super) fn asks(ui: &mut Harness) {
+    ui.wait_until("the approval", |window, _, _| {
+        is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")
+    });
+}
+
+/// A turn that ran on while the app was closed is joined without a click, to
+/// be answered and stopped at once.
+#[test]
+fn a_turn_that_runs_on_is_joined_at_once() {
+    let (local, remote) = (machine(), machine());
+    let state = left_asking(&local, &remote);
+    let attaches = remote.attaches("old");
+
+    let mut ui = launch(&local, &remote, &state);
+    asks(&mut ui);
+    ui.shot("runs-on");
+    ui.type_in("and then");
+    ui.click("approval-allow-once");
+    ui.wait_for_session("its end", |session| session.state() == &RunState::Idle);
+    ui.act(|window, cx| window.press("enter", cx));
+    asks(&mut ui);
+    assert_eq!(remote.prompts("old"), 2);
+    ui.click("composer-stop");
+    ui.wait_for_session("the stop", |session| !session.state().is_busy());
+    assert_eq!(remote.attaches("old"), attaches + 1);
+}
+
+/// The app's own join goes no further than its connection: attaching on the
+/// next would carry on the turn that rho's restart cut short. A click does.
+#[test]
+fn a_restart_during_the_apps_own_join_carries_on_no_turn() {
+    let (local, remote) = (machine(), machine());
+    let state = left_asking(&local, &remote);
+    let attaches = remote.attaches("old");
+
+    remote.hold(Answers::Attaches);
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_until("the join", |_, _, _| remote.waiting(Answers::Attaches) == 1);
+    let hellos = remote.hellos();
+    // It ends the attach held.
+    remote.restart();
+    ui.wait_until("its history again", |window, _, _| {
+        remote.hellos() > hellos && is_visible(window, "composer-send")
+    });
+    ui.settle();
+    assert_eq!(remote.attaches("old"), attaches);
+    ui.shot("cut-short");
+
+    ui.click("session-box-old");
+    ui.wait_until("the click's join", |_, _, _| {
+        remote.attaches("old") == attaches + 1
+    });
+}
+
+/// Refused, the app doesn't ask again by itself.
+#[test]
+fn a_refused_join_of_the_apps_own_isnt_repeated() {
+    let (local, remote) = (machine(), machine());
+    let state = left_asking(&local, &remote);
+    let old = SessionId::from("old");
+    remote.refuse_attaches(&old);
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_until("the refusal", |_, _, _| remote.refused_attaches("old") == 1);
+    ui.settle();
+    assert_eq!(remote.refused_attaches("old"), 1);
+    ui.act(|window, _| assert!(!is_visible(window, "session-error")));
+    remote.take_attaches(&old);
+    ui.click("session-box-old");
+    asks(&mut ui);
+}
+
 /// A page of the tab `own` is the database of, on `daemon`.
 fn page(daemon: &FakeDaemon, own: &StateDb, shared: &StateDb) -> Harness {
     let machines = Machines {

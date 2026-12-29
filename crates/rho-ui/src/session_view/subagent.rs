@@ -43,11 +43,28 @@ pub(super) enum Writer {
     Observing { join: bool },
     /// The view holds nothing. The user may ask it to attach.
     Observer,
-    /// The user, whose first message waits for the view to attach;
-    /// `requested` once the app asked the daemon for that.
-    Joining { requested: bool },
+    /// The user, whose first message may wait for the view to attach, or the
+    /// app; `requested` once the app asked the daemon for that.
+    Joining { requested: bool, by: Joins },
     /// The user: the view is attached.
     User,
+}
+
+/// Who asked to join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Joins {
+    User,
+    /// The app, as a turn runs ([`SessionView::join_running`]).
+    App,
+}
+
+/// Whether the app may join by itself ([`SessionView::join_running`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum OwnJoin {
+    #[default]
+    Open,
+    /// The daemon refused a join: only the user joins now.
+    Refused,
 }
 
 impl Subagent {
@@ -107,19 +124,72 @@ impl SessionView {
     /// until the response, successful or not.
     pub(crate) fn join(&mut self) -> bool {
         match self.writer {
-            Writer::Joining { .. } | Writer::User => return false,
+            Writer::User => return false,
+            Writer::Joining { ref mut by, .. } => {
+                *by = Joins::User;
+                return false;
+            }
             Writer::Observing { .. } => {}
             Writer::Run if self.attachments == 0 && !self.failed_to_attach() => {}
             Writer::Run | Writer::Observer => {
                 if self.failed_to_attach() {
                     self.loading = super::Loading::Attaching;
                 }
-                self.writer = Writer::Joining { requested: false };
+                self.writer = Writer::Joining {
+                    requested: false,
+                    by: Joins::User,
+                };
                 return true;
             }
         }
         self.writer = Writer::Observing { join: true };
         false
+    }
+
+    /// Joins a restored session while its turn runs, as a click on its row
+    /// does, so that the user can answer and stop it at once. That starts
+    /// nothing: the daemon has the session loaded as long as this connection
+    /// follows it, and it replays one it hasn't loaded with no turn running.
+    /// On another connection the view observes it again
+    /// ([`Self::leave_own_join`]): attaching there could load the session, and
+    /// carry on a turn that a restart cut short.
+    pub(super) fn join_running(&mut self, cx: &mut Context<'_, Self>) {
+        let runs = self.link == super::Link::Following
+            && !self.unloaded
+            && !self.session.is_replaying()
+            && self.session.state().is_busy();
+        if runs
+            && self.is_listed()
+            && self.writer == Writer::Observer
+            && self.own_join == OwnJoin::Open
+        {
+            self.writer = Writer::Joining {
+                requested: false,
+                by: Joins::App,
+            };
+            cx.emit(SessionEvent::FollowAgain);
+        }
+    }
+
+    /// Does what an answer that came during a stall called for, now the link
+    /// moves again: the app asked the daemon for nothing meanwhile.
+    pub(super) fn catch_up_joins(&mut self, cx: &mut Context<'_, Self>) {
+        let refused = self.writer == Writer::Observer && self.session.is_attaching();
+        if refused && self.is_listed() {
+            cx.emit(SessionEvent::FollowAgain);
+        }
+        self.join_running(cx);
+    }
+
+    /// Gives up a join of the app's own, as another connection takes over from
+    /// the one it was asked on. A stalled one may still answer. Returns
+    /// whether there was one.
+    pub(crate) fn leave_own_join(&mut self) -> bool {
+        let own = matches!(self.writer, Writer::Joining { by: Joins::App, .. });
+        if own {
+            self.writer = Writer::Observer;
+        }
+        own
     }
 
     /// Reads a subagent's runtime from its row in the sidebar, redrawing
@@ -160,7 +230,10 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.writer = Writer::Joining { requested: false };
+        self.writer = Writer::Joining {
+            requested: false,
+            by: Joins::User,
+        };
         self.error = None;
         self.outgoing = Some(Outgoing::Waiting(Unsent::new(prompt, cx)));
         cx.emit(SessionEvent::FollowAgain);
@@ -173,7 +246,7 @@ impl SessionView {
         if self.is_listed() && self.writer == Writer::Observer {
             self.watch();
         }
-        if let Writer::Joining { requested } = &mut self.writer {
+        if let Writer::Joining { requested, .. } = &mut self.writer {
             *requested = true;
         }
     }
@@ -184,13 +257,25 @@ impl SessionView {
     /// The app is asked for the attach if it couldn't ask the daemon yet,
     /// as while the link stalled.
     pub(super) fn joins_first(&self, cx: &mut Context<'_, Self>) -> bool {
-        let Writer::Joining { requested } = self.writer else {
+        let Writer::Joining { requested, by } = self.writer else {
             return false;
         };
-        if !requested {
+        // The app asked for its own as it began.
+        if !requested && by == Joins::User {
             cx.emit(SessionEvent::FollowAgain);
         }
         true
+    }
+
+    /// Whether the view joins, and the app has yet to ask the daemon.
+    pub(super) fn joins_unasked(&self) -> bool {
+        matches!(
+            self.writer,
+            Writer::Joining {
+                requested: false,
+                ..
+            }
+        )
     }
 
     /// Takes back a follow-up the app hasn't asked the daemon to attach
@@ -202,7 +287,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if self.writer != (Writer::Joining { requested: false }) {
+        if !self.joins_unasked() {
             return false;
         }
         self.give_back_waiting(window, cx);
@@ -273,7 +358,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> ControlFlow<()> {
-        let Writer::Joining { requested } = &mut self.writer else {
+        let Writer::Joining { requested, by } = &mut self.writer else {
             return ControlFlow::Continue(());
         };
         match result {
@@ -283,9 +368,12 @@ impl SessionView {
                     self.connect_composer(cx);
                 }
             }
-            // The connection ends next; the next one attaches again.
+            // The connection ends next; the next one attaches again, unless
+            // the join was the app's own ([`Self::leave_own_join`]).
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => *requested = false,
             Err(error) => {
+                let own = *by == Joins::App;
+                self.own_join = OwnJoin::Refused;
                 self.command_refresh.cancel_send();
                 self.writer = if self.is_subagent() {
                     Writer::Run
@@ -302,7 +390,7 @@ impl SessionView {
                 if let (Role::Subagent(_, subagent), DaemonError::Busy(_)) = (&mut self.role, error)
                 {
                     subagent.kept = matches!(self.outgoing, Some(Outgoing::Waiting(_)));
-                } else {
+                } else if !own {
                     self.error = Some(format!("Couldn't follow it up: {error}"));
                 }
                 self.give_back_waiting(window, cx);

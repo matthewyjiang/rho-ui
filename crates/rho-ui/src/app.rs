@@ -2304,6 +2304,9 @@ impl RhoApp {
         if let Some(daemon) = self.daemon(machine).cloned() {
             self.retire_restored(machine, Some(&daemon), window, cx);
         }
+        for view in self.sessions_on(machine) {
+            view.update(cx, |view, _| view.leave_own_join());
+        }
         // The connection that one let go was followed in is gone, and with
         // it what its detach waited on.
         for open in &mut self.sessions {

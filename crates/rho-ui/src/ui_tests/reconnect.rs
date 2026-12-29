@@ -683,6 +683,84 @@ pub(super) fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
     );
 }
 
+/// The app started again with `state`, whose last session is on ssh machine
+/// "box" with daemon `remote`: the folder the two live in, which must outlast
+/// the test, and box's sshd.
+fn restored_on_box(
+    name: &'static str,
+    local: FakeDaemon,
+    remote: &FakeDaemon,
+    state: StateDb,
+) -> (tempfile::TempDir, FakeSshd, Harness) {
+    let dir = tempfile::tempdir().expect("temporary home");
+    let home = dir.path().join("home");
+    install_rho(&home, remote);
+    let sshd = FakeSshd::start(&home);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let ui = Harness::open_on(
+        name,
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
+            dir: Some(LaunchDir::Default(None)),
+            ..Machines::default()
+        },
+        state,
+    );
+    (dir, sshd, ui)
+}
+
+/// The app's own join of a running turn is answered on its connection though
+/// that stalled, after the stall or in it: not asked for twice, and refused,
+/// the view watches on without an error.
+#[test]
+fn the_apps_own_join_outlasts_a_stall() {
+    use super::restore::{asks, left_asking, machine};
+    for (refused, in_stall) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (local, remote) = (machine(), machine());
+        let state = left_asking(&local, &remote);
+        let attaches = remote.attaches("old");
+        if refused {
+            remote.refuse_attaches(&SessionId::from("old"));
+        }
+        remote.hold(Answers::Attaches);
+        let (_dir, sshd, mut ui) = restored_on_box("own-join-stall", local, &remote, state);
+        ui.wait_until("the join", |_, _, _| remote.waiting(Answers::Attaches) == 1);
+        sshd.unreachable();
+        sshd.seem_stalled();
+        ui.wait_until("the stall", |_, cx, app| is_down(app, cx));
+        if in_stall {
+            remote.release(Answers::Attaches);
+            ui.wait_until("the answer", |_, _, _| {
+                remote.refused_attaches("old") + remote.attaches("old") > attaches
+            });
+            ui.settle();
+        }
+        sshd.resume();
+        ui.wait_until("the link again", |_, cx, app| !is_down(app, cx));
+        remote.release(Answers::Attaches);
+        if refused {
+            ui.wait_until("the refusal", |_, _, _| remote.refused_attaches("old") == 1);
+            ui.settle();
+            remote.notice(&SessionId::from("old"), "Connected");
+            ui.wait_for_session("what follows", |session| {
+                matches!(session.entries().last(), Some(Entry::Notice(_)))
+            });
+            ui.act(|window, _| {
+                assert!(!is_visible(window, "link-retry"));
+                assert!(!is_visible(window, "session-error"));
+            });
+        } else {
+            asks(&mut ui);
+            ui.settle();
+            assert_eq!(remote.attaches("old"), attaches + 1);
+        }
+    }
+}
+
 #[test]
 fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
     use rho_ui_core::fake_daemon::{export::Exports, MeshMethods};
@@ -695,24 +773,7 @@ fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
     keep(&remote, &["old"]);
     let local = FakeDaemon::start(Script::default());
     let state = super::restore::saved(&local, &remote);
-    let dir = tempfile::tempdir().expect("temporary home");
-    let home = dir.path().join("home");
-    install_rho(&home, &remote);
-    let sshd = FakeSshd::start(&home);
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("box")];
-    let mut ui = Harness::open_on(
-        "withdraw",
-        local.target(),
-        Some(local),
-        Machines {
-            settings,
-            remote_ssh: vec![("box".to_owned(), sshd.target())],
-            dir: Some(LaunchDir::Default(None)),
-            ..Machines::default()
-        },
-        state,
-    );
+    let (_dir, sshd, mut ui) = restored_on_box("withdraw", local, &remote, state);
     ui.wait_for_session("restored history", |session| session.entries().len() > 20);
     ui.settle();
     sshd.unreachable();

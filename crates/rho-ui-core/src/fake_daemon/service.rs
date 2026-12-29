@@ -2093,7 +2093,8 @@ impl Service for Fake {
 
     /// Follows a session while a turn of it runs, a subagent's run
     /// included, or a subagent's stays loaded after a turn of its own; any
-    /// other counts as unloaded: it replays, then the observe ends.
+    /// other counts as unloaded, as does one whose turn a restart cut short:
+    /// it replays, then the observe ends.
     async fn observe_session_query(
         &self,
         query: SessionObserveQuery,
@@ -2102,7 +2103,8 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
-        let loaded = session.turn.is_some() || session.jobs.is_loaded();
+        let cut_short = session.at_restart == super::TurnAtRestart::CutShort;
+        let loaded = session.turn.is_some() && !cut_short || session.jobs.is_loaded();
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
@@ -2116,6 +2118,12 @@ impl Service for Fake {
         if loaded {
             session.publishers.push(follower);
         } else {
+            if cut_short {
+                response.response.state = JobState::Interrupted;
+                response.response.turn = None;
+                response.response.turn_elapsed_ms = None;
+                response.response.inputs.clear();
+            }
             follower.close(DetachReason::NotLoaded);
         }
         let (cwd, trust) = (session.cwd.clone(), session.hook_trust);
