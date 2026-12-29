@@ -405,6 +405,22 @@ fn short_temp_dir() {
 }
 
 impl FakeMachine {
+    /// Pause at one stage of a start.
+    pub fn hold(&self, stage: Answers) {
+        self.daemon.hold(stage);
+    }
+
+    /// Whether the request reached the paused stage.
+    pub fn waiting(&self, stage: Answers) -> bool {
+        self.daemon.waiting(stage) != 0
+    }
+
+    /// Cut the current connection before letting the answer go.
+    pub fn lose_answer(&self, stage: Answers) {
+        self.bridge.stall();
+        self.daemon.release(stage);
+    }
+
     /// A machine whose roster cannot be read.
     pub fn unreadable_bots() -> Self {
         Self::with(Script {

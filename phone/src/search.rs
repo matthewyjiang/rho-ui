@@ -23,7 +23,7 @@ const HEIGHT: Points = px(54.0);
 pub fn controls(
     query: Signal<String>,
     filter: Signal<Option<Filter>>,
-    later: impl Fn() + Copy + 'static,
+    new: impl Fn() + Copy + 'static,
     height: Signal<Points>,
 ) -> impl IntoElement {
     let searching = signal(false);
@@ -108,7 +108,7 @@ pub fn controls(
                                 .items_center()
                                 .justify_center()
                                 .active(|s| s.opacity(0.7))
-                                .on_press(later)
+                                .on_press(new)
                                 .child(icon(Icon::Edit, 24.0, || theme().primary)),
                         ),
                     )

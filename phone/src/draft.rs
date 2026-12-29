@@ -1,0 +1,343 @@
+use crate::{
+    composer,
+    design::{BODY, Icon, SMALL, icon, ink, quiet},
+    live::Live,
+    search::Filter,
+    session::Open,
+};
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use rho_mobile_core::{
+    Checkout, ClientError, ConnectionState, ModelPick, NewSession, Project, PromptKey, Runtime,
+    SessionSettings, Setting, StartChoices, StartSettings,
+};
+
+mod projects;
+
+#[derive(Clone, PartialEq)]
+struct Destination {
+    machine: String,
+    projects: Vec<Project>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Draft {
+    live: Live,
+    text: Signal<String>,
+    destination: Signal<Option<Destination>>,
+    lead: Signal<bool>,
+    worktree: Signal<bool>,
+    settings: Signal<Option<SessionSettings>>,
+    busy: Signal<bool>,
+    error: Signal<String>,
+    visible: Signal<bool>,
+    filter: Signal<Option<Filter>>,
+}
+
+impl Draft {
+    pub fn new(live: Live) -> Self {
+        Self {
+            live,
+            text: signal(String::new()),
+            destination: signal(None),
+            lead: signal(false),
+            worktree: signal(false),
+            settings: signal(None),
+            busy: signal(false),
+            error: signal(String::new()),
+            visible: signal(false),
+            filter: signal(None),
+        }
+    }
+
+    pub fn show(self, filter: Option<Filter>) {
+        self.filter.set(filter);
+        self.visible.set(true);
+    }
+
+    pub fn leave(self) {
+        self.visible.set(false);
+        self.live.open.set(None);
+        if !self.busy.get() && self.text.with(String::is_empty) {
+            self.reset();
+        }
+    }
+
+    fn reset(self) {
+        self.destination.set(None);
+        self.settings.set(None);
+        self.worktree.set(false);
+        self.lead.set(false);
+        self.error.set(String::new());
+    }
+
+    fn select(self, destination: Destination, choices: &StartChoices) {
+        if self.busy.get() {
+            return;
+        }
+        if self.destination.with(|old| {
+            old.as_ref()
+                .is_none_or(|d| d.machine != destination.machine)
+        }) {
+            self.settings.set(picker(choices));
+        }
+        self.worktree.set(false);
+        self.error.set(String::new());
+        self.destination.set(Some(destination));
+    }
+
+    fn choose(self, change: Setting) -> Option<ModelPick> {
+        if self.busy.get() {
+            return None;
+        }
+        self.error.set(String::new());
+        self.settings.update(|s| {
+            let Some(s) = s else {
+                return;
+            };
+            match change {
+                Setting::Mode(mode) => s.mode = Some(mode),
+                Setting::Reasoning(level) => s.reasoning = Some(level),
+                Setting::Model { to, .. } => {
+                    s.levels = to.levels.clone();
+                    s.reasoning = s.reasoning.filter(|level| s.levels.contains(level));
+                    s.model = to;
+                }
+                Setting::CancelSwitch => (),
+            }
+        });
+        None
+    }
+
+    pub fn screen(
+        self,
+        back: impl Fn() + Copy + 'static,
+        owner: Owner,
+        started: impl Fn(Open, String) + Copy + 'static,
+    ) -> impl IntoElement {
+        let editor = element_ref();
+        let showing = signal(false);
+        let send = move || {
+            if self.busy.get() {
+                return;
+            }
+            let Some(target) = self
+                .destination
+                .get()
+                .filter(|d| self.lead.get() || !d.projects.is_empty())
+            else {
+                editor.blur();
+                showing.set(true);
+                return;
+            };
+            if !self.live.machines().with(|rows| {
+                rows.iter()
+                    .any(|r| r.saved.id == target.machine && r.state == ConnectionState::Connected)
+            }) {
+                self.live.retry();
+                return;
+            }
+            self.busy.set(true);
+            self.error.set(String::new());
+            owner.run(|| {
+                spawn(async move {
+                    let result = self.start(target).await;
+                    self.busy.set(false);
+                    match result {
+                        Ok(Some(open)) => {
+                            let title = self.text.get();
+                            self.text.set(String::new());
+                            self.reset();
+                            if self.visible.get() {
+                                self.visible.set(false);
+                                started(open, title);
+                            } else {
+                                open.close().await;
+                            }
+                        }
+                        Ok(None) => (),
+                        Err(e) => self.error.set(e.to_string()),
+                    }
+                })
+            });
+        };
+        view()
+            .flex_1()
+            .child(self.header(back))
+            .child(view().flex_1())
+            .child(self.projects(showing, editor))
+            .child(composer::compose(
+                None,
+                self.text,
+                self.settings,
+                editor,
+                move || self.busy.get(),
+                move |choice| self.choose(choice),
+                send,
+            ))
+    }
+
+    // This task belongs to the app, not the page. Back can abandon an open,
+    // but once a prompt is on the wire we need its answer even off screen.
+    async fn start(self, target: Destination) -> Result<Option<Open>, ClientError> {
+        let client = self.live.client.get();
+        let machine = &target.machine;
+        let _write = client.hold_write(machine)?;
+        let text = self.text.get();
+        let settings = self.settings.with(|s| {
+            s.as_ref()
+                .map(|s| StartSettings {
+                    mode: s.mode,
+                    model: (!s.model.model.is_empty()).then(|| s.model.clone()),
+                    reasoning: s.reasoning,
+                })
+                .unwrap_or_default()
+        });
+        let opened = if self.lead.get() {
+            client
+                .open_lead(
+                    machine,
+                    target.projects.into_iter().map(|p| p.path).collect(),
+                    &text,
+                    settings,
+                )
+                .await?
+        } else {
+            client
+                .open_session(
+                    machine,
+                    NewSession {
+                        folder: target.projects[0].path.clone(),
+                        checkout: if self.worktree.get() {
+                            Checkout::NewWorktree
+                        } else {
+                            Checkout::Local
+                        },
+                        runtime: Runtime::Rho,
+                        settings,
+                    },
+                )
+                .await?
+        };
+        if !self.visible.get() {
+            client.let_go(machine, opened).await;
+            return Ok(None);
+        }
+        let open = Open::new(self.live.client, machine.clone(), opened.session.clone());
+        self.live.open.set(Some(open));
+        let result = async {
+            client.attach(machine, &opened.session).await?;
+            if !self.visible.get() {
+                return Ok(None);
+            }
+            client
+                .prompt(machine, &opened.session, &text, vec![], &PromptKey::new())
+                .await?;
+            Ok(Some(open))
+        }
+        .await;
+        if !matches!(result, Ok(Some(_))) {
+            if self.live.open.get() == Some(open) {
+                self.live.open.set(None);
+            }
+            client.let_go(machine, opened).await;
+        }
+        result
+    }
+
+    fn header(self, back: impl Fn() + 'static) -> impl IntoElement {
+        let switch = move || {
+            if self.lead.get() {
+                "New session"
+            } else {
+                "New lead"
+            }
+        };
+        view()
+            .bg(crate::design::chrome)
+            .border_b_1()
+            .border_color(|| theme().border)
+            .flex_row()
+            .items_center()
+            .min_h(px(56.))
+            .pr_4()
+            .child(
+                button()
+                    .accessibility_label("Back")
+                    .size(px(48.))
+                    .items_center()
+                    .justify_center()
+                    .active(|s| s.opacity(0.65))
+                    .on_press(back)
+                    .child(icon(Icon::Back, 23., ink)),
+            )
+            .child(
+                text(move || {
+                    if self.lead.get() {
+                        "New lead"
+                    } else {
+                        "New session"
+                    }
+                })
+                .text_size(BODY)
+                .text_color(ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex_1(),
+            )
+            .child(
+                button()
+                    .min_h(px(44.))
+                    .min_w(px(44.))
+                    .justify_center()
+                    .disabled(self.busy)
+                    .active(|s| s.opacity(0.65))
+                    .accessibility_label(move || Some(SharedString::from(switch())))
+                    .on_press(move || {
+                        self.lead.update(|lead| *lead = !*lead);
+                        self.worktree.set(false);
+                        self.error.set(String::new());
+                        if !self.lead.get() {
+                            self.destination.update(|d| {
+                                if let Some(d) = d {
+                                    d.projects.truncate(1);
+                                }
+                            });
+                        }
+                    })
+                    .child(text(switch).text_size(SMALL).text_color(quiet)),
+            )
+    }
+}
+
+fn picker(choices: &StartChoices) -> Option<SessionSettings> {
+    let rho = choices
+        .runtimes
+        .iter()
+        .find(|r| r.runtime == Runtime::Rho)?;
+    if rho.models.is_empty() && rho.modes.is_empty() {
+        return None;
+    }
+    let model = rho
+        .models
+        .iter()
+        .find(|m| Some(&m.label) == rho.default_model.as_ref())
+        .cloned()
+        .unwrap_or_else(|| ModelPick {
+            label: "Default".into(),
+            provider: String::new(),
+            model: String::new(),
+            levels: vec![],
+        });
+    Some(SessionSettings {
+        mode: choices.mode,
+        modes: rho.modes.clone(),
+        levels: model.levels.clone(),
+        reasoning: None,
+        model,
+        models: rho.models.clone(),
+        switching: None,
+        running: false,
+        waiting: false,
+        error: None,
+    })
+}

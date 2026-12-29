@@ -308,7 +308,7 @@ fn session(
         )
 }
 
-fn project_mark(name: &str) -> impl IntoElement {
+pub(crate) fn project_mark(name: &str) -> impl IntoElement {
     let tile = view()
         .size(scale(px(18.0)))
         .flex_shrink_0()

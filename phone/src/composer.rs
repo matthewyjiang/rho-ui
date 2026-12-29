@@ -10,8 +10,34 @@ use crate::session::Open;
 pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
 
 pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
-    let draft = open.draft;
-    let editor = element_ref();
+    compose(
+        Some(open),
+        open.draft,
+        open.settings,
+        element_ref(),
+        move || open.busy.get(),
+        move |choice| open.choose(choice),
+        move || {
+            let stop = open.running() && open.draft.with(|t| t.trim().is_empty());
+            sessions.run(|| open.submit());
+            if !stop {
+                list.scroll_to_end(false);
+            }
+        },
+    )
+}
+
+pub(crate) fn compose(
+    open: Option<Open>,
+    draft: Signal<String>,
+    settings: Signal<Option<rho_mobile_core::SessionSettings>>,
+    editor: ElementRef,
+    busy: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn(rho_mobile_core::Setting) -> Option<rho_mobile_core::ModelPick> + Copy + 'static,
+    send: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let starting = move || open.is_none() && busy();
+    let running = move || open.is_some_and(Open::running);
     let composer_card = element_ref();
     let height = signal(px(24.0));
     let focused = signal(false);
@@ -22,6 +48,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         focused.set(next);
     };
     let eligible = move || {
+        let Some(open) = open else { return true };
         open.timeline.with(|t| {
             t.as_ref()
                 .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
@@ -30,11 +57,13 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
     let expanded = move || focused.get() && eligible();
     let sent = signal(None::<time::Instant>);
     let empty = move || draft.with(|text| text.trim().is_empty());
-    let stop = move || open.running() && empty();
+    let stop = move || running() && empty();
     let label = move || {
-        if stop() {
+        if starting() {
+            "Opening"
+        } else if stop() {
             "Stop"
-        } else if open.running() {
+        } else if running() {
             "Steer"
         } else {
             "Send"
@@ -46,13 +75,12 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                 .get()
                 .is_none_or(|last| time::now().duration_since(last) >= DOUBLE_TAP)
             {
-                sessions.run(|| open.submit());
+                send();
             }
         } else if !empty() {
-            sessions.run(|| open.submit());
+            send();
             sent.set(Some(time::now()));
             editor.commit_composition();
-            list.scroll_to_end(false);
         }
     };
     let card = view()
@@ -66,6 +94,8 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         .child(
             input()
                 .element_ref(&editor)
+                .auto_focus(open.is_none())
+                .readonly(starting)
                 .multiline(true)
                 .on_focus(move || focus(true))
                 .on_blur(move || focus(false))
@@ -88,9 +118,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                 .flex_row()
                 .items_center()
                 .child(when(eligible, move || {
-                    crate::settings::picker(open.settings, focused, editor, move |choice| {
-                        open.choose(choice)
-                    })
+                    crate::settings::picker(settings, focused, editor, choose)
                 }))
                 .child(
                     button()
@@ -98,7 +126,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                         // Blurring on press-down can wrap the draft and move Send before release.
                         .focusable(false)
                         .accessibility_label(move || Some(SharedString::from(label())))
-                        .disabled(move || open.busy.get() || (empty() && !open.running()))
+                        .disabled(move || busy() || (empty() && !running()))
                         .active(|s| s.opacity(0.8))
                         .size(px(48.0))
                         .items_center()
@@ -122,6 +150,13 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                                 .when(!reduce_motion(), |v| {
                                     v.transition_colors().duration(crate::design::SWAP_MS)
                                 })
+                                .child(when(starting, || {
+                                    image(asset!("rows/circle-dashed.svg"))
+                                        .absolute()
+                                        .size(px(22.))
+                                        .tint_color(|| theme().primary_foreground)
+                                        .when(!reduce_motion(), |i| i.animate_spin())
+                                }))
                                 .child(
                                     view()
                                         .absolute()
@@ -135,7 +170,11 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                                 )
                                 .child(
                                     view()
-                                        .opacity(move || if stop() { 0.0_f32 } else { 1.0 })
+                                        .opacity(
+                                            move || {
+                                                if stop() || starting() { 0.0_f32 } else { 1.0 }
+                                            },
+                                        )
                                         .when(!reduce_motion(), |v| {
                                             v.transition_opacity().duration(crate::design::SWAP_MS)
                                         })
@@ -162,7 +201,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
                 }
         })
         .child(dynamic(move || {
-            let status = open.settings.with(|s| {
+            let status = settings.with(|s| {
                 let s = s.as_ref()?;
                 s.error.clone().or_else(|| {
                     s.switching.as_ref().map(|target| {
