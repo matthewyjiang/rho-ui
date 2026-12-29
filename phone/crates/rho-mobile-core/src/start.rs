@@ -78,7 +78,9 @@ pub struct NewSession {
     pub folder: String,
     /// In the folder itself, or in a new worktree of its repository.
     pub checkout: Checkout,
-    /// What the session runs on.
+    /// One of the runtime choices the machine offers.
+    pub runtime: Runtime,
+    /// Settings for this runtime.
     pub settings: StartSettings,
 }
 
@@ -86,8 +88,6 @@ pub struct NewSession {
 /// leaves the daemon's default alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct StartSettings {
-    /// One of the runtime choices the machine offers.
-    pub runtime: Runtime,
     /// A model on this runtime.
     pub model: Option<ModelPick>,
     /// The permission mode to open in.
@@ -97,14 +97,14 @@ pub struct StartSettings {
 }
 
 impl StartSettings {
-    fn open_with(&self) -> OpenWith {
+    fn open_with(&self, runtime: Runtime) -> OpenWith {
         OpenWith {
             mode: self.mode,
             model: self
                 .model
                 .as_ref()
                 .map(|m| ModelRef::new(&m.provider, &m.model)),
-            ..OpenWith::on(self.runtime)
+            ..OpenWith::on(runtime)
         }
     }
 
@@ -266,7 +266,7 @@ impl Client {
                 Path::new(&new.folder),
                 &[],
                 new.checkout,
-                new.settings.open_with(),
+                new.settings.open_with(new.runtime),
             )
             .await?;
         Ok(Opened {
@@ -302,7 +302,10 @@ impl Client {
             .await
             .map_err(host_error)?;
         let projects: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
-        let opened = match daemon.new_lead(&dir, &projects, settings.open_with()).await {
+        let opened = match daemon
+            .new_lead(&dir, &projects, settings.open_with(Runtime::Rho))
+            .await
+        {
             Ok(setup) => settings.finish(&daemon, setup).await,
             Err(error) => Err(error.into()),
         };

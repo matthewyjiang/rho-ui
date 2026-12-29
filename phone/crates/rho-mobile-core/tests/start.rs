@@ -297,8 +297,8 @@ fn starts_a_session_in_a_new_worktree_on_the_model_picked() {
                 NewSession {
                     folder: choices.projects[0].path.clone(),
                     checkout: Checkout::NewWorktree,
+                    runtime: Runtime::Rho,
                     settings: StartSettings {
-                        runtime: Runtime::Rho,
                         model: large,
                         mode: Some(PermissionMode::Plan),
                         reasoning: Some(ReasoningLevel::High),
@@ -336,10 +336,8 @@ fn starts_a_session_in_its_project_on_another_runtime() {
         let new = || NewSession {
             folder: path(&machine.project()),
             checkout: Checkout::Local,
-            settings: StartSettings {
-                runtime: Runtime::Antigravity,
-                ..StartSettings::default()
-            },
+            runtime: Runtime::Antigravity,
+            settings: StartSettings::default(),
         };
         let refused = client.open_session("devbox", new()).await;
         assert!(
@@ -431,6 +429,7 @@ fn a_suspend_during_a_start_waits_for_its_first_prompt() {
                 NewSession {
                     folder: path(&machine.project()),
                     checkout: Checkout::Local,
+                    runtime: Runtime::Rho,
                     settings: StartSettings::default(),
                 },
             )
@@ -487,6 +486,7 @@ fn a_start_cut_before_its_first_prompt_ends_it() {
                 NewSession {
                     folder: path(&machine.project()),
                     checkout: Checkout::Local,
+                    runtime: Runtime::Rho,
                     settings: StartSettings::default(),
                 },
             )
