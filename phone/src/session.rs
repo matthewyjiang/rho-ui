@@ -337,17 +337,19 @@ impl Open {
         let (m, id) = self.target.get();
         let client = self.client.get();
         let text = self.draft.get();
-        if self.untouched.get()
+        let stop = text.trim().is_empty() && self.attachments.is_empty();
+        if !stop
+            && self.untouched.get()
             && (crate::saved::BoxId::Session {
                 machine: m.clone(),
                 session: id.clone(),
             })
-            .checking()
+            .unconfirmed()
         {
-            self.error.set("Waiting for delivery confirmation".into());
+            self.error
+                .set("Delivery unconfirmed. Edit the draft to send again.".into());
             return;
         }
-        let stop = text.trim().is_empty() && self.attachments.is_empty();
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
             TurnState::Running { turn } | TurnState::NeedsYou { turn } => Some(turn.clone()),
             _ => None,

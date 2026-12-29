@@ -12,7 +12,7 @@ pub(crate) enum BoxId {
 }
 
 impl BoxId {
-    pub fn checking(&self) -> bool {
+    pub fn unconfirmed(&self) -> bool {
         store().is_some_and(|s| {
             s.with(|drafts| {
                 drafts
