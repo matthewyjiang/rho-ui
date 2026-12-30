@@ -1974,7 +1974,7 @@ impl FakeDaemon {
             idempotency_key: None,
             author: rho_protocol::PromptAuthor::Person,
         };
-        service::start_prompt(&mut self.service.lock(), &params, Prompter::Starter)
+        service::start_prompt(&mut self.service.lock(), &params, Prompter::Starter, None)
             .expect("the fake daemon runs the prompt");
     }
 
@@ -3803,6 +3803,16 @@ impl FakeSession {
     /// person did not write, with its `origin`, and sends it to every
     /// attached client.
     fn publish_as(&mut self, event: SessionEvent, stamp: Stamp, origin: Option<MessageOrigin>) {
+        self.publish_with(event, stamp, origin, None);
+    }
+
+    fn publish_with(
+        &mut self,
+        event: SessionEvent,
+        stamp: Stamp,
+        origin: Option<MessageOrigin>,
+        about: Option<Box<rho_protocol::PromptAbout>>,
+    ) {
         if let SessionEvent::State { state, .. } = &event {
             // As rho's daemon does, a session's turn that ends stamps its
             // end, and one that starts or queues clears both times; a
@@ -3829,6 +3839,7 @@ impl FakeSession {
         // The first event after a turn's save marks it, as rho's does.
         sent.after_entry = self.mark_next.take();
         sent.origin = origin;
+        sent.about = about;
         match stamp {
             Stamp::Timed(notification) => {
                 sent.at = Some(event_time(self.live_seq));

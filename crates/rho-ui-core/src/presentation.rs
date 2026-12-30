@@ -181,6 +181,7 @@ mod tests {
             at: None,
             notification: None,
             after_entry: None,
+            about: None,
             origin: None,
         });
         match session.entries() {

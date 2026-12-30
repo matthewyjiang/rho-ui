@@ -580,6 +580,7 @@ mod tests {
                 at: at.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
                 notification: None,
                 after_entry: None,
+                about: None,
                 origin: None,
             });
         }

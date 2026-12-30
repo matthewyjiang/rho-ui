@@ -4833,8 +4833,8 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.39.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=290f145ef1fec48c2ad32d9060153fe55177eb33#290f145ef1fec48c2ad32d9060153fe55177eb33"
+version = "1.40.0"
+source = "git+https://github.com/matthewyjiang/rho?rev=769fcd91996c68f297ea24669d825169c5be5798#769fcd91996c68f297ea24669d825169c5be5798"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4872,6 +4872,7 @@ dependencies = [
  "jiff",
  "js-sys",
  "libc",
+ "markdown",
  "portable-pty",
  "regex",
  "resvg 0.49.0",

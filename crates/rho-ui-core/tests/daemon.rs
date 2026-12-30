@@ -1603,6 +1603,85 @@ fn a_turn_that_only_ran_on_is_not_sent_again() {
     });
 }
 
+/// Stop returns the full reply to the composer, not a reaction's history line.
+#[test]
+fn stopping_keeps_the_quote_and_leaves_the_reaction_waiting() {
+    use rho_ui_core::{
+        chat::{AboutAuthor, PromptAbout, SearchLocation},
+        Bot, BotFace,
+    };
+
+    let fake = FakeDaemon::start(Script {
+        bot: BotMethods::Served,
+        ..Script::default()
+    });
+    fake.edit_bot(|bot| *bot = Some(Bot::new("helper", BotFace::Cat, None, None)));
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        let id = session.id().clone();
+        fake.set_bot_chat(id.as_str());
+        daemon
+            .prompt(&id, &"list files".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| !s.inputs().is_empty()).await;
+
+        let post = SearchLocation::ToolCall {
+            id: rho_protocol::ToolCallId::new("post"),
+        };
+        let reaction =
+            Prompt::default().with_about(PromptAbout::reaction(post.clone(), "Done", "👍"));
+        let reply = Prompt::from("Thanks.\nShow the changes.").with_about(PromptAbout::reply(
+            post,
+            AboutAuthor::Bot,
+            "Done",
+        ));
+        for prompt in [&reaction, &reply] {
+            daemon
+                .prompt(&id, prompt, &PromptKey::generate())
+                .await
+                .unwrap();
+        }
+        daemon.cancel(&id, None).await.unwrap();
+        until(&mut events, &mut session, |s| s.queue().held).await;
+        let queue = session.queue();
+        assert_eq!(queue.messages[0].about.as_deref(), reaction.about());
+        let mut queue = queue.clone();
+        queue.messages[1].delivered = true;
+        let mut stopped = queue.take_back_stopped();
+        let waiting = stopped.next().expect("the queued reply");
+        assert_eq!(daemon.read_waiting(&id, waiting).await.unwrap(), reply);
+        assert_eq!(stopped.next(), None);
+    });
+}
+
+/// A legacy steer carries only content, so it must not silently drop a quote.
+#[test]
+fn steering_refuses_a_quoted_reply() {
+    use rho_ui_core::chat::{AboutAuthor, PromptAbout, SearchLocation};
+
+    let fake = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    fake.without_prompt_about();
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let post = SearchLocation::ToolCall {
+            id: rho_protocol::ToolCallId::new("post"),
+        };
+        let reply =
+            Prompt::from("wait").with_about(PromptAbout::reply(post, AboutAuthor::Bot, "Done"));
+        let id = SessionId::from(TUI_SESSION);
+        let result = daemon
+            .steer(&id, &reply, &PromptKey::generate(), None)
+            .await;
+        assert!(matches!(result, Err(DaemonError::Refused(_))), "{result:?}");
+        assert_eq!(fake.steers(TUI_SESSION), []);
+    });
+}
+
 #[test]
 fn a_job_another_client_started_is_listed_attached_and_steered() {
     let fake = FakeDaemon::start(Script {

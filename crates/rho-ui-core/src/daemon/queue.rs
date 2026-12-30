@@ -71,6 +71,20 @@ impl Daemon {
         Ok(result.answer.as_ref().map(Prompted::from_wire))
     }
 
+    /// Read the whole message, including the quote carried by its queue listing.
+    ///
+    /// # Errors
+    /// As for [`Self::read_queued`].
+    pub async fn read_waiting(
+        &self,
+        id: &SessionId,
+        message: &crate::QueuedMessage,
+    ) -> Result<Prompt, DaemonError> {
+        let mut prompt = self.read_queued(id, &message.turn).await?;
+        prompt.about.clone_from(&message.about);
+        Ok(prompt)
+    }
+
     /// The message that waits as `turn` in session `id`'s queue, whole.
     ///
     /// # Errors

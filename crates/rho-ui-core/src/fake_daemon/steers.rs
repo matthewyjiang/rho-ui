@@ -13,38 +13,52 @@ use rho_protocol::{ContentBlock, DaemonFeature, ErrorCode, RpcError, SessionStee
 use super::FakeDaemon;
 use crate::Prompt;
 
+/// Successive versions of prompt support, oldest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Support {
+    Text,
+    Attachments,
+    Queue,
+    Steers,
+    #[default]
+    About,
+}
+
 /// The steers the daemon received.
 #[derive(Debug, Default)]
 pub(super) struct FakeSteers {
     /// Sequence for naming new steers; a retry reuses its original ID.
     sequence: u64,
-    /// Whether it acts as a rho from before `steer_attachments`.
-    text_alone: bool,
-    /// Whether a busy session's messages are refused, not kept.
-    no_queue: bool,
-    /// Whether it keeps no message for the turn under way.
-    not_kept: bool,
+    support: Support,
     /// What each carried, by session, oldest first.
     received: HashMap<String, Vec<Prompt>>,
 }
 
 impl FakeSteers {
+    fn through(&mut self, support: Support) {
+        self.support = self.support.min(support);
+    }
+
     /// Whether it reads a steer's attachments, and names
     /// `steer_attachments` in its hello.
     pub(super) fn reads_attachments(&self) -> bool {
-        !self.text_alone
+        self.support >= Support::Attachments
     }
 
     /// Whether it keeps a busy session's messages, and names
     /// `prompt_queue`, which came after `steer_attachments`.
     pub(super) fn keeps_queue(&self) -> bool {
-        self.reads_attachments() && !self.no_queue
+        self.support >= Support::Queue
     }
 
     /// Whether its queue keeps a message until the turn under way reads it,
     /// and it names `prompt_steers`, which came after `prompt_queue`.
     pub(super) fn keeps_steers(&self) -> bool {
-        self.keeps_queue() && !self.not_kept
+        self.support >= Support::Steers
+    }
+
+    pub(super) fn reads_about(&self) -> bool {
+        self.support >= Support::About
     }
 
     /// The features it names in its hello.
@@ -53,6 +67,7 @@ impl FakeSteers {
             (self.reads_attachments(), DaemonFeature::SteerAttachments),
             (self.keeps_queue(), DaemonFeature::PromptQueue),
             (self.keeps_steers(), DaemonFeature::PromptSteers),
+            (self.reads_about(), DaemonFeature::PromptAbout),
         ];
         (named.into_iter()).filter_map(|(names, feature)| names.then_some(feature))
     }
@@ -71,7 +86,7 @@ impl FakeSteers {
     ///
     /// `InvalidParams` for attachments, while it steers with text alone.
     pub(super) fn name(&mut self, query: &SessionSteerQuery) -> Result<SteerId, RpcError> {
-        if self.text_alone && !query.attachments.is_empty() {
+        if !self.reads_attachments() && !query.attachments.is_empty() {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 "this daemon steers with text alone",
@@ -109,13 +124,13 @@ impl FakeDaemon {
     /// Has the daemon act as a rho from before `steer_attachments`: its
     /// hellos don't name it, and it refuses a steer with attachments.
     pub fn steer_with_text_alone(&self) {
-        self.service.lock().steers.text_alone = true;
+        self.service.lock().steers.through(Support::Text);
     }
 
     /// Has the daemon act as a rho from before `prompt_queue`: its hellos
     /// don't name it, and it refuses a busy session's prompt.
     pub fn keep_no_queue(&self) {
-        self.service.lock().steers.no_queue = true;
+        self.service.lock().steers.through(Support::Attachments);
     }
 
     /// How many steers the running turn has yet to read.
@@ -131,7 +146,12 @@ impl FakeDaemon {
     /// Has the daemon act as a rho from before `prompt_steers`: its hellos
     /// don't name it, and a message kept with it runs as a turn of its own.
     pub fn keep_no_steers(&self) {
-        self.service.lock().steers.not_kept = true;
+        self.service.lock().steers.through(Support::Queue);
+    }
+
+    /// Advertise queue and steer support but not reactions or replies.
+    pub fn without_prompt_about(&self) {
+        self.service.lock().steers.through(Support::Steers);
     }
 
     /// Has the model of session `id` read `text`, its first unread steer.

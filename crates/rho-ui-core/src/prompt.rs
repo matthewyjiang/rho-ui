@@ -451,14 +451,31 @@ impl Attachment {
 /// A message for the daemon: text, attachments, or both.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
+    pub(crate) about: Option<Box<crate::chat::PromptAbout>>,
     text: String,
     attachments: Vec<Attachment>,
 }
 
 impl Prompt {
+    /// Which message this replies or reacts to.
+    pub fn about(&self) -> Option<&crate::chat::PromptAbout> {
+        self.about.as_deref()
+    }
+
+    /// Attach the original to a reply or reaction.
+    #[must_use]
+    pub fn with_about(mut self, about: crate::chat::PromptAbout) -> Self {
+        self.about = Some(Box::new(about));
+        self
+    }
+
     /// `text` with `attachments` after it.
     pub fn new(text: String, attachments: Vec<Attachment>) -> Self {
-        Self { text, attachments }
+        Self {
+            text,
+            attachments,
+            about: None,
+        }
     }
 
     /// Its text, which may be empty.
@@ -485,6 +502,11 @@ impl Prompt {
     /// Adds `later` after this: its text on a new line, its attachments
     /// after these.
     pub fn append(&mut self, later: Self) {
+        if crate::chat::quote(self.about()).is_none() {
+            self.about = later
+                .about
+                .filter(|about| crate::chat::quote(Some(about)).is_some());
+        }
         if self.text.is_empty() {
             self.text = later.text;
         } else if !later.text.is_empty() {

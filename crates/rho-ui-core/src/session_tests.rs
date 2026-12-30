@@ -22,6 +22,7 @@ fn update(value: serde_json::Value) -> SessionUpdate {
         at: None,
         notification: None,
         after_entry: None,
+        about: None,
         origin: None,
     }
 }
@@ -2851,6 +2852,7 @@ fn browsing(session: &mut Session) {
         at: None,
         notification: None,
         after_entry: None,
+        about: None,
         origin: None,
     });
 }
@@ -3883,4 +3885,41 @@ fn an_observe_keeps_the_missing_hooks_an_attach_said() {
     assert_eq!(session.missing_hooks(), [audit]);
     session.attached(attach_response(JobState::Idle, 0));
     assert!(session.missing_hooks().is_empty(), "an attach says it anew");
+}
+
+/// A steer changes which message the bot answers. A reaction isn't a steer
+/// to draw or a new target, even though it has a readable history line.
+#[test]
+fn chat_marks_follow_the_last_words_and_the_last_choice() {
+    use crate::chat::{Actions, Marks};
+    let mut session = session();
+    for event in [
+        prompt_at(1, "first"),
+        turn_starts("t1"),
+        prompt_at(2, "later"),
+        update(
+            json!({"type":"tool_call","id":"post","title":"message_channel","kind":"other","status":"completed","raw_input":{"text":"Done"}}),
+        ),
+    ] {
+        session.apply(event);
+    }
+    let post = session.entries().len() - 1;
+    let actions = Actions::new(&session.entries()[post], crate::chat::Chat::Private).unwrap();
+    let choice = actions.reaction("👍", None).unwrap();
+    let pending = Marks::new(session.entries(), session.queue(), choice.about());
+    assert!(!pending.get(post).unwrap().taken);
+    let mut sent = prompt_at(3, "mine");
+    sent.about = choice.about().cloned().map(Box::new);
+    session.apply(sent);
+    session.apply(update(json!({"type":"tool_call","id":"r","title":"react","kind":"other","status":"completed","raw_input":{"emoji":"🎉"}})));
+    let marks = Marks::new(session.entries(), session.queue(), []);
+    assert_eq!(marks.get(post - 1).unwrap().emoji, "🎉");
+    assert!(marks.get(post).unwrap().taken);
+    let undo = Actions::new(&session.entries()[post], crate::chat::Chat::Private)
+        .unwrap()
+        .reaction("👍", marks.get(post))
+        .unwrap();
+    assert!(Marks::new(session.entries(), session.queue(), undo.about())
+        .get(post)
+        .is_none());
 }

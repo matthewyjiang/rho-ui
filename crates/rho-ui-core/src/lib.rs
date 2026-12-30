@@ -7,6 +7,7 @@ mod background;
 mod became;
 mod bridge;
 mod browser_step;
+pub mod chat;
 mod child;
 mod completion;
 mod connection;

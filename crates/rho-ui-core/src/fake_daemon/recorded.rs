@@ -209,10 +209,11 @@ impl FakeDaemon {
                 .iter()
                 .filter(|event| event.params.session.as_str() == recorded.id);
             for event in events {
-                session.publish_as(
+                session.publish_with(
                     event.params.event.clone(),
                     Stamp::Recorded(event.at, event.notification.clone()),
                     event.origin.clone(),
+                    event.about.clone(),
                 );
             }
             session.reload();

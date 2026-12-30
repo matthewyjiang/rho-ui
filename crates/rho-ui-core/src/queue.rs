@@ -22,6 +22,8 @@ pub struct MessageQueue {
 /// A message of a [`MessageQueue`], as a list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueuedMessage {
+    /// The message this replies or reacts to.
+    pub about: Option<Box<crate::chat::PromptAbout>>,
     /// The turn it starts, which names it.
     pub turn: TurnId,
     /// The start of its text, on one line.
@@ -38,10 +40,29 @@ pub struct QueuedMessage {
     pub delivered: bool,
 }
 
+impl QueuedMessage {
+    /// Whether this can be brought back into the person's draft.
+    pub fn editable(&self) -> bool {
+        self.from.is_none() && !crate::chat::is_reaction(self.about.as_deref())
+    }
+}
+
 impl MessageQueue {
+    /// After a stop, restore unread steers. With none, offer the first
+    /// message instead if the composer is free.
+    pub fn take_back_stopped(&self) -> impl Iterator<Item = &QueuedMessage> {
+        let steers = self.messages.iter().filter(|m| m.steer && m.editable());
+        let first = self
+            .messages
+            .first()
+            .filter(|m| m.editable() && steers.clone().next().is_none());
+        steers.chain(first)
+    }
+
     pub(crate) fn from_wire(queue: SessionQueue) -> Self {
         let messages = queue.messages.into_iter().map(|message| QueuedMessage {
             turn: TurnId::from_wire(&message.turn),
+            about: message.about,
             text: message.text,
             attachments: message.attachments,
             from: message.from.map(Origin::from_wire),

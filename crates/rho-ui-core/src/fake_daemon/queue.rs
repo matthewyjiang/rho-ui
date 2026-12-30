@@ -8,11 +8,12 @@
 //! ([`super::FakeDaemon::keep_no_queue`]).
 
 use rho_protocol::{
-    ContentBlock, ErrorCode, IdempotencyKey, MessageOrigin, QueueRemoval, QueueService,
-    QueuedMessage, RpcError, SessionCancelParams, SessionCancelResponse, SessionCapability,
-    SessionEvent, SessionPromptAnswer, SessionPromptParams, SessionPromptQuery,
-    SessionPromptResponse, SessionQueue, SessionQueueMessageParams, SessionQueueReadResponse,
-    SessionQueueRemoveResponse, SteerId, TurnId,
+    AboutAct, AboutAuthor, ContentBlock, ErrorCode, IdempotencyKey, MessageOrigin, PromptAbout,
+    QueueRemoval, QueueService, QueuedMessage, RpcError, SearchLocation, SessionCancelParams,
+    SessionCancelResponse, SessionCapability, SessionEvent, SessionPromptAnswer,
+    SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
+    SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse, SteerId,
+    TurnId,
 };
 
 use super::{
@@ -24,11 +25,47 @@ use super::{
 };
 use crate::{hold::Wait, During, Origin};
 
+/// Match rho-bot's display text, including its first-line, 80-character preview.
+fn reaction_line(about: &PromptAbout) -> Result<Option<String>, RpcError> {
+    let invalid = |why| RpcError::new(ErrorCode::InvalidParams, why);
+    if !matches!(
+        (&about.message, about.author),
+        (SearchLocation::ToolCall { .. }, AboutAuthor::Bot)
+            | (SearchLocation::Message { .. }, AboutAuthor::Person)
+    ) {
+        return Err(invalid("Give the original message and its author."));
+    }
+    let (emoji, removed) = match &about.act {
+        AboutAct::Reply => return Ok(None),
+        AboutAct::Reaction { emoji } => (emoji.trim(), false),
+        AboutAct::ReactionRemoved { emoji } => (emoji.trim(), true),
+        _ => return Err(invalid("Unknown reaction.")),
+    };
+    if about.author != AboutAuthor::Bot || emoji.is_ascii() || emoji.contains(':') {
+        return Err(invalid("React to a bot message with a standard emoji."));
+    }
+    let mut line: String = about
+        .text
+        .chars()
+        .take_while(|c| !matches!(c, '\n' | '\r'))
+        .take(80)
+        .collect();
+    if line.len() < about.text.len() {
+        line.push('…');
+    }
+    Ok(Some(if removed {
+        format!(r#"Took back {emoji} from "{line}""#)
+    } else {
+        format!(r#"{emoji} to "{line}""#)
+    }))
+}
+
 /// A message that waits.
 #[derive(Debug)]
 struct Waiting {
     turn: Turn,
     params: SessionPromptParams,
+    about: Option<Box<PromptAbout>>,
     during: During,
 }
 
@@ -60,12 +97,13 @@ impl FakeQueue {
             let attached = (params.content.iter())
                 .filter(|block| !matches!(block, ContentBlock::Text { .. }))
                 .count();
-            let message = QueuedMessage::new(
+            let mut message = QueuedMessage::new(
                 turn.id.clone(),
                 text.unwrap_or_default(),
                 u32::try_from(attached).unwrap_or(u32::MAX),
                 self.writer(&turn.id),
             );
+            message.about.clone_from(&waiting.about);
             if waiting.during == During::Steer {
                 message.steering()
             } else {
@@ -150,12 +188,17 @@ impl FakeSession {
     /// The turn under way reads the message at `at`, which it shows as a
     /// steer named by the turn it waited as, before it leaves the queue.
     fn read_kept(&mut self, at: usize) -> Vec<ContentBlock> {
-        let Waiting { turn, params, .. } = self.messages.waiting.remove(at);
+        let Waiting {
+            turn,
+            params,
+            about,
+            ..
+        } = self.messages.waiting.remove(at);
         if let (Some(key), Some(running)) = (params.idempotency_key, &self.turn) {
             self.prompt_receipts.insert(key, running.id.clone());
         }
         let id = SteerId::new(turn.id.as_str());
-        self.show_steer(&id, params.content.clone());
+        self.show_steer(&id, params.content.clone(), about);
         self.publish_queue();
         params.content
     }
@@ -173,9 +216,21 @@ impl FakeSession {
         if self.messages.waiting.is_empty() {
             return;
         }
-        let Waiting { turn, params, .. } = self.messages.waiting.remove(0);
+        let Waiting {
+            turn,
+            params,
+            about,
+            ..
+        } = self.messages.waiting.remove(0);
         self.messages.starting = true;
         self.prompts += 1;
+        if let Some(about) = about {
+            if let Some(key) = params.idempotency_key.clone() {
+                self.prompt_receipts.insert(key, turn.id.clone());
+            }
+            self.take_about(turn, &params, about);
+            return;
+        }
         let ask = ls_approval(&self.cwd);
         self.ask(&params, (turn, Prompter::Person), ask, None, Holders::Named);
     }
@@ -188,13 +243,26 @@ impl Fake {
         query: SessionPromptQuery,
     ) -> Result<SessionPromptAnswer, RpcError> {
         let SessionPromptQuery {
-            params,
+            mut params,
+            about,
             queue,
             steer,
             ..
         } = query;
         let (queues, during) = {
-            let keeps = &self.lock().steers;
+            let state = self.lock();
+            let keeps = &state.steers;
+            if let Some(about) = about.as_deref() {
+                if !keeps.reads_about() || !state.bot.is_chat(&params.session) {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "Reactions and replies need a bot's private chat.",
+                    ));
+                }
+                if let Some(text) = reaction_line(about)? {
+                    params.content = vec![ContentBlock::Text { text }];
+                }
+            }
             let steers = steer && keeps.keeps_steers();
             let during = if steers { During::Steer } else { During::Wait };
             (queue && keeps.keeps_queue(), during)
@@ -205,9 +273,9 @@ impl Fake {
         };
         let waits = queues && refused_prompt(&text).is_none();
         let id = params.session.clone();
-        match rho_protocol::Service::prompt_session(self, params.clone()).await {
+        match self.try_prompt(params.clone(), about.as_deref()).await {
             Err(error) if waits && error.error_code() == Some(ErrorCode::SessionBusy) => {
-                let (answer, wait) = self.keep(params, &text, during, error)?;
+                let (answer, wait) = self.keep(params, about, &text, during, error)?;
                 hold::released(wait).await?;
                 Ok(answer)
             }
@@ -228,16 +296,33 @@ impl Fake {
     fn keep(
         &self,
         params: SessionPromptParams,
+        about: Option<Box<PromptAbout>>,
         text: &str,
         during: During,
         busy: RpcError,
     ) -> Result<(SessionPromptAnswer, Wait), RpcError> {
         let id = params.session.clone();
         let mut state = self.lock();
+        let session = state.session(&id)?;
+        if let Some(key) = &params.idempotency_key {
+            let retry = |turn| SessionPromptAnswer::retry(SessionPromptResponse { turn }, None);
+            if let Some(turn) = session.messages.sent_with(key) {
+                return Ok((
+                    retry(turn).waiting(),
+                    state.answer_holds.of(Answers::PromptAnswers).arrive(),
+                ));
+            }
+            if let Some(turn) = session.prompt_receipts.get(key) {
+                return Ok((
+                    retry(turn.clone()),
+                    state.answer_holds.of(Answers::PromptAnswers).arrive(),
+                ));
+            }
+        }
         let command = text
             .strip_prefix('/')
             .and_then(|rest| rest.split(' ').next());
-        let listed = state.session(&id)?.settings.options().commands;
+        let listed = session.settings.options().commands;
         if command.is_some_and(|name| listed.iter().any(|listed| listed.name == name)) {
             return Err(busy);
         }
@@ -259,9 +344,11 @@ impl Fake {
             None,
         );
         let session = state.session(&id)?;
+        let steering_bot = about.is_some();
         let at = session.messages.add(Waiting {
             turn,
             params,
+            about,
             during,
         });
         if session.turn.is_none() {
@@ -274,7 +361,9 @@ impl Fake {
             let kept = SteerId::new(answer.response.turn.as_str());
             session.read_kept(at);
             session.updated_at = date;
-            session.answer_steer(&kept, text);
+            if !steering_bot {
+                session.answer_steer(&kept, text);
+            }
         }
         Ok((answer.waiting(), wait))
     }
