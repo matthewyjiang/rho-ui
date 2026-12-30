@@ -108,16 +108,27 @@ pub(crate) fn compose(
     };
     const HINT: &str = "Message";
     let width = signal(px(0.));
+    let metrics = computed(|| {
+        let font = format!("{}px system-ui", BODY.0 * font_scale());
+        nsh_core::element::text_metrics(&font, HINT)
+    });
     let needs_line = computed(move || {
         let box_width = width.get();
         if !chat || box_width == px(0.) {
             return false;
         }
-        let font = format!("{}px system-ui", BODY.0 * font_scale());
         let controls = px(44. + 48.) + if eligible() { px(48.) } else { px(0.) };
-        nsh_core::element::measure_text(&font, HINT) > box_width - controls - px(24.)
+        metrics.get().width > box_width - controls - px(24.)
     });
     let short = move || open.is_some_and(compact);
+    let editor_height = computed(move || {
+        let mut limit = px(144.);
+        if let Some(open) = open.filter(|_| short()) {
+            limit =
+                limit.min(editor_budget(open) - if hide_header(open) { px(0.) } else { px(44.) });
+        }
+        (height.get() + px(24.)).min(limit).max(editor_min())
+    });
     let summary = move || focused.get() && !short();
     let expanded = move || {
         !short()
@@ -219,17 +230,13 @@ pub(crate) fn compose(
                 .caret_color(|| color(ink()))
                 .test_id("composer")
                 .style_when(move || !expanded(), |s| s.flex_1().ml(px(44.)))
-                .h(move || {
-                    let mut limit = px(144.);
-                    if let Some(open) = open.filter(|_| short()) {
-                        limit = limit.min(
-                            editor_budget(open) - if hide_header(open) { px(0.) } else { px(44.) },
-                        );
-                    }
-                    (height.get() + px(24.)).min(limit).max(editor_min())
-                })
+                .h(move || editor_height.get())
                 .px(px(12.0))
-                .py(move || ((editor_min() - px(22.) * font_scale()) * 0.5).min(px(12.)))
+                .py(move || {
+                    let line = metrics.get().height;
+                    let inset = (editor_min() - height.get()).max(px(24.));
+                    (editor_height.get() - line).max(px(0.)).min(inset) * 0.5
+                })
                 .text_size(BODY)
                 .text_color(ink),
         )
