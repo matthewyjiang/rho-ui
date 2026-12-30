@@ -419,8 +419,8 @@ impl Attachments {
         view().child(dynamic(move || {
             self.items.with(|items| {
                 (!items.is_empty()).then(|| {
-                    scroll().horizontal().h(px(68.)).child(
-                        view().flex_row().gap(SIBLING).p(SIBLING).children(
+                    scroll().horizontal().h(px(56.)).child(
+                        view().flex_row().gap(SIBLING).px(SIBLING).children(
                             items.iter().enumerate().map(|(i, item)| {
                                 let preview = match item {
                                     Item::Inline {

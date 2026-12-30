@@ -49,6 +49,20 @@ struct Choice {
     dark: String,
 }
 
+impl Paint {
+    fn chat_colors(&self) -> Value {
+        let mut colors = self.colors.clone();
+        let fill = match self.name.as_str() {
+            "rho Light" | "rho Dark" | "rho Blue" | "rho Black" | "Catppuccin Mocha" => "muted",
+            "Ayu Light" | "Catppuccin Latte" | "Flexoki Light" | "Tokyo Moon"
+            | "Solarized Light" => "accent",
+            _ => "secondary",
+        };
+        colors["chat-fill"] = self.colors[fill].clone();
+        colors
+    }
+}
+
 impl Choice {
     fn paint(&self, dark: bool) -> &'static Paint {
         let name = if dark { &self.dark } else { &self.light };
@@ -75,7 +89,7 @@ impl Choice {
     }
 
     fn tokens(&self) -> Tokens {
-        let css = json!({"cssVars":{"light":self.paint(false).colors,"dark":self.paint(true).colors,"theme":{"radius":"6px"}}});
+        let css = json!({"cssVars":{"light":self.paint(false).chat_colors(),"dark":self.paint(true).chat_colors(),"theme":{"radius":"6px"}}});
         nsh_base::tokens_of(Some(&css.to_string())).expect("bundled phone tokens")
     }
 

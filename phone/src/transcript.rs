@@ -11,8 +11,8 @@ use rho_mobile_core::{
 };
 
 use crate::design::{
-    self, BODY, BODY_LINE, CONTENT_WIDTH, GROUP, ICON_COLUMN, Icon, PART, SIBLING, SMALL,
-    SMALL_LINE, XSMALL, icon, ink, quiet, thought,
+    self, BODY, CONTENT_WIDTH, GROUP, ICON_COLUMN, Icon, PART, SIBLING, SMALL, XSMALL, icon, ink,
+    quiet, thought,
 };
 use crate::session::History;
 
@@ -37,6 +37,10 @@ enum Jump {
 }
 
 impl Arrivals {
+    pub(super) fn following(&self) -> bool {
+        self.jump == Jump::Following
+    }
+
     pub fn truncate(&mut self, from: u32) {
         self.pending.retain(|entry| *entry < from);
         if matches!(self.jump, Jump::Reply { first } if first >= from) {
@@ -127,6 +131,21 @@ enum Item {
     Failed(String),
     Stopped,
     Waiting(String),
+}
+
+fn row_space(previous: Option<&TimelineRow>, item: &Item) -> Points {
+    let gap = match (previous, item) {
+        (_, Item::Row(TimelineRow::User { origin: None, .. }, _) | Item::Waiting(_)) => px(24.),
+        (Some(TimelineRow::User { origin: None, .. }) | None, _) => px(14.),
+        _ => GROUP,
+    };
+    if matches!(previous, Some(TimelineRow::Work(_)))
+        || matches!(item, Item::Row(TimelineRow::Work(_), _))
+    {
+        gap - GROUP
+    } else {
+        gap
+    }
 }
 
 // A failure before the turn starts has no row in the projection.
@@ -354,6 +373,19 @@ fn messages(
                 }
             })
         });
+        let space = computed(move || {
+            timeline.with(|t| {
+                let Some(t) = t else { return GROUP };
+                if !details && t.bot_chat.is_some() {
+                    return GROUP;
+                }
+                let previous = at.index().checked_sub(1).and_then(|i| t.rows.get(i));
+                item.with(|item| {
+                    item.as_ref()
+                        .map_or(GROUP, |item| row_space(previous, item))
+                })
+            })
+        });
         // Keep the entrance mounted while the inner text streams. A recycled
         // cell can claim an event only once, even if it returns to this entry.
         let identity = computed(move || {
@@ -386,7 +418,10 @@ fn messages(
                     }
                 });
             }
-            let mut cell = view().px_4().items_center();
+            let mut cell = view()
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(16.))
+                .items_center();
             if let Some(sent) = entrance
                 && !reduce_motion()
             {
@@ -466,23 +501,22 @@ fn messages(
                             line(Icon::Failed, label).into_element()
                         }
                     }
-                    Item::Waiting(message) => view()
-                        .flex_row()
-                        .justify_end()
-                        .child(
-                            view()
-                                .max_w(relative(0.86))
-                                .px(GROUP)
-                                .py(SIBLING)
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .child(text(message).text_size(BODY).text_color(quiet)),
-                        )
-                        .into_element(),
+                    Item::Waiting(message) => bubble_shell(
+                        text(message)
+                            .text_size(BODY)
+                            .line_height(px(22.))
+                            .text_color(quiet),
+                    )
+                    .into_element(),
                     Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
                 };
-                Some(view().w_full().max_w(CONTENT_WIDTH).pb(GROUP).child(body))
+                Some(
+                    view()
+                        .w_full()
+                        .max_w(CONTENT_WIDTH)
+                        .pt(move || space.get())
+                        .child(body),
+                )
             }))
         })
     })
@@ -546,7 +580,12 @@ fn messages(
     })
     .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
     .estimated_item_size(px(120.0))
-    .content_padding_top(px(16.0))
+    .fading_edge_length(|| nsh_core::FadingEdge {
+        start: px(12.),
+        end: px(0.),
+    })
+    .content_padding_top(px(4.))
+    .content_padding_bottom(px(6.))
     .test_id(if details {
         "chat-transcript"
     } else {
@@ -609,7 +648,7 @@ fn jump(
                 return None;
             }
             let reply = matches!(state, Jump::Reply { .. });
-            let color = move || if reply { theme().primary } else { ink() };
+
             Some(
                 button()
                     .test_id("jump-latest")
@@ -618,33 +657,29 @@ fn jump(
                     } else {
                         "Jump to latest"
                     })
-                    .when(reply, |b| {
-                        b.min_h(px(46.)).min_w(px(46.)).px(GROUP).rounded(px(23.))
-                    })
-                    .when(!reply, |b| {
-                        b.size(px(36.))
-                            .rounded(px(18.))
-                            .hit_slop(EdgeInsets::all(px(4.)))
-                    })
-                    .bg(|| theme().secondary)
-                    .border_1()
-                    .border_color(|| theme().input)
+                    .when(reply, |b| b.min_h(px(36.)).px(px(14.)).rounded(px(24.)))
+                    .when(!reply, |b| b.size(px(36.)).rounded(px(18.)))
+                    .hit_slop(EdgeInsets::all(px(4.)))
+                    .bg(design::chat_fill)
+                    .border(px(2.))
+                    .border_color(|| theme().background)
                     .active(|s| s.opacity(0.65))
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap(SIBLING)
+                    .gap(px(6.))
                     .on_press(move || handle.scroll_to_end(!reduce_motion()))
                     .child(
                         image(asset!("icons/arrow-down.svg"))
-                            .size(px(if reply { 17. } else { 22. }))
-                            .tint_color(color),
+                            .size(px(if reply { 16. } else { 20. }))
+                            .tint_color(ink),
                     )
                     .children(reply.then(|| {
                         text("New reply")
                             .text_size(SMALL)
+                            .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
+                            .text_color(ink)
                     })),
             )
         }))
@@ -775,14 +810,18 @@ pub(crate) fn line(glyph: Icon, label: String) -> impl IntoElement {
         .child(text(label).flex_1().text_size(SMALL).text_color(quiet))
 }
 fn bubble(markdown: String) -> impl IntoElement {
+    bubble_shell(personal(markdown))
+}
+
+fn bubble_shell(content: impl IntoElement) -> impl IntoElement {
     view().flex_row().justify_end().child(
         view()
             .max_w(relative(0.86))
-            .px(GROUP)
+            .px(px(14.))
             .py(SIBLING)
-            .rounded(px(12.0))
-            .bg(move || theme().muted)
-            .child(personal(markdown)),
+            .rounded(px(18.))
+            .bg(design::chat_fill)
+            .child(content),
     )
 }
 
@@ -809,13 +848,24 @@ pub(crate) fn markdown_view(markdown: String) -> nsh_base::TextViewElement {
     crate::images::markdown(text_view())
         .markdown(markdown)
         .classes(nsh_base::TextViewClasses {
-            link: Some("text-link decoration-link".into()),
+            link: Some("text-link underline decoration-link".into()),
             ..Default::default()
         })
 }
 
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
     markdown_view(markdown)
+        .classes(|| nsh_base::TextViewClasses {
+            link: Some(
+                if design::link_on(design::chat_fill()) == ink() {
+                    "text-foreground underline decoration-link"
+                } else {
+                    "text-link underline decoration-link"
+                }
+                .into(),
+            ),
+            ..Default::default()
+        })
         .on_link_press(open_link)
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
@@ -823,7 +873,8 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
         })
         .selectable(true)
         .text_size(BODY)
-        .line_height(SMALL_LINE)
+        .gap(px(10.))
+        .line_height(px(22.))
         .text_color(ink)
 }
 
@@ -834,9 +885,9 @@ pub(crate) fn reply(markdown: String) -> impl IntoElement {
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),
         ])
-        .gap(px(16.0))
+        .gap(px(10.))
         .text_size(BODY)
-        .line_height(BODY_LINE)
+        .line_height(px(22.))
         .text_color(ink)
 }
 
@@ -1033,10 +1084,14 @@ fn fact(fact: &ToolFact) -> Option<AnyElement> {
 /// How Markdown's parts look, after rho-ui's `message_style`.
 fn markdown_parts() -> TextViewParts {
     TextViewParts::new()
-        .part(TextViewPart::Strong, |s| s.font_weight(FontWeight::BOLD))
-        .part(TextViewPart::Code, |s| {
-            s.bg(theme().accent).rounded(px(4.0))
+        .part(TextViewPart::Strong, |s| {
+            s.font_weight(FontWeight::SEMIBOLD)
         })
+        .part(TextViewPart::List, |s| s.gap(px(6.)))
+        .part(TextViewPart::ListMarker, |s| {
+            s.text_color(quiet()).w(px(16.))
+        })
+        .part(TextViewPart::Code, |s| s.text_size(SMALL).text_color(ink()))
         .part(TextViewPart::CodeBlock, |s| {
             s.bg(theme().muted).border(px(0.0)).rounded(px(6.0))
         })
