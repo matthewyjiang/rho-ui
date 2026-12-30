@@ -415,14 +415,7 @@ impl Draft {
                 "New lead"
             }
         };
-        view()
-            .bg(crate::design::chrome)
-            .border_b_1()
-            .border_color(|| theme().border)
-            .flex_row()
-            .items_center()
-            .min_h(px(56.))
-            .pr_4()
+        crate::header_row()
             .child(
                 button()
                     .accessibility_label("Back")

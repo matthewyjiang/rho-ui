@@ -5,7 +5,7 @@ mod keys;
 
 use std::sync::Arc;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chrome, icon, ink, quiet};
+use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
 use crate::live::Live;
 use chrono::{DateTime, Local};
 use nsh_base::{alert_dialog, button, theme};
@@ -102,9 +102,6 @@ pub(crate) fn page(
     view()
         .flex_1()
         .bg(|| theme().background)
-        .pt_safe_area()
-        .pl(|| safe_area().left)
-        .pr(|| safe_area().right)
         .pb(|| keyboard_height().max(safe_area().bottom))
         .child(header(
             selected,
@@ -122,6 +119,8 @@ pub(crate) fn page(
         .child(
             view()
                 .flex_1()
+                .ml(|| safe_area().left)
+                .mr(|| safe_area().right)
                 .on_layout(move |bounds: &Bounds<Points>| {
                     let (width, height) = (bounds.size.width.0, bounds.size.height.0);
                     if width > 0.
@@ -145,6 +144,8 @@ pub(crate) fn page(
                     .items_center()
                     .gap(SIBLING)
                     .px_4()
+                    .ml(|| safe_area().left)
+                    .mr(|| safe_area().right)
                     .child(
                         text(message)
                             .flex_1()
@@ -261,13 +262,8 @@ fn header(
     busy: Signal<bool>,
     leave: impl Fn() + 'static,
 ) -> impl IntoElement {
-    view()
-        .bg(chrome)
-        .border_b_1()
-        .border_color(|| theme().border)
-        .flex_row()
-        .items_center()
-        .min_h(px(56.))
+    crate::header_row()
+        .pr(|| safe_area().right)
         .child(
             button()
                 .accessibility_label("Back")

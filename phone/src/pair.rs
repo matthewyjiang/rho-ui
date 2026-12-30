@@ -201,7 +201,6 @@ impl Pair {
                     view()
                         .flex_1()
                         .bg(|| theme().background)
-                        .pt_safe_area()
                         .pb(|| keyboard_height().max(safe_area().bottom))
                         .child(crate::header("Pair a machine".into(), back, None))
                         .child(dynamic(move || {
