@@ -179,6 +179,56 @@ fn hand_back(theme: &Theme) -> Vec<Ground> {
         .collect()
 }
 
+/// Kit 1.1.0's `diff/mod.rs` tints each changed line, then changed words again.
+/// Comments and text on the stronger word tint may be quieter, at 3 to 1.
+fn check_code(theme: &Theme, mut check: impl FnMut(&str, Hsla, &str, Hsla, f32)) {
+    let page = theme.background;
+    let style = &theme.highlight_theme.style;
+    let editor = page.blend(
+        style
+            .editor_background
+            .unwrap_or_else(|| theme.input_background()),
+    );
+    let mut grounds = vec![
+        ("the page", page, READABLE),
+        ("a code block", page.blend(theme.muted), READABLE),
+        ("a file", editor, READABLE),
+    ];
+    if let Some(active) = style.editor_active_line {
+        grounds.push(("the current line", editor.blend(active), READABLE));
+    }
+    for (sign, color, line, word) in [
+        ("+", theme.success, "an added line", "an added word"),
+        ("−", theme.danger, "a removed line", "a removed word"),
+    ] {
+        let fill = page.blend(color.opacity(0.12));
+        check(sign, color, line, fill, READABLE);
+        check(
+            "a line number",
+            theme.muted_foreground,
+            line,
+            fill,
+            READABLE,
+        );
+        grounds.push((line, fill, READABLE));
+        grounds.push((word, fill.blend(color.opacity(0.3)), 3.));
+    }
+    let tokens = crate::highlight::token_names();
+    for (ground, under, least) in grounds {
+        check("plain code", theme.foreground, ground, under, least);
+        for &token in &tokens {
+            if let Some(color) = style.syntax.style(token).and_then(|style| style.color) {
+                let floor = if token.starts_with("comment") {
+                    3.
+                } else {
+                    least
+                };
+                check(token, color, ground, under, floor);
+            }
+        }
+    }
+}
+
 /// Every text `theme` draws too faint, one line each.
 fn faint(theme: &Theme) -> Vec<String> {
     let grounds = grounds(theme);
@@ -230,18 +280,36 @@ fn faint(theme: &Theme) -> Vec<String> {
         ];
         drawn.push((name, color, [grounds.clone(), tints.to_vec()].concat()));
     }
-    drawn
-        .into_iter()
-        .flat_map(|(text, color, grounds)| {
-            grounds.into_iter().filter_map(move |(ground, under)| {
-                let ratio = contrast(under.blend(color), under);
-                (ratio < READABLE).then(|| format!("{text} on {ground}: {ratio:.2}"))
-            })
-        })
-        .collect()
+    let page = theme.background;
+    for (text, color) in [
+        ("a link", theme.link),
+        ("a hovered link", theme.link_hover),
+        ("a pressed link", theme.link_active),
+    ] {
+        drawn.push((text, color, vec![("the page", page)]));
+    }
+    drawn.push((
+        "inline code",
+        theme.foreground,
+        vec![("its fill", page.blend(theme.accent))],
+    ));
+    let mut problems = Vec::new();
+    let mut check = |text: &str, color: Hsla, ground: &str, under: Hsla, least: f32| {
+        let ratio = contrast(under.blend(color), under);
+        if ratio < least {
+            problems.push(format!("{text} on {ground}: {ratio:.2}"));
+        }
+    };
+    for (text, color, grounds) in drawn {
+        for (ground, under) in grounds {
+            check(text, color, ground, under, READABLE);
+        }
+    }
+    check_code(theme, check);
+    problems
 }
 
-/// In every bundled theme, muted, status and sidebar text and Delete reach
+/// Code (except comments and changed words), links and UI text reach
 /// [`READABLE`] on what they are drawn on, lit rows included; muted text
 /// stays fainter than main text and buttons; a selected settings page
 /// or tab is no fainter than its neighbours; and a selected row stands out

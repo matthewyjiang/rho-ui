@@ -47,7 +47,8 @@
         "base.blue": "#006078",
         "base.green": "#466001",
         "base.magenta": "#9371f0",
-        "base.cyan": "#4dbf99"
+        "base.cyan": "#4dbf99",
+        "link": "#287e9b"
       },
       "highlight": {
         "editor.foreground": "#5C6773",
@@ -100,67 +101,67 @@
         "warning.border": "#ffe1beff",
         "syntax": {
           "attribute": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "boolean": {
-            "color": "#a37accff"
+            "color": "#7f46b8ff"
           },
           "comment": {
-            "color": "#898d90ff"
+            "color": "#606366ff"
           },
           "comment.doc": {
-            "color": "#898d90ff"
+            "color": "#606366ff"
           },
           "constant": {
-            "color": "#a37accff"
+            "color": "#7f46b8ff"
           },
           "constructor": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "embedded": {
             "color": "#5c6166ff"
           },
           "emphasis": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "emphasis.strong": {
-            "color": "#3b9ee5ff",
+            "color": "#1566a1ff",
             "font_weight": 700
           },
           "enum": {
-            "color": "#f98d3fff"
+            "color": "#a34705ff"
           },
           "function": {
-            "color": "#f2ad48ff"
+            "color": "#7e4b01ff"
           },
           "hint": {
-            "color": "#8ca7c2ff",
+            "color": "#466585ff",
             "font_weight": 700
           },
           "keyword": {
-            "color": "#fa8d3eff"
+            "color": "#a44704ff"
           },
           "label": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "link_text": {
-            "color": "#f98d3fff",
+            "color": "#a34705ff",
             "font_style": "italic"
           },
           "link_uri": {
-            "color": "#85b304ff"
+            "color": "#506b02ff"
           },
           "namespace": {
             "color": "#5c6166ff"
           },
           "number": {
-            "color": "#a37accff"
+            "color": "#7f46b8ff"
           },
           "operator": {
-            "color": "#ed9365ff"
+            "color": "#a64513ff"
           },
           "predictive": {
-            "color": "#9eb9d3ff",
+            "color": "#3f668bff",
             "font_style": "italic"
           },
           "preproc": {
@@ -170,65 +171,65 @@
             "color": "#5c6166ff"
           },
           "property": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "punctuation": {
-            "color": "#73777bff"
+            "color": "#4d5763ff"
           },
           "punctuation.bracket": {
-            "color": "#73777bff"
+            "color": "#4d5763ff"
           },
           "punctuation.delimiter": {
-            "color": "#73777bff"
+            "color": "#4d5763ff"
           },
           "punctuation.list_marker": {
-            "color": "#73777bff"
+            "color": "#4d5763ff"
           },
           "punctuation.markup": {
-            "color": "#73777bff"
+            "color": "#4d5763ff"
           },
           "punctuation.special": {
-            "color": "#a37accff"
+            "color": "#7f46b8ff"
           },
           "selector": {
-            "color": "#a37accff"
+            "color": "#7f46b8ff"
           },
           "selector.pseudo": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "string": {
-            "color": "#86b300ff"
+            "color": "#506b00ff"
           },
           "string.escape": {
-            "color": "#898d90ff"
+            "color": "#606366ff"
           },
           "string.regex": {
-            "color": "#4bbf98ff"
+            "color": "#276e57ff"
           },
           "string.special": {
-            "color": "#e6ba7eff"
+            "color": "#87591aff"
           },
           "string.special.symbol": {
-            "color": "#f98d3fff"
+            "color": "#a34705ff"
           },
           "tag": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           },
           "text.literal": {
-            "color": "#f98d3fff"
+            "color": "#a34705ff"
           },
           "title": {
             "color": "#5c6166ff",
             "font_weight": 700
           },
           "type": {
-            "color": "#389ee6ff"
+            "color": "#1467a1ff"
           },
           "variable": {
             "color": "#5c6166ff"
           },
           "variant": {
-            "color": "#3b9ee5ff"
+            "color": "#1566a1ff"
           }
         }
       }
@@ -331,10 +332,10 @@
             "color": "#d2a6ffff"
           },
           "comment": {
-            "color": "#8c8b88ff"
+            "color": "#a7a7a4ff"
           },
           "comment.doc": {
-            "color": "#8c8b88ff"
+            "color": "#a7a7a4ff"
           },
           "constant": {
             "color": "#d2a6ffff"
@@ -359,7 +360,7 @@
             "color": "#ffb353ff"
           },
           "hint": {
-            "color": "#628b80ff",
+            "color": "#74b59fff",
             "font_weight": 700
           },
           "keyword": {
@@ -385,7 +386,7 @@
             "color": "#f29668ff"
           },
           "predictive": {
-            "color": "#5a728bff",
+            "color": "#afb7c1ff",
             "font_style": "italic"
           },
           "preproc": {
@@ -398,19 +399,19 @@
             "color": "#5ac1feff"
           },
           "punctuation": {
-            "color": "#a6a5a0ff"
+            "color": "#a8a7a2ff"
           },
           "punctuation.bracket": {
-            "color": "#a6a5a0ff"
+            "color": "#a8a7a2ff"
           },
           "punctuation.delimiter": {
-            "color": "#a6a5a0ff"
+            "color": "#a8a7a2ff"
           },
           "punctuation.list_marker": {
-            "color": "#a6a5a0ff"
+            "color": "#a8a7a2ff"
           },
           "punctuation.markup": {
-            "color": "#a6a5a0ff"
+            "color": "#a8a7a2ff"
           },
           "punctuation.special": {
             "color": "#d2a6ffff"
@@ -425,7 +426,7 @@
             "color": "#a9d94bff"
           },
           "string.escape": {
-            "color": "#8c8b88ff"
+            "color": "#a7a7a4ff"
           },
           "string.regex": {
             "color": "#95e6cbff"

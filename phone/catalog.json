@@ -3,10 +3,10 @@
     {
       "name": "rho Light",
       "colors": {
-        "comment": "#007fff",
+        "comment": "#0063c8",
         "syntax": {
           "comment": {
-            "color": "#007fff"
+            "color": "#0063c8"
           },
           "keyword": {
             "color": "#0433ff"
@@ -21,7 +21,7 @@
             "color": "#0433ff"
           },
           "attribute": {
-            "color": "#957931"
+            "color": "#796228"
           },
           "type": {
             "color": "#6f42c1"
@@ -62,32 +62,32 @@
     {
       "name": "Ayu Light",
       "colors": {
-        "comment": "#898d90",
+        "comment": "#606366",
         "syntax": {
           "comment": {
-            "color": "#898d90"
+            "color": "#606366"
           },
           "keyword": {
-            "color": "#fa8d3e"
+            "color": "#a44704"
           },
           "string": {
-            "color": "#86b300"
+            "color": "#506b00"
           },
           "number": {
-            "color": "#a37acc"
+            "color": "#7f46b8"
           },
           "title": {
             "color": "#5c6166",
             "font_weight": 700
           },
           "attribute": {
-            "color": "#3b9ee5"
+            "color": "#1566a1"
           },
           "type": {
-            "color": "#389ee6"
+            "color": "#1467a1"
           },
           "operator": {
-            "color": "#ed9365"
+            "color": "#a64513"
           }
         },
         "background": "#fcfcfc",
@@ -108,7 +108,7 @@
         "border": "#cfd1d2",
         "input": "#d9dce3",
         "ring": "#ff9940",
-        "link": "#55b4d3",
+        "link": "#287e9b",
         "thought": "#9371f0",
         "added": "#466001",
         "removed": "#a42a33",
@@ -122,33 +122,33 @@
     {
       "name": "Catppuccin Latte",
       "colors": {
-        "comment": "#7c7f93",
+        "comment": "#494d64",
         "syntax": {
           "comment": {
-            "color": "#7c7f93",
+            "color": "#494d64",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#8839ef"
+            "color": "#7316ec"
           },
           "string": {
-            "color": "#85dc78"
+            "color": "#25671b"
           },
           "number": {
-            "color": "#fe640b"
+            "color": "#9d3a01"
           },
           "title": {
             "color": "#4c4f69",
             "font_weight": 800
           },
           "attribute": {
-            "color": "#fe640b"
+            "color": "#9d3a01"
           },
           "type": {
-            "color": "#df8e1d"
+            "color": "#7e5010"
           },
           "operator": {
-            "color": "#04a5e5"
+            "color": "#026086"
           }
         },
         "background": "#e5e9ef",
@@ -169,7 +169,7 @@
         "border": "#ccd0da",
         "input": "#acb0be",
         "ring": "#7287fd",
-        "link": "#7287fd",
+        "link": "#3553fc",
         "thought": "#8778dc",
         "added": "#276801",
         "removed": "#96331e",
@@ -183,33 +183,33 @@
     {
       "name": "Everforest Light",
       "colors": {
-        "comment": "#959a9d",
+        "comment": "#555f66",
         "syntax": {
           "comment": {
-            "color": "#959a9d",
+            "color": "#555f66",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#e67e80"
+            "color": "#c42629"
           },
           "string": {
-            "color": "#a7c080"
+            "color": "#586d36"
           },
           "number": {
-            "color": "#e69875"
+            "color": "#a9491f"
           },
           "title": {
-            "color": "#e69875",
+            "color": "#a9491f",
             "font_weight": 600
           },
           "attribute": {
-            "color": "#dbbc7f"
+            "color": "#806124"
           },
           "type": {
-            "color": "#7fbbb3"
+            "color": "#3b6f69"
           },
           "operator": {
-            "color": "#e67e80"
+            "color": "#c42629"
           }
         },
         "background": "#fefcee",
@@ -230,7 +230,7 @@
         "border": "#e7e5d4",
         "input": "#e7e5d4",
         "ring": "#2c6862",
-        "link": "#e69875",
+        "link": "#c05323",
         "thought": "#d699b6",
         "added": "#506528",
         "removed": "#9e3e43",
@@ -244,32 +244,32 @@
     {
       "name": "Flexoki Light",
       "colors": {
-        "comment": "#b7b5ac",
+        "comment": "#575653",
         "syntax": {
           "comment": {
-            "color": "#b7b5ac"
+            "color": "#575653"
           },
           "keyword": {
-            "color": "#66800b"
+            "color": "#536907"
           },
           "string": {
-            "color": "#24837b"
+            "color": "#1c6c66"
           },
           "number": {
             "color": "#5e409d"
           },
           "title": {
-            "color": "#24837b",
+            "color": "#1c6c66",
             "font_weight": 600
           },
           "attribute": {
             "color": "#205ea6"
           },
           "type": {
-            "color": "#ad8301"
+            "color": "#664d01"
           },
           "operator": {
-            "color": "#66800b"
+            "color": "#536907"
           }
         },
         "background": "#fffcf0",
@@ -290,7 +290,7 @@
         "border": "#e6e4d9",
         "input": "#e6e4d9",
         "ring": "#d0a215",
-        "link": "#3aa99f",
+        "link": "#2c817a",
         "thought": "#ce5d97",
         "added": "#566501",
         "removed": "#b02d25",
@@ -304,33 +304,33 @@
     {
       "name": "Gruvbox Light",
       "colors": {
-        "comment": "#928374",
+        "comment": "#61564c",
         "syntax": {
           "comment": {
-            "color": "#928374",
+            "color": "#61564c",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           },
           "string": {
-            "color": "#79740e"
+            "color": "#5e5a0b"
           },
           "number": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           },
           "title": {
-            "color": "#b57614",
+            "color": "#7a4f0d",
             "font_weight": 600
           },
           "attribute": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "type": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "operator": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           }
         },
         "background": "#fbf1c7",
@@ -351,7 +351,7 @@
         "border": "#d5c4a1",
         "input": "#d5c4a1",
         "ring": "#d79921",
-        "link": "#d79921",
+        "link": "#906616",
         "thought": "#8f3f71",
         "added": "#255f00",
         "removed": "#a70f01",
@@ -365,33 +365,33 @@
     {
       "name": "Solarized Light",
       "colors": {
-        "comment": "#93a1a1",
+        "comment": "#5b6868",
         "syntax": {
           "comment": {
-            "color": "#93a1a1",
+            "color": "#5b6868",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#dc322f"
+            "color": "#c42421"
           },
           "string": {
-            "color": "#859900"
+            "color": "#5e6c00"
           },
           "number": {
-            "color": "#d33682"
+            "color": "#ba296f"
           },
           "title": {
             "color": "#073642",
             "font_weight": 600
           },
           "attribute": {
-            "color": "#b58900"
+            "color": "#806100"
           },
           "type": {
-            "color": "#2aa198"
+            "color": "#1e716b"
           },
           "operator": {
-            "color": "#dc322f"
+            "color": "#c42421"
           }
         },
         "background": "#fdf6e3",
@@ -428,10 +428,10 @@
     {
       "name": "rho Dark",
       "colors": {
-        "comment": "#9d9d9d",
+        "comment": "#afafaf",
         "syntax": {
           "comment": {
-            "color": "#9d9d9d"
+            "color": "#afafaf"
           },
           "keyword": {
             "color": "#87b1f6"
@@ -440,14 +440,14 @@
             "color": "#a3e09f"
           },
           "number": {
-            "color": "#cc9e00"
+            "color": "#d8a800"
           },
           "title": {
-            "color": "#cc9e00",
+            "color": "#d8a800",
             "font_weight": 600
           },
           "attribute": {
-            "color": "#7faef9"
+            "color": "#81b0f9"
           },
           "type": {
             "color": "#cba6f7"
@@ -488,10 +488,10 @@
     {
       "name": "rho Blue",
       "colors": {
-        "comment": "#a09eb8",
+        "comment": "#b4b2c7",
         "syntax": {
           "comment": {
-            "color": "#a09eb8"
+            "color": "#b4b2c7"
           },
           "keyword": {
             "color": "#a8bcff"
@@ -608,10 +608,10 @@
     {
       "name": "Ayu Dark",
       "colors": {
-        "comment": "#8c8b88",
+        "comment": "#a7a7a4",
         "syntax": {
           "comment": {
-            "color": "#8c8b88"
+            "color": "#a7a7a4"
           },
           "keyword": {
             "color": "#ff8f3f"
@@ -668,10 +668,10 @@
     {
       "name": "Catppuccin Mocha",
       "colors": {
-        "comment": "#6c7086",
+        "comment": "#bac2de",
         "syntax": {
           "comment": {
-            "color": "#6c7086",
+            "color": "#bac2de",
             "font_style": "italic"
           },
           "keyword": {
@@ -691,7 +691,7 @@
             "color": "#f9e2af"
           },
           "type": {
-            "color": "#89b4fa"
+            "color": "#8bb5fa"
           },
           "operator": {
             "color": "#f5c2e7"
@@ -729,10 +729,10 @@
     {
       "name": "Flexoki Dark",
       "colors": {
-        "comment": "#575653",
+        "comment": "#8b8a85",
         "syntax": {
           "comment": {
-            "color": "#575653"
+            "color": "#8b8a85"
           },
           "keyword": {
             "color": "#879a39"
@@ -741,14 +741,14 @@
             "color": "#3aa99f"
           },
           "number": {
-            "color": "#8b7ec8"
+            "color": "#a699d0"
           },
           "title": {
             "color": "#d0a215",
             "font_weight": 600
           },
           "attribute": {
-            "color": "#4385be"
+            "color": "#66a0c8"
           },
           "type": {
             "color": "#d0a215"
@@ -775,7 +775,7 @@
         "border": "#282726",
         "input": "#282726",
         "ring": "#ad8301",
-        "link": "#24837b",
+        "link": "#2f968d",
         "thought": "#a02f6f",
         "added": "#7a952b",
         "removed": "#ea675a",
@@ -789,14 +789,14 @@
     {
       "name": "Spaceduck",
       "colors": {
-        "comment": "#4b6479",
+        "comment": "#89a2b6",
         "syntax": {
           "comment": {
-            "color": "#4b6479",
+            "color": "#89a2b6",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#c86d8c"
+            "color": "#d38aa2"
           },
           "string": {
             "color": "#5ccc96"
@@ -812,10 +812,10 @@
             "color": "#f2ce00"
           },
           "type": {
-            "color": "#089cc5"
+            "color": "#09acd9"
           },
           "operator": {
-            "color": "#c86d8c"
+            "color": "#d38aa2"
           }
         },
         "background": "#0f111b",
@@ -850,14 +850,14 @@
     {
       "name": "Tokyo Moon",
       "colors": {
-        "comment": "#6e738d",
+        "comment": "#bfc2cd",
         "syntax": {
           "comment": {
-            "color": "#6e738d",
+            "color": "#bfc2cd",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#ed8796"
+            "color": "#f3b1ba"
           },
           "string": {
             "color": "#c3e88d"
@@ -866,7 +866,7 @@
             "color": "#ffc777"
           },
           "title": {
-            "color": "#82aaff",
+            "color": "#a5c2ff",
             "font_weight": 600
           },
           "attribute": {
@@ -876,7 +876,7 @@
             "color": "#86e1fc"
           },
           "operator": {
-            "color": "#ed8796"
+            "color": "#f3b1ba"
           }
         },
         "background": "#222436",
@@ -911,14 +911,14 @@
     {
       "name": "Tokyo Night",
       "colors": {
-        "comment": "#565f89",
+        "comment": "#a9b1d6",
         "syntax": {
           "comment": {
-            "color": "#565f89",
+            "color": "#a9b1d6",
             "font_style": "italic"
           },
           "keyword": {
-            "color": "#f7768e"
+            "color": "#f88b9f"
           },
           "string": {
             "color": "#9ece6a"
@@ -927,7 +927,7 @@
             "color": "#e0af68"
           },
           "title": {
-            "color": "#7aa2f7",
+            "color": "#86abf8",
             "font_weight": 600
           },
           "attribute": {
@@ -937,7 +937,7 @@
             "color": "#7dcfff"
           },
           "operator": {
-            "color": "#f7768e"
+            "color": "#f88b9f"
           }
         },
         "background": "#1a1b26",

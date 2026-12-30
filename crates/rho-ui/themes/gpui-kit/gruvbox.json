@@ -54,7 +54,8 @@
         "base.yellow": "#754900",
         "base.blue": "#005b6c",
         "base.magenta": "#8f3f71",
-        "base.cyan": "#427b58"
+        "base.cyan": "#427b58",
+        "link": "#906616"
       },
       "highlight": {
         "editor.foreground": "#3c3836",
@@ -79,78 +80,78 @@
         "warning": "#d79921",
         "syntax": {
           "attribute": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "boolean": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "comment": {
-            "color": "#928374",
+            "color": "#61564c",
             "font_style": "italic"
           },
           "comment.doc": {
-            "color": "#928374",
+            "color": "#61564c",
             "font_style": "italic"
           },
           "constant": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "constructor": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "embedded": {
             "color": "#3c3836"
           },
           "function": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "keyword": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           },
           "link_text": {
-            "color": "#458588",
+            "color": "#325f62",
             "font_style": "normal"
           },
           "link_uri": {
-            "color": "#076678",
+            "color": "#076173",
             "font_style": "italic"
           },
           "number": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           },
           "string": {
-            "color": "#79740e"
+            "color": "#5e5a0b"
           },
           "string.escape": {
-            "color": "#79740e"
+            "color": "#5e5a0b"
           },
           "string.regex": {
-            "color": "#79740e"
+            "color": "#5e5a0b"
           },
           "string.special": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "string.special.symbol": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "tag": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "text.literal": {
-            "color": "#d79921"
+            "color": "#745212"
           },
           "title": {
-            "color": "#b57614",
+            "color": "#7a4f0d",
             "font_weight": 600
           },
           "type": {
-            "color": "#b57614"
+            "color": "#7a4f0d"
           },
           "property": {
             "color": "#3c3836"
           },
           "variable.special": {
-            "color": "#cc241d"
+            "color": "#ac1e19"
           }
         }
       }

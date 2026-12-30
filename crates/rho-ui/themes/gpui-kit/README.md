@@ -17,13 +17,18 @@ under that project's license:
 | `spaceduck.json` | Spaceduck | https://github.com/pineapplegiant/spaceduck | MIT | Copyright (c) 2020 pineapplegiant |
 | `tokyonight.json` | Tokyo Night | https://github.com/folke/tokyonight.nvim | Apache-2.0 | none given; author Folke Lemaitre |
 
-Rho UI changed colors in them so that text reads: muted, status, tab and sidebar
-text and the Delete button's label reach a contrast of 4.5 to 1 on everything
-Rho UI draws them on, and a selected row stands out from the list. Each color
-that fell short moved in lightness, by the least that passes, with its hue
-kept. Main text moved too where it fell short as the sidebar's text, so that it
-stays stronger than muted text. `src/themes/readable_tests.rs` checks this for
-every bundled theme: after copying a newer file from Kit, move what it names.
+Rho UI adjusts muted, status, tab and sidebar text, Delete labels, links and
+code to reach 4.5 to 1 contrast. Comments and words on the stronger tint
+within a changed line may be quieter, at 3 to 1. Code shares colors across
+replies, files and diffs. Main text stays stronger than muted text, and a selected row
+stands out from the list.
+
+After copying a newer file from Kit, run `cargo test -p rho-ui bundled_themes_are_readable`.
+For each failing color, prefer a matching shade from the original palette
+that passes. Otherwise keep its hue and move its lightness just enough to
+pass on every reported background. Keep distinct tokens distinct. Kit reads
+`link`, not `link.foreground`; set `link` to adjust links without changing
+primary buttons.
 
 The MIT notices, verbatim, are in `LICENSE-THIRD-PARTY`; the Apache License's
 text is `LICENSE-APACHE`.
