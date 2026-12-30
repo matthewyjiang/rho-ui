@@ -60,7 +60,7 @@ mod native {
 #[cfg(target_os = "android")]
 mod native {
     use jni::objects::{JObject, JValue};
-    use nsh_platform_android::{receiver, with_env};
+    use nsh::{receiver, with_env};
 
     pub(super) fn low_power() -> bool {
         with_env(|env| {
