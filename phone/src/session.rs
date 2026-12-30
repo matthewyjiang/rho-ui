@@ -85,6 +85,13 @@ pub(crate) fn joined(mut first: String, later: &str) -> String {
     first
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum History {
+    Ready,
+    Requested(u64),
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
@@ -97,7 +104,8 @@ pub struct Open {
     pub inputs: Signal<Vec<InputPrompt>>,
     pub error: Signal<String>,
     pub busy: Signal<bool>,
-    detached: Signal<bool>,
+    pub(crate) detached: Signal<bool>,
+    pub(crate) history: Signal<History>,
     pub arrivals: Signal<crate::transcript::Arrivals>,
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
@@ -142,6 +150,7 @@ impl Open {
             error: signal(String::new()),
             busy: signal(false),
             detached: signal(false),
+            history: signal(History::Ready),
             arrivals: signal_with(Default::default(), SignalEquals::Never),
             first: signal(0),
             chat_first: signal(0),
@@ -168,22 +177,25 @@ impl Open {
         self.settings.set(None);
         self.messaging.set(Messaging::Unknown);
         self.timeline.set(None);
+        self.history.set(History::Ready);
         self.arrivals.set(Default::default());
         self.inputs.set(Vec::new());
     }
     pub(crate) fn earlier(self) {
-        if self.detached.get() {
+        if self.detached.get() || self.history.get() != History::Ready {
             return;
         }
         let Some(key) = self.timeline.with(|t| t.as_ref()?.earlier) else {
             return;
         };
+        self.history.set(History::Requested(key));
         spawn(async move {
             let (m, id) = self.target.get();
             if let Err(e) = self.client.get().load_earlier(&m, &id, key).await
                 && e != ClientError::HistoryMoved
+                && self.history.get() == History::Requested(key)
             {
-                self.failed(e);
+                self.history.set(History::Failed);
             }
         });
     }
@@ -554,6 +566,7 @@ impl Open {
         batch(|| match event {
             TimelineReplaced { timeline, .. } => {
                 self.detached.set(false);
+                self.history.set(History::Ready);
                 self.error.set(String::new());
                 self.first.set(0);
                 self.chat_first.set(0);
@@ -606,6 +619,7 @@ impl Open {
                                 *first -= new.rows.len() as i64 - old.rows.len() as i64
                             });
                         }
+                        self.history.set(History::Ready);
                         prepend(t, page)
                     }
                     TurnChanged { state, .. } => t.state = state,

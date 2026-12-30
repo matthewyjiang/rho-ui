@@ -405,6 +405,16 @@ fn short_temp_dir() {
 }
 
 impl FakeMachine {
+    /// Whether the daemon can read older messages.
+    pub fn refuse_history(&self, refuse: bool) {
+        use rho_ui_core::fake_daemon::HistoryPages;
+        self.daemon.history_pages(if refuse {
+            HistoryPages::Refused
+        } else {
+            HistoryPages::Served
+        });
+    }
+
     /// Let the fake remember started prompts, not just queued messages.
     pub fn retain_prompt_receipts(&self) {
         self.daemon.enable_uploads();

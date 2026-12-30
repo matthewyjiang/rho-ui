@@ -636,6 +636,29 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_chat_pages_past_work_that_hides_the_last_post() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::two_bots();
+        desk.save_session("garden", "Garden");
+        desk.post("garden", "The gate is open.");
+        // Each note fills a replay window. Neither gives the reader a row to scroll.
+        for _ in 0..2 {
+            desk.deliver("garden", &"notes".repeat(16_384));
+        }
+        desk.refuse_history(true);
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        app.press("label:Search")?;
+        app.type_text("id:search-input", "garden")?;
+        app.wait_for("label:/[Gg]arden/")?;
+        app.press("label:/[Gg]arden/")?;
+        app.wait_for("id:chat-details")?;
+        app.wait_for("text:Couldn't load older messages")?;
+        desk.refuse_history(false);
+        app.press("text:Retry")?;
+        app.wait_for("text:The gate is open.")
+    }
+
+    #[test]
     fn a_channel_names_its_bot_and_takes_answers_but_not_prompts() -> Result<(), String> {
         let desk = rho_mobile_core::FakeMachine::two_bots();
         desk.save_session("garden", "Garden");
