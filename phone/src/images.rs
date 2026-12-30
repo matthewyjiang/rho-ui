@@ -153,6 +153,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 loaded.with(|result| match result {
                     Some(Ok((_, aspect)))
                         if *aspect < 1.
+                            && !gallery.open.details.get_untracked()
                             && gallery.open.arrivals.with_untracked(|a| a.following()) =>
                     {
                         // Cap the portrait at the inverse of the 290 × 174 landscape frame.
