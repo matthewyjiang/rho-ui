@@ -14,6 +14,7 @@ use crate::design::{
     self, BODY, BODY_LINE, CONTENT_WIDTH, GROUP, ICON_COLUMN, Icon, PART, SIBLING, SMALL,
     SMALL_LINE, XSMALL, icon, ink, link, quiet, thought,
 };
+use crate::session::History;
 
 mod conversation;
 
@@ -144,9 +145,12 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
 pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
     provide_context(markdown_parts());
     let viewer = crate::images::viewer(open);
+    // A request from Details must outlive the panel: both lists use the same page.
+    let owner = Owner::current();
+    let fetch = move || owner.run(|| untracked(|| open.earlier()));
     view()
         .flex_1()
-        .child(messages(open, handle, false))
+        .child(messages(open, handle, false, fetch))
         .child(open.surfaces.waiting(open, handle))
         .child(events::activity(open))
         .child(crate::bot_chat::activity(open))
@@ -154,15 +158,23 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
             open.details,
             "Details",
             when(open.details, move || {
-                view()
-                    .h(move || window().height * 0.55)
-                    .child(messages(open, element_ref(), true))
+                view().h(move || window().height * 0.55).child(messages(
+                    open,
+                    element_ref(),
+                    true,
+                    fetch,
+                ))
             }),
         ))
         .child(viewer)
 }
 
-fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> impl IntoElement {
+fn messages(
+    open: crate::session::Open,
+    handle: ElementRef,
+    details: bool,
+    fetch: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let timeline = open.timeline;
     let showing = signal(false);
     let steps = signal(Vec::new());
@@ -192,6 +204,42 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     };
     let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
+    let viewport = signal(px(0.));
+    let near_top = signal(None);
+    let content = signal(None);
+    let loading = computed(move || {
+        !details
+            && timeline.with(|t| match t {
+                None => open.error.with(String::is_empty),
+                Some(t) => t.bot_chat.is_none() && waiting(),
+            })
+    });
+    let older = computed(move || {
+        if open.detached.get() || loading.get() {
+            return None;
+        }
+        timeline.with(|t| {
+            let t = t.as_ref()?;
+            if !details
+                && t.bot_chat.as_ref().is_some_and(|chat| {
+                    chat.activity == Some(rho_mobile_core::BotChatActivity::Loading)
+                })
+            {
+                return None;
+            }
+            t.earlier
+        })
+    });
+    // A page of bot work can advance the history key without changing the list's size.
+    effect(move || {
+        if older.get().is_some()
+            && let Some((rows, height)) = content.get()
+            && rows == count()
+            && (height <= viewport.get() || near_top.get() == Some(rows))
+        {
+            fetch();
+        }
+    });
     let rows = list(count, move |at| {
         let item = computed(move || {
             timeline.with(|t| {
@@ -420,15 +468,40 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
             open.surfaces.visible.set(rows.viewable);
         }
     })
-    .on_load_more_at_start(move || open.earlier())
+    .header(dynamic(move || {
+        if open.detached.get() || (!loading.get() && older.get().is_none()) {
+            return None;
+        }
+        let status = if open.history.get() == History::Failed {
+            history_failure(move || {
+                open.history.set(History::Ready);
+                fetch();
+            })
+            .into_element()
+        } else {
+            line(Icon::Think, "Loading…".into()).into_element()
+        };
+        Some(view().items_center().pb(GROUP).child(status))
+    }))
+    .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.height))
+    .on_content_size_change(move |size: &Size<Points>| content.set(Some((count(), size.height))))
+    // Loading at the start also tells NSH to anchor the reader on a prepend.
+    .on_load_more_at_start(move || {
+        near_top.set(Some(count()));
+    })
+    .load_more_at_start_threshold(0.)
     .initial_scroll_at_end()
     .follow_end(FOLLOW)
     .on_scroll(move |e: &ScrollEvent| {
+        let following = e.content_size.height - e.offset.y - e.size.height <= FOLLOW;
+        // Desktop prefetches four screens ahead only while reading back.
+        let at_start = e.offset.y <= px(0.);
+        near_top.set((at_start || (!following && e.offset.y < e.size.height * 4.)).then(count));
         if details {
             return;
         }
         open.arrivals.update(|a| {
-            if e.content_size.height - e.offset.y - e.size.height <= FOLLOW {
+            if following {
                 a.jump = Jump::Following;
             } else if a.jump == Jump::Following {
                 a.jump = Jump::Away;
@@ -457,6 +530,15 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
         .children(main.then(|| jump(open, handle)))
         .child(crate::panel(showing, "Work", details))
         .child(conversation.sheet())
+}
+
+fn history_failure(retry: impl Fn() + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(GROUP)
+        .child(text("Couldn't load older messages").text_color(quiet))
+        .child(button().child(text("Retry")).on_press(retry))
 }
 
 fn jump(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
@@ -1165,6 +1247,7 @@ mod tests {
         app.wait_for("text:Earlier")?;
         app.press("id:loading")?;
         app.wait_for("text:Wait for me")?;
+        app.wait_for("text:Loading…")?;
         assert!(!app.screen().matches("text:Earlier")?);
         Ok(())
     }

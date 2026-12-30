@@ -63,7 +63,7 @@ pub use outgoing::{
 pub use pairing::{pair, pairing_address, pairing_needs_client_id, PairFailure, PairedMachine};
 pub use push::{PushEnvironment, PushRegistration};
 #[cfg(feature = "test-support")]
-pub use rho_ui_core::fake_daemon::Answers;
+pub use rho_ui_core::fake_daemon::{Answers, HistoryPages};
 #[cfg(feature = "test-support")]
 pub use rho_ui_core::{fake_daemon::Delivered, SessionId};
 /// rho-ui-core's own, which the app sees as they are (`event.rs`,

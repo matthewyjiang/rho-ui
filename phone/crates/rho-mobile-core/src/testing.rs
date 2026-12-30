@@ -405,6 +405,11 @@ fn short_temp_dir() {
 }
 
 impl FakeMachine {
+    /// Whether the daemon can read older messages.
+    pub fn history_pages(&self, pages: crate::HistoryPages) {
+        self.daemon.history_pages(pages);
+    }
+
     /// Let the fake remember started prompts, not just queued messages.
     pub fn retain_prompt_receipts(&self) {
         self.daemon.enable_uploads();
