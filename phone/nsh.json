@@ -6,5 +6,18 @@
   "rust": ".",
   "root": "App",
   "appearance": "system",
-  "android": { "allowBackup": false }
+  "icon": {
+    "android": {
+      "foreground": "assets/rho.png",
+      "background": "#ffeedd",
+      "monochrome": "assets/rho.png"
+    }
+  },
+  "android": {
+    "allowBackup": false,
+    "launchScreen": {
+      "background": { "light": "#ffeedd", "dark": "#1f1820" },
+      "image": "assets/rho.png"
+    }
+  }
 }
