@@ -145,9 +145,12 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
 pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
     provide_context(markdown_parts());
     let viewer = crate::images::viewer(open);
+    // A request from Details must outlive the panel: both lists use the same page.
+    let owner = Owner::current();
+    let fetch = move || owner.run(|| untracked(|| open.earlier()));
     view()
         .flex_1()
-        .child(messages(open, handle, false))
+        .child(messages(open, handle, false, fetch))
         .child(open.surfaces.waiting(open, handle))
         .child(events::activity(open))
         .child(crate::bot_chat::activity(open))
@@ -155,15 +158,23 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
             open.details,
             "Details",
             when(open.details, move || {
-                view()
-                    .h(move || window().height * 0.55)
-                    .child(messages(open, element_ref(), true))
+                view().h(move || window().height * 0.55).child(messages(
+                    open,
+                    element_ref(),
+                    true,
+                    fetch,
+                ))
             }),
         ))
         .child(viewer)
 }
 
-fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> impl IntoElement {
+fn messages(
+    open: crate::session::Open,
+    handle: ElementRef,
+    details: bool,
+    fetch: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let timeline = open.timeline;
     let showing = signal(false);
     let steps = signal(Vec::new());
@@ -196,8 +207,6 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     let viewport = signal(px(0.));
     let near_top = signal(None);
     let content = signal(None);
-    let owner = Owner::current();
-    let fetch = move || owner.run(|| untracked(|| open.earlier()));
     let loading = computed(move || {
         !details
             && timeline.with(|t| match t {
@@ -478,9 +487,7 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     .on_content_size_change(move |size: &Size<Points>| content.set(Some((count(), size.height))))
     // Loading at the start also tells NSH to anchor the reader on a prepend.
     .on_load_more_at_start(move || {
-        if older.get().is_some() {
-            fetch();
-        }
+        near_top.set(Some(count()));
     })
     .load_more_at_start_threshold(0.)
     .initial_scroll_at_end()
@@ -488,7 +495,8 @@ fn messages(open: crate::session::Open, handle: ElementRef, details: bool) -> im
     .on_scroll(move |e: &ScrollEvent| {
         let following = e.content_size.height - e.offset.y - e.size.height <= FOLLOW;
         // Desktop prefetches four screens ahead only while reading back.
-        near_top.set((!following && e.offset.y < e.size.height * 4.).then(count));
+        let at_start = e.offset.y <= px(0.);
+        near_top.set((at_start || (!following && e.offset.y < e.size.height * 4.)).then(count));
         if details {
             return;
         }
