@@ -146,8 +146,32 @@ fn larger_text_files_need_uploads_and_scans_fit_from_files_or_paste() {
             panic!("not a picture")
         };
         let png = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(png.dimensions(), (4096, 1));
+        assert_eq!(png.dimensions(), (8192, 2));
     }
+}
+
+/// A scan beyond the full decoder's budget still sends its thin rules, not just sampled rows.
+#[test]
+fn a_large_scan_keeps_a_single_white_line() {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+
+    let mut scan = vec![0; 1024 * 24576];
+    scan[..1024].fill(255);
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&scan, 1024, 24576, image::ExtendedColorType::L8)
+        .unwrap();
+    drop(scan);
+    let file = PickedFile::new("chart.png", "image/png", bytes.into());
+    let item = super::prepare(Source::Files, &file).unwrap();
+    let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } = item.inline().unwrap().as_ref()
+    else {
+        panic!("not a picture")
+    };
+    let sent = image::load_from_memory(bytes).unwrap().into_rgba8();
+    assert_eq!(sent.dimensions(), (170, 4096));
+    assert_eq!(sent.get_pixel(0, 0).0, [43, 43, 43, 255]);
+    assert_eq!(sent.get_pixel(0, 1).0, [0, 0, 0, 255]);
 }
 
 #[component]
