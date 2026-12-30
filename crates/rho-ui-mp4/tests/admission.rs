@@ -1,0 +1,81 @@
+//! File admission only: no player or resolver receives these bytes.
+
+use rho_ui_mp4::accepts;
+
+const BARS: &[u8] = include_bytes!("../../rho-ui-media/tests/bars.mp4");
+
+fn at(bytes: &[u8], kind: &[u8]) -> usize {
+    bytes
+        .windows(4)
+        .position(|tag| tag == kind)
+        .expect("fixture box")
+}
+
+fn external(mut bytes: Vec<u8>, track: usize) -> Vec<u8> {
+    let location = b"https://example.invalid/clip.mp4\0";
+    let url = track + at(&bytes[track..], b"url ");
+    for name in [
+        b"moov", b"trak", b"mdia", b"minf", b"dinf", b"dref", b"url ",
+    ] {
+        let start = if name == b"moov" { 0 } else { track };
+        let end = start + at(&bytes[start..], name);
+        let field = &mut bytes[end - 4..end];
+        let size = u32::from_be_bytes(field[..].try_into().expect("four-byte box size"));
+        field.copy_from_slice(
+            &(size + u32::try_from(location.len()).expect("short location")).to_be_bytes(),
+        );
+    }
+    bytes[url + 7] = 0;
+    bytes.splice(url + 8..url + 8, location.iter().copied());
+    bytes
+}
+
+#[test]
+fn checks_the_picture_and_even_the_audio_desktop_skips() {
+    assert!(accepts(BARS));
+    assert!(!accepts(&external(BARS.to_vec(), at(BARS, b"trak"))));
+
+    let mut alternate = BARS.to_vec();
+    let movie = at(BARS, b"moov") - 4;
+    let sound = BARS.windows(4).rposition(|tag| tag == b"trak").unwrap() - 4;
+    let length = usize::try_from(u32::from_be_bytes(
+        BARS[sound..sound + 4].try_into().unwrap(),
+    ))
+    .unwrap();
+    let track = &BARS[sound..sound + length];
+    alternate.extend_from_slice(track);
+    let size = u32::try_from(alternate.len() - movie).unwrap();
+    alternate[movie..movie + 4].copy_from_slice(&size.to_be_bytes());
+    assert!(accepts(&alternate));
+    assert!(!accepts(&external(alternate, BARS.len())));
+}
+
+#[test]
+fn an_mp4_name_does_not_admit_a_playlist_or_another_container() {
+    assert!(!accepts(b"#EXTM3U\n#EXT-X-ENDLIST\n"));
+    assert!(!accepts(&BARS[..BARS.len() - 1]));
+    for extra in [b"moov", b"rmra", b"moof", b"mvex"] {
+        let mut bytes = BARS.to_vec();
+        bytes.extend(8_u32.to_be_bytes());
+        bytes.extend(extra);
+        assert!(!accepts(&bytes));
+    }
+}
+
+#[test]
+fn bounds_the_declared_movie_duration_and_input_bytes() {
+    let mut clip = BARS.to_vec();
+    let scale = at(BARS, b"mvhd") + 16;
+    clip[scale..scale + 4].copy_from_slice(&1000_u32.to_be_bytes());
+    for (ticks, ok) in [(0_u32, false), (30_001, false), (30_000, true)] {
+        clip[scale + 4..scale + 8].copy_from_slice(&ticks.to_be_bytes());
+        assert_eq!(accepts(&clip), ok);
+    }
+    let padding = 48 * 1024 * 1024 - clip.len();
+    clip.extend(u32::try_from(padding).unwrap().to_be_bytes());
+    clip.extend(b"free");
+    clip.resize(clip.len() + padding - 8, 0);
+    assert!(accepts(&clip));
+    clip.extend(b"\0\0\0\x08free");
+    assert!(!accepts(&clip));
+}

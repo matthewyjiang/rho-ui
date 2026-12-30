@@ -9153,7 +9153,12 @@ name = "rho-ui-media"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "rho-ui-mp4",
 ]
+
+[[package]]
+name = "rho-ui-mp4"
+version = "0.1.0"
 
 [[package]]
 name = "rho-ui-widgets"

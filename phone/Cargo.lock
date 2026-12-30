@@ -3182,6 +3182,7 @@ dependencies = [
  "rho-protocol",
  "rho-ui-core",
  "rho-ui-mascot",
+ "rho-ui-mp4",
  "security-framework-sys",
  "serde",
  "serde_json",
@@ -4915,6 +4916,10 @@ dependencies = [
  "serde_json",
  "tiny-skia",
 ]
+
+[[package]]
+name = "rho-ui-mp4"
+version = "0.1.0"
 
 [[package]]
 name = "ring"

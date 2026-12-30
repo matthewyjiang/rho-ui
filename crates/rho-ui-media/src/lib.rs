@@ -36,14 +36,12 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// Compressed file limit in bytes, also the caller's host read limit.
-/// A 30 s high-motion synthetic clip at 12 Mbit/s took 45.2 MB.
-pub const INPUT_LIMIT: usize = 48 * 1024 * 1024;
-
 // With the file limit these bound our own memory to about 160 MiB: 48 of file,
 // 9 of sound and, at 1080p, 101 of pictures (`stream::HELD`). Ordinary files
 // have half as many. The system's decoder has its own memory on top.
-const SECONDS: usize = 30;
+pub use rho_ui_mp4::INPUT_LIMIT;
+use rho_ui_mp4::SECONDS;
+
 /// Every clip's clock and sound, in samples per second.
 const RATE: u16 = 48_000;
 const MAX_SAMPLES: usize = SECONDS * 48_000;
