@@ -482,6 +482,29 @@ impl FakeMachine {
         );
     }
 
+    /// Simulate a daemon that predates reactions and replies.
+    pub fn without_prompt_about(&self) {
+        self.daemon.without_prompt_about();
+    }
+
+    /// Leave a permission prompt open while the chat receives messages.
+    pub fn ask_approval(&self, session: &str) {
+        self.daemon.pose(session, Pose::Approval("build"));
+    }
+
+    /// Use the fake bridge's heartbeat clock to simulate a lost receipt.
+    ///
+    /// # Panics
+    /// If the fixture token is invalid.
+    pub fn connect_with_clock(&self, client: &crate::Client, id: &str) {
+        let target = rho_ui_core::BridgeTarget::with_token(
+            self.bridge.address(),
+            TOKEN.parse().expect("fixture token"),
+        )
+        .with_heartbeat_clock(self.bridge.heartbeat_clock());
+        client.connect_bridge(id, target);
+    }
+
     /// Pause file uploads before dispatch.
     pub fn hold_uploads(&self) {
         self.daemon.enable_uploads();

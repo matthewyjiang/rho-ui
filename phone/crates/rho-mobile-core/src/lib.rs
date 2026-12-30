@@ -45,6 +45,7 @@ pub use bot::{
 };
 pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::icons::ProjectBadge;
+pub use client::reactions::MessageActions;
 pub use client::settings::{Messaging, SessionSettings, Setting};
 pub use client::terminal::{Replies, ShellForeground, Terminal};
 pub use client::upload::{UploadError, UploadPart, UploadTicket};

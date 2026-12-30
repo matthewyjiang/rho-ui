@@ -1323,6 +1323,7 @@ mod tests {
             text: text.into(),
         };
         let post = |entry, text: &str, arrived| BotChatRow::Post {
+            reaction: None,
             at: None,
             entry,
             text: text.into(),

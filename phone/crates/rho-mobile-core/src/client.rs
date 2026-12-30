@@ -9,6 +9,7 @@
 pub(crate) mod conversation;
 mod events;
 pub(crate) mod icons;
+pub(crate) mod reactions;
 pub(crate) mod settings;
 pub(crate) mod terminal;
 pub(crate) mod upload;
@@ -3799,7 +3800,7 @@ impl Open {
         });
         let continuable = self.continues;
         let queue = session.queue();
-        let own = || queue.messages.iter().filter(|m| m.from.is_none());
+        let own = || queue.messages.iter().filter(|m| m.editable());
         Composing {
             waiting: own().filter(|m| m.steer).map(|m| m.text.clone()).collect(),
             queued: own().find(|m| !m.steer).map(|next| {

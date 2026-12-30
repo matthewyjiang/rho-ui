@@ -626,6 +626,7 @@ mod tests {
                 header: None,
                 rows: vec![
                     BotChatRow::Post {
+                        reaction: None,
                         at: None,
                         entry: 1,
                         text: "Clear skies".into(),
@@ -633,6 +634,7 @@ mod tests {
                         arrived: false,
                     },
                     BotChatRow::Post {
+                        reaction: None,
                         at: None,
                         entry: 3,
                         text: "[Forecast](https://example.org/weather)".into(),

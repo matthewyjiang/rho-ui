@@ -50,6 +50,8 @@ pub(crate) struct Transcript {
     /// What its handoffs' rows name models by.
     names: ModelNames,
     chat: Option<bot_chat::Seat>,
+    pub(crate) reactions: crate::client::reactions::Sending,
+    queued_marks: Vec<rho_ui_core::TurnId>,
     /// Posts still sending, and whether each is typing.
     sending: HashMap<String, bool>,
     /// Posts that finished on a live update, so they may rise in once.
@@ -196,6 +198,15 @@ impl Transcript {
         )
     }
 
+    pub(crate) fn chat_kind(&self) -> Option<rho_ui_core::chat::Chat> {
+        use rho_ui_core::chat::Chat;
+        match self.chat.as_ref()? {
+            bot_chat::Seat::Private(..) => Some(Chat::Private),
+            bot_chat::Seat::Channel(_) => Some(Chat::Channel),
+            bot_chat::Seat::Reading => None,
+        }
+    }
+
     fn bot_chat(&self, session: &Session) -> Option<BotChat> {
         let seat = self.chat.as_ref()?;
         if matches!(seat, bot_chat::Seat::Reading) {
@@ -213,6 +224,7 @@ impl Transcript {
         };
         Some(bot_chat::chat(
             &bot_chat::View {
+                marks: self.reactions.marks(entries, session),
                 timeline: &self.timeline,
                 entries,
                 base: self.base,
@@ -292,7 +304,18 @@ impl Transcript {
             &entries,
             update,
         );
-        if placed.row.is_none() && turns.is_none() {
+        // A queue-only update can move a mark without changing any entry.
+        let queued = session
+            .queue()
+            .messages
+            .iter()
+            .filter(|m| rho_ui_core::chat::is_reaction(m.about.as_deref()))
+            .map(|m| &m.turn);
+        let changed = self.chat_kind().is_some() && self.queued_marks.iter().ne(queued.clone());
+        if changed {
+            self.queued_marks = queued.cloned().collect();
+        }
+        if placed.row.is_none() && turns.is_none() && !changed {
             return None;
         }
         let rows = placed.row.map_or(self.timeline.rows().len(), |row| {
