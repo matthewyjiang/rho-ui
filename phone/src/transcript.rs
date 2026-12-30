@@ -919,8 +919,15 @@ pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
 }
 
 fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
+    use nsh_core::element::{Style, StyleRefinement};
+
     view.on_link_press(open_link)
         .selectable(true)
+        // Keep Copy outside the scrolling code, only in replies that offer it.
+        .styles(nsh_base::TextViewStyles {
+            code_block: Some(Style::from(StyleRefinement::default().pr(px(44.))).into()),
+            ..Default::default()
+        })
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),
         ])
@@ -963,21 +970,31 @@ fn work_run(
         .active(|s| s.opacity(0.6))
         .flex_row()
         .items_center()
-        .gap(SIBLING)
-        .min_h(px(48.0))
+        .gap(px(7.))
+        .min_h(px(44.))
         .on_press(move || {
             dismiss_keyboard();
             steps.set(work.steps.clone());
             showing.set(true);
         })
-        .child(icon(Icon::Execute, 18.0, quiet))
-        .child(text(label).text_size(BODY).text_color(quiet).flex_1())
+        .child(icon(Icon::Execute, 16., quiet))
+        .child(
+            text(label)
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(quiet)
+                .min_w_0()
+                .flex_shrink_1()
+                .truncate(),
+        )
         .child(when(failed > 0, move || {
             text(format!("{failed} failed"))
                 .text_color(design::removed)
                 .text_size(SMALL)
+                .line_height(px(20.))
+                .flex_shrink_0()
         }))
-        .child(icon(Icon::Folded, 18.0, quiet));
+        .child(icon(Icon::Folded, 14., quiet));
     view().gap(SIBLING).child(summary).children(pictures)
 }
 
@@ -1132,14 +1149,26 @@ fn markdown_parts() -> TextViewParts {
         })
         .part(TextViewPart::Code, |s| s.text_size(SMALL).text_color(ink()))
         .part(TextViewPart::CodeBlock, |s| {
-            s.bg(theme().muted).border(px(0.0)).rounded(px(6.0))
+            s.bg(|| {
+                let page = color(theme().background);
+                let fill = theme().secondary;
+                if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
+                    design::chat_fill()
+                } else {
+                    fill
+                }
+            })
+            .border(px(0.))
+            .rounded(px(12.))
+        })
+        .part(TextViewPart::CodeBlockHeader, |s| {
+            s.top(px(10.)).right(px(10.))
         })
         .part(TextViewPart::CodeBlockCode, |s| {
-            s.px(px(18.0))
-                .pt(px(26.0))
-                .pb(px(21.0))
-                .text_size(px(13.0))
-                .line_height(px(22.0))
+            s.px(px(14.))
+                .py(px(12.))
+                .text_size(px(13.))
+                .line_height(px(19.))
         })
 }
 
@@ -1157,6 +1186,42 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    /// A long summary must leave a single tap row that still opens the full step.
+    #[test]
+    fn a_long_work_summary_opens_without_wrapping() -> Result<(), String> {
+        #[component]
+        fn Work() -> impl IntoElement {
+            crate::palette::install();
+            let showing = signal(false);
+            let steps = signal(Vec::new());
+            let label = "Checking the generated sources and dependencies ".repeat(5);
+            let work = WorkRow {
+                entry: 1,
+                steps: vec![WorkStep::Thought {
+                    entry: 1,
+                    line: "Full step".into(),
+                    text: String::new(),
+                }],
+                summary: rho_mobile_core::Summary {
+                    text: label,
+                    lead: None,
+                },
+                worst_ending: None,
+            };
+            view()
+                .w(px(320.))
+                .child(work_run(work, None, showing, steps))
+                .child(when(showing, move || step(&steps.get()[0])))
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Work>())).unwrap();
+        app.wait_for("id:work-summary")?;
+        let row = app.screen().layout("id:work-summary")?.unwrap().bounds;
+        assert_eq!(row.size.height, px(44.));
+        app.press("id:work-summary")?;
+        app.wait_for("text:Full step")?;
+        Ok(())
+    }
 
     #[component]
     fn Links() -> impl IntoElement {
