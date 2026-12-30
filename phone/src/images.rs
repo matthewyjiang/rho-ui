@@ -21,7 +21,130 @@ use crate::{
 #[derive(Clone, Copy)]
 struct Gallery {
     open: Open,
+    cache: Stored<Thumbnails>,
     shown: Signal<Option<ImageRef>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Entry(pub Option<u32>);
+
+type Thumbnail = (ImageSrc, f32);
+type Thumbnails = std::collections::VecDeque<(u64, ImageRef, Thumbnail)>;
+type Preview = Signal<Option<Result<Thumbnail, ImageError>>>;
+
+fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
+    let loaded = signal(None);
+    effect(move || {
+        let generation = gallery.open.pictures.get_untracked();
+        if loaded.get().is_some() {
+            return;
+        }
+        let cached = gallery.cache.with(|cache| {
+            cache
+                .iter()
+                .find(|(n, key, _)| cacheable && *n == generation && key == &source)
+                .map(|(_, _, image)| image.clone())
+        });
+        if let Some(value) = cached {
+            loaded.set(Some(Ok(value)));
+            return;
+        }
+        let (machine, session) = gallery.open.target.get_untracked();
+        let client = gallery.open.client.get_untracked();
+        let source = source.clone();
+        spawn(async move {
+            let result = fetch(client, machine, session, source.clone(), false).await;
+            if generation != gallery.open.pictures.get_untracked() {
+                return;
+            }
+            if cacheable && let Ok(value) = &result {
+                gallery.cache.with(|cache| {
+                    // Two screens at four tiles per screen. At 640² RGBA this retains at most 12.5 MiB.
+                    cache.push_front((generation, source, value.clone()));
+                    cache.truncate(8);
+                });
+            }
+            loaded.set(Some(result));
+        });
+    });
+    loaded
+}
+
+pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElement {
+    use nsh_base::{TextViewImageContext, text_view::Image};
+    let Some(gallery) = use_context::<Gallery>() else {
+        return doc;
+    };
+    gallery.open.pictures.get();
+    let entry = use_context::<Entry>().and_then(|e| e.0);
+    let picture = move |src: &str| ImageRef::File {
+        entry: entry.unwrap_or_default(),
+        src: src.into(),
+    };
+    let owner = Owner::current();
+    let previews = stored(std::collections::HashMap::<String, Preview>::new());
+    doc.render_image(
+        move |InContext(item, _): &InContext<Image, TextViewImageContext>| {
+            let frame = view()
+                .w(px(290.))
+                .max_w_full()
+                .h(px(174.))
+                .items_center()
+                .justify_center();
+            let src = item.src.clone();
+            if src.starts_with("https://")
+                || src.starts_with("http://")
+                || src.starts_with("data:image/")
+            {
+                return frame
+                    .child(image(src).size_full().object_fit(ResizeMode::Contain))
+                    .into_element();
+            }
+            let caption = if item.alt.is_empty() {
+                "Image".to_owned()
+            } else {
+                item.alt.clone()
+            };
+            let loaded = previews.with(|map| {
+                *map.entry(src.clone()).or_insert_with(|| {
+                    owner.run(|| preview(gallery, picture(&src), entry.is_some()))
+                })
+            });
+            frame
+                .child(dynamic(move || match loaded.get() {
+                    None => text("…").text_color(quiet).into_element(),
+                    Some(Ok((src, _))) => image(src)
+                        .test_id("markdown-picture")
+                        .size_full()
+                        .object_fit(ResizeMode::Contain)
+                        .into_element(),
+                    Some(Err(error)) => view()
+                        .items_center()
+                        .child(text(caption.clone()).text_size(SMALL))
+                        .child(
+                            text(format!("{error} · Retry"))
+                                .text_color(quiet)
+                                .text_size(SMALL),
+                        )
+                        .into_element(),
+                }))
+                .into_element()
+        },
+    )
+    .on_image_press(move |item: &Image| {
+        // TextView owns the hit target and routes linked images to on_link_press.
+        let Some(loaded) = previews.with(|map| map.get(&item.src).copied()) else {
+            return;
+        };
+        match loaded.get_untracked() {
+            Some(Err(_)) => loaded.set(None),
+            Some(Ok(_)) => {
+                dismiss_keyboard();
+                gallery.shown.set(Some(picture(&item.src)));
+            }
+            None => (),
+        }
+    })
 }
 
 pub(crate) fn showing() -> impl Fn() -> bool + Copy {
@@ -31,7 +154,11 @@ pub(crate) fn showing() -> impl Fn() -> bool + Copy {
 
 pub(crate) fn viewer(open: Open) -> impl IntoElement {
     let shown = signal(None);
-    let gallery = Gallery { open, shown };
+    let gallery = Gallery {
+        open,
+        shown,
+        cache: stored(Default::default()),
+    };
     provide_context(gallery);
     let close = move || shown.set(None);
     dynamic(move || {

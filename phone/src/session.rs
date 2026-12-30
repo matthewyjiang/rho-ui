@@ -100,6 +100,7 @@ pub struct Open {
     pub messaging: Signal<Messaging>,
     pub settings: Signal<Option<rho_mobile_core::SessionSettings>>,
     pub replay: Signal<u64>,
+    pub pictures: Signal<u64>,
     pub(crate) surfaces: crate::surfaces::Cards,
     pub inputs: Signal<Vec<InputPrompt>>,
     pub error: Signal<String>,
@@ -145,6 +146,7 @@ impl Open {
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
             replay: signal(0),
+            pictures: signal(0),
             surfaces: crate::surfaces::Cards::new(),
             inputs: signal(Vec::new()),
             error: signal(String::new()),
@@ -573,6 +575,7 @@ impl Open {
                 self.arrivals.update(|a| a.truncate(0));
                 // The daemon can reuse input IDs after a restart.
                 self.replay.update(|n| *n += 1);
+                self.pictures.update(|n| *n += 1);
                 self.inputs.set(timeline.inputs.clone());
                 self.timeline.set(Some(timeline));
                 self.check_delivery();
@@ -601,6 +604,9 @@ impl Open {
                 let Some(t) = t else { return };
                 match event {
                     TimelineChanged { change, .. } => {
+                        if change.truncated_entry.is_some() {
+                            self.pictures.update(|n| *n += 1);
+                        }
                         let direct = self.messaging.get_untracked() == Messaging::Direct;
                         self.arrivals.update(|a| a.changed(t, &change, direct));
                         t.rows.truncate(change.rows_from as usize);
