@@ -226,6 +226,7 @@ fn messages(
     let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
     let viewport = signal(px(0.));
+    provide_context(video::Viewport(viewport));
     let near_top = signal(None);
     let content = signal(None);
     // Resizing or appending can move the end without changing the scroll offset.
@@ -474,6 +475,7 @@ fn messages(
                     }
                     Item::Chat(row) => {
                         if matches!(row, BotChatRow::Person { .. } | BotChatRow::Post { .. }) {
+                            provide_context(video::Bubble);
                             provide_context(
                                 markdown_parts()
                                     .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),
@@ -1139,6 +1141,16 @@ fn fact(fact: &ToolFact) -> Option<AnyElement> {
     }
 }
 
+fn code_fill() -> AdaptiveColor {
+    let page = color(theme().background);
+    let fill = theme().secondary;
+    if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
+        design::chat_fill()
+    } else {
+        fill
+    }
+}
+
 /// How Markdown's parts look, after rho-ui's `message_style`.
 fn markdown_parts() -> TextViewParts {
     TextViewParts::new()
@@ -1151,17 +1163,7 @@ fn markdown_parts() -> TextViewParts {
         })
         .part(TextViewPart::Code, |s| s.text_size(SMALL).text_color(ink()))
         .part(TextViewPart::CodeBlock, |s| {
-            s.bg(|| {
-                let page = color(theme().background);
-                let fill = theme().secondary;
-                if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
-                    design::chat_fill()
-                } else {
-                    fill
-                }
-            })
-            .border(px(0.))
-            .rounded(px(12.))
+            s.bg(code_fill).border(px(0.)).rounded(px(12.))
         })
         .part(TextViewPart::CodeBlockHeader, |s| {
             s.top(px(10.)).right(px(10.))

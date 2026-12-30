@@ -11,7 +11,7 @@ use rho_mobile_core::{HostFile, video_path};
 use tempfile::NamedTempFile;
 
 use crate::{
-    design::{BODY, ink, quiet},
+    design::{SIBLING, SMALL, ink, quiet},
     session::Open,
 };
 
@@ -69,77 +69,164 @@ impl MarkdownPlugin for Fence {
 
     fn render(&self, node: &CustomNode) -> Option<AnyElement> {
         let path = video_path(&node.text)?;
-        let label = format!("Play {}", path.rsplit('/').next()?);
+        let name = path.rsplit('/').next()?.to_owned();
         let raw = node.text.clone();
         let player = use_context::<Player>()?;
-        Some(dynamic(move || offer(player, raw.clone(), label.clone())))
+        let Viewport(height) = use_context::<Viewport>()?;
+        Some(dynamic(move || {
+            offer(player, height, raw.clone(), name.clone())
+        }))
     }
 }
 
-fn action(label: String, press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .min_h(px(44.))
-        .accessibility_label(label.clone())
-        .on_press(press)
-        .child(text(label).truncate().text_size(BODY).text_color(ink))
+#[derive(Clone, Copy)]
+pub(super) struct Viewport(pub Signal<Points>);
+#[derive(Clone, Copy)]
+pub(super) struct Bubble;
+
+enum Action {
+    Play,
+    Cancel,
+    Close,
 }
 
-fn offer(player: Player, raw: String, label: String) -> impl IntoElement {
+fn row(name: &str, action: Action, press: impl Fn() + 'static) -> impl IntoElement {
+    let (verb, icon) = match action {
+        Action::Play => ("Play", asset!("rows/circle-play.svg")),
+        Action::Cancel => ("Cancel", asset!("rows/hourglass.svg")),
+        Action::Close => ("Close", asset!("icons/circle-x.svg")),
+    };
+    let bubble = use_context::<Bubble>().is_some();
+    let (stem, extension) = name.split_at(name.rfind('.').expect("validated MP4"));
+    button()
+        .w_full()
+        .min_h(px(48.))
+        .justify_center()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(12.))
+        .bg(move || {
+            if bubble {
+                nsh_base::theme().background
+            } else {
+                super::code_fill()
+            }
+        })
+        .accessibility_label(format!("{verb} {name}"))
+        .on_press(press)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .child(
+                    image(icon)
+                        .size(px(20.))
+                        .mr(SIBLING)
+                        .flex_shrink_0()
+                        .tint_color(ink),
+                )
+                .child(
+                    text(stem.to_owned())
+                        .min_w(px(0.))
+                        .flex_shrink_1()
+                        .truncate()
+                        .text_size(SMALL)
+                        .line_height(px(20.))
+                        .text_color(ink),
+                )
+                .child(
+                    text(extension.to_owned())
+                        .flex_shrink_0()
+                        .text_size(SMALL)
+                        .line_height(px(20.))
+                        .text_color(ink),
+                ),
+        )
+}
+
+enum Failure {
+    Retry(&'static str),
+    Refused(&'static str),
+}
+
+fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> impl IntoElement {
     let id = Owner::current();
     let active = player.active;
+    let retry = signal(None);
+    let clip = name.clone();
     when(
         move || active.get() == Some(id),
         move || {
             let state = signal_with(None, SignalEquals::Never);
             let file = raw.clone();
             let raw = raw.clone();
+            let name = clip.clone();
             spawn(async move {
-                state.set(Some(fetch(player.open, file).await));
+                match fetch(player.open, file).await {
+                    Err(Failure::Retry(reason)) => {
+                        retry.set(Some(reason));
+                        active.set(None);
+                    }
+                    Err(Failure::Refused(reason)) => state.set(Some(Err(reason))),
+                    Ok(file) => state.set(Some(Ok(file))),
+                }
             });
             dynamic(move || {
                 state.with(|result| {
                     let close = move || active.set(None);
                     match result {
-                        None => action("Cancel".into(), close).into_element(),
+                        None => row(&name, Action::Cancel, close).into_element(),
                         Some(Err(reason)) => {
                             provide_context(MarkdownPlugins::new());
                             view()
                                 .child(super::answer(super::markdown_view(raw.clone())))
                                 .child(text(*reason).text_color(quiet))
-                                .child(action("Close".into(), close))
                                 .into_element()
                         }
                         Some(Ok(file)) => view()
+                            .child(row(&name, Action::Close, close))
                             .child(
                                 video(file.path().to_string_lossy().into_owned())
                                     .controls(true)
                                     .w_full()
                                     .aspect_ratio(16. / 9.)
+                                    .max_h(move || height.get())
                                     .on_error(move |_: &str| {
                                         state.set(Some(Err("Couldn’t play video.")))
                                     }),
                             )
-                            .child(action("Close video".into(), close))
                             .into_element(),
                     }
                 })
             })
         },
     )
-    .otherwise(move || action(label.clone(), move || active.set(Some(id))))
+    .otherwise(move || {
+        view()
+            .child(row(&name, Action::Play, move || {
+                retry.set(None);
+                active.set(Some(id));
+            }))
+            .children(retry.get().map(|reason| text(reason).text_color(quiet)))
+    })
 }
 
-async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, &'static str> {
+async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, Failure> {
     let (machine, session) = open.target.get_untracked();
     let client = open.client.get_untracked();
     let limit = u64::try_from(rho_ui_mp4::INPUT_LIMIT).expect("48 MiB fits u64");
-    let bytes = match client.video(&machine, &session, &raw, limit).await? {
-        HostFile::Gone => return Err("Video not found."),
-        HostFile::TooLarge => return Err("Video exceeds 48 MiB."),
+    let bytes = match client
+        .video(&machine, &session, &raw, limit)
+        .await
+        .map_err(Failure::Retry)?
+    {
+        HostFile::Gone => return Err(Failure::Retry("Video not found.")),
+        HostFile::TooLarge => return Err(Failure::Refused("Video exceeds 48 MiB.")),
         HostFile::Bytes(bytes) => bytes,
     };
-    let unavailable = "Can’t store video.";
-    let root = directory().ok_or(unavailable)?;
+    let unavailable = || Failure::Retry("Can’t store video.");
+    let root = directory().ok_or_else(unavailable)?;
     // The writer can outlive the task awaiting it. Let a replacement wait
     // for the old write to stop, and observe cancellation between writes.
     static WRITER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -148,13 +235,15 @@ async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, &'static str> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let result = if rho_ui_mp4::accepts(&bytes) {
-            store(&root, &bytes, || send.is_closed()).map_err(|_| unavailable)
+            store(&root, &bytes, || send.is_closed()).map_err(|_| unavailable())
         } else {
-            Err("Unsupported video. Use H.264 MP4 up to 30 seconds.")
+            Err(Failure::Refused(
+                "Unsupported video. Use H.264 MP4 up to 30 seconds.",
+            ))
         };
         let _ = send.send(result);
     });
-    receive.await.map_err(|_| unavailable)?
+    receive.await.map_err(|_| unavailable())?
 }
 
 fn store(
@@ -263,10 +352,13 @@ mod tests {
         app.wait_for("label:Play clip.mp4")?;
         app.wait_for("text:incoming.mp4")?;
         assert!(!app.screen().matches("label:Play incoming.mp4")?);
+        app.press("label:Play clip.mp4")?;
+        app.wait_for("text:Video not found.")?;
+        app.wait_for("label:Play clip.mp4")?;
         fs::write(root.join("clip.mp4"), CLIP).unwrap();
         fs::write(root.join("other.mp4"), b"#EXTM3U\n").unwrap();
         app.press("label:Play clip.mp4")?;
-        app.wait_for("label:Close video")?;
+        app.wait_for("label:Close clip.mp4")?;
         let clips = cache
             .path()
             .read_dir()
@@ -283,15 +375,14 @@ mod tests {
         app.wait_for("label:Copy code")?;
         assert!(!playing.exists());
         app.wait_for("label:Play clip.mp4")?;
-        app.press("label:Close")?;
-        app.wait_for("label:Play other.mp4")?;
+        assert!(!app.screen().matches("label:Close")?);
         app.press("label:Play clip.mp4")?;
-        app.wait_for("label:Close video")?;
-        app.press("label:Close video")?;
+        app.wait_for("label:Close clip.mp4")?;
+        app.press("label:Close clip.mp4")?;
         app.wait_for("label:Play clip.mp4")?;
         assert_eq!(clips.read_dir().unwrap().count(), 0);
         app.press("label:Play clip.mp4")?;
-        app.wait_for("label:Close video")?;
+        app.wait_for("label:Close clip.mp4")?;
         app.press("label:Back")?;
         app.wait_for("label:Clips")?;
         assert_eq!(clips.read_dir().unwrap().count(), 0);
