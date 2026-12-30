@@ -1020,6 +1020,8 @@ fn a_waiting_link_yields_to_someone_who_goes_on() {
             ..Machines::default()
         };
         if loads {
+            // Before the page asks: the list is as it was then.
+            daemon.save_session("linked", Path::new("/w/plain"), "linked");
             daemon.hold(Answers::SessionLists);
         }
         let mut ui = Harness::open_with("link-yields", daemon.target(), Some(daemon), machines);
@@ -1030,9 +1032,9 @@ fn a_waiting_link_yields_to_someone_who_goes_on() {
             ui.click("session-local-first");
             ui.wait_for_session("its messages", |session| !session.is_replaying());
             ui.fake().hold(Answers::SessionLists);
+            ui.fake()
+                .save_session("linked", Path::new("/w/plain"), "linked");
         }
-        ui.fake()
-            .save_session("linked", Path::new("/w/plain"), "linked");
         let app = ui.app.clone();
         if !loads {
             browser.address.replace(linked());
