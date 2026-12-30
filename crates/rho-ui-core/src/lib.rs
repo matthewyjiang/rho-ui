@@ -102,20 +102,20 @@ pub use daemon::{
     is_aws_login, link_machines, AgentError, Answered, BedrockEntry, BedrockSetup,
     BotChannelChange, BotClient, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
     BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, During, Enablement, Excerpt,
-    ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
-    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
-    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
-    McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
-    PluginError, PromptKey, Prompted, ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError,
-    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
-    RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, ServiceState,
-    SessionId, SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead,
-    TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
+    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, DiscordPicture, During,
+    Enablement, Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant,
+    GrantAccess, GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust,
+    HooksFileRead, IfExists, JobFeed, KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError,
+    LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
+    McpLoginError, McpProbeError, McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery,
+    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
+    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
+    PendingUpgrade, PluginError, PromptKey, Prompted, ProviderChange, ProviderLimit, ProxyQuota,
+    ProxySetupError, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
+    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage,
+    SecretStep, ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, Start,
+    SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch,
+    VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -183,7 +183,7 @@ pub use rho_protocol::methods::HooksReloadOutcome;
 /// The agent setting that holds rho's conversation model, unset until
 /// someone chooses one, as rho-protocol names it.
 pub use rho_protocol::methods::CONVERSATION_MODEL;
-pub use rho_protocol::methods::{BotLook, LookColor, LookDepth, LookId};
+pub use rho_protocol::methods::{BotLook, BotPicture, LookColor, LookDepth, LookId};
 /// A session's conversation tree's rows, which [`SessionTree`] holds, what
 /// [`Daemon::rewind_preview`] says a rewind would do, and what
 /// [`Daemon::rewind_workspace`] says it did, as rho-protocol has them.

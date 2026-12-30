@@ -923,6 +923,8 @@ pub struct Script {
     pub triggers: TriggerMethods,
     /// Whether the daemon keeps a bot.
     pub bot: BotMethods,
+    /// A Rho that saves looks but cannot keep a Discord picture.
+    pub without_bot_pictures: bool,
 }
 
 /// [`Script::long_replies`].
@@ -4989,6 +4991,7 @@ impl State {
     }
 
     fn new(script: Script) -> Self {
+        let bot = bot::FakeBot::new(&script);
         let mut state = Self {
             guest: script.guest.map(host::guest_status),
             exports: script.exports,
@@ -5024,7 +5027,7 @@ impl State {
             worktrees: 0,
             worktree_dir: worktrees::Directory::new(script.worktrees),
             triggers: triggers::FakeTriggers::new(script.triggers),
-            bot: bot::FakeBot::new(script.bot),
+            bot,
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),

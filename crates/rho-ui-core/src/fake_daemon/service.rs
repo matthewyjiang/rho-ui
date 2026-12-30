@@ -1562,15 +1562,7 @@ impl Service for Fake {
                 DaemonFeature::TriggerOnce,
             ]);
         }
-        if state.bot.methods == BotMethods::Multiple {
-            features.extend([DaemonFeature::MultipleBots, DaemonFeature::BotLook]);
-        }
-        if state.bot.methods != BotMethods::Missing {
-            features.insert(DaemonFeature::Bot);
-        }
-        if !matches!(state.bot.methods, BotMethods::Missing | BotMethods::Alone) {
-            features.insert(DaemonFeature::LinkedBot);
-        }
+        bot_features(&state, &mut features);
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
@@ -3619,5 +3611,20 @@ impl SettingsService for Fake {
             .mcp_write(|state| state.secrets.set_mcp(params))
             .await?;
         Ok(McpConfigSetResponse::new(revision))
+    }
+}
+
+fn bot_features(state: &super::State, features: &mut BTreeSet<DaemonFeature>) {
+    if state.bot.methods == BotMethods::Multiple {
+        features.extend([DaemonFeature::MultipleBots, DaemonFeature::BotLook]);
+        if state.bot.pictures {
+            features.insert(DaemonFeature::BotDiscordPicture);
+        }
+    }
+    if state.bot.methods != BotMethods::Missing {
+        features.insert(DaemonFeature::Bot);
+    }
+    if !matches!(state.bot.methods, BotMethods::Missing | BotMethods::Alone) {
+        features.insert(DaemonFeature::LinkedBot);
     }
 }

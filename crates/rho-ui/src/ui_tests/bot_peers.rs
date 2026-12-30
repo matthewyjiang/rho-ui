@@ -443,3 +443,50 @@ fn a_look_follows_its_bot_through_a_rename() {
     assert_eq!(bot.name, "Pip");
     assert_eq!(bot.look.unwrap().shape.as_str(), "bear");
 }
+
+#[test]
+fn saving_a_picture_does_not_imply_consent_to_replace_one() {
+    let local = keeper();
+    let id = local.add_bot(on_discord("Robin"));
+    let mut ui = open_bots("bot-picture", &local, &[], StateDb::in_memory());
+    let upload = "bot-discord-picture";
+    let edit = |ui: &mut Harness| {
+        ui.wait_until("edit", |w, _, _| is_usable(w, "bot-edit-local-fake-1"));
+        ui.click("bot-edit-local-fake-1");
+        ui.wait_until("picture", |w, _, _| is_usable(w, upload));
+        ui.act(|w, _| assert_eq!(w.find(upload).checked(), Some(false)));
+    };
+    let save = |ui: &mut Harness| {
+        ui.click("bot-add-ok");
+        ui.wait_until("saved", |w, _, _| w.try_find("bot-name").is_none());
+    };
+    edit(&mut ui);
+    ui.act(|w, cx| w.input("Finch", cx));
+    save(&mut ui);
+    assert_eq!(local.bot_picture(), (None, false));
+    assert_eq!(local.bot_by_id(&id).unwrap().name, "Finch");
+
+    edit(&mut ui);
+    ui.click("look-shape-bear");
+    ui.act(|w, _| assert_eq!(w.find(upload).checked(), Some(true)));
+    ui.click(upload);
+    ui.click("look-body-blue");
+    ui.act(|w, _| assert_eq!(w.find(upload).checked(), Some(false)));
+    save(&mut ui);
+    let (picture, replace) = local.bot_picture();
+    assert!(!replace);
+    let picture = picture.unwrap();
+    let png = image::load_from_memory(picture.as_bytes())
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(png.dimensions(), (256, 256));
+    let look = crate::bot_face::Portrait::from(&local.bot_by_id(&id).unwrap()).look();
+    assert_eq!(look.shape, rho_ui_mascot::Shape::Bear);
+    let inset = image::imageops::crop_imm(&png, 12, 12, 232, 232).to_image();
+    assert!(inset.into_raw() == rho_ui_mascot::still(&look, 232).rgba);
+
+    edit(&mut ui);
+    ui.click(upload);
+    save(&mut ui);
+    assert_eq!(local.bot_picture(), (Some(picture), true));
+}

@@ -3,10 +3,12 @@
 use gpui_kit::base::{Radio, RadioGroup, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::{DialogEntrance, DialogFooter, DialogId},
     form::{field, v_form},
     h_flex,
     input::{Input, InputEvent, InputState},
+    notification::Notification,
     setting::RenderOptions,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
@@ -15,7 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use rho_ui_core::BotFace;
+use rho_ui_core::{BotClient, BotFace, Daemon, DiscordPicture};
 
 use super::look::Editor;
 use crate::{
@@ -58,6 +60,12 @@ struct Among {
     can: Vec<MachineId>,
 }
 
+struct Save {
+    name: String,
+    look: Option<rho_ui_core::BotLook>,
+    on_discord: bool,
+}
+
 /// The dialog's content.
 struct AddForm {
     asks: Asks,
@@ -65,6 +73,10 @@ struct AddForm {
     key: BotKey,
     original_look: Option<rho_ui_core::BotLook>,
     initial: rho_ui_mascot::Look,
+    /// The Discord account shown when the person gave consent.
+    application: Option<String>,
+    /// None until a first look edit or an explicit choice.
+    update_picture: Option<bool>,
     revision: std::rc::Weak<()>,
     /// Where a new one can be kept, with several machines.
     among: Option<Among>,
@@ -149,15 +161,32 @@ fn ask(
         bots: bots.clone(),
         key: machine.clone(),
         initial: editor.read(cx).value(),
+        application: bot
+            .as_ref()
+            .and_then(|bot| bot.discord.as_ref())
+            .filter(|_| {
+                looks
+                    && bots
+                        .read(cx)
+                        .daemon(&machine.machine)
+                        .is_some_and(|daemon| daemon.info().bot_discord_picture())
+            })
+            .map(|discord| discord.application.clone()),
+        update_picture: None,
+        face: bot.as_ref().map_or_default(|bot| bot.face),
         original_look: bot.and_then(|bot| bot.look),
         revision: bots.read(cx).revision(machine),
         among,
         name: name.clone(),
         original_name: now,
-        face: BotFace::default(),
         looks,
         scroll: ScrollHandle::new(),
-        _look: cx.observe(&editor, |_, _, cx| cx.notify()),
+        _look: cx.observe(&editor, |this: &mut AddForm, editor, cx| {
+            if editor.read(cx).value() != this.initial {
+                this.update_picture.get_or_insert(true);
+            }
+            cx.notify();
+        }),
         editor,
         problem: None,
         asking: false,
@@ -195,6 +224,66 @@ fn ask(
 }
 
 impl AddForm {
+    fn picture_checkbox(&self, cx: &Context<'_, Self>) -> Option<Checkbox> {
+        self.application.as_ref().map(|_| {
+            let chosen = self.editor.read(cx).value();
+            let allowed = self.can_send(chosen);
+            Checkbox::new("bot-discord-picture")
+                .label("Update Discord picture")
+                .checked(allowed && self.update_picture.unwrap_or(chosen != self.initial))
+                .disabled(self.asking || !allowed)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.update_picture = Some(*checked);
+                    cx.notify();
+                }))
+        })
+    }
+
+    fn can_send(&self, chosen: rho_ui_mascot::Look) -> bool {
+        self.application.is_some()
+            && (chosen != self.initial
+                || self
+                    .original_look
+                    .as_ref()
+                    .is_none_or(|look| *look == bot_face::saved(chosen)))
+    }
+
+    // A roster update may arrive while the PNG is being drawn. Check the
+    // intended fields and Discord account just before sending the request.
+    fn target(
+        &self,
+        daemon: &Daemon,
+        save: &Save,
+        cx: &App,
+    ) -> Result<Option<BotClient>, &'static str> {
+        let bots = self.bots.read(cx);
+        if bots
+            .daemon(&self.key.machine)
+            .is_none_or(|now| !daemon.connection().is_of(&now))
+        {
+            return Err("The connection changed. Open the dialog again.");
+        }
+        if self.asks == Asks::Add {
+            return Ok(None);
+        }
+        let gone = "This bot is no longer available.";
+        let bot = bots.bot(&self.key).ok_or(gone)?;
+        if self.key.id.is_none() && self.revision.upgrade().is_none() {
+            return Err(gone);
+        }
+        if self.asks == Asks::Edit
+            && ((save.look.is_some() && (bot.look != self.original_look || bot.face != self.face))
+                || (save.name != self.original_name.trim() && bot.name != self.original_name)
+                || (save.on_discord
+                    && (!daemon.info().bot_discord_picture()
+                        || bot.discord.as_ref().map(|on| &on.application)
+                            != self.application.as_ref())))
+        {
+            return Err("This bot changed elsewhere. Open it again to edit it.");
+        }
+        bots.client(&self.key).map(Some).ok_or(gone)
+    }
+
     /// Asks Rho, and closes once it is done.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.asking {
@@ -213,44 +302,74 @@ impl AddForm {
             self.problem = Some(not_connected(machine).to_string());
             return;
         };
-        let client = bots.client(&self.key);
-        if self.asks != Asks::Add
-            && (client.is_none() || (self.key.id.is_none() && self.revision.upgrade().is_none()))
-        {
-            self.problem = Some("This bot is no longer available.".to_owned());
-            return;
-        }
         if self.looks && !daemon.info().bot_look() {
             self.problem = Some("This machine no longer supports changing a bot’s look.".into());
             return;
         }
         let chosen = self.editor.read(cx).value();
-        let look = (self.looks && (self.asks == Asks::Add || self.initial != chosen))
+        let on_discord =
+            self.can_send(chosen) && self.update_picture.unwrap_or(chosen != self.initial);
+        let look = (self.looks && (self.asks == Asks::Add || self.initial != chosen || on_discord))
             .then(|| bot_face::saved(chosen));
-        let changed = name != self.original_name.trim();
-        if self.asks == Asks::Edit
-            && bots.bot(&self.key).is_some_and(|bot| {
-                (look.is_some() && bot.look != self.original_look)
-                    || (changed && bot.name != self.original_name)
-            })
-        {
-            self.problem = Some("This bot changed elsewhere. Open it again to edit it.".into());
-            return;
-        }
+        let save = Save {
+            name,
+            look,
+            on_discord,
+        };
         self.problem = None;
         self.asking = true;
         let face = self.face;
-        let edit = client.filter(|_| self.asks != Asks::Add);
+        let renamed = save.name != self.original_name.trim();
+        let picture = (save.look.is_some() && daemon.info().bot_discord_picture()).then(|| {
+            cx.background_executor()
+                .spawn(async move { bot_face::picture(chosen) })
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = match edit {
-                None => daemon.add_bot_with_look(name, face, look).await,
-                Some(_) if !changed && look.is_none() => Ok(()),
-                Some(client) => client.edit(changed.then_some(name), look).await,
+            let (picture, missed) = match picture {
+                Some(job) => match job.await {
+                    Ok(picture) => (Some(picture), false),
+                    Err(error) => {
+                        log::warn!("Could not make the Discord picture: {error}");
+                        (None, true)
+                    }
+                },
+                None => (None, false),
+            };
+            let Ok(target) = this.update(cx, |this, cx| this.target(&daemon, &save, cx)) else {
+                return;
+            };
+            let Save {
+                name,
+                look,
+                on_discord,
+            } = save;
+            let answer = match target {
+                Err(problem) => Err(rho_ui_core::DaemonError::Refused(problem.into())),
+                Ok(None) => daemon.add_bot_with_look(name, face, look, picture).await,
+                Ok(Some(_)) if !renamed && look.is_none() => Ok(()),
+                Ok(Some(client)) => {
+                    let picture = picture.map(if on_discord {
+                        DiscordPicture::Replace
+                    } else {
+                        DiscordPicture::Save
+                    });
+                    client.edit(renamed.then_some(name), look, picture).await
+                }
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
                 match answer {
-                    Ok(()) => this.close(window, cx),
+                    Ok(()) => {
+                        this.close(window, cx);
+                        if missed {
+                            window.push_notification(
+                                Notification::warning(
+                                    "Saved the look, but couldn’t make the Discord picture.",
+                                ),
+                                cx,
+                            );
+                        }
+                    }
                     Err(error) => {
                         this.scroll.set_offset(gpui_kit::Point::default());
                         this.problem = Some(error.to_string());
@@ -445,6 +564,7 @@ impl Render for AddForm {
                 )
                 .mx(-space::SIBLING),
             )
+            .children(self.picture_checkbox(cx))
             .child(div().flex_shrink_0().child(footer))
     }
 }

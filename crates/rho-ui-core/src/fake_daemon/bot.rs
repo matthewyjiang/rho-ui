@@ -66,7 +66,10 @@ pub enum BotMethods {
 /// The machine's bot, and who writes in its channels.
 #[derive(Debug)]
 pub(super) struct FakeBot {
+    last_picture: Option<rho_protocol::methods::BotPicture>,
+    on_discord: bool,
     pub(super) methods: BotMethods,
+    pub(super) pictures: bool,
     state: watch::Sender<Arc<BotState>>,
     next_id: u64,
     /// Each channel's designated lead, by its bot and id.
@@ -78,9 +81,12 @@ pub(super) struct FakeBot {
 }
 
 impl FakeBot {
-    pub(super) fn new(methods: BotMethods) -> Self {
+    pub(super) fn new(script: &super::Script) -> Self {
         Self {
-            methods,
+            methods: script.bot,
+            pictures: !script.without_bot_pictures,
+            last_picture: None,
+            on_discord: false,
             state: watch::Sender::new(Arc::new(BotState::new(None, None))),
             next_id: 1,
             leads: BTreeMap::new(),
@@ -391,6 +397,8 @@ impl BotService for Fake {
     async fn add(&self, params: BotAddParams) -> Result<BotState, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
+        state.bot.last_picture = params.picture;
+        state.bot.on_discord = false;
         let mut bot = Bot::new(params.name, params.face, None, None);
         if let Some(look) = params.look {
             bot.face = look.face();
@@ -413,12 +421,17 @@ impl BotService for Fake {
 
     async fn set(&self, params: BotSetParams) -> Result<BotSetResponse, RpcError> {
         self.bot_call().await?;
-        let state = self.lock();
+        let mut state = self.lock();
         let mut bot = state.bot.bot(params.bot_id.as_ref())?;
+        state.bot.last_picture = params.picture;
+        state.bot.on_discord = params.on_discord;
         bot.name = params.name.unwrap_or(bot.name);
         if let Some(look) = params.look {
             bot.face = look.face();
             bot.look = Some(look);
+            if let Some(discord) = &mut bot.discord {
+                discord.picture_waits = None;
+            }
         } else if let Some(face) = params.face {
             bot.face = face;
             bot.look = None;
@@ -771,6 +784,12 @@ impl FakeDaemon {
     /// again.
     pub fn fail_work(&self, why: Option<&'static str>) {
         self.service.lock().bot.work_fails = why;
+    }
+
+    /// The PNG and upload choice in the most recent add or edit request.
+    pub fn bot_picture(&self) -> (Option<rho_protocol::methods::BotPicture>, bool) {
+        let state = self.service.lock();
+        (state.bot.last_picture.clone(), state.bot.on_discord)
     }
 
     /// Adds a bot to a [`BotMethods::Multiple`] daemon, returning its fresh id.

@@ -544,6 +544,21 @@ impl BotRow {
                     .child(why)
             }))
             .children(
+                self.bot
+                    .discord
+                    .as_ref()
+                    .and_then(|on| on.picture_waits.clone())
+                    .map(|why| {
+                        div()
+                            .id(self.machine.element("bot-picture-waits"))
+                            .test_support()
+                            .aria_label(why.clone())
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(why)
+                    }),
+            )
+            .children(
                 (self.removal_waits.as_deref())
                     .map(|why| NotDeleted::new(&self.machine, None, why).render(cx)),
             )
