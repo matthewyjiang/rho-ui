@@ -12,11 +12,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::motion::{transition, Transition};
-use gpui_kit::base::{StyledExt as _, TestSupportExt as _};
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
-};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, font, percentage, point, rems, size, svg, Animation, AnimationExt as _,
@@ -351,13 +348,7 @@ impl Live {
         let arrow =
             at_end(Icon::new(IconName::ArrowDown).with_size(ICON.to_pixels(window.rem_size())));
         let view = self.view.clone();
-        let button = Button::new("jump-to-latest")
-            .secondary()
-            .rounded(theme.radius_full())
-            .border_1()
-            .border_color(theme.border)
-            .text_color(foreground)
-            .refine_style(&design::floating_button(cx))
+        let button = design::floating_button("jump-to-latest", cx)
             .p_0()
             .h(HEIGHT)
             .w(wide)
@@ -506,13 +497,7 @@ impl Live {
         };
         let label = needs.label();
         let view = self.view.clone();
-        let button = Button::new("jump-to-needs-you")
-            .secondary()
-            .rounded(theme.radius_full())
-            .border_1()
-            .border_color(theme.border)
-            .text_color(theme.foreground)
-            .refine_style(&design::floating_button(cx))
+        let button = design::floating_button("jump-to-needs-you", cx)
             .p_0()
             .h(HEIGHT)
             .w(shape.width(needs, window, cx))

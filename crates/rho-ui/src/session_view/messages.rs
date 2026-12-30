@@ -309,10 +309,7 @@ impl SessionView {
 
     pub(super) fn render_messages(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let messages = self.messages.as_ref()?;
-        let close = Button::new("messages-close")
-            .outline()
-            .rounded_full()
-            .shadow_md()
+        let close = design::floating_button("messages-close", cx)
             .label("Close")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_messages(window, cx);

@@ -27,8 +27,8 @@ use gpui_kit::{
     canvas, div, fill, font, linear_color_stop, linear_gradient, point, size, AnyElement, App,
     Bounds, ContentMask, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, HighlightStyle,
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    StyledText, TextRun, Window,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
+    TextRun, Window,
 };
 
 mod touch;
@@ -481,15 +481,21 @@ pub(crate) fn tabular() -> FontFeatures {
     FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)])
 }
 
-/// A round button that floats over what scrolls under it: the
-/// transcript's Jump to latest ([`crate::live`]) and the PR page's Back to
-/// top. In the page's own background it would read as a hole over text;
-/// this raises it onto the popover surface with Kit's small shadow. Both
-/// take this one style, so the two can't drift apart.
-pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
+/// Some themes tint secondary buttons with translucent colors. Blend them
+/// over the popover, not the text scrolling beneath the button.
+pub(crate) fn floating_button(id: &'static str, cx: &App) -> Button {
     let theme = cx.theme();
-    StyleRefinement::default()
-        .bg(theme.popover)
+    let surface = theme.background.blend(theme.popover);
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .hover(surface.blend(theme.button_secondary_hover))
+                .active(surface.blend(theme.button_secondary_active)),
+        )
+        .rounded(theme.radius_full())
+        .border_1()
+        .border_color(theme.border)
+        .bg(surface)
         .shadow(theme.shadow_tokens().sm)
 }
 

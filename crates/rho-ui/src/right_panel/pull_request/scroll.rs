@@ -12,9 +12,7 @@ use gpui_kit::base::{
     ObservedElement, ScrollBounce,
 };
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
-    ActiveTheme as _, Disableable as _, ElementExt as _, IconName, StyledExt as _,
+    scroll::ScrollableElement as _, Disableable as _, ElementExt as _, IconName,
 };
 use gpui_kit::{
     actions, div, AnyElement, App, Div, ElementId, EntityId, FocusHandle, InteractiveElement as _,
@@ -186,18 +184,11 @@ impl PageScroll {
         if shown <= 0. {
             return None;
         }
-        let theme = cx.theme();
         let (scroll, view) = (self.scroll.clone(), self.view);
-        let button = Button::new("pull-request-to-top")
-            .secondary()
+        let button = floating_button("pull-request-to-top", cx)
             .icon(IconName::ArrowUp)
             .accessibility_label("Back to top")
             .tooltip("Back to top")
-            .rounded(theme.radius_full())
-            .border_1()
-            .border_color(theme.border)
-            .text_color(theme.foreground)
-            .refine_style(&floating_button(cx))
             .on_click(move |_, _, cx| to_top(&scroll, view, cx))
             .disabled(!scrolled);
         Some(
