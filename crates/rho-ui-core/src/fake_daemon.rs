@@ -1537,6 +1537,12 @@ impl FakeDaemon {
         self.service.lock().sessions_page = count;
     }
 
+    /// Has a list's first page name saved sessions `top` of later pages, as
+    /// those a client needs to place the others.
+    pub fn list_with_top(&self, top: &[&str]) {
+        self.service.lock().top = top.iter().map(|&id| id.to_owned()).collect();
+    }
+
     /// Refuses the next `count` lists of the saved sessions, as
     /// [`Script::failed_session_lists`] does the first ones.
     pub fn fail_session_lists(&self, count: usize) {
@@ -4704,6 +4710,8 @@ struct State {
     session_lists: SessionLists,
     /// How many saved sessions a page of a list has.
     sessions_page: usize,
+    /// What the first of a list's pages names of the others.
+    top: BTreeSet<String>,
     /// How many `rho/session/list_detailed` requests it got, each page and
     /// each refusal one.
     detailed_lists: usize,
@@ -4991,6 +4999,7 @@ impl State {
             folderless: BTreeSet::new(),
             session_lists: script.session_lists,
             sessions_page: 1000,
+            top: BTreeSet::new(),
             detailed_lists: 0,
             repo_reads: Vec::new(),
             background_lists: 0,

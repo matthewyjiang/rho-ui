@@ -4834,7 +4834,7 @@ dependencies = [
 [[package]]
 name = "rho-protocol"
 version = "1.39.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=b9aaacba9fa20948312613673be96fdc31af97ca#b9aaacba9fa20948312613673be96fdc31af97ca"
+source = "git+https://github.com/matthewyjiang/rho?rev=74627e880d97baf105bf029a2aa0caa9803acd39#74627e880d97baf105bf029a2aa0caa9803acd39"
 dependencies = [
  "base64 0.23.1",
  "chrono",

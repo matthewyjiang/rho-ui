@@ -1089,6 +1089,31 @@ fn list_follows_the_cursor_and_attach_replays_the_conversation() {
     });
 }
 
+/// What a list's first page brings of the later ones shows with it, and those
+/// pages only with the whole list: "worker" lands before "old", which started
+/// it, so shown by itself it would stand on its own until then. The whole
+/// list has each session once, as its own page has it.
+#[test]
+fn a_first_page_shows_with_what_places_the_others() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.start_session("old", "worker", "Worker", Started::Idle);
+    fake.save_session("new", Path::new("/w/new"), "New");
+    fake.page_sessions_by(1);
+    fake.list_with_top(&["s1"]);
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let mut parts = Vec::new();
+        let listing = daemon.list_sessions_by_page(|part| {
+            parts.push(ids_of(part));
+            fake.retitle("s1", "Renamed since");
+        });
+        let listing = listing.await.unwrap();
+        assert_eq!(parts, [["new", "s1"]]);
+        assert_eq!(ids_of(&listing), ["new", "worker", "s1", "old"]);
+        assert_eq!(listing.sessions[2].title(), Some("Renamed since"));
+    });
+}
+
 /// A `/compact` turn shows its prompt and reply live, but rho saves no row
 /// for either: a client that attaches afresh once the turn ended replays
 /// the compaction alone.
