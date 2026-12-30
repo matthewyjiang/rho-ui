@@ -2,7 +2,7 @@
 title: Older Rho versions
 ---
 
-What Rho 3.1 to 3.17 added in Rho UI. For later releases, see [Rho versions](./versions).
+What Rho 3.1 to 3.18 added in Rho UI. For later releases, see [Rho versions](./versions).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
@@ -21,3 +21,4 @@ What Rho 3.1 to 3.17 added in Rho UI. For later releases, see [Rho versions](./v
 | 3.15 | **Settings → Agents**. |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
+| 3.18 | [Devin](./devin). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |

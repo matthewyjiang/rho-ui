@@ -70,8 +70,9 @@ rust-version = "1.100"
 # 1.22 uploads attachments and guards steers by turn. 1.37 queues the
 # messages sent while a session is busy. 1.38 keeps the order the user gives
 # pinned sessions and bots. 1.39 gives each question with its answer
-# and keeps steers until the agent reads them.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "769fcd91996c68f297ea24669d825169c5be5798" }
+# and keeps steers until the agent reads them. 1.40 saves bot looks and
+# reactions, and keeps the names of uploaded files.
+rho-protocol = "1.40.0"
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has
 # ours, and says why. Cargo.lock keeps the GPUI Fast that Kit was released with;

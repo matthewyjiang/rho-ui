@@ -4,11 +4,10 @@ title: Rho versions
 
 Rho UI requires Rho 3+. [Update Rho](./update-rho).
 
-[Older versions (3.1–3.17)](./versions-older).
+[Older versions (3.1–3.18)](./versions-older).
 
 | Rho | New in Rho UI |
 | --- | --- |
-| 3.18 | [Devin](./devin). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with them, vouched devices, and revoking or removing on all of them. Revoking [tokens](./machines#over-its-websocket-bridge) on removal. Devin's [platform](./devin), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it. |
 | 3.20 | Offering [Devin in Bypass](./switching-models#devin-in-bypass) in a new session. |
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |
@@ -29,6 +28,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.37 | [Messages after the turn](./steering#after-the-turn). [Discord: web, shell, post approval and default mode](./settings#work-requests-in-discord). A bot looking things up in its whole [Rho chat](./bots) for a channel, command output and files included. Links to [any pull request](./pull-requests). [PR artifacts](./pull-requests). |
 | 3.38 | [**Shell access**](./settings#work-requests-in-discord) on macOS and Windows 11. Discord: your messages on the right, leads' tasks without prompt text. [Custom ordering](./session-list). |
 | 3.39 | [Your answers](./replies) paired with their questions. [Steers](./steering) kept until the agent reads them. |
+| 3.40 | [Bots](./bots): their own look, also as the Discord picture, and reactions and replies in your private chat. [Files](./attachments#files-on-another-machine) sent to another machine keep their names. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 
