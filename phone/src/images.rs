@@ -21,13 +21,13 @@ use crate::{
 #[derive(Clone, Copy)]
 struct Gallery {
     open: Open,
-    shown: Signal<Option<(ImageRef, Option<u64>)>>,
+    shown: Signal<Option<ImageRef>>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry(pub Option<u32>);
 
-type Thumbnail = (ImageSrc, f32, Option<u64>);
+type Thumbnail = (ImageSrc, f32);
 type Thumbnails = std::collections::VecDeque<(ImageRef, Thumbnail)>;
 
 #[derive(Clone, Copy)]
@@ -75,7 +75,7 @@ fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
         let client = gallery.open.client.get_untracked();
         let source = source.clone();
         spawn(async move {
-            let result = fetch(client, machine, session, source.clone(), false, None).await;
+            let result = fetch(client, machine, session, source.clone(), false).await;
             if generation != gallery.open.pictures.generation.get_untracked() {
                 return;
             }
@@ -152,7 +152,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             frame
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
-                    Some(Ok((src, _, _))) => image(src)
+                    Some(Ok((src, _))) => image(src)
                         .test_id("markdown-picture")
                         .size_full()
                         .object_fit(ResizeMode::Contain)
@@ -182,9 +182,9 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
         };
         match loaded.get_untracked() {
             Some(Err(ImageError::Unread { .. })) => loaded.set(None),
-            Some(Ok((_, _, hash))) => {
+            Some(Ok(_)) => {
                 dismiss_keyboard();
-                gallery.shown.set(Some((picture(&item.src), hash)));
+                gallery.shown.set(Some(picture(&item.src)));
             }
             None | Some(Err(ImageError::Refused { .. })) => (),
         }
@@ -202,14 +202,14 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
     provide_context(gallery);
     let close = move || shown.set(None);
     dynamic(move || {
-        let (source, hash) = shown.get()?;
+        let source = shown.get()?;
         let viewer = modal().status_bar(StatusBarStyle::Light);
         Some(
             viewer.on_cancel(close).child(
                 view()
                     .flex_1()
                     .bg(AdaptiveColor::rgb(0x111215, 0x111215))
-                    .child(pixels(gallery, source, None, hash))
+                    .child(pixels(gallery, source, None))
                     .child(
                         button()
                             .absolute()
@@ -255,7 +255,7 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
         } else {
             frame.items_start()
         };
-        frame.child(pixels(gallery, source, Some((i + 1, count)), None))
+        frame.child(pixels(gallery, source, Some((i + 1, count))))
     };
     let mut images = images.into_iter().enumerate();
     let mut group = view()
@@ -281,12 +281,7 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
     (if mine { outer.justify_end() } else { outer }).child(group)
 }
 
-fn pixels(
-    gallery: Gallery,
-    picture: ImageRef,
-    tile: Option<(usize, usize)>,
-    expected: Option<u64>,
-) -> impl IntoElement {
+fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> impl IntoElement {
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
@@ -301,7 +296,7 @@ fn pixels(
         // request belongs to the tile, not to the button that started it.
         owner.run(|| {
             spawn(async move {
-                let result = fetch(client, machine, session, source, full, expected).await;
+                let result = fetch(client, machine, session, source, full).await;
                 loaded.set(Some(result));
             });
         });
@@ -342,7 +337,7 @@ fn pixels(
                     .child(text("Retry").text_size(SMALL).text_color(quiet)),
             )
             .into_element(),
-        Some(Ok((src, _, _))) if full => scroll()
+        Some(Ok((src, _))) if full => scroll()
             .flex_1()
             .zoom_range(1., 12.)
             .center_content(true)
@@ -353,7 +348,7 @@ fn pixels(
                     .object_fit(ResizeMode::Contain),
             )
             .into_element(),
-        Some(Ok((src, aspect, _))) => {
+        Some(Ok((src, aspect))) => {
             let (position, count) = tile.unwrap();
             let show = picture.clone();
             let tile = button()
@@ -362,7 +357,7 @@ fn pixels(
                 .accessibility_label(format!("Image {position}"))
                 .on_press(move || {
                     dismiss_keyboard();
-                    gallery.shown.set(Some((show.clone(), None)));
+                    gallery.shown.set(Some(show.clone()));
                 });
             let tile = if count == 1 || aspect < 1.0 {
                 tile.h_full()
@@ -384,30 +379,17 @@ async fn fetch(
     session: String,
     source: ImageRef,
     full: bool,
-    expected: Option<u64>,
 ) -> Result<Thumbnail, ImageError> {
     // Let another tile load while one source is slow. Recycled cells drop
     // their wait; a decode already started holds its permit until done.
     static FETCH: Semaphore = Semaphore::const_new(2);
     static DECODE: Semaphore = Semaphore::const_new(1);
     let fetch = FETCH.acquire().await.expect("never closed");
-    let file = matches!(source, ImageRef::File { .. });
     let bytes = client.image(&machine, &session, source).await?;
     let decode = DECODE.acquire().await.expect("never closed");
-    let (rgba, hash) = tokio::task::spawn_blocking(move || {
+    let rgba = tokio::task::spawn_blocking(move || {
         let _permits = (fetch, decode);
-        let hash = file.then(|| {
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut h = DefaultHasher::new();
-            bytes.hash(&mut h);
-            h.finish()
-        });
-        if expected.is_some() && expected != hash {
-            return Err(ImageError::Refused {
-                message: "The picture has changed.".into(),
-            });
-        }
-        decode_image(bytes, full).map(|rgba| (rgba, hash))
+        decode_image(bytes, full)
     })
     .await
     .map_err(|_| unreadable())??;
@@ -415,7 +397,6 @@ async fn fetch(
     Ok((
         ImageSrc::rgba(rgba.width(), rgba.height(), rgba.into_raw()),
         aspect,
-        hash,
     ))
 }
 
