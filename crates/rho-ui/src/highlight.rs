@@ -479,6 +479,11 @@ const NAMES: &[(&str, Option<&str>)] = &[
     ("punctuation", Some("punctuation")),
 ];
 
+#[cfg(test)]
+pub(crate) fn token_names() -> std::collections::BTreeSet<&'static str> {
+    NAMES.iter().filter_map(|(_, name)| *name).collect()
+}
+
 /// What a `storage.type` scope names when it declares something, as `fn` and
 /// `let` do, rather than a type, as `int`.
 const DECLARES: [&str; 13] = [
