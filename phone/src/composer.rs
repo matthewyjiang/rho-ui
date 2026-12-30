@@ -106,11 +106,25 @@ pub(crate) fn compose(
                 .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
         })
     };
+    const HINT: &str = "Message";
+    let width = signal(px(0.));
+    let needs_line = computed(move || {
+        let box_width = width.get();
+        if !chat || box_width == px(0.) {
+            return false;
+        }
+        let font = format!("{}px system-ui", BODY.0 * font_scale());
+        let controls = px(44. + 48.) + if eligible() { px(48.) } else { px(0.) };
+        nsh_core::element::measure_text(&font, HINT) > box_width - controls - px(24.)
+    });
     let short = move || open.is_some_and(compact);
     let summary = move || focused.get() && !short();
     let expanded = move || {
         !short()
-            && ((focused.get() && eligible()) || !attachments.is_empty() || attachments.loading())
+            && (needs_line.get()
+                || (focused.get() && eligible())
+                || !attachments.is_empty()
+                || attachments.loading())
     };
     let locked = move || busy().1 || (busy().0 && !attachments.is_empty());
     let adding = move || busy().0 || locked() || attachments.loading();
@@ -200,7 +214,7 @@ pub(crate) fn compose(
                     }
                     draft.set(text.to_owned());
                 })
-                .placeholder("Message")
+                .placeholder(HINT)
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
                 .test_id("composer")
@@ -392,6 +406,7 @@ pub(crate) fn compose(
             );
     }
     let card = view()
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
         .element_ref(&composer_card)
         .rounded(px(24.))
         .bg(chat_fill)
