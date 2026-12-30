@@ -129,16 +129,15 @@ pub(super) fn keyboard(
             if attached.get() {
                 return None;
             }
+            let Some(message) = connection() else {
+                return focused.get().then(|| view().h(px(48.)));
+            };
             let notice = view()
                 .h(px(48.))
                 .bg(chrome)
                 .items_center()
                 .justify_center()
-                .child(
-                    text(connection().unwrap_or("Connection lost"))
-                        .text_size(BODY)
-                        .text_color(ink),
-                );
+                .child(text(message).text_size(BODY).text_color(ink));
             Some(if focused.get() {
                 notice
             } else {

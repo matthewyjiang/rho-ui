@@ -84,7 +84,9 @@ pub(crate) fn page(
             live.machines().with(|machines| {
                 match &machines.iter().find(|m| m.saved.id == machine.get())?.state {
                     ConnectionState::Connected => None,
-                    ConnectionState::Failed { .. } => Some("Unreachable"),
+                    ConnectionState::Failed { failure } => {
+                        Some(crate::rows::failure_reason(failure))
+                    }
                     _ => Some("Connection lost"),
                 }
             })
@@ -656,6 +658,55 @@ mod tests {
         app.wait_until("copied", std::time::Duration::from_secs(5), |screen| {
             screen.clipboard() == Some("pears") && screen.matches("text:Copy") == Ok(false)
         })
+    }
+
+    /// A listed shell has no input until selected, even on a healthy link.
+    #[test]
+    fn waiting_for_a_kept_shell_is_not_a_connection_loss() -> Result<(), String> {
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Root};
+        use rho_mobile_core::Client;
+
+        #[component]
+        fn Waiting() -> impl IntoElement {
+            let desk = FakeMachine::start_kept();
+            desk.save_pictures_session("atlas", "Chart routes");
+            let shell = signal_with(None, SignalEquals::Never);
+            spawn(async move {
+                let connect = async || {
+                    let client = Client::new();
+                    client.connect(&desk.machine("desk".into())).unwrap();
+                    while !client.can_open_terminal("desk", "atlas") {
+                        client.next_event().await;
+                    }
+                    client
+                };
+                connect()
+                    .await
+                    .open_terminal("desk", "atlas", (80, 15))
+                    .await
+                    .unwrap();
+                let client = connect().await;
+                shell.set(
+                    client
+                        .machine_terminals("desk", "atlas")
+                        .await
+                        .unwrap()
+                        .pop(),
+                );
+                stored((client, desk));
+            });
+            dynamic(move || {
+                shell
+                    .get()
+                    .map(|shell| super::terminal(shell, || None, || false, || {}))
+            })
+        }
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<Waiting>())).unwrap();
+        app.wait_for("id:terminal-grid")?;
+        assert!(!app.screen().matches("text:Connection lost")?);
+        Ok(())
     }
 
     /// A dropped link must take the keys away without losing focus or ending the shell.
