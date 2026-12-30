@@ -3,6 +3,11 @@ use nsh_core::prelude::*;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) fn saver() -> Signal<bool> {
     let (notify, mut changes) = tokio::sync::mpsc::channel(1);
+    #[cfg(target_os = "android")]
+    if !native::observe(notify) {
+        return signal(true);
+    }
+    #[cfg(target_os = "ios")]
     native::observe(notify);
     let low = signal(native::low_power());
     spawn(async move {
@@ -80,8 +85,8 @@ mod native {
         .unwrap_or(true)
     }
 
-    pub(super) fn observe(notify: tokio::sync::mpsc::Sender<()>) {
-        let subscription = with_env(|env| {
+    pub(super) fn observe(notify: tokio::sync::mpsc::Sender<()>) -> bool {
+        let Ok(subscription) = with_env(|env| {
             receiver::register(
                 env,
                 "android.os.action.POWER_SAVE_MODE_CHANGED",
@@ -90,7 +95,10 @@ mod native {
                     Ok(())
                 },
             )
-        });
+        }) else {
+            return false;
+        };
         nsh_core::prelude::cleanup(move || drop(subscription));
+        true
     }
 }

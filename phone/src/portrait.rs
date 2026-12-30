@@ -221,6 +221,7 @@ impl Layers {
                 image(src)
                     .absolute()
                     .size_full()
+                    .object_fit(nsh_core::ResizeMode::Contain)
                     .fade_duration(0_f32)
                     .opacity(move || if self.front.get() == id { 1_f32 } else { 0_f32 })
                     .on_load(move |_: &_| finish(true))
@@ -269,9 +270,16 @@ mod tests {
                     MountItem::Image {
                         id,
                         source: Some(_),
+                        resize_mode,
                         ..
-                    } => frames.push((*id, false)),
+                    } => {
+                        assert_eq!(*resize_mode, nsh_core::ResizeMode::Contain);
+                        frames.push((*id, false))
+                    }
                     MountItem::ViewStyle { id, style } => {
+                        if frames.get(1).is_some_and(|(late, _)| late == id) {
+                            assert_eq!(style.opacity, 0., "late motion frame flashed");
+                        }
                         if let Some((_, visible)) = frames.iter_mut().find(|(node, _)| node == id) {
                             *visible = style.opacity > 0.;
                         }
@@ -313,7 +321,7 @@ mod tests {
         app.set_environment("reduce motion", |e| e.reduce_motion = true)?;
         wait(&mut app, 3)?;
         load(1);
-        app.wait_for("text:Start")?;
+        assert!(app.settle(), "late load kept the engine busy");
         assert_eq!(visible(), [true, false, false]);
         load(2);
         wait(&mut app, 4)?;
