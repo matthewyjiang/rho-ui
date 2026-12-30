@@ -17,7 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{BotClient, BotFace, Daemon, DiscordPicture};
+use rho_ui_core::{BotClient, BotFace, BotPicture, Daemon, DiscordPicture};
 
 use super::look::Editor;
 use crate::{
@@ -322,7 +322,7 @@ impl AddForm {
         let renamed = save.name != self.original_name.trim();
         let picture = (save.look.is_some() && daemon.info().bot_discord_picture()).then(|| {
             cx.background_executor()
-                .spawn(async move { bot_face::picture(chosen) })
+                .spawn(async move { rho_ui_mascot::discord_png(&chosen).and_then(BotPicture::new) })
         });
         cx.spawn_in(window, async move |this, cx| {
             let (picture, missed) = match picture {

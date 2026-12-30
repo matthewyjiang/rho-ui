@@ -8,6 +8,14 @@ use bot_mascot_render::{blit, flat, soft};
 use std::time::Duration;
 use tiny_skia::{Pixmap, Transform};
 
+mod palette;
+#[cfg(feature = "discord-png")]
+mod picture;
+
+pub use palette::{automatic_eyes, BODIES, EYES};
+#[cfg(feature = "discord-png")]
+pub use picture::discord_png;
+
 macro_rules! choices {
     ($name:ident { $($variant:ident: $id:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

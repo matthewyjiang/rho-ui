@@ -24,24 +24,7 @@ use crate::{
     bot_face::{Portrait, Previews},
     design::space,
 };
-use rho_ui_mascot::{Look, Material, Rgb, Shape};
-
-const BODIES: [(&str, u32); 9] = [
-    ("Red", 0xf2_38_4b),
-    ("Orange", 0xf8_a0_1c),
-    ("Green", 0x1f_bf_68),
-    ("Teal", 0x14_b3_a5),
-    ("Blue", 0x1f_7c_f2),
-    ("Purple", 0x8b_5c_f6),
-    ("Pink", 0xec_48_99),
-    ("White", 0xf4_f4_f4),
-    ("Black", 0x25_26_2b),
-];
-const EYES: [(&str, u32); 2] = [("White", 0xff_ff_ff), ("Black", 0x1c_1d_21)];
-
-fn color(hex: u32) -> Hsla {
-    gpui_kit::rgb(hex).into()
-}
+use rho_ui_mascot::{automatic_eyes, Look, Material, Rgb, Shape, BODIES, EYES};
 
 fn title(name: &str) -> SharedString {
     let mut name = name.to_owned();
@@ -49,26 +32,13 @@ fn title(name: &str) -> SharedString {
     name.into()
 }
 
-fn rgb(hex: u32) -> Rgb {
-    let [_, r, g, b] = hex.to_be_bytes();
-    [r, g, b]
-}
 fn paint([r, g, b]: Rgb) -> Hsla {
-    color(u32::from_be_bytes([0, r, g, b]))
+    gpui_kit::rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
 fn opaque(value: Hsla) -> Rgb {
     let [r, g, b, _] = u32::from(Rgba::from(value)).to_be_bytes();
     [r, g, b]
-}
-
-fn automatic(body: Rgb, material: Material) -> Rgb {
-    let [r, g, b] = body.map(f32::from);
-    let brightness = 0.299 * r + 0.587 * g + 0.114 * b;
-    // Reflections wash out white eyes, except on nearly black bodies.
-    let shiny = matches!(material, Material::Metal | Material::Glass);
-    let dark = brightness > 255. * if shiny { 0.2 } else { 0.62 };
-    rgb(EYES[usize::from(dark)].1)
 }
 
 #[derive(Clone, Copy)]
@@ -99,16 +69,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let look = bot.map_or_else(
-            || Look {
-                shape: Shape::Cat,
-                material: Material::Flat,
-                body: rgb(BODIES[1].1),
-                eyes: automatic(rgb(BODIES[1].1), Material::Flat),
-                depth: 6,
-            },
-            |bot| Portrait::from(bot).look(),
-        );
+        let look = bot.map_or_else(Look::default, |bot| Portrait::from(bot).look());
         let mut picker =
             |value| cx.new(|cx| ColorPickerState::new(window, cx).default_value(paint(value)));
         let any_body = picker(look.body);
@@ -174,7 +135,7 @@ impl Editor {
         let eyes = if self.picked_eyes {
             self.look.eyes
         } else {
-            automatic(self.look.body, material)
+            automatic_eyes(self.look.body, material)
         };
         Look {
             material,
@@ -203,7 +164,7 @@ impl Editor {
         };
         self.look.shape = Shape::ALL[any(Shape::ALL.len())];
         self.look.material = Material::ALL[any(Material::ALL.len())];
-        self.look.body = rgb(BODIES[any(BODIES.len())].1);
+        self.look.body = BODIES[any(BODIES.len())].1;
         self.picked_eyes = false;
         self.sync(window, cx);
     }
@@ -413,9 +374,9 @@ impl Editor {
                 .border_1()
                 .border_color(theme.foreground.opacity(0.3))
         };
-        let swatches = ready.iter().enumerate().map(|(ix, &(name, hex))| {
+        let swatches = ready.iter().enumerate().map(|(ix, &(name, value))| {
             let this = cx.entity();
-            let picked = now == rgb(hex);
+            let picked = now == value;
             ring(format!("look-{of}-{}", name.to_lowercase()).into(), picked)
                 // Clicking the suggested eyes explicitly keeps that color.
                 .checked(picked && (matches!(part, Part::Body) || self.picked_eyes))
@@ -423,12 +384,12 @@ impl Editor {
                 .accessibility_label(name)
                 .set_position(ix + 1, ready.len())
                 .focus_visible(|it| it.border_color(theme.foreground))
-                .child(dot(color(hex)))
+                .child(dot(paint(value)))
                 .on_change(move |_, _, window, cx| {
-                    this.update(cx, |this, cx| this.pick(part, rgb(hex), window, cx));
+                    this.update(cx, |this, cx| this.pick(part, value, window, cx));
                 })
         });
-        let other = !ready.iter().any(|&(_, hex)| now == rgb(hex));
+        let other = !ready.iter().any(|&(_, value)| now == value);
         let picker = any.clone();
         let target = rems(if layout.narrow { 2.75 } else { 1.75 });
         let trigger = if other {
@@ -453,7 +414,7 @@ impl Editor {
                         ColorPicker::new(any)
                             .icon(trigger)
                             .accessibility_label(format!("Other {of} color"))
-                            .featured_colors(BODIES.map(|(_, hex)| color(hex)).to_vec()),
+                            .featured_colors(BODIES.map(|(_, value)| paint(value)).to_vec()),
                     )
             });
         RadioGroup::new(SharedString::from(format!("look-{of}")))

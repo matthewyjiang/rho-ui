@@ -1,5 +1,9 @@
 # Bot portraits
 
+`Look::default()` starts a new bot as an orange flat cat at depth 6. `BODIES` and `EYES` list the named RGB swatches in editor order. Use `automatic_eyes(body, material)` until the user chooses an eye colour.
+
+The optional `discord-png` feature enables `discord_png(&look)`. It centres a 232 px still in a transparent 256 px square and returns PNG bytes. The caller checks the protocol size limit. The feature is off by default.
+
 `still` returns straight RGBA8. Cache that image by `Look` and side, not the renderer. Keep one `Moving` per visible working portrait and size. Use absolute elapsed time since work began; late or skipped ticks are fine. The ribbon adds `side.div_ceil(6)` pixels on either side. Drop it when work stops. Stop scheduling frames while hidden; use the still for reduced motion. Validate depth (3 through 8) before drawing. Unknown shape: use the original face. Unknown material: use flat.
 
 Prepare and draw off the UI thread where possible, even for stills. Rho UI runs its web page on one thread. There, yield to the browser between expensive pictures. Use at most 56 px for tiles and the initial flat drafts, not for saved stills. On a colour change, keep the old finish until its replacement is ready. Draw the big preview first at its display size (up to 160 px for fluffy, 240 px for metal, and 320 px otherwise). On WebKit a 320 px still blocked the page for up to 222 ms for fluffy and 219 ms for metal, against 140 and 136 ms at 240 px. Under load the fluffy preview took up to 216 ms at 240 px in the editor. The renderer never silently changes a requested size.
