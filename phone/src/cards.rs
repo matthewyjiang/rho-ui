@@ -1,23 +1,30 @@
 use crate::{
     composer::DOUBLE_TAP,
-    design::{BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, ink, quiet},
+    design::{
+        BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, chat_fill, ink, on_primary, quiet,
+    },
     session::Open,
 };
 use nsh_base::{button, input, theme};
 use nsh_core::{prelude::*, time};
 use rho_mobile_core::{
-    ClientError, InputForm, InputPrompt, InputReply, OptionKind, QuestionPrompt,
+    ClientError, InputForm, InputOption, InputPrompt, InputReply, OptionKind, QuestionPrompt,
+    TextBox,
 };
 
 pub(crate) fn cards(open: Open) -> impl IntoElement {
-    requests(open.inputs, open.replay, move |id, reply| {
-        open.answer(id, reply)
-    })
+    requests(
+        open.inputs,
+        open.replay,
+        move || open.writable(),
+        move |id, reply| open.answer(id, reply),
+    )
 }
 
 fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
     inputs: Signal<Vec<InputPrompt>>,
     replay: Signal<u64>,
+    has_composer: impl Fn() -> bool + Copy + 'static,
     answer: impl Fn(u64, InputReply) -> F + Copy + 'static,
 ) -> impl IntoElement {
     // A queue update must not remount the editor of an unchanged request.
@@ -82,18 +89,36 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     }
                 });
             };
-            let mut body = view().gap(SIBLING).child(
+            // Don't reuse a button that may still have a finger on it.
+            let card = view()
+                .key(format!("{generation}:{id}"))
+                .test_id("request")
+                .bind_motion(&slide)
+                .pointer_events(move || {
+                    if leaving.get() {
+                        PointerEvents::None
+                    } else {
+                        PointerEvents::Auto
+                    }
+                })
+                .mx(GROUP);
+            let approval = prompt.for_person && matches!(prompt.form, InputForm::Choices { .. });
+            let question = signal(px(0.));
+            let title = if approval {
+                approval_title(&prompt.title)
+                    .on_layout(move |b: &Bounds<Points>| question.set(b.size.height))
+            } else {
+                text(prompt.title)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(BODY)
+                    .text_color(ink)
+            };
+            let mut body = view().gap(if approval { PART } else { SIBLING }).child(
                 view()
                     .flex_row()
                     .gap(SIBLING)
                     .items_center()
-                    .child(
-                        text(prompt.title)
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(BODY)
-                            .text_color(ink),
-                    )
+                    .child(title.flex_1())
                     .child(dynamic(move || {
                         inputs.with(|queue| {
                             (queue.len() > 1).then(|| note(format!("1 of {}", queue.len())))
@@ -108,6 +133,12 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     body = body.child(
                         if matches!(prompt.form, InputForm::Choices { plan: true, .. }) {
                             crate::transcript::reply(description).into_element()
+                        } else if approval {
+                            text(description)
+                                .text_size(SMALL)
+                                .line_height(px(20.))
+                                .text_color(quiet)
+                                .into_element()
                         } else {
                             note(description).into_element()
                         },
@@ -116,36 +147,29 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                 match prompt.form {
                     InputForm::Unsupported => body = body.child(note("Answer on desktop")),
                     InputForm::Choices { choices, text, .. } => {
-                        let value = signal(String::new());
-                        if let Some(field) = &text {
-                            actions = actions.child(editor(
-                                field.hint.clone(),
-                                value,
-                                false,
-                                leaving,
-                                || {},
+                        let focused = signal(false);
+                        let field_top = signal(px(0.));
+                        let controls = approval_controls(
+                            choices, text, leaving, sending, focused, field_top, send,
+                        );
+                        return card
+                            .mt(GROUP)
+                            .ml(|| safe_area().left + GROUP)
+                            .mr(|| safe_area().right + GROUP)
+                            .mb(move || {
+                                if has_composer() {
+                                    px(0.)
+                                } else {
+                                    safe_area().bottom + GROUP
+                                }
+                            })
+                            .rounded(px(22.))
+                            .bg(chat_fill)
+                            .min_h(px(0.))
+                            .flex_shrink(1.)
+                            .child(approval_scroll(
+                                body, controls, question, problem, focused, field_top,
                             ));
-                        }
-                        let primary = choices
-                            .iter()
-                            .position(|c| c.kind == OptionKind::Accept)
-                            .unwrap_or_default();
-                        for (index, choice) in choices.into_iter().enumerate() {
-                            let carries = text.as_ref().is_some_and(|t| {
-                                t.enter.as_ref().is_none_or(|id| id == &choice.id)
-                            });
-                            actions = actions.child(action(
-                                choice.label,
-                                index == primary,
-                                move || sending.get(),
-                                move || {
-                                    send(InputReply::Choice {
-                                        id: choice.id.clone(),
-                                        text: if carries { value.get() } else { String::new() },
-                                    })
-                                },
-                            ));
-                        }
                     }
                     InputForm::Secret { name, reason } => {
                         if let Some(reason) = reason {
@@ -205,20 +229,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     }
                 }
             }
-            // Don't reuse a button that may still have a finger on it.
-            view()
-                .key(format!("{generation}:{id}"))
-                .test_id("request")
-                .bind_motion(&slide)
-                .pointer_events(move || {
-                    if leaving.get() {
-                        PointerEvents::None
-                    } else {
-                        PointerEvents::Auto
-                    }
-                })
-                .mx(GROUP)
-                .p(GROUP)
+            card.p(GROUP)
                 .rounded(px(20.0))
                 .border_1()
                 .border_color(|| theme().input)
@@ -235,6 +246,230 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                 .child(actions.mt(SIBLING))
         })
     })
+}
+
+fn approval_title(title: &str) -> Text {
+    let line = text("")
+        .text_size(BODY)
+        .line_height(px(22.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink);
+    if let Some((prefix @ ("Run " | "Allow "), rest)) = title.split_once('`')
+        && let Some(command) = rest.strip_suffix("`?")
+    {
+        return line
+            .child(prefix.to_owned())
+            .child(
+                text(command.to_owned())
+                    .text_size(SMALL)
+                    .font_family("monospace")
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child("?");
+    }
+    line.child(title.to_owned())
+}
+
+fn approval_scroll(
+    body: View,
+    controls: View,
+    question: Signal<Points>,
+    problem: Signal<Option<&'static str>>,
+    focused: Signal<bool>,
+    field_top: Signal<Points>,
+) -> impl IntoElement {
+    const PAD: Points = px(16.);
+    let more = || nsh_core::FadingEdge {
+        start: px(0.),
+        end: BODY * font_scale(),
+    };
+    let outer = element_ref();
+    let details = element_ref();
+    let viewport = signal(px(0.));
+    let content = signal(px(0.));
+    let actions = signal(px(0.));
+    let fixed = move || actions.get() + PAD * 3.;
+    let minimum = move || fixed() + question.get().min(px(44.) * font_scale());
+    let pinned = computed(move || viewport.get() >= minimum());
+    // Keep the editor mounted when the keyboard takes the last two lines.
+    effect(move || {
+        let height = viewport.get();
+        if problem.get().is_some() && !focused.get() {
+            outer.scroll_to_offset(px(0.), false);
+            details.scroll_to_offset(px(0.), false);
+        } else if height > px(0.) && !pinned.get() && focused.get() {
+            outer.scroll_to_offset(content.get() + PAD + field_top.get(), false);
+        }
+    });
+    scroll()
+        .element_ref(&outer)
+        .fading_edge_length(move || {
+            if focused.get() {
+                Default::default()
+            } else {
+                more()
+            }
+        })
+        .keyboard_taps(KeyboardTaps::Handled)
+        .min_h(px(0.))
+        .flex_shrink(1.)
+        .h(move || {
+            let cap = (window().height - keyboard_height()) * 0.65;
+            (content.get() + fixed()).min(cap.max(minimum()))
+        })
+        .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
+        .child(
+            view()
+                .px(PAD)
+                .py(move || if pinned.get() { PAD } else { px(0.) })
+                .gap(PAD)
+                .child(
+                    scroll()
+                        .element_ref(&details)
+                        .fading_edge_length(more)
+                        .scrollable(move || pinned.get())
+                        .max_h(move || {
+                            if pinned.get() {
+                                viewport.get() - fixed()
+                            } else {
+                                content.get()
+                            }
+                        })
+                        .child(
+                            view()
+                                .gap(PART)
+                                .on_layout(move |b: &Bounds<Points>| content.set(b.size.height))
+                                .child(dynamic(move || {
+                                    problem.get().map(|why| {
+                                        text(why)
+                                            .text_color(|| theme().destructive)
+                                            .text_size(SMALL)
+                                    })
+                                }))
+                                .child(body),
+                        ),
+                )
+                .child(controls.on_layout(move |b: &Bounds<Points>| actions.set(b.size.height))),
+        )
+}
+
+fn approval_controls(
+    choices: Vec<InputOption>,
+    field: Option<TextBox>,
+    leaving: Memo<bool>,
+    sending: Signal<bool>,
+    focused: Signal<bool>,
+    field_top: Signal<Points>,
+    send: impl Fn(InputReply) + Copy + 'static,
+) -> View {
+    let value = signal(String::new());
+    let primary = choices
+        .iter()
+        .position(|c| c.kind == OptionKind::Accept)
+        .unwrap_or_default();
+    let inline = field
+        .as_ref()
+        .and_then(|f| f.enter.as_ref())
+        .and_then(|id| {
+            choices
+                .iter()
+                .position(|c| c.kind == OptionKind::Reject && &c.id == id)
+        });
+    let mut controls = view().gap(px(2.));
+    let mut reason = field.as_ref().map(|field| {
+        let editor = element_ref();
+        effect(move || {
+            if leaving.get() {
+                editor.blur();
+            }
+        });
+        view()
+            .on_layout(move |b: &Bounds<Points>| field_top.set(b.top()))
+            .flex_row()
+            .items_center()
+            .rounded(px(14.))
+            .bg(|| theme().background)
+            .border_2()
+            .border_color(move || {
+                let t = theme();
+                let bg = color(t.background);
+                if !focused.get() {
+                    t.background
+                } else if bg.contrast_ratio(bg.blend(color(t.ring))) < 3. {
+                    ink()
+                } else {
+                    t.ring
+                }
+            })
+            .child(
+                input()
+                    .element_ref(&editor)
+                    .test_id("answer-field")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .disabled(move || leaving.get())
+                    .value(value)
+                    .on_change(move |s: &str| value.set(s.to_owned()))
+                    .on_focus(move || focused.set(true))
+                    .on_blur(move || focused.set(false))
+                    .placeholder(field.hint.clone())
+                    .placeholder_color(|| color(quiet()))
+                    .text_size(BODY)
+                    .text_color(ink)
+                    .pl(GROUP)
+                    .h(|| px(48.).max(px(22.) * font_scale())),
+            )
+    });
+    if inline.is_none()
+        && let Some(row) = reason.take()
+    {
+        controls = controls.child(row);
+    }
+    for (index, choice) in choices.into_iter().enumerate() {
+        let carries = field
+            .as_ref()
+            .is_some_and(|f| f.enter.as_ref().is_none_or(|id| id == &choice.id));
+        let deny = inline == Some(index);
+        let default = index == primary && !deny;
+        let mut action = button()
+            .accessibility_label(choice.label.clone())
+            .disabled(move || sending.get())
+            .on_press(move || {
+                send(InputReply::Choice {
+                    id: choice.id.clone(),
+                    text: if carries { value.get() } else { String::new() },
+                })
+            })
+            .min_h(if default || deny { px(48.) } else { px(44.) })
+            .justify_center()
+            .items_center()
+            .rounded(px(14.))
+            .active(|s| s.opacity(0.65))
+            .opacity(move || if sending.get() { 0.5 } else { 1.0_f32 });
+        if default {
+            action = action.bg(|| theme().primary);
+        }
+        if deny {
+            action = action.px(px(16.)).flex_shrink(1.);
+        }
+        let action = action.child(
+            text(choice.label)
+                .text_size(BODY)
+                .line_height(px(22.))
+                .font_weight(if default {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(move || if default { on_primary() } else { ink() }),
+        );
+        controls = if deny && let Some(row) = reason.take() {
+            controls.child(row.child(action))
+        } else {
+            controls.child(action)
+        };
+    }
+    controls
 }
 
 fn note(label: impl Into<String>) -> impl IntoElement {
@@ -423,17 +658,24 @@ mod tests {
     use super::*;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
-    use rho_mobile_core::{InputOption, QuestionOption, TextBox};
+    use rho_mobile_core::QuestionOption;
 
     #[component]
     fn Forms() -> impl IntoElement {
         let forms = [
             InputForm::Choices {
-                choices: vec![InputOption {
-                    id: "deny".into(),
-                    label: "Deny".into(),
-                    kind: OptionKind::Reject,
-                }],
+                choices: vec![
+                    InputOption {
+                        id: "deny".into(),
+                        label: "Deny".into(),
+                        kind: OptionKind::Reject,
+                    },
+                    InputOption {
+                        id: "other".into(),
+                        label: "Not now".into(),
+                        kind: OptionKind::Other,
+                    },
+                ],
                 text: Some(TextBox {
                     hint: "Reason".into(),
                     enter: Some("deny".into()),
@@ -470,7 +712,11 @@ mod tests {
                 .enumerate()
                 .map(|(id, form)| InputPrompt {
                     id: id as u64,
-                    title: format!("Request {id}"),
+                    title: if id == 0 {
+                        "Run `echo  `pwd`/docs`?".into()
+                    } else {
+                        format!("Request {id}")
+                    },
                     description: None,
                     form,
                     for_person: true,
@@ -481,30 +727,36 @@ mod tests {
         let replay = signal(0);
         view()
             .flex_1()
-            .child(requests(queue, replay, move |id, reply| async move {
-                let expected = match id {
-                    0 => InputReply::Choice {
-                        id: "deny".into(),
-                        text: "Later".into(),
-                    },
-                    1 => InputReply::Questions {
-                        answers: [("where".into(), vec!["local".into(), "there".into()])].into(),
-                    },
-                    2 => InputReply::Secret {
-                        value: "sample".into(),
-                    },
-                    _ => panic!(),
-                };
-                assert_eq!(reply, expected);
-                count.update(|n| *n += 1);
-                if count.get() == 1 {
-                    Err(ClientError::NotAttached {
-                        session: String::new(),
-                    })
-                } else {
-                    Ok(())
-                }
-            }))
+            .child(requests(
+                queue,
+                replay,
+                || true,
+                move |id, reply| async move {
+                    let expected = match id {
+                        0 => InputReply::Choice {
+                            id: "deny".into(),
+                            text: "Later".into(),
+                        },
+                        1 => InputReply::Questions {
+                            answers: [("where".into(), vec!["local".into(), "there".into()])]
+                                .into(),
+                        },
+                        2 => InputReply::Secret {
+                            value: "sample".into(),
+                        },
+                        _ => panic!(),
+                    };
+                    assert_eq!(reply, expected);
+                    count.update(|n| *n += 1);
+                    if count.get() == 1 {
+                        Err(ClientError::NotAttached {
+                            session: String::new(),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                },
+            ))
             .child(
                 button()
                     .test_id("update")
@@ -532,6 +784,28 @@ mod tests {
                     .child(text("Reload")),
             )
             .child(dynamic(move || text(format!("Sent {}", count.get()))))
+    }
+
+    #[test]
+    fn approval_keeps_the_reason_beside_deny_through_resize() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Forms>())).unwrap();
+        app.wait_for("text:Run echo  `pwd`/docs?")?;
+        app.type_text("id:answer-field", "Later")?;
+        for height in [px(130.), px(844.)] {
+            app.set_viewport(size(px(390.), height))?;
+            let field = app.screen().layout("id:answer-field")?.unwrap().bounds;
+            let deny = app.screen().layout("label:Deny")?.unwrap().bounds;
+            assert!(deny.left() >= field.right() && deny.top() == field.top());
+            let card = app.screen().layout("id:request")?.unwrap().bounds;
+            assert!(
+                deny.size.height >= px(48.)
+                    && deny.top() >= card.top()
+                    && deny.bottom() <= card.bottom(),
+                "{deny:?} in {card:?}"
+            );
+            assert_eq!(app.screen().input_text("id:answer-field")?, Some("Later"));
+        }
+        Ok(())
     }
 
     #[test]
@@ -582,7 +856,12 @@ mod tests {
     fn Approvals() -> impl IntoElement {
         let command = |id| InputPrompt {
             id,
-            title: format!("Command {id}"),
+            title: match id {
+                1 => "Allow `show `topic` now`?",
+                2 => "Connect to https://example.org/`route`?",
+                _ => "Read docs/`guide`?",
+            }
+            .into(),
             description: None,
             for_person: true,
             form: InputForm::Choices {
@@ -599,10 +878,15 @@ mod tests {
         let allowed = signal(0);
         view()
             .flex_1()
-            .child(requests(queue, signal(0), move |id, _| async move {
-                allowed.set(id);
-                Ok(())
-            }))
+            .child(requests(
+                queue,
+                signal(0),
+                || true,
+                move |id, _| async move {
+                    allowed.set(id);
+                    Ok(())
+                },
+            ))
             .child(
                 button()
                     .test_id("resolve")
@@ -626,7 +910,7 @@ mod tests {
     fn a_press_in_flight_cannot_answer_a_leaving_request() -> Result<(), String> {
         use nsh_core::{EventKind, EventPayload};
         let mut app = Headless::start(EngineConfig::new(Root::of::<Approvals>())).unwrap();
-        app.wait_for("text:Command 1")?;
+        app.wait_for("text:Allow show `topic` now?")?;
         app.wait(DOUBLE_TAP)?;
         let resolve = app.screen().id("id:resolve")?;
         let allow = app.screen().id("label:Allow once")?;
@@ -636,7 +920,7 @@ mod tests {
                 .control()
                 .dispatch_event(target, EventKind::Press, EventPayload::None);
         }
-        app.wait_for("text:Command 2")?;
+        app.wait_for("text:Connect to https://example.org/`route`?")?;
         assert!(app.screen().matches("text:Allowed 0")?);
         Ok(())
     }
@@ -644,14 +928,14 @@ mod tests {
     #[test]
     fn double_tap_cannot_approve_the_next_command() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Approvals>())).unwrap();
-        app.wait_for("text:Command 1")?;
+        app.wait_for("text:Allow show `topic` now?")?;
         let first = app.screen().id("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
         app.press("label:Allow once")?;
         app.wait_for("text:Allowed 1")?;
         app.wait(DOUBLE_TAP)?;
         app.press("id:resolve")?;
-        app.wait_for("text:Command 2")?;
+        app.wait_for("text:Connect to https://example.org/`route`?")?;
         assert_ne!(first, app.screen().id("label:Allow once")?);
         app.press("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
@@ -661,7 +945,7 @@ mod tests {
         app.press("id:resolve")?;
         assert!(!app.screen().matches("id:request")?);
         app.press("id:ask")?;
-        app.wait_for("text:Command 3")?;
+        app.wait_for("text:Read docs/`guide`?")?;
         app.press("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
         assert!(app.screen().matches("text:Allowed 2")?);
