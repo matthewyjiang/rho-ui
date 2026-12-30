@@ -33,11 +33,13 @@ use crate::{
 pub(crate) const DEFAULT_LIGHT: &str = "rho Light";
 pub(crate) const DEFAULT_DARK: &str = "rho Dark";
 
+const RHO_BLACK: &str = "rho Black";
+
 /// The dark theme in the website's colors, which the docs' screenshots show.
 pub(crate) const RHO_BLUE: &str = "rho Blue";
 
 /// The themes in [`RHO_UI`], in the order they are listed.
-const OWN: [&str; 3] = [DEFAULT_DARK, DEFAULT_LIGHT, RHO_BLUE];
+const OWN: [&str; 4] = [DEFAULT_DARK, DEFAULT_LIGHT, RHO_BLUE, RHO_BLACK];
 
 /// rho-ui's own theme file.
 const RHO_UI: &str = include_str!("../themes/rho-ui.json");
@@ -59,10 +61,11 @@ const FILES: [&str; 9] = [
 /// The themes rho-ui offers from those files: its own, and Kit's with
 /// syntax colors of their own. Ten of Kit's dark themes share one
 /// placeholder set (keyword `#E19773`), so they're left out.
-const BUNDLED: [&str; 15] = [
+const BUNDLED: [&str; 16] = [
     DEFAULT_LIGHT,
     DEFAULT_DARK,
     RHO_BLUE,
+    RHO_BLACK,
     "Ayu Light",
     "Ayu Dark",
     "Catppuccin Latte",
