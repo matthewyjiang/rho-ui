@@ -1708,6 +1708,37 @@ fn the_private_chat_says_what_failed_and_what_waits() {
     });
 }
 
+/// While the bot works, only the owner's messages wait in the private chat.
+#[test]
+fn the_private_chat_shows_only_your_waiting_messages() {
+    let (mut ui, id) = open_chat("bot-waiting");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.send("Wait for the build.");
+    ui.wait_for_session("it queued", |session| session.queue().messages.len() == 1);
+    let origin = Origin::Session {
+        id: "w1".into(),
+        title: Some("Loader".to_owned()),
+        on: None,
+    };
+    ui.fake().queued_by(id.as_str(), &origin);
+    ui.send_from_elsewhere(id.as_str(), "Please check the tests too.", Send::Prompt);
+    ui.wait_for_session("both waiting", |session| {
+        session.queue().messages.len() == 2
+    });
+    ui.settle();
+    ui.shot("wide");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("narrow");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "edit-unread-0"));
+        assert!(is_visible(window, "remove-unread-0"));
+        assert!(window.try_find("unread-1").is_none());
+    });
+    show_details(&mut ui);
+    ui.wait_for_label("waits-for-0", "From Loader · Waiting for the agent");
+}
+
 /// The bot asks before it starts work, in its chat: who asked, where it runs
 /// and the whole task as it was typed, to start or refuse and no more. How it
 /// ended stays in the chat, unlike other cards, with the way to the session.

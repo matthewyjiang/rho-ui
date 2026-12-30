@@ -34,6 +34,7 @@ pub(super) struct UnreadMessages {
 }
 
 struct Early {
+    from_person: bool,
     prompt: Rc<Prompt>,
     /// How many attachments `prompt` lacks, if it was never read whole.
     attached: u32,
@@ -56,6 +57,7 @@ enum Role {
 }
 
 struct Queued {
+    from_person: bool,
     prompt: Prompt,
     /// Whether `prompt` is sure to be the whole message, sent here as this
     /// turn or read from rho.
@@ -166,6 +168,7 @@ impl SessionView {
 
     fn goes_early(&mut self, prompt: &Rc<Prompt>, role: Role, after: Option<String>) {
         self.unread.early.push(Early {
+            from_person: true,
             prompt: Rc::clone(prompt),
             attached: 0,
             role,
@@ -188,6 +191,7 @@ impl SessionView {
     fn sent_as(&mut self, prompt: &Prompt, turn: &TurnId) {
         if let Some(queued) = self.unread.queued.get_mut(turn) {
             *queued = Queued {
+                from_person: true,
                 prompt: prompt.clone(),
                 whole: true,
                 attached: 0,
@@ -205,6 +209,7 @@ impl SessionView {
         after: Option<String>,
     ) {
         self.unread.early.push(Early {
+            from_person: true,
             prompt: Rc::new(prompt.clone()),
             attached: 0,
             role: match during {
@@ -308,6 +313,7 @@ impl SessionView {
         for (turn, message) in left {
             if self.session.running_turn() == Some(&turn) {
                 self.unread.early.push(Early {
+                    from_person: message.from_person,
                     prompt: Rc::new(message.prompt),
                     attached: message.attached,
                     role: Role::Queues,
@@ -317,7 +323,9 @@ impl SessionView {
             }
         }
         for message in listed {
-            if queued.contains_key(&message.turn) {
+            let from_person = rho_ui_core::told::from_person(message.from.as_ref());
+            if let Some(known) = queued.get_mut(&message.turn) {
+                known.from_person = from_person;
                 continue;
             }
             // One sent here may be listed before rho answers.
@@ -337,6 +345,7 @@ impl SessionView {
                 }
                 sent.turn = Some(message.turn.clone());
                 Queued {
+                    from_person,
                     prompt: Prompt::clone(&sent.prompt),
                     whole,
                     attached: 0,
@@ -344,6 +353,7 @@ impl SessionView {
             } else if let Some(prompt) = Self::upload_listed(&mut self.outgoing, message) {
                 Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
                 Queued {
+                    from_person,
                     prompt,
                     whole: false,
                     attached: 0,
@@ -351,6 +361,7 @@ impl SessionView {
             } else {
                 Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
                 Queued {
+                    from_person,
                     prompt: Prompt::new(message.text.clone(), Vec::new()),
                     whole: false,
                     attached: message.attachments,
@@ -403,7 +414,12 @@ impl SessionView {
         // One whose connection went shows as waiting for it instead.
         let sent = wait.is_none();
         let wait = wait.filter(|_| !self.has_outgoing());
+        let private = self.bot_session().is_some_and(|bot| {
+            bot.seat == super::Seat::Private && bot.details == crate::bot::Details::Hidden
+        });
+        let visible = |from_person: bool| !private || from_person;
         let mut going = (self.unread.early.iter())
+            .filter(|early| visible(early.from_person))
             .find(|early| match &early.turn {
                 None => early.role == Role::Starts && sent,
                 Some(turn) => self.session.running_turn() == Some(turn),
@@ -426,7 +442,7 @@ impl SessionView {
                 .unread
                 .early
                 .iter()
-                .filter(move |early| early.role == role);
+                .filter(move |early| early.role == role && visible(early.from_person));
             early.filter(move |early| match &early.turn {
                 None => sent || !this.is_outgoing(&early.prompt),
                 Some(turn) => running != Some(turn),
@@ -453,6 +469,9 @@ impl SessionView {
             let Some(queued) = self.unread.queued.get(&message.turn) else {
                 continue;
             };
+            if !visible(queued.from_person) {
+                continue;
+            }
             let problem = queue.problem.as_ref().filter(|_| at == 0);
             let why = match problem {
                 Some(problem) => problem.as_str(),

@@ -15,10 +15,15 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
 };
+/// Whether a message came from a person in the chat rather than a note to the agent.
+pub fn from_person(origin: Option<&Origin>) -> bool {
+    matches!(origin, None | Some(Origin::Discord(_)))
+}
+
 /// Whether someone wrote `entry` in the chat, or answered so on a surface.
 pub fn is_from_person(entry: &Entry) -> bool {
     match entry {
-        Entry::User(message) => message.origin().is_none() || message.asked().is_some(),
+        Entry::User(message) => from_person(message.origin()),
         Entry::Notice(notice) => notice.is_answer(),
         _ => false,
     }
@@ -309,7 +314,7 @@ impl Grouping<'_> {
     pub fn tells(&self, entry: &Entry) -> bool {
         match entry {
             Entry::Wake(_) => true,
-            Entry::User(message) => message.origin().is_some() && message.asked().is_none(),
+            Entry::User(_) => !is_from_person(entry),
             Entry::Notice(notice) => notice.is_card() && !notice.is_said(),
             entry => self.messaged(entry).is_some() || posted_to(entry).is_some(),
         }
