@@ -199,6 +199,13 @@ fn flat_read(data: &[u8], w: usize, h: usize, parts: usize, p: Vec2<f32>) -> [f3
     })
 }
 
+// For a fixed camera, size and volume the edge test selects the same rays in
+// the same order. One depth and normal for each ray, including misses.
+struct Hits {
+    next: usize,
+    rays: Vec<Vec4<f32>>,
+}
+
 macro_rules! shader {
     ($name:ident, $file:literal) => {
         #[allow(unused_labels,unused_imports,dead_code,unused_variables,unused_mut,unused_parens,non_snake_case,reason="generated WGSL")]
@@ -208,6 +215,19 @@ macro_rules! shader {
             use naga_rust_rt as rt;
             include!($file);
             impl Shader {
+                #[inline]
+                fn intersect(&self, origin: rt::Vec3<f32>, direction: rt::Vec3<f32>) -> rt::Vec4<f32> {
+                    let Some(hits) = &self.hits else {
+                        return self.v_intersect(origin, direction);
+                    };
+                    let mut hits = hits.borrow_mut();
+                    let i = hits.next;
+                    hits.next += 1;
+                    if i == hits.rays.len() {
+                        hits.rays.push(self.v_intersect(origin, direction));
+                    }
+                    hits.rays[i]
+                }
                 #[inline]
                 fn v_map_sdf(&self, p: rt::Vec3<f32>) -> rt::Scalar<f32> {
                     rt::Scalar(self.maps.distance(p))
@@ -235,6 +255,7 @@ shader!(metal, "generated/metal_gen.rs");
 
 /// One look's distance field, ready to be drawn from any side.
 struct Baked {
+    strips: Vec<[f64; 3]>,
     maps: Maps,
     box_min: [f32; 3],
     box_span: [f32; 3],
@@ -252,6 +273,44 @@ pub struct CpuGlass {
     baked: Baked,
     eye_keys: [String; 2],
     paint_key: String,
+    rays_for: Option<(u32, bot_mascot_core::render::ViewBasis)>,
+    rays: Vec<Vec4<f32>>,
+}
+
+impl Baked {
+    // Orthographic view: a strip projects to the same span of columns throughout
+    // its projected height, or less. Round outwards for all four subpixel rays.
+    fn spans(
+        &self,
+        view: bot_mascot_core::render::ViewBasis,
+        size: u32,
+        units: f64,
+    ) -> Vec<std::ops::Range<u32>> {
+        let mut spans = vec![size..0; size as usize];
+        let z = self.box_min[2]
+            .abs()
+            .max((self.box_min[2] + self.box_span[2]).abs()) as f64;
+        let project = |centre: f64, extent: f64| {
+            let mid = self.radius + centre;
+            (((mid - extent) / units) as u32).min(size)
+                ..(((mid + extent) / units).ceil() as u32).min(size)
+        };
+        for &[x, y, half] in &self.strips {
+            let cols = project(view.c_y * x, view.c_y.abs() * half + view.s_y.abs() * z);
+            let tilt = view.s_y * view.s_p;
+            let rows = project(
+                tilt * x + view.c_p * y,
+                tilt.abs() * half
+                    + view.c_p.abs() * self.voxel[0] as f64
+                    + (view.c_y * view.s_p).abs() * z,
+            );
+            for span in &mut spans[rows.start as usize..rows.end as usize] {
+                span.start = span.start.min(cols.start);
+                span.end = span.end.max(cols.end);
+            }
+        }
+        spans
+    }
 }
 
 impl CpuGlass {
@@ -268,9 +327,32 @@ impl CpuGlass {
         let b = MaterialShape::Volume(vol).bounds();
         let (rx, ry) = ((b.max_x - b.min_x) / 2.0, (b.max_y - b.min_y) / 2.0);
         let dims = [nxy, nxy, sdf.nz];
+        // A hit requires a nonnegative corner in the interpolated cell. Keep
+        // the horizontal extent of those cells on each row, over all depths.
+        let volume: Vec<_> = sdf.data_f16.iter().map(|&h| from_f16(h)).collect();
+        let mut strips = Vec::new();
+        let step = sdf.voxel_step[0] as f64;
+        for y in 0..nxy {
+            let (mut first, mut last) = (nxy, 0);
+            for plane in volume.chunks_exact(nxy * nxy) {
+                let row = &plane[y * nxy..(y + 1) * nxy];
+                if let Some(i) = row.iter().position(|&v| v >= 0.) {
+                    first = first.min(i);
+                    last = last.max(row.iter().rposition(|&v| v >= 0.).expect("occupied row"));
+                }
+            }
+            if first < nxy {
+                strips.push([
+                    sdf.box_min[0] as f64 + (first + last) as f64 * step * 0.5 - (b.min_x + rx),
+                    sdf.box_min[1] as f64 + y as f64 * step - (b.min_y + ry),
+                    (1. + (last - first) as f64 * 0.5) * step,
+                ]);
+            }
+        }
         let baked = Baked {
+            strips,
             maps: Maps {
-                volume: Arc::new(sdf.data_f16.iter().map(|&h| from_f16(h)).collect()),
+                volume: Arc::new(volume),
                 nxy,
                 box_min: sdf.box_min,
                 box_span: sdf.box_span,
@@ -295,6 +377,8 @@ impl CpuGlass {
             baked,
             eye_keys: Default::default(),
             paint_key: String::new(),
+            rays_for: None,
+            rays: Vec::new(),
         }
     }
 
@@ -306,7 +390,6 @@ impl CpuGlass {
         scale: f64,
         moving: bool,
     ) -> crate::Coat {
-        let fine = self.baked.maps.nxy == GRID_HI.0;
         let paint = self.avatar.paint(frame);
         let eye_z = self.avatar.surface(options.detail).0.eye_z.clone();
         let b = &mut self.baked;
@@ -339,6 +422,10 @@ impl CpuGlass {
         let size = ((2.0 * b.radius * scale).ceil() as u32).clamp(32, 1024);
         let units = 2.0 * b.radius / size as f64;
         let v = frame.surface.view;
+        if !moving && self.rays_for != Some((size, v)) {
+            self.rays.clear();
+            self.rays_for = Some((size, v));
+        }
         let vec =
             |x: f64, y: f64, z: f64, w: f64| Vec4::new(x as f32, y as f32, z as f32, w as f32);
         let rgb = |hex: &str, tint| {
@@ -376,17 +463,29 @@ impl CpuGlass {
                         of4(regions[0]),
                         of4(regions[1]),
                         of4(eye_size),
-                        u32::from(moving && fine),
+                        u32::from(moving),
                     ),
                     maps: b.maps.clone(),
+                    hits: (!moving).then(|| {
+                        std::cell::RefCell::new(Hits {
+                            next: 0,
+                            rays: std::mem::take(&mut self.rays),
+                        })
+                    }),
                 };
-                let mut out = Vec::with_capacity((size * size * 4) as usize);
+                let mut out = vec![0; (size * size * 4) as usize];
                 let ndc = |i: u32| (i as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-                for y in 0..size {
-                    for x in 0..size {
+                for (y, span) in b.spans(v, size, units).into_iter().enumerate() {
+                    let y = y as u32;
+                    for x in span {
                         let px = shader.pixel(ndc(x), -ndc(y));
-                        out.extend(px.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+                        let i = ((y * size + x) * 4) as usize;
+                        out[i..i + 4]
+                            .copy_from_slice(&px.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
                     }
+                }
+                if let Some(hits) = shader.hits {
+                    self.rays = hits.into_inner().rays;
                 }
                 out
             }};

@@ -105,25 +105,48 @@ fn hex([r, g, b]: Rgb) -> String {
 /// If `side` is zero or too large for a pixmap.
 #[must_use]
 pub fn still(look: &Look, side: u32) -> Frame {
-    finish_portrait(
-        Moving::prepare(*look, side, cpu::Quality::Still, Tint::Body).draw(None),
-        *look,
-    )
+    Prepared::new(look.shape, look.material, look.depth, side).still(look.body, look.eyes)
+}
+
+/// Still geometry for one shape, finish, depth and raster size. Reuse across colour changes.
+#[derive(Debug)]
+pub struct Prepared(Painter);
+
+impl Prepared {
+    /// Prepare off the UI thread, once per combination.
+    #[must_use]
+    pub fn new(shape: Shape, material: Material, depth: u8, side: u32) -> Self {
+        Self(Painter::new(
+            shape,
+            material,
+            depth,
+            side,
+            cpu::Quality::Still,
+            Tint::Body,
+        ))
+    }
+
+    /// Render a full quality portrait with these colours, just like [`still`].
+    pub fn still(&mut self, body: Rgb, eyes: Rgb) -> Frame {
+        self.0.colours(body, eyes);
+        finish_portrait(self.0.draw(None), body)
+    }
 }
 
 /// Prepared geometry and animation for one working portrait.
-pub struct Moving {
+#[derive(Debug)]
+pub struct Moving(Painter, Rgb);
+
+struct Painter {
     side: u32,
     avatar: PreparedAvatar,
     options: RenderOptions,
     surface: Surface,
-    look: Look,
 }
-impl std::fmt::Debug for Moving {
+impl std::fmt::Debug for Painter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Moving")
+        f.debug_struct("Painter")
             .field("side", &self.side)
-            .field("look", &self.look)
             .finish_non_exhaustive()
     }
 }
@@ -136,7 +159,11 @@ enum Tint {
 
 enum Surface {
     Flat,
-    Soft(Vec<u8>),
+    Soft {
+        path: String,
+        tint: Tint,
+        sprite: Vec<u8>,
+    },
     Coat(Box<cpu::Look>),
     Lens(Box<cpu::CpuGlass>),
 }
@@ -145,43 +172,51 @@ impl Moving {
     /// pass [`Material::motion_side`] as `side`.
     #[must_use]
     pub fn new(look: Look, side: u32) -> Self {
-        Self::prepare(look, side, cpu::Quality::Moving, Tint::Body)
+        let mut painter = Painter::new(
+            look.shape,
+            look.material,
+            look.depth,
+            side,
+            cpu::Quality::Moving,
+            Tint::Body,
+        );
+        painter.colours(look.body, look.eyes);
+        Self(painter, look.body)
     }
-    fn prepare(look: Look, side: u32, quality: cpu::Quality, tint: Tint) -> Self {
-        let def = look.shape.definition();
-        let color = hex(look.body);
-        let avatar = PreparedAvatar::new(&def, Some(look.depth.into())).expect("bundled face");
-        let mut options = RenderOptions {
-            color: Some(color.clone()),
-            eye_color: Some(hex(look.eyes)),
-            ..Default::default()
-        };
-        let surface = match look.material {
+    /// Draw at absolute time since work began. Skipping ticks does not change the pose.
+    /// Includes a sixth of the side on either flank.
+    /// # Panics
+    /// If the chosen size cannot form a nonempty pixmap.
+    pub fn frame(&mut self, elapsed: Duration) -> Frame {
+        finish_portrait(self.0.draw(Some(elapsed)), self.1)
+    }
+}
+
+impl Painter {
+    fn new(
+        shape: Shape,
+        material: Material,
+        depth: u8,
+        side: u32,
+        quality: cpu::Quality,
+        tint: Tint,
+    ) -> Self {
+        let def = shape.definition();
+        let avatar = PreparedAvatar::new(&def, Some(depth.into())).expect("bundled face");
+        let mut options = RenderOptions::default();
+        let surface = match material {
             Material::Flat => Surface::Flat,
             Material::Soft => {
                 options.view = Some(ViewRotation { yaw: 0., pitch: 0. });
-                let mut sprite = soft::soft_sprite(
-                    &def.body.path,
-                    &color,
-                    &soft::SoftMaterial::default(),
-                    soft::SPRITE_SIZE,
-                    270.,
-                )
-                .expect("bundled outline");
-                if matches!(tint, Tint::Body) {
-                    for pixel in sprite.data.as_chunks_mut::<4>().0 {
-                        for (c, body) in pixel[..3].iter_mut().zip(look.body) {
-                            *c = u8::try_from((3 * u16::from(*c) + u16::from(body)) / 4)
-                                .expect("weighted byte");
-                        }
-                    }
+                Surface::Soft {
+                    path: def.body.path,
+                    tint,
+                    sprite: Vec::new(),
                 }
-                Surface::Soft(sprite.premultiplied())
             }
             Material::Fluffy | Material::Matte => Surface::Coat(Box::new(cpu::Look::new(
                 &avatar,
-                &color,
-                look.material == Material::Matte,
+                material == Material::Matte,
                 side,
                 quality,
             ))),
@@ -189,7 +224,7 @@ impl Moving {
                 avatar.clone(),
                 side,
                 options.detail,
-                if look.material == Material::Metal {
+                if material == Material::Metal {
                     GlassStyle::Metal
                 } else {
                     GlassStyle::Glass {
@@ -203,15 +238,39 @@ impl Moving {
             avatar,
             options,
             surface,
-            look,
         }
     }
-    /// Draw at absolute time since work began. Skipping ticks does not change the pose.
-    /// Includes a sixth of the side on either flank.
-    /// # Panics
-    /// If the chosen size cannot form a nonempty pixmap.
-    pub fn frame(&mut self, elapsed: Duration) -> Frame {
-        finish_portrait(self.draw(Some(elapsed)), self.look)
+    fn colours(&mut self, body: Rgb, eyes: Rgb) {
+        let color = hex(body);
+        self.options.eye_color = Some(hex(eyes));
+        if self.options.color.as_ref() == Some(&color) {
+            return;
+        }
+        if let Surface::Soft {
+            path,
+            tint,
+            sprite: rgba,
+        } = &mut self.surface
+        {
+            let mut sprite = soft::soft_sprite(
+                path,
+                &color,
+                &soft::SoftMaterial::default(),
+                soft::SPRITE_SIZE,
+                270.,
+            )
+            .expect("bundled outline");
+            if matches!(tint, Tint::Body) {
+                for pixel in sprite.data.as_chunks_mut::<4>().0 {
+                    for (c, b) in pixel[..3].iter_mut().zip(body) {
+                        *c = u8::try_from((3 * u16::from(*c) + u16::from(b)) / 4)
+                            .expect("weighted byte");
+                    }
+                }
+            }
+            *rgba = sprite.premultiplied();
+        }
+        self.options.color = Some(color);
     }
     fn draw(&mut self, elapsed: Option<Duration>) -> Frame {
         let side = self.side;
@@ -251,7 +310,7 @@ impl Moving {
                 0.,
                 f64::from(width) / scale,
             ),
-            Surface::Soft(sprite) => compose(&frame, side, margin, sprite, None),
+            Surface::Soft { sprite, .. } => compose(&frame, side, margin, sprite, None),
             _ => {
                 let coat = coat.as_ref().expect("shaded surface");
                 compose(&frame, side, margin, &coat.rgba, Some(coat))
@@ -338,10 +397,10 @@ fn real(v: f64) -> f32 {
     v as f32
 }
 // Neutral, one-pixel contrast only for bodies that disappear on black or white.
-fn finish_portrait(mut frame: Frame, look: Look) -> Frame {
-    let grey = if look.body.iter().all(|&c| c < 68) {
+fn finish_portrait(mut frame: Frame, body: Rgb) -> Frame {
+    let grey = if body.iter().all(|&c| c < 68) {
         68
-    } else if look.body.iter().all(|&c| c > 205) {
+    } else if body.iter().all(|&c| c > 205) {
         205
     } else {
         return frame;

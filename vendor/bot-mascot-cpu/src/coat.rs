@@ -765,15 +765,15 @@ impl Target {
     ) {
         let low = t[0].min(t[1]).min(t[2]);
         let high = t[0].max(t[1]).max(t[2]);
-        let last = self.side as f32 - 1.0;
-        let (x0, x1) = (
-            low.x.floor().max(0.0) as usize,
-            high.x.floor().clamp(0.0, last) as usize,
-        );
-        let (y0, y1) = (
-            low.y.floor().max(0.0) as usize,
-            high.y.floor().clamp(0.0, last) as usize,
-        );
+        let last = self.side as i32 - 1;
+        let bounds = |low: f32, high: f32| {
+            (
+                (low as i32).max(0) as usize,
+                (high as i32).clamp(0, last) as usize,
+            )
+        };
+        let (x0, x1) = bounds(low.x, high.x);
+        let (y0, y1) = bounds(low.y, high.y);
         let Some((s, area)) = Slopes::new(t) else {
             return;
         };
@@ -808,9 +808,16 @@ impl Target {
     }
 }
 
+struct Coverage {
+    surface: bot_mascot_core::FrameSurface,
+    eye_z: Vec<f64>,
+    ids: Vec<[u32; 4]>,
+}
+
 /// One bot's shape and coat, built once.
 pub struct Look {
     mesh: FluffyMesh,
+    visible: Option<Coverage>,
     hairs: Vec<Hair>,
     fine: bool,
     middle: [f64; 2],
@@ -834,13 +841,7 @@ pub struct Coat {
 }
 
 impl Look {
-    pub fn new(
-        avatar: &PreparedAvatar,
-        color: &str,
-        matte: bool,
-        pixels: u32,
-        quality: Quality,
-    ) -> Self {
+    pub fn new(avatar: &PreparedAvatar, matte: bool, pixels: u32, quality: Quality) -> Self {
         let scale = pixels as f64 / 100.0;
         let shape = MaterialShape::Volume(avatar.surface(AvatarDetail::Full).0);
         let detail = fluffy_detail(scale);
@@ -878,15 +879,12 @@ impl Look {
             middle: [b.min_x + rx, b.min_y + ry],
             extent,
             radius: ((rx * rx + ry * ry + rz * rz).sqrt() + 4.0).ceil(),
-            dye: dye_ramp(
-                parse_hex(color)
-                    .or_else(|| parse_hex(DEFAULT_COLOR))
-                    .unwrap_or_default(),
-            ),
-            color: color.into(),
+            dye: Vec::new(),
+            color: String::new(),
             paint: None,
             tiles: HashMap::new(),
             mesh,
+            visible: None,
             scale,
             matte,
             quality,
@@ -899,6 +897,10 @@ impl Look {
         eye_z: &[f64],
         paint: Option<&SurfacePaint>,
     ) -> Coat {
+        if self.color != frame.color {
+            self.dye = dye_ramp(parse_hex(&frame.color).expect("hex body colour"));
+            self.color.clone_from(&frame.color);
+        }
         let detail = fluffy_detail(self.scale);
         let size = ((2.0 * self.radius * self.scale).ceil() as u32).clamp(32, 1024);
         for eye in frame.surface.eyes.iter().take(2) {
@@ -968,11 +970,19 @@ impl Look {
             pixels: size as f32,
         };
         let side = size as usize;
-        let mut target = Target {
+        // Still colours do not affect coverage. Keep only the four winning ids per pixel.
+        if self
+            .visible
+            .as_ref()
+            .is_some_and(|coverage| coverage.surface != frame.surface || coverage.eye_z != eye_z)
+        {
+            self.visible = None;
+        }
+        let mut target = self.visible.is_none().then(|| Target {
             side,
             depth: vec![[1.0; 4]; side * side],
             ids: vec![[NONE; 4]; side * side],
-        };
+        });
 
         // Where each triangle is nearest. An id is the pass, then the triangle's place in it.
         let mesh = &self.mesh;
@@ -1005,17 +1015,19 @@ impl Look {
                     )
                 })
                 .collect();
-            for (i, t) in list.as_chunks::<3>().0.iter().enumerate() {
-                let t = t.map(|i| &verts[i as usize]);
-                target.triangle(t.map(|v| v.at), true, layer << 28 | i as u32, |s, w| {
-                    if layer == 0 {
-                        return true;
-                    }
-                    let f = blend!(t, w, p, v, pile, lean);
-                    scene.socket(f.p, f.v.normalize()).d >= 0.1
-                        && scene.height(f.pile, f.lean, s.lod(t.map(|v| v.pile / 15.0 * 64.0)))
-                            >= 0.21 + 0.59 * shell_of(layer)
-                });
+            if let Some(target) = &mut target {
+                for (i, t) in list.as_chunks::<3>().0.iter().enumerate() {
+                    let t = t.map(|i| &verts[i as usize]);
+                    target.triangle(t.map(|v| v.at), true, layer << 28 | i as u32, |s, w| {
+                        if layer == 0 {
+                            return true;
+                        }
+                        let f = blend!(t, w, p, v, pile, lean);
+                        scene.socket(f.p, f.v.normalize()).d >= 0.1
+                            && scene.height(f.pile, f.lean, s.lod(t.map(|v| v.pile / 15.0 * 64.0)))
+                                >= 0.21 + 0.59 * shell_of(layer)
+                    });
+                }
             }
             passes.push((verts, list));
         }
@@ -1024,34 +1036,41 @@ impl Look {
         } else {
             3
         };
-        for (i, root) in self.hairs.iter().enumerate() {
-            if self.quality == Quality::Moving && view.row(2).dot(root.n) < -0.5 {
-                continue;
-            }
-            let l = scene.lie(root);
-            let mut q = [Vec3::ZERO; 8];
-            for i in 0..=pieces {
-                [q[2 * i], q[2 * i + 1]] = scene.corners(root, &l, i as f32 / pieces as f32);
-            }
-            let at = q.map(|q| scene.place(q));
-            for k in 0..2 * pieces {
-                target.triangle(
-                    [at[k], at[k + 1], at[k + 2]],
-                    false,
-                    STRAND << 28 | (i * 6 + k) as u32,
-                    |_, w| {
-                        let p = q[k] * w.x + q[k + 1] * w.y + q[k + 2] * w.z;
-                        scene.socket(vec3(p.x, p.y, root.position.z), root.n).d
-                            >= 0.10 - 0.08 * root.lay
-                    },
-                );
+        if let Some(target) = &mut target {
+            for (i, root) in self.hairs.iter().enumerate() {
+                if self.quality == Quality::Moving && view.row(2).dot(root.n) < -0.5 {
+                    continue;
+                }
+                let l = scene.lie(root);
+                let mut q = [Vec3::ZERO; 8];
+                for i in 0..=pieces {
+                    [q[2 * i], q[2 * i + 1]] = scene.corners(root, &l, i as f32 / pieces as f32);
+                }
+                let at = q.map(|q| scene.place(q));
+                for k in 0..2 * pieces {
+                    target.triangle(
+                        [at[k], at[k + 1], at[k + 2]],
+                        false,
+                        STRAND << 28 | (i * 6 + k) as u32,
+                        |_, w| {
+                            let p = q[k] * w.x + q[k + 1] * w.y + q[k + 2] * w.z;
+                            scene.socket(vec3(p.x, p.y, root.position.z), root.n).d
+                                >= 0.10 - 0.08 * root.lay
+                        },
+                    );
+                }
             }
         }
-
+        let ids = self
+            .visible
+            .as_ref()
+            .map(|coverage| &coverage.ids)
+            .or_else(|| target.as_ref().map(|t| &t.ids))
+            .expect("rasterized coat");
         // Then colour only what shows, once for each triangle in a pixel.
         let mut rgba = vec![0u8; side * side * 4];
         for (i, out) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let ids = target.ids[i];
+            let ids = ids[i];
             let (mut sum, mut seen) = (Vec3::ZERO, 0.0);
             for k in 0..4 {
                 let id = ids[k];
@@ -1085,6 +1104,15 @@ impl Look {
             }
             let c = (sum * 63.75 + 0.5).to_array().map(|v| v as u8);
             *out = [c[0], c[1], c[2], (seen * 63.75 + 0.5) as u8];
+        }
+        if self.quality == Quality::Still
+            && let Some(target) = target
+        {
+            self.visible = Some(Coverage {
+                surface: frame.surface.clone(),
+                eye_z: eye_z.to_vec(),
+                ids: target.ids,
+            });
         }
         Coat {
             rgba,

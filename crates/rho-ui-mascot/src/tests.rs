@@ -121,12 +121,23 @@ fn upstream_at_rest_and_at_work() {
     let rows = scene.data().as_chunks::<{ 56 * 56 * 4 * 2 }>().0.iter();
     for (&material, row) in Material::ALL.iter().zip(rows) {
         let look = Look { material, ..CAT };
-        let mut work = Moving::prepare(look, 56, cpu::Quality::Moving, Tint::Upstream);
-        work.draw(Some(Duration::ZERO));
-        let poses = [
-            Moving::prepare(look, 56, cpu::Quality::Still, Tint::Upstream).draw(None),
-            work.draw(Some(Duration::from_millis(750))),
-        ];
+        let poses = [cpu::Quality::Still, cpu::Quality::Moving].map(|quality| {
+            let mut painter = Painter::new(
+                look.shape,
+                material,
+                look.depth,
+                56,
+                quality,
+                Tint::Upstream,
+            );
+            painter.colours(look.body, look.eyes);
+            if quality == cpu::Quality::Moving {
+                painter.draw(Some(Duration::ZERO));
+                painter.draw(Some(Duration::from_millis(750)))
+            } else {
+                painter.draw(None)
+            }
+        });
         for (frame, reference) in poses
             .iter()
             .zip(row.as_chunks::<{ 56 * 56 * 4 }>().0.iter())
@@ -211,5 +222,27 @@ fn orange_glass_keeps_dark_neutral_eyes() {
         let start = (21 * 56 + x) * 4;
         let eye = &frame.rgba[start..start + 3];
         assert!(eye[0].abs_diff(eye[2]) < 8 && eye[0] < 55, "{eye:?}");
+    }
+}
+
+#[test]
+fn changing_colours_updates_the_whole_portrait() {
+    fn off_thread<T: Send + 'static>() {}
+    off_thread::<Prepared>();
+    for &material in Material::ALL {
+        let mut p = Prepared::new(Shape::Bear, material, 6, 56);
+        p.still([0; 3], [255; 3]);
+        for eyes in [[255; 3], [28, 29, 33]] {
+            let look = Look {
+                shape: Shape::Bear,
+                material,
+                eyes,
+                ..CAT
+            };
+            assert!(
+                p.still(look.body, eyes).rgba == still(&look, 56).rgba,
+                "{material:?}"
+            );
+        }
     }
 }

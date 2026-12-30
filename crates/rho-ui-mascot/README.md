@@ -15,3 +15,7 @@ Follow [the material update instructions](../../vendor/bot-mascot-cpu). `src/ref
 Use `Moving::new(look, look.material.motion_side(side))`. Keep the layout size and scale the result, including both ribbon margins. Only fluffy, metal and glass are capped at 64 raster pixels (2× for a 32-point icon). At that size the ribbon still moves at full cadence, unlike a 10 fps cap. There is no loop cache: working turns and blinks have different, seed-dependent schedules. Keep 25 fps on phone and 15 on desktop and web. Prepare with `Moving::new` and call `frame` off the UI thread, one frame at a time. `Moving`, `Look` and `Frame` are `Send + 'static`.
 
 Keep the full-size still for low power and reduced motion. While it is being made, show `still(&Look { material: Material::Flat, ..look }, side)` with the same shape and colours. Include preparation in that budget: roughly 6 ms for most shapes and 17 ms for bear on the ARM Linux runner, not measured on an iPhone.
+
+## Trying colours
+
+Keep a `Prepared` for each visible combination of shape, material, depth and raster side, and call its `still(body, eyes)` again when either colour changes. This saves geometry, and for the 3D finishes, the surface visible at rest. Soft keeps its last coloured sprite. Keep these painters off the UI thread too. Drop them when the editor closes or their combination is replaced. For a one-off or a saved avatar, `still` needs no retained painter.

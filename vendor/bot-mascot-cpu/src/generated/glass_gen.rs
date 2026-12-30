@@ -77,6 +77,7 @@ pub struct Shader {
     #[doc = "group(0) binding(0)"]
     pub u: Uniforms,
     pub maps: super::Maps,
+    pub hits: Option<std::cell::RefCell<super::Hits>>,
 }
 impl Shader {
     #[allow(unused_parens, clippy::all, clippy::pedantic, clippy::nursery)]
@@ -304,13 +305,10 @@ impl Shader {
         return _e137;
     }
     #[allow(unused_parens, clippy::all, clippy::pedantic, clippy::nursery)]
-    fn v_trace_ray(
+    fn v_intersect(
         &self,
-        screen_xy: rt::Vec2<f32>,
-        view: rt::Mat3x3<f32>,
-        inv_view: rt::Mat3x3<f32>,
-        jewel_tint_2: rt::Vec3<f32>,
-        absorb_sigma: rt::Vec3<f32>,
+        ro: rt::Vec3<f32>,
+        rd: rt::Vec3<f32>,
     ) -> rt::Vec4<f32> {
         let mut t_min: rt::Scalar<f32>;
         let mut t_max: rt::Scalar<f32>;
@@ -321,6 +319,121 @@ impl Shader {
         let mut lo: rt::Scalar<f32>;
         let mut hi: rt::Scalar<f32>;
         let mut i_2: rt::Scalar<i32> = rt::Scalar(0i32);
+
+        let radius_1 = self.u.box_min_radius.w();
+        let _e8 = self.u.pivot_bottomy;
+        let pivot_1 = _e8.xyz();
+        let oc = (ro - pivot_1);
+        let b = oc.dot(rd);
+        let c_1 = (oc.dot(oc) - (radius_1 * radius_1));
+        let disc = ((b * b) - c_1);
+        if rt::Scalar::into_branch_condition(disc.elementwise_lt(rt::Scalar(0f32))) {
+            return <rt::Vec4<f32>>::from_scalars(rt::Scalar(0f32), rt::Scalar(0f32), rt::Scalar(0f32), rt::Scalar(-1f32));
+        }
+        let _e26 = rt::Scalar(self.u.moving);
+        let moving = _e26.elementwise_ne(rt::Scalar(0u32));
+        t_min = rt::Scalar(0f32).max(((-b) - disc.sqrt()));
+        t_max = ((-b) + disc.sqrt());
+        if rt::Scalar::into_branch_condition(moving) {
+            let _e42 = self.u.box_span_halfd.w();
+            let half_z = (_e42 + rt::Scalar(0.5f32));
+            let _e45 = t_min;
+            t_min = _e45.max(((half_z - ro.z()) / rd.z().min(rt::Scalar(-0.2f32))));
+            let _e53 = t_max;
+            t_max = _e53.min((((-half_z) - ro.z()) / rd.z().min(rt::Scalar(-0.2f32))));
+        }
+        let _e62 = t_min;
+        t = _e62;
+        let _e64 = t_min;
+        t_prev = _e64;
+        'naga_break: loop {
+            'naga_continue: {
+                let _e70 = i_1;
+                if rt::Scalar::into_branch_condition(_e70.elementwise_lt(rt::Scalar(64i32).pick(rt::Scalar(44i32), moving))) {
+                } else {
+                    break 'naga_break;
+                }
+                {
+                    let _e75 = t;
+                    let _e78 = self.v_map_sdf((ro + (rd * _e75)));
+                    if rt::Scalar::into_branch_condition(_e78.elementwise_le(rt::Scalar(0.004f32))) {
+                        if rt::Scalar::into_branch_condition(_e78.elementwise_le(rt::Scalar(0f32))) {
+                            hit = rt::Scalar(true);
+                            break 'naga_break;
+                        }
+                        let _e84 = t_max;
+                        let _e85 = t;
+                        let t_probe = _e84.min((_e85 + rt::Scalar(0.06f32)));
+                        let _e91 = self.v_map_sdf((ro + (rd * t_probe)));
+                        if rt::Scalar::into_branch_condition(_e91.elementwise_le(rt::Scalar(0f32))) {
+                            let _e94 = t;
+                            t_prev = _e94;
+                            t = t_probe;
+                            hit = rt::Scalar(true);
+                            break 'naga_break;
+                        }
+                    }
+                    let _e96 = t;
+                    t_prev = _e96;
+                    let _e97 = t;
+                    t = (_e97 + (_e78 * rt::Scalar(0.82f32)).max(rt::Scalar(0.08f32)).pick(_e78.max(rt::Scalar(0.12f32)), moving));
+                    let _e106 = t;
+                    let _e107 = t_max;
+                    if rt::Scalar::into_branch_condition(_e106.elementwise_gt(_e107)) {
+                        break 'naga_break;
+                    }
+                }
+            }
+            let _e109 = i_1;
+            i_1 = (_e109 + rt::Scalar(1i32));
+        }
+        let _e112 = hit;
+        if rt::Scalar::into_branch_condition((!_e112)) {
+            return <rt::Vec4<f32>>::from_scalars(rt::Scalar(0f32), rt::Scalar(0f32), rt::Scalar(0f32), rt::Scalar(-1f32));
+        }
+        let _e119 = t_prev;
+        lo = _e119;
+        let _e121 = t;
+        hi = _e121;
+        'naga_break: loop {
+            'naga_continue: {
+                let _e125 = i_2;
+                if rt::Scalar::into_branch_condition(_e125.elementwise_lt(rt::Scalar(6i32).pick(rt::Scalar(4i32), moving))) {
+                } else {
+                    break 'naga_break;
+                }
+                {
+                    let _e130 = lo;
+                    let _e131 = hi;
+                    let mid = (rt::Scalar(0.5f32) * (_e130 + _e131));
+                    let _e137 = self.v_map_sdf((ro + (rd * mid)));
+                    if rt::Scalar::into_branch_condition(_e137.elementwise_le(rt::Scalar(0f32))) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+            }
+            let _e140 = i_2;
+            i_2 = (_e140 + rt::Scalar(1i32));
+        }
+        let _e143 = hi;
+        t = _e143;
+        let _e144 = t;
+        let p1_ = (ro + (rd * _e144));
+        let _e147 = self.v_calc_normal(p1_);
+        let _e148 = t;
+        return <rt::Vec4<f32>>::new_31(_e147, _e148);
+    }
+    #[allow(unused_parens, clippy::all, clippy::pedantic, clippy::nursery)]
+    fn v_trace_ray(
+        &self,
+        screen_xy: rt::Vec2<f32>,
+        view: rt::Mat3x3<f32>,
+        inv_view: rt::Mat3x3<f32>,
+        jewel_tint_2: rt::Vec3<f32>,
+        absorb_sigma: rt::Vec3<f32>,
+    ) -> rt::Vec4<f32> {
         let mut eye_mask: rt::Scalar<f32> = rt::Scalar(0f32);
         let mut eye_color: rt::Vec3<f32> = rt::Vec3::splat_from_scalar(rt::Scalar(0f32));
         let mut eye_bezel: rt::Scalar<f32> = rt::Scalar(0f32);
@@ -339,126 +452,35 @@ impl Shader {
         let mut col_2: rt::Vec3<f32>;
         let mut alpha: rt::Scalar<f32>;
 
-        let radius_1 = self.u.box_min_radius.w();
+        let radius_2 = self.u.box_min_radius.w();
         let half_depth = self.u.box_span_halfd.w();
         let _e15 = self.u.pivot_bottomy;
-        let pivot_1 = _e15.xyz();
+        let pivot_2 = _e15.xyz();
         let pixel_size = self.u.voxel_pix_cap.z();
         let _e24 = self.u.voxel_pix_cap.w();
         let is_capsule = _e24.elementwise_gt(rt::Scalar(0.5f32));
         let _e29 = self.u.ink_pad;
         let ink = _e29.xyz();
         let rd_s = <rt::Vec3<f32>>::from_scalars(rt::Scalar(0f32), rt::Scalar(0f32), rt::Scalar(-1f32));
-        let ro_s = <rt::Vec3<f32>>::new_21(screen_xy, (radius_1 * rt::Scalar(1.25f32)));
-        let ro = (pivot_1 + (inv_view * ro_s));
-        let rd = (inv_view * rd_s);
-        let oc = (ro - pivot_1);
-        let b = oc.dot(rd);
-        let c_1 = (oc.dot(oc) - (radius_1 * radius_1));
-        let disc = ((b * b) - c_1);
-        if rt::Scalar::into_branch_condition(disc.elementwise_lt(rt::Scalar(0f32))) {
+        let ro_s = <rt::Vec3<f32>>::new_21(screen_xy, (radius_2 * rt::Scalar(1.25f32)));
+        let ro_1 = (pivot_2 + (inv_view * ro_s));
+        let rd_1 = (inv_view * rd_s);
+        let _e41 = self.intersect(ro_1, rd_1);
+        if rt::Scalar::into_branch_condition(_e41.w().elementwise_lt(rt::Scalar(0f32))) {
             return rt::Vec4::splat_from_scalar(rt::Scalar(0f32));
         }
-        let _e54 = rt::Scalar(self.u.moving);
-        let moving = _e54.elementwise_ne(rt::Scalar(0u32));
-        t_min = rt::Scalar(0f32).max(((-b) - disc.sqrt()));
-        t_max = ((-b) + disc.sqrt());
-        if rt::Scalar::into_branch_condition(moving) {
-            let _e70 = self.u.box_span_halfd.w();
-            let half_z = (_e70 + rt::Scalar(0.5f32));
-            let _e73 = t_min;
-            t_min = _e73.max(((half_z - ro.z()) / rd.z().min(rt::Scalar(-0.2f32))));
-            let _e81 = t_max;
-            t_max = _e81.min((((-half_z) - ro.z()) / rd.z().min(rt::Scalar(-0.2f32))));
-        }
-        let _e90 = t_min;
-        t = _e90;
-        let _e92 = t_min;
-        t_prev = _e92;
-        'naga_break: loop {
-            'naga_continue: {
-                let _e98 = i_1;
-                if rt::Scalar::into_branch_condition(_e98.elementwise_lt(rt::Scalar(64i32).pick(rt::Scalar(44i32), moving))) {
-                } else {
-                    break 'naga_break;
-                }
-                {
-                    let _e103 = t;
-                    let _e106 = self.v_map_sdf((ro + (rd * _e103)));
-                    if rt::Scalar::into_branch_condition(_e106.elementwise_le(rt::Scalar(0.004f32))) {
-                        if rt::Scalar::into_branch_condition(_e106.elementwise_le(rt::Scalar(0f32))) {
-                            hit = rt::Scalar(true);
-                            break 'naga_break;
-                        }
-                        let _e112 = t_max;
-                        let _e113 = t;
-                        let t_probe = _e112.min((_e113 + rt::Scalar(0.06f32)));
-                        let _e119 = self.v_map_sdf((ro + (rd * t_probe)));
-                        if rt::Scalar::into_branch_condition(_e119.elementwise_le(rt::Scalar(0f32))) {
-                            let _e122 = t;
-                            t_prev = _e122;
-                            t = t_probe;
-                            hit = rt::Scalar(true);
-                            break 'naga_break;
-                        }
-                    }
-                    let _e124 = t;
-                    t_prev = _e124;
-                    let _e125 = t;
-                    t = (_e125 + (_e106 * rt::Scalar(0.82f32)).max(rt::Scalar(0.08f32)).pick(_e106.max(rt::Scalar(0.12f32)), moving));
-                    let _e134 = t;
-                    let _e135 = t_max;
-                    if rt::Scalar::into_branch_condition(_e134.elementwise_gt(_e135)) {
-                        break 'naga_break;
-                    }
-                }
-            }
-            let _e137 = i_1;
-            i_1 = (_e137 + rt::Scalar(1i32));
-        }
-        let _e140 = hit;
-        if rt::Scalar::into_branch_condition((!_e140)) {
-            return rt::Vec4::splat_from_scalar(rt::Scalar(0f32));
-        }
-        let _e144 = t_prev;
-        lo = _e144;
-        let _e146 = t;
-        hi = _e146;
-        'naga_break: loop {
-            'naga_continue: {
-                let _e150 = i_2;
-                if rt::Scalar::into_branch_condition(_e150.elementwise_lt(rt::Scalar(6i32).pick(rt::Scalar(4i32), moving))) {
-                } else {
-                    break 'naga_break;
-                }
-                {
-                    let _e155 = lo;
-                    let _e156 = hi;
-                    let mid = (rt::Scalar(0.5f32) * (_e155 + _e156));
-                    let _e162 = self.v_map_sdf((ro + (rd * mid)));
-                    if rt::Scalar::into_branch_condition(_e162.elementwise_le(rt::Scalar(0f32))) {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-            }
-            let _e165 = i_2;
-            i_2 = (_e165 + rt::Scalar(1i32));
-        }
-        let _e168 = hi;
-        t = _e168;
-        let _e169 = t;
-        let p1_ = (ro + (rd * _e169));
-        let _e172 = self.v_calc_normal(p1_);
-        let n1_s = (view * _e172).normalize();
-        let p1_s = (view * (p1_ - pivot_1));
-        let cos1_ = (-rd).dot(_e172).clamp(rt::Scalar(0f32), rt::Scalar(1f32));
-        let _e182 = self.v_fresnel_schlick(cos1_);
+        let p1_1 = (ro_1 + (rd_1 * _e41.w()));
+        let _e52 = rt::Scalar(self.u.moving);
+        let moving_1 = _e52.elementwise_ne(rt::Scalar(0u32));
+        let n1_ = _e41.xyz();
+        let n1_s = (view * n1_).normalize();
+        let p1_s = (view * (p1_1 - pivot_2));
+        let cos1_ = (-rd_1).dot(n1_).clamp(rt::Scalar(0f32), rt::Scalar(1f32));
+        let _e65 = self.v_fresnel_schlick(cos1_);
         if rt::Scalar::into_branch_condition((!is_capsule)) {
-            let _e191 = self.v_socket_distance(p1_, _e172);
-            let d_eye = rt::Scalar(_e191.d);
-            let local_3 = _e191.local;
+            let _e74 = self.v_socket_distance(p1_1, n1_);
+            let d_eye = rt::Scalar(_e74.d);
+            let local_3 = _e74.local;
             if rt::Scalar::into_branch_condition(d_eye.elementwise_lt(rt::Scalar(1.8f32))) {
                 let lip = (rt::Scalar(0.95f32).edges(rt::Scalar(0.04f32), d_eye) * rt::Scalar(-0.06f32).edges(rt::Scalar(0.18f32), d_eye));
                 let lower_right = rt::Scalar(-0.25f32).edges(rt::Scalar(0.85f32), ((local_3.y() * rt::Scalar(0.8f32)) + (local_3.x() * rt::Scalar(0.45f32))));
@@ -468,211 +490,211 @@ impl Shader {
                     let dome = <rt::Vec3<f32>>::new_21(curve, rt::Scalar(0.04f32).max((rt::Scalar(1f32) - curve.dot(curve))).sqrt()).normalize();
                     let bead_n = (view * dome).normalize();
                     let bead_refl = rd_s.reflect(bead_n);
-                    let _e244 = self.v_softbox(bead_refl, <rt::Vec3<f32>>::from_scalars(rt::Scalar(-0.52f32), rt::Scalar(-0.68f32), rt::Scalar(0.52f32)), <rt::Vec2<f32>>::from_scalars(rt::Scalar(0.22f32), rt::Scalar(0.28f32)), rt::Scalar(0.1f32), rt::Scalar(-0.35f32));
-                    eye_color = ((ink * rt::Scalar(0.12f32)) + (rt::Vec3::splat_from_scalar(rt::Scalar(1f32)) * (_e244 * rt::Scalar(1.45f32))));
+                    let _e127 = self.v_softbox(bead_refl, <rt::Vec3<f32>>::from_scalars(rt::Scalar(-0.52f32), rt::Scalar(-0.68f32), rt::Scalar(0.52f32)), <rt::Vec2<f32>>::from_scalars(rt::Scalar(0.22f32), rt::Scalar(0.28f32)), rt::Scalar(0.1f32), rt::Scalar(-0.35f32));
+                    eye_color = ((ink * rt::Scalar(0.12f32)) + (rt::Vec3::splat_from_scalar(rt::Scalar(1f32)) * (_e127 * rt::Scalar(1.45f32))));
                     let aa = rt::Scalar(0.1f32).max((pixel_size * rt::Scalar(1.2f32)));
                     eye_mask = (rt::Scalar(1f32) - ((-aa) * rt::Scalar(0.5f32)).edges((aa * rt::Scalar(0.5f32)), d_eye));
                 }
             }
         }
         let refl_dir_s = rd_s.reflect(n1_s);
-        let _e266 = self.v_sample_outer_studio(refl_dir_s, jewel_tint_2);
-        accum = (_e266 * _e182);
-        let ray_pos = (p1_ - (_e172 * rt::Scalar(0.05f32)));
-        ray_dir = rd.refract(_e172, rt::Scalar(0.6666667f32));
-        let weight = (rt::Scalar(1f32) - _e182);
-        let _e281 = ray_dir;
-        if rt::Scalar::into_branch_condition(_e281.length().elementwise_lt(rt::Scalar(0.001f32))) {
-            ray_dir = rd.reflect(_e172);
-            let _e286 = accum;
-            let _e287 = ray_dir;
-            let _e289 = self.v_sample_outer_studio((view * _e287), jewel_tint_2);
-            accum = (_e286 + (_e289 * weight));
+        let _e149 = self.v_sample_outer_studio(refl_dir_s, jewel_tint_2);
+        accum = (_e149 * _e65);
+        let ray_pos = (p1_1 - (n1_ * rt::Scalar(0.05f32)));
+        ray_dir = rd_1.refract(n1_, rt::Scalar(0.6666667f32));
+        let weight = (rt::Scalar(1f32) - _e65);
+        let _e164 = ray_dir;
+        if rt::Scalar::into_branch_condition(_e164.length().elementwise_lt(rt::Scalar(0.001f32))) {
+            ray_dir = rd_1.reflect(n1_);
+            let _e169 = accum;
+            let _e170 = ray_dir;
+            let _e172 = self.v_sample_outer_studio((view * _e170), jewel_tint_2);
+            accum = (_e169 + (_e172 * weight));
         } else {
-            let _e292 = ray_dir;
-            ray_dir = _e292.normalize();
-            let _e294 = ray_dir;
-            let p_start = (ray_pos + (_e294 * rt::Scalar(0.05f32)));
-            let _e298 = self.v_map_sdf(p_start);
-            if rt::Scalar::into_branch_condition(_e298.elementwise_gt(rt::Scalar(0f32))) {
-                let _e301 = ray_dir;
-                let exit_dir_s = (view * _e301).normalize();
-                let _e305 = self.v_sample_internal_studio(p1_s, exit_dir_s, jewel_tint_2, rt::Scalar(0f32));
-                let _e306 = accum;
-                accum = (_e306 + (_e305 * weight));
+            let _e175 = ray_dir;
+            ray_dir = _e175.normalize();
+            let _e177 = ray_dir;
+            let p_start = (ray_pos + (_e177 * rt::Scalar(0.05f32)));
+            let _e181 = self.v_map_sdf(p_start);
+            if rt::Scalar::into_branch_condition(_e181.elementwise_gt(rt::Scalar(0f32))) {
+                let _e184 = ray_dir;
+                let exit_dir_s = (view * _e184).normalize();
+                let _e188 = self.v_sample_internal_studio(p1_s, exit_dir_s, jewel_tint_2, rt::Scalar(0f32));
+                let _e189 = accum;
+                accum = (_e189 + (_e188 * weight));
                 direct_trans = (weight * rt::Scalar(0.1f32).edges(rt::Scalar(-0.7f32), exit_dir_s.z()));
             } else {
-                let max_dist = (half_depth * rt::Scalar(4.5f32)).max((radius_1 * rt::Scalar(2.4f32)));
+                let max_dist = (half_depth * rt::Scalar(4.5f32)).max((radius_2 * rt::Scalar(2.4f32)));
                 'naga_break: loop {
                     'naga_continue: {
-                        let _e327 = step_idx;
-                        if rt::Scalar::into_branch_condition(_e327.elementwise_lt(rt::Scalar(64i32))) {
+                        let _e210 = step_idx;
+                        if rt::Scalar::into_branch_condition(_e210.elementwise_lt(rt::Scalar(64i32))) {
                         } else {
                             break 'naga_break;
                         }
                         {
-                            let _e330 = ray_dir;
-                            let _e331 = s;
-                            let q_3 = (p_start + (_e330 * _e331));
-                            let _e334 = self.v_map_sdf(q_3);
-                            if rt::Scalar::into_branch_condition(_e334.elementwise_gt(rt::Scalar(0f32))) {
+                            let _e213 = ray_dir;
+                            let _e214 = s;
+                            let q_3 = (p_start + (_e213 * _e214));
+                            let _e217 = self.v_map_sdf(q_3);
+                            if rt::Scalar::into_branch_condition(_e217.elementwise_gt(rt::Scalar(0f32))) {
                                 exited = rt::Scalar(true);
                                 break 'naga_break;
                             }
-                            let _e338 = s;
-                            s_prev = _e338;
-                            let _e339 = s;
-                            s = (_e339 + ((-_e334) * rt::Scalar(0.82f32)).max(rt::Scalar(0.12f32)).pick((-_e334).max(rt::Scalar(0.3f32)), moving));
-                            let _e350 = s;
-                            if rt::Scalar::into_branch_condition(_e350.elementwise_gt(max_dist)) {
+                            let _e221 = s;
+                            s_prev = _e221;
+                            let _e222 = s;
+                            s = (_e222 + ((-_e217) * rt::Scalar(0.82f32)).max(rt::Scalar(0.12f32)).pick((-_e217).max(rt::Scalar(0.3f32)), moving_1));
+                            let _e233 = s;
+                            if rt::Scalar::into_branch_condition(_e233.elementwise_gt(max_dist)) {
                                 break 'naga_break;
                             }
                         }
                     }
-                    let _e352 = step_idx;
-                    step_idx = (_e352 + rt::Scalar(1i32));
+                    let _e235 = step_idx;
+                    step_idx = (_e235 + rt::Scalar(1i32));
                 }
-                let _e355 = exited;
-                if rt::Scalar::into_branch_condition(_e355) {
-                    let _e356 = s_prev;
-                    blo = _e356;
-                    let _e358 = s;
-                    bhi = _e358;
+                let _e238 = exited;
+                if rt::Scalar::into_branch_condition(_e238) {
+                    let _e239 = s_prev;
+                    blo = _e239;
+                    let _e241 = s;
+                    bhi = _e241;
                     'naga_break: loop {
                         'naga_continue: {
-                            let _e362 = b_step;
-                            if rt::Scalar::into_branch_condition(_e362.elementwise_lt(rt::Scalar(5i32).pick(rt::Scalar(4i32), moving))) {
+                            let _e245 = b_step;
+                            if rt::Scalar::into_branch_condition(_e245.elementwise_lt(rt::Scalar(5i32).pick(rt::Scalar(4i32), moving_1))) {
                             } else {
                                 break 'naga_break;
                             }
                             {
-                                let _e367 = blo;
-                                let _e368 = bhi;
-                                let mid_1 = (rt::Scalar(0.5f32) * (_e367 + _e368));
-                                let _e372 = ray_dir;
-                                let _e375 = self.v_map_sdf((p_start + (_e372 * mid_1)));
-                                if rt::Scalar::into_branch_condition(_e375.elementwise_gt(rt::Scalar(0f32))) {
+                                let _e250 = blo;
+                                let _e251 = bhi;
+                                let mid_1 = (rt::Scalar(0.5f32) * (_e250 + _e251));
+                                let _e255 = ray_dir;
+                                let _e258 = self.v_map_sdf((p_start + (_e255 * mid_1)));
+                                if rt::Scalar::into_branch_condition(_e258.elementwise_gt(rt::Scalar(0f32))) {
                                     bhi = mid_1;
                                 } else {
                                     blo = mid_1;
                                 }
                             }
                         }
-                        let _e378 = b_step;
-                        b_step = (_e378 + rt::Scalar(1i32));
+                        let _e261 = b_step;
+                        b_step = (_e261 + rt::Scalar(1i32));
                     }
-                    let _e381 = bhi;
-                    s = _e381;
+                    let _e264 = bhi;
+                    s = _e264;
                 }
-                let _e382 = s;
-                let total_path = (_e382 + rt::Scalar(0.06f32));
-                let _e385 = ray_dir;
-                let _e386 = s;
-                let p_exit = (p_start + (_e385 * _e386));
-                let p_exit_s = (view * (p_exit - pivot_1));
+                let _e265 = s;
+                let total_path = (_e265 + rt::Scalar(0.06f32));
+                let _e268 = ray_dir;
+                let _e269 = s;
+                let p_exit = (p_start + (_e268 * _e269));
+                let p_exit_s = (view * (p_exit - pivot_2));
                 let ref_scale = (half_depth * rt::Scalar(2.2f32)).max(rt::Scalar(14f32));
                 let optical_dist = (total_path / (ref_scale + (total_path * rt::Scalar(0.3f32))));
                 let beer = ((-absorb_sigma) * optical_dist).exp();
-                let _e402 = exited;
-                if rt::Scalar::into_branch_condition((!_e402)) {
-                    let _e404 = ray_dir;
-                    let exit_dir_s_1 = (view * _e404).normalize();
-                    let _e407 = accum;
-                    let _e409 = self.v_sample_internal_studio(p_exit_s, exit_dir_s_1, jewel_tint_2, rt::Scalar(0f32));
-                    accum = (_e407 + ((_e409 * beer) * weight));
+                let _e285 = exited;
+                if rt::Scalar::into_branch_condition((!_e285)) {
+                    let _e287 = ray_dir;
+                    let exit_dir_s_1 = (view * _e287).normalize();
+                    let _e290 = accum;
+                    let _e292 = self.v_sample_internal_studio(p_exit_s, exit_dir_s_1, jewel_tint_2, rt::Scalar(0f32));
+                    accum = (_e290 + ((_e292 * beer) * weight));
                     direct_trans = (weight * rt::Scalar(0.1f32).edges(rt::Scalar(-0.7f32), exit_dir_s_1.z()));
                 } else {
-                    let _e419 = self.v_calc_normal_stride(p_exit, rt::Scalar(1.15f32));
-                    let n_in = (-_e419);
-                    let _e421 = ray_dir;
-                    let refl_dir = _e421.reflect(n_in).normalize();
-                    let _e426 = self.v_sample_internal_studio(p_exit_s, (view * refl_dir), jewel_tint_2, rt::Scalar(1f32));
+                    let _e302 = self.v_calc_normal_stride(p_exit, rt::Scalar(1.15f32));
+                    let n_in = (-_e302);
+                    let _e304 = ray_dir;
+                    let refl_dir = _e304.reflect(n_in).normalize();
+                    let _e309 = self.v_sample_internal_studio(p_exit_s, (view * refl_dir), jewel_tint_2, rt::Scalar(1f32));
                     let beer_tir = ((-absorb_sigma) * (optical_dist * rt::Scalar(1.22f32))).exp();
-                    let _e432 = ray_dir;
-                    exit_dir = _e432.refract(n_in, IOR);
-                    let _e436 = exit_dir;
-                    if rt::Scalar::into_branch_condition(_e436.length().elementwise_lt(rt::Scalar(0.001f32))) {
+                    let _e315 = ray_dir;
+                    exit_dir = _e315.refract(n_in, IOR);
+                    let _e319 = exit_dir;
+                    if rt::Scalar::into_branch_condition(_e319.length().elementwise_lt(rt::Scalar(0.001f32))) {
                         tir_energy = (weight * rt::Scalar(0.65f32));
-                        let _e442 = accum;
-                        accum = (_e442 + ((_e426 * beer_tir) * weight));
+                        let _e325 = accum;
+                        accum = (_e325 + ((_e309 * beer_tir) * weight));
                     } else {
-                        let _e446 = exit_dir;
-                        exit_dir = _e446.normalize();
-                        let _e448 = exit_dir;
-                        let cos_trans = _e448.dot(_e419).clamp(rt::Scalar(0f32), rt::Scalar(1f32));
-                        let _e453 = self.v_fresnel_schlick(cos_trans);
-                        let _e454 = exit_dir;
-                        let exit_dir_s_2 = (view * _e454).normalize();
-                        let _e458 = self.v_sample_internal_studio(p_exit_s, exit_dir_s_2, jewel_tint_2, rt::Scalar(0f32));
-                        let exit_weight = (weight * (rt::Scalar(1f32) - _e453));
-                        let refl_weight = (weight * _e453);
-                        let _e463 = accum;
-                        accum = ((_e463 + ((_e458 * beer) * exit_weight)) + ((_e426 * beer_tir) * refl_weight));
+                        let _e329 = exit_dir;
+                        exit_dir = _e329.normalize();
+                        let _e331 = exit_dir;
+                        let cos_trans = _e331.dot(_e302).clamp(rt::Scalar(0f32), rt::Scalar(1f32));
+                        let _e336 = self.v_fresnel_schlick(cos_trans);
+                        let _e337 = exit_dir;
+                        let exit_dir_s_2 = (view * _e337).normalize();
+                        let _e341 = self.v_sample_internal_studio(p_exit_s, exit_dir_s_2, jewel_tint_2, rt::Scalar(0f32));
+                        let exit_weight = (weight * (rt::Scalar(1f32) - _e336));
+                        let refl_weight = (weight * _e336);
+                        let _e346 = accum;
+                        accum = ((_e346 + ((_e341 * beer) * exit_weight)) + ((_e309 * beer_tir) * refl_weight));
                         direct_trans = (exit_weight * rt::Scalar(0.1f32).edges(rt::Scalar(-0.7f32), exit_dir_s_2.z()));
                         tir_energy = (refl_weight * rt::Scalar(0.65f32));
                     }
                 }
             }
         }
-        let _e477 = accum;
-        let _e482 = eye_bezel;
-        accum = (_e477 + (jewel_tint_2.mix_scalar(rt::Vec3::splat_from_scalar(rt::Scalar(1f32)), rt::Scalar(0.55f32)) * (_e482 * rt::Scalar(1.05f32))));
-        let _e488 = accum.x();
-        let _e490 = accum.y();
-        let _e492 = accum.z();
-        let peak = _e488.max(_e490.max(_e492));
-        let _e495 = accum;
-        col_2 = _e495;
+        let _e360 = accum;
+        let _e365 = eye_bezel;
+        accum = (_e360 + (jewel_tint_2.mix_scalar(rt::Vec3::splat_from_scalar(rt::Scalar(1f32)), rt::Scalar(0.55f32)) * (_e365 * rt::Scalar(1.05f32))));
+        let _e371 = accum.x();
+        let _e373 = accum.y();
+        let _e375 = accum.z();
+        let peak = _e371.max(_e373.max(_e375));
+        let _e378 = accum;
+        col_2 = _e378;
         if rt::Scalar::into_branch_condition(peak.elementwise_gt(rt::Scalar(0.0001f32))) {
             let mapped = (peak / (rt::Scalar(1f32) + (peak * rt::Scalar(0.48f32))));
-            let _e504 = accum;
-            col_2 = (_e504 * (mapped / peak));
+            let _e387 = accum;
+            col_2 = (_e387 * (mapped / peak));
             let white_roll = rt::Scalar(2.2f32).edges(rt::Scalar(5.2f32), peak);
-            let _e510 = col_2;
-            col_2 = _e510.mix_scalar(rt::Vec3::splat_from_scalar(mapped), (white_roll * rt::Scalar(0.8f32)));
+            let _e393 = col_2;
+            col_2 = _e393.mix_scalar(rt::Vec3::splat_from_scalar(mapped), (white_roll * rt::Scalar(0.8f32)));
         }
-        let _e516 = col_2.x();
-        let _e518 = col_2.y();
-        let _e520 = col_2.z();
-        let lum = _e516.max(_e518.max(_e520));
+        let _e399 = col_2.x();
+        let _e401 = col_2.y();
+        let _e403 = col_2.z();
+        let lum = _e399.max(_e401.max(_e403));
         let edge_transparency = rt::Scalar(0.36f32).mix_scalar(rt::Scalar(0.68f32), (rt::Scalar(1f32) - cos1_).powf(rt::Scalar(1.55f32)));
-        let _e530 = direct_trans;
-        let _e543 = tir_energy;
-        alpha = (((edge_transparency - (rt::Scalar(0.12f32) * _e530.clamp(rt::Scalar(0f32), rt::Scalar(1f32)))) + (rt::Scalar(0.52f32) * rt::Scalar(0.16f32).edges(rt::Scalar(0.9f32), lum))) + (rt::Scalar(0.16f32) * _e543.clamp(rt::Scalar(0f32), rt::Scalar(1f32)))).clamp(rt::Scalar(0.28f32), rt::Scalar(0.98f32));
-        let _e554 = col_2;
-        let _e557 = self.u.color_pad;
-        let _e565 = self.u.color_pad.w();
-        col_2 = _e554.mix_scalar(_e557.xyz().powf(rt::Vec3::splat_from_scalar(rt::Scalar(2.2f32))), _e565);
-        let _e567 = self.v_surface_paint(p1_);
-        if rt::Scalar::into_branch_condition(_e567.w().elementwise_gt(rt::Scalar(0.002f32))) {
+        let _e413 = direct_trans;
+        let _e426 = tir_energy;
+        alpha = (((edge_transparency - (rt::Scalar(0.12f32) * _e413.clamp(rt::Scalar(0f32), rt::Scalar(1f32)))) + (rt::Scalar(0.52f32) * rt::Scalar(0.16f32).edges(rt::Scalar(0.9f32), lum))) + (rt::Scalar(0.16f32) * _e426.clamp(rt::Scalar(0f32), rt::Scalar(1f32)))).clamp(rt::Scalar(0.28f32), rt::Scalar(0.98f32));
+        let _e437 = col_2;
+        let _e440 = self.u.color_pad;
+        let _e448 = self.u.color_pad.w();
+        col_2 = _e437.mix_scalar(_e440.xyz().powf(rt::Vec3::splat_from_scalar(rt::Scalar(2.2f32))), _e448);
+        let _e450 = self.v_surface_paint(p1_1);
+        if rt::Scalar::into_branch_condition(_e450.w().elementwise_gt(rt::Scalar(0.002f32))) {
             let lit = (rt::Scalar(0.62f32) + (rt::Scalar(0.38f32) * n1_s.dot(<rt::Vec3<f32>>::from_scalars(rt::Scalar(-0.39900374f32), rt::Scalar(-0.64838105f32), rt::Scalar(0.64838105f32))).clamp(rt::Scalar(0f32), rt::Scalar(1f32))));
-            let enamel = ((_e567.xyz() / rt::Vec3::splat_from_scalar(_e567.w())).powf(rt::Vec3::splat_from_scalar(rt::Scalar(2.2f32))) * lit);
-            let _e591 = col_2;
-            col_2 = _e591.mix_scalar((enamel + (_e266 * _e182).min(rt::Vec3::splat_from_scalar(rt::Scalar(0.6f32)))), _e567.w());
-            let _e599 = alpha;
-            alpha = _e599.mix_scalar(rt::Scalar(1f32), _e567.w());
+            let enamel = ((_e450.xyz() / rt::Vec3::splat_from_scalar(_e450.w())).powf(rt::Vec3::splat_from_scalar(rt::Scalar(2.2f32))) * lit);
+            let _e474 = col_2;
+            col_2 = _e474.mix_scalar((enamel + (_e149 * _e65).min(rt::Vec3::splat_from_scalar(rt::Scalar(0.6f32)))), _e450.w());
+            let _e482 = alpha;
+            alpha = _e482.mix_scalar(rt::Scalar(1f32), _e450.w());
         }
-        let _e603 = eye_mask;
-        if rt::Scalar::into_branch_condition(_e603.elementwise_gt(rt::Scalar(0.001f32))) {
-            let _e607 = eye_color.x();
-            let _e609 = eye_color.y();
-            let _e611 = eye_color.z();
-            let e_peak = _e607.max(_e609.max(_e611));
-            let _e616 = eye_color;
-            let e_mapped = rt::Vec3::splat_from_scalar(rt::Scalar(0f32)).pick((_e616 * ((e_peak / (rt::Scalar(1f32) + (e_peak * rt::Scalar(0.4f32)))) / e_peak)), e_peak.elementwise_gt(rt::Scalar(0.0001f32)));
-            let _e627 = col_2;
-            let _e628 = eye_mask;
-            col_2 = _e627.mix_scalar(e_mapped, _e628);
-            let _e630 = alpha;
-            let _e631 = eye_mask;
-            alpha = _e630.mix_scalar(rt::Scalar(1f32), _e631);
+        let _e486 = eye_mask;
+        if rt::Scalar::into_branch_condition(_e486.elementwise_gt(rt::Scalar(0.001f32))) {
+            let _e490 = eye_color.x();
+            let _e492 = eye_color.y();
+            let _e494 = eye_color.z();
+            let e_peak = _e490.max(_e492.max(_e494));
+            let _e499 = eye_color;
+            let e_mapped = rt::Vec3::splat_from_scalar(rt::Scalar(0f32)).pick((_e499 * ((e_peak / (rt::Scalar(1f32) + (e_peak * rt::Scalar(0.4f32)))) / e_peak)), e_peak.elementwise_gt(rt::Scalar(0.0001f32)));
+            let _e510 = col_2;
+            let _e511 = eye_mask;
+            col_2 = _e510.mix_scalar(e_mapped, _e511);
+            let _e513 = alpha;
+            let _e514 = eye_mask;
+            alpha = _e513.mix_scalar(rt::Scalar(1f32), _e514);
         }
-        let _e634 = col_2;
-        col_2 = _e634.clamp(rt::Vec3::splat_from_scalar(rt::Scalar(0f32)), rt::Vec3::splat_from_scalar(rt::Scalar(1f32))).powf(rt::Vec3::splat_from_scalar(rt::Scalar(0.45454547f32)));
-        let _e643 = col_2;
-        let _e644 = alpha;
-        let _e646 = alpha;
-        return <rt::Vec4<f32>>::new_31((_e643 * _e644), _e646);
+        let _e517 = col_2;
+        col_2 = _e517.clamp(rt::Vec3::splat_from_scalar(rt::Scalar(0f32)), rt::Vec3::splat_from_scalar(rt::Scalar(1f32))).powf(rt::Vec3::splat_from_scalar(rt::Scalar(0.45454547f32)));
+        let _e526 = col_2;
+        let _e527 = alpha;
+        let _e529 = alpha;
+        return <rt::Vec4<f32>>::new_31((_e526 * _e527), _e529);
     }
     #[allow(unused_parens, clippy::all, clippy::pedantic, clippy::nursery)]
     fn v_fs_main(&self, in_: VsOut) -> rt::Vec4<f32> {
@@ -681,13 +703,13 @@ impl Shader {
         let _e11 = self.u.view_col2_;
         let view_1 = <rt::Mat3x3<f32>>::new(_e3.xyz(), _e7.xyz(), _e11.xyz());
         let inv_view_1 = view_1.transpose();
-        let radius_2 = self.u.box_min_radius.w();
+        let radius_3 = self.u.box_min_radius.w();
         let _e21 = self.u.pivot_bottomy;
-        let pivot_2 = _e21.xyz();
+        let pivot_3 = _e21.xyz();
         let pixel_size_1 = self.u.voxel_pix_cap.z();
         let _e29 = self.u.color_pad;
         let color = _e29.xyz();
-        let screen_xy_1 = (<rt::Vec2<f32>>::from_scalars(in_.gen_v_ndc.x(), (-in_.gen_v_ndc.y())) * radius_2);
+        let screen_xy_1 = (<rt::Vec2<f32>>::from_scalars(in_.gen_v_ndc.x(), (-in_.gen_v_ndc.y())) * radius_3);
         let max_c = color.x().max(color.y().max(color.z()));
         let min_c = color.x().min(color.y().min(color.z()));
         let sat = rt::Scalar(0f32).pick(((max_c - min_c) / max_c), max_c.elementwise_gt(rt::Scalar(0.001f32)));
@@ -695,7 +717,7 @@ impl Shader {
         let jewel_tint_3 = <rt::Vec3<f32>>::from_scalars(rt::Scalar(0.88f32), rt::Scalar(0.94f32), rt::Scalar(0.97f32)).mix_scalar(pure_hue, (sat * rt::Scalar(1.08f32)).clamp(rt::Scalar(0f32), rt::Scalar(1f32)));
         let trans_color = rt::Vec3::splat_from_scalar(rt::Scalar(0.97f32)).mix_scalar(jewel_tint_3, (sat * rt::Scalar(0.88f32)).clamp(rt::Scalar(0f32), rt::Scalar(1f32)));
         let absorb_sigma_1 = (((-trans_color.max(rt::Vec3::splat_from_scalar(rt::Scalar(0.12f32))).log()) * rt::Scalar(0.62f32)) + rt::Vec3::splat_from_scalar(rt::Scalar(0.08f32)));
-        let probe_pos = (pivot_2 + (inv_view_1 * <rt::Vec3<f32>>::new_21(screen_xy_1, rt::Scalar(0f32))));
+        let probe_pos = (pivot_3 + (inv_view_1 * <rt::Vec3<f32>>::new_21(screen_xy_1, rt::Scalar(0f32))));
         let _e95 = self.v_map_sdf(probe_pos);
         let edge_dist = _e95.abs();
         if rt::Scalar::into_branch_condition(edge_dist.elementwise_lt((pixel_size_1 * rt::Scalar(1.2f32)))) {

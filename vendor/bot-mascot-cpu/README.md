@@ -9,3 +9,7 @@ On updates, from `crates/bot-mascot-render/src`:
 - Compare `coat.rs` with the fluffy shader and renderer. It rasterizes matte triangles and fluffy strands with four coverage samples per pixel. Motion skips shells and distant hairs and draws half as many wider, shorter strands.
 - Follow [the generator](generate/README.md) for glass and metal. Check `lens.rs` against the bindings, texture sampling and surface placement. The generated shaders keep the original ray march at rest but smooth the outline in both modes.
 - Refresh [the reference images](../../crates/rho-ui-mascot) and compare the actual pictures before updating tolerances. No GPU code or translation tools run in an application build.
+
+When an editor reuses a still, only the colours change. `coat.rs` saves the nearest triangle IDs at the four sample positions but no depths. The glass and metal generator splits the initial intersection and normal out of `trace_ray`; `lens.rs` keeps one normal and depth per ray, including misses. Its lookup order depends only on the fixed volume, view, pixel grid and edge test. Don't move colour-dependent work into these passes or change which rays are traced based on a colour. Moving pictures always compute fresh coverage and intersections.
+
+For metal and glass, `lens.rs` bounds the ray scan by projecting occupied strips of the baked field. A trilinear sample cannot hit without a nonnegative corner, and each strip includes the adjoining cells. `coat.rs` clips triangle bounds as integers: inside the nonnegative raster, truncation is floor.
