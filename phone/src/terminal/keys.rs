@@ -21,6 +21,8 @@ pub(super) fn keyboard(
     shell: Arc<Terminal>,
     focused: Signal<bool>,
     preedit: Signal<String>,
+    attached: Signal<bool>,
+    connection: impl Fn() -> Option<&'static str> + Copy + 'static,
 ) -> impl IntoElement {
     let keys = Keys {
         shell: stored(shell),
@@ -28,6 +30,12 @@ pub(super) fn keyboard(
         composing: signal(false),
     };
     let editor = element_ref();
+    effect(move || {
+        if !attached.get() {
+            keys.ctrl.set(false);
+            preedit.set(String::new());
+        }
+    });
     let value = signal(String::new());
     effect(move || {
         if focused.get() {
@@ -71,14 +79,16 @@ pub(super) fn keyboard(
                 .on_blur(move || focused.set(false))
                 .on_composition_change(move |edit: &Composition| {
                     keys.composing.set(edit.composing);
-                    preedit.set(edit.text.clone());
+                    if attached.get_untracked() {
+                        preedit.set(edit.text.clone());
+                    }
                 })
                 // NSH reports a commit before composition ends. KeyPress, by
                 // contrast, also sees the individual edits of the marked text.
                 .value(value)
                 .on_change(move |text: &str| {
                     value.with_untracked(|previous| {
-                        if !previous.starts_with(text) {
+                        if attached.get_untracked() && !previous.starts_with(text) {
                             keys.type_text(text.strip_prefix(previous).unwrap_or(text));
                         }
                     });
@@ -93,11 +103,37 @@ pub(super) fn keyboard(
                 .paste_behavior(PasteBehavior::Report)
                 .paste_max_size(0)
                 .on_paste(move |event: &PasteEvent| {
+                    if !keys.shell.get().attached() {
+                        return;
+                    }
                     let text = event.text.clone();
                     spawn(async move { keys.paste(text).await });
                 }),
         )
-        .child(when(move || focused.get(), move || keys.row()))
+        .child(when(
+            move || focused.get() && attached.get(),
+            move || keys.row(),
+        ))
+        .child(dynamic(move || {
+            if attached.get() {
+                return None;
+            }
+            let notice = view()
+                .h(px(48.))
+                .bg(chrome)
+                .items_center()
+                .justify_center()
+                .child(
+                    text(connection().unwrap_or("Connection lost"))
+                        .text_size(BODY)
+                        .text_color(ink),
+                );
+            Some(if focused.get() {
+                notice
+            } else {
+                notice.absolute().bottom_0().left_0().right_0()
+            })
+        }))
 }
 
 impl Keys {
@@ -129,6 +165,7 @@ impl Keys {
             return;
         }
         let shell = self.shell.get();
+        let Some(write) = shell.writer() else { return };
         let bracketed = shell.bracketed_paste();
         if text.contains(['\r', '\n']) && !bracketed {
             let answer = alert_dialog()
@@ -144,11 +181,9 @@ impl Keys {
         }
         self.ctrl.set(false);
         if bracketed {
-            shell.write(
-                format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes(),
-            );
+            write(format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes());
         } else {
-            shell.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+            write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
         }
     }
 

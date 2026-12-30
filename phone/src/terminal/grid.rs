@@ -44,14 +44,17 @@ pub(super) fn screen(
     shell: Arc<Terminal>,
     focused: Signal<bool>,
     preedit: Signal<String>,
+    attached: Signal<bool>,
 ) -> impl IntoElement {
     let mut changes = shell.changes();
+    attached.set(shell.attached());
     let shell = stored(shell);
     let frame = signal(0u64);
     let redraw = move || frame.update(|v| *v += 1);
     spawn(async move {
         while changes.changed().await.is_ok() {
             let _ = next_frame().await;
+            attached.set(shell.get().attached());
             redraw();
         }
     });
@@ -84,7 +87,7 @@ pub(super) fn screen(
         .on_press(move || {
             if shell.get().screen(|s| s.selection.take().is_some()) {
                 redraw()
-            } else if !shell.get().ended() {
+            } else if shell.get().attached() {
                 focused.set(true);
             }
         })
@@ -153,9 +156,7 @@ pub(super) fn screen(
                 .py_2()
                 .on_press(move || {
                     if let Some(text) = shell.get().screen(|s| s.selection_to_string()) {
-                        spawn(async move {
-                            let _ = set_clipboard_text(text).await;
-                        });
+                        drop(set_clipboard_text(text));
                     }
                     shell.get().screen(|s| s.selection = None);
                     redraw();

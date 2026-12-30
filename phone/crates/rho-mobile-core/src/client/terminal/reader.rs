@@ -1,4 +1,4 @@
-use super::{lock, Dimensions, HostShell, KeptShell, Processor, Terminal, WriteLease};
+use super::{lock, Arc, Dimensions, HostShell, KeptShell, Processor, Terminal, WriteLease};
 
 impl Terminal {
     pub(super) async fn follow(&self, first: Option<(HostShell, WriteLease)>) {
@@ -61,7 +61,10 @@ impl Terminal {
             );
         }
         *lock(&self.control) = Some(shell.control);
-        *lock(&self.input) = Some(shell.input.clone());
+        if window.is_some() {
+            *lock(&self.input) = Some(Arc::new(shell.input.clone()));
+            self.changed.send_replace(());
+        }
         loop {
             let next = if let Some(deadline) = parser.sync_timeout().sync_timeout() {
                 tokio::time::timeout_at(deadline.into(), shell.output.recv_at()).await
@@ -120,6 +123,7 @@ impl Terminal {
         }
         lock(&self.control).take();
         lock(&self.input).take();
+        self.changed.send_replace(());
         shell.ended.wait().await.is_ok()
     }
 }
