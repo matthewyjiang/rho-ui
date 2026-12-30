@@ -962,12 +962,16 @@ mod tests {
         assert_eq!(machine.steer_texts("atlas"), ["wait"]);
         app.clear("id:composer")?;
         app.wait(Duration::from_millis(350))?;
+        let removal = rho_mobile_core::Answers::QueueRemovals;
+        machine.hold(removal);
         app.press("id:send")?;
         app.wait_for("label:Send")?;
+        wait_for_request(&mut app, &machine, removal);
         app.type_text("id:composer", "My draft")?;
         app.set_environment("background", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Background
         })?;
+        machine.release(removal);
         wait_for_followers(&mut app, &machine, "atlas", 0);
         app.set_environment("foreground", |e| {
             e.lifecycle = nsh_core::platform::Lifecycle::Active
