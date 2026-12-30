@@ -12,13 +12,13 @@ tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-nsh-extra = { version = "=0.11.1", features = ["camera"] }
+nsh-extra = { version = "=0.12.0", features = ["camera"] }
 url = "2"
 chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tokio = { version = "1", features = ["rt", "sync"] }
-nsh-core = { version = "0.11.1", features = ["svg"] }
-nsh-base = "0.11.1"
+nsh-core = { version = "0.12.0", features = ["svg"] }
+nsh-base = "0.12.0"
 env_logger = "0.11"
 log = "0.4"
 rho-mobile-core = { path = "crates/rho-mobile-core" }
@@ -29,7 +29,7 @@ rho-ui-mascot = { path = "../crates/rho-ui-mascot" }
 jni = "0.21"
 # A direct dependency replaces NSH's Rust host defaults. Keep the same set,
 # including websocket, which initializes Android's TLS verifier.
-nsh-platform-android = { version = "=0.11.1", default-features = false, features = [
+nsh-platform-android = { version = "=0.12.0", default-features = false, features = [
     "shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor",
     "term", "websocket", "updater", "svg",
 ] }
@@ -40,13 +40,13 @@ tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.11.1", default-features = false, features = ["svg", "net"] }
+nsh-platform-linux = { version = "0.12.0", default-features = false, features = ["svg", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.11.1", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "0.12.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["svg", "net"] }
+nsh-platform-windows = { version = "0.12.0", default-features = false, features = ["svg", "net"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 async-channel = "2"
@@ -55,8 +55,8 @@ yasna = "0.6"
 rho-protocol.workspace = true
 zeroize = "1"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
-nsh-extra = { version = "=0.11.1", features = ["push"] }
-nsh-platform-ios = { version = "=0.11.1", default-features = false }
+nsh-extra = { version = "=0.12.0", features = ["push"] }
+nsh-platform-ios = { version = "=0.12.0", default-features = false }
 block2 = "0.6"
 core-foundation = "0.10"
 dispatch2 = "0.3"
@@ -83,8 +83,8 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 rho-mobile-core = { path = "crates/rho-mobile-core", features = ["test-support"] }
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }
-nsh-engine = { version = "0.11.1", default-features = false }
-nsh-testing = { version = "0.11.1", default-features = false }
+nsh-engine = { version = "0.12.0", default-features = false }
+nsh-testing = { version = "0.12.0", default-features = false }
 sha2 = "0.11"
 
 [workspace.package]

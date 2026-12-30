@@ -439,7 +439,8 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
                     nsh_base::input()
                         .element_ref(&editor)
                         .test_id("pair-code")
-                        .label("Pairing code")
+                        // Android already reads the placeholder as the field name.
+                        .when(os() != Os::Android, |field| field.label("Pairing code"))
                         .placeholder("Pairing code")
                         .placeholder_color(|| color(quiet()))
                         .masked(true)

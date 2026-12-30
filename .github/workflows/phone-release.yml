@@ -78,13 +78,13 @@ jobs:
           install_args: rust
           working_directory: phone
           cache: false
-      - name: Install NSH 0.11.1 and Android NDK
+      - name: Install NSH 0.12.0 and Android NDK
         run: |
           cd "$RUNNER_TEMP" || exit 1
-          base=https://github.com/longbridge/nsh/releases/download/v0.11.1
+          base=https://github.com/longbridge/nsh/releases/download/v0.12.0
           curl -fsSL --retry 3 -O "$base/nsh-linux-x86_64.tar.gz" -O "$base/nsh-android.tar.gz"
-          echo '2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5  nsh-linux-x86_64.tar.gz' | sha256sum -c
-          echo '551749d79b656a8e786e6e30d475a055b6c01798676589b17dfd4e08494f8f89  nsh-android.tar.gz' | sha256sum -c
+          echo '51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0  nsh-linux-x86_64.tar.gz' | sha256sum -c
+          echo '85c901d5de71bb87174be1cb613e275cbae41036c19d3d84cb9bb280d581a3dc  nsh-android.tar.gz' | sha256sum -c
           tar xzf nsh-linux-x86_64.tar.gz
           tar xzf nsh-android.tar.gz
           echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
