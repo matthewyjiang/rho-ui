@@ -9,7 +9,7 @@ use crate::{
     session::Open,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_base::{MarkdownOptions, TextViewLinkPressEvent, button, text_view, theme};
+use nsh_base::{MarkdownOptions, TextViewLinkPressEvent, button, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 use rho_mobile_core::{
     Align, ButtonVariant, ImageFit, ImageRef, ImageSize, Justify, SurfaceButton, SurfaceNode,
@@ -24,8 +24,7 @@ pub(super) fn draw(
 ) -> AnyElement {
     let child = |node| draw(open, node, press.clone(), busy);
     match node {
-        SurfaceNode::Text { text, caption } => text_view()
-            .markdown(text)
+        SurfaceNode::Text { text, caption } => crate::transcript::markdown_view(text)
             .options(MarkdownOptions {
                 images: false,
                 html: false,
