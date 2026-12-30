@@ -60,10 +60,13 @@ impl Live {
         live.registration.listen(live);
         let owner = Owner::current();
         let away = stored(None::<Spawned<()>>);
+        let previous = stored(None);
         #[cfg(target_os = "ios")]
         let hold = stored(None);
         effect(move || {
             let state = lifecycle();
+            let online = network().online();
+            let last = previous.with(|slot| slot.replace((state, online)));
             let client = live.client.get();
             client.set_focus(if state == Lifecycle::Active {
                 Focus::Focused
@@ -92,6 +95,14 @@ impl Live {
                         background::finish(task);
                     }
                     client.resume_now();
+                    client.retry_waiting();
+                }
+                Lifecycle::Active
+                    if last.is_some_and(|(prior, was_online)| {
+                        prior != Lifecycle::Active || (online && !was_online)
+                    }) =>
+                {
+                    client.retry_waiting()
                 }
                 _ => (),
             });

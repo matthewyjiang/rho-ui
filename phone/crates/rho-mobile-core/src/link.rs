@@ -4,7 +4,7 @@
 //! socket when it goes to the background ([`crate::Client::suspend`]) and
 //! dials again when it comes back ([`crate::Client::resume_now`]). In
 //! between, a connection that drops, or stalls on its heartbeat, is cut
-//! and dialed again, as each try ends; nothing keeps a stalled link alive
+//! and dialed again, with growing pauses; nothing keeps a stalled link alive
 //! beside a fresh one. A connection that gets through attaches the open
 //! sessions again, each from its cursor, before it reads the job list.
 //!
@@ -13,27 +13,30 @@
 //!     │                  │stall                │
 //!     │failed/15 s       ▼                     │failed
 //!     ▼              Stalled ──▶ Reconnecting  ▼
-//!  Failed ◀────────────────────────────── Failed
+//!  Failed ──network recovers──▶ Connected     Failed
 //! ```
 
 use std::{sync::Arc, time::Duration};
 
 use rho_ui_core::{
-    Circumstances, ConnectionFailure, Daemon, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget,
-    Redial, CONNECT_TIMEOUT, REDIAL_WAIT,
+    Circumstances, ConnectionFailure, Daemon, DaemonError, DaemonEvent, DaemonEvents, Redial,
+    CONNECT_TIMEOUT, REDIAL_WAIT,
 };
-use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+use tokio::{
+    sync::{mpsc, Notify},
+    task::JoinHandle,
+    time::{sleep_until, Instant},
+};
 
 use crate::{
     client::{Inner, MachineLink},
     event::ConnectionState,
 };
 
-/// How long a first connect, or one the app asked for on resuming, keeps
-/// starting tries at a machine the network can't reach before it says so:
+/// How long a first connect, or one the app asked for on resuming, waits
+/// before showing the network error while it keeps trying:
 /// rho-ui-core's [`CONNECT_TIMEOUT`] for one try, as the plan's 15 s, here
-/// for all of them. A try under way then runs to its end. A redial after
-/// a connection dropped keeps on while the network fails it.
+/// for all of them.
 pub(crate) const FIRST_CONNECT_DEADLINE: Duration = CONNECT_TIMEOUT;
 
 /// How a machine is dialed: rho-ui-core's [`REDIAL_WAIT`] and
@@ -95,7 +98,7 @@ pub(crate) async fn drive(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let deadline = first.then(|| Instant::now() + timing.first_connect);
         let dialed = tokio::select! {
-            dialed = dial(&machine.target, timing.redial_wait, deadline) => dialed,
+            dialed = dial(&machine, timing.redial_wait, deadline) => dialed,
             command = commands.recv() => match command {
                 None => return,
                 Some(Command::ResumeNow) => {
@@ -153,34 +156,50 @@ async fn suspended(machine: &MachineLink, commands: &mut mpsc::UnboundedReceiver
     }
 }
 
-/// Connects to `target`, trying again as each try ends, at most every
-/// `wait`, while the network fails it (rho-ui-core's [`Redial::Again`]).
-/// It always tries once, and starts no try after `deadline`, if any: a try
-/// under way then runs to its end, so a slow handshake that would get
-/// through does. Any other failure ends it.
-///
-/// Each try is as bounded as rho-ui-core makes it: reaching the bridge by
-/// [`CONNECT_TIMEOUT`], its name lookup and handshake by their deadlines,
-/// and the machine info a hello without it asks for after the handshake, as
-/// rho-ui's desktop relies on.
+/// A phone in use should wait at most one connect timeout for a bridge
+/// that comes back without a route change, not the desktop's three minutes.
 async fn dial(
-    target: &DaemonTarget,
-    wait: Duration,
-    deadline: Option<Instant>,
+    machine: &MachineLink,
+    minimum: Duration,
+    mut deadline: Option<Instant>,
 ) -> Result<(Daemon, DaemonEvents), DaemonError> {
-    loop {
-        // Counts from now, while the try runs.
-        let next = Instant::now() + wait;
-        let error = match Daemon::connect_running(target.clone()).await {
-            Err(error) if error.redial() == Redial::Again => error,
-            // No stalled link is kept beside a fresh one, so there is none
-            // to cut.
-            dialed => return dialed,
-        };
-        tokio::time::sleep_until(deadline.map_or(next, |deadline| next.min(deadline))).await;
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(error);
+    let mut wait = minimum;
+    let mut began = Instant::now();
+    let mut dialed = Daemon::connect_running(machine.target.clone()).await;
+    while let Err(error) = &dialed {
+        if error.redial() != Redial::Again {
+            break;
         }
+        let delay = wait;
+        wait = (wait * 2).min(CONNECT_TIMEOUT);
+        let next = async {
+            pause(&machine.retry, began, minimum, delay).await;
+            began = Instant::now();
+            Daemon::connect_running(machine.target.clone()).await
+        };
+        tokio::pin!(next);
+        dialed = if let Some(until) = deadline {
+            tokio::select! {
+                result = &mut next => result,
+                () = sleep_until(until) => {
+                    let failure = ConnectionFailure::of(error, Circumstances::default());
+                    machine.set_state(ConnectionState::Failed { failure });
+                    deadline = None;
+                    next.await
+                }
+            }
+        } else {
+            next.await
+        };
+    }
+    dialed
+}
+
+/// Repeated changes of route can't start more than one try per second.
+async fn pause(retry: &Notify, began: Instant, minimum: Duration, wait: Duration) {
+    tokio::select! {
+        () = retry.notified() => sleep_until(began + minimum).await,
+        () = sleep_until(began + wait) => (),
     }
 }
 
@@ -239,33 +258,24 @@ impl Drop for Aborting {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{BridgeAddress, BridgeTarget};
-
     use super::*;
 
-    /// A first connect to a machine that never answers gives up at
-    /// [`FIRST_CONNECT_DEADLINE`], on the client's clock, which a paused
-    /// runtime moves at once: the tries themselves run on rho-ui-core's
-    /// I/O runtime, in real time.
+    /// Route changes shorten this pause, never the next, and can't defeat
+    /// the minimum spacing if the route flaps.
     #[tokio::test(start_paused = true)]
-    async fn a_first_connect_gives_up_after_its_deadline() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let port = closed.local_addr().expect("an address").port();
-        drop(closed);
-        let token = format!("rho_daemon_{}", "0a".repeat(32));
-        let target = DaemonTarget::Bridge(BridgeTarget::with_token(
-            BridgeAddress::parse(&format!("ws://127.0.0.1:{port}/ws")).expect("an address"),
-            token.parse().expect("a token"),
-        ));
-        let started = Instant::now();
-        let dialed = dial(&target, REDIAL_WAIT, Some(started + FIRST_CONNECT_DEADLINE)).await;
-        assert!(
-            dialed
-                .as_ref()
-                .is_err_and(|error| error.redial() == Redial::Again),
-            "{:?}",
-            dialed.map(|(daemon, _)| daemon)
-        );
-        assert_eq!(started.elapsed(), FIRST_CONNECT_DEADLINE);
+    async fn a_returning_route_wakes_only_the_current_wait() {
+        let retry = Notify::new();
+        for (signal, elapsed) in [(Some(3), 3), (Some(0), 1), (None, 8)] {
+            let began = Instant::now();
+            let wake = async {
+                if let Some(seconds) = signal {
+                    tokio::time::advance(Duration::from_secs(seconds)).await;
+                    retry.notify_waiters();
+                    retry.notify_waiters();
+                }
+            };
+            tokio::join!(biased; pause(&retry, began, REDIAL_WAIT, Duration::from_secs(8)), wake);
+            assert_eq!(began.elapsed(), Duration::from_secs(elapsed));
+        }
     }
 }
