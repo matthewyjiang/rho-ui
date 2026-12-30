@@ -292,6 +292,7 @@ impl Back {
         };
         let mut there = there.into_iter();
         let mut gone = Vec::new();
+        let about = rho_ui_core::chat::quote(prompt.about()).cloned();
         let (text, mut attachments) = prompt.into_parts();
         attachments.retain(|attachment| {
             if sent_path(attachment).is_none() || there.next().unwrap_or(true) {
@@ -303,7 +304,10 @@ impl Back {
             false
         });
         Self {
-            prompt: Prompt::new(text, attachments),
+            prompt: match about {
+                Some(about) => Prompt::new(text, attachments).with_about(about),
+                None => Prompt::new(text, attachments),
+            },
             gone,
         }
     }

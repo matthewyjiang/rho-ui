@@ -25,6 +25,10 @@
 mod ahead;
 mod answered;
 pub(crate) mod chat;
+mod emoji_picker;
+mod message_actions;
+pub(crate) use message_actions::ChatAction;
+type MessageHandler = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 mod child_card;
 pub(crate) mod find;
 mod finished;
@@ -369,7 +373,7 @@ pub(crate) fn code_actions(
 /// and the time it `arrived`. Both show once `reach`'s row is reached for, and
 /// while the menu is open, as it has the keyboard then.
 fn more(
-    kind: &str,
+    (kind, controls): (&str, Option<message_actions::Controls>),
     ix: Ix,
     reach: &Reach,
     copy_text: &CopyText,
@@ -378,29 +382,48 @@ fn more(
     cx: &App,
 ) -> OnReach {
     let copy_text = Rc::clone(copy_text);
+    let page = controls.as_ref().is_some_and(|c| c.room == Room::Page);
+    let newest = controls.as_ref().is_some_and(|c| c.newest);
+    let (id, buttons) = controls.map(|c| (c.id, c.buttons)).unzip();
     let button = Button::new(SharedString::from(format!("{kind}-{ix}-menu")))
         .ghost()
         .xsmall()
-        .icon(Lucide::Ellipsis)
+        .when(page, |b| {
+            b.min_w(crate::design::FINGER)
+                .min_h(crate::design::FINGER)
+                .rounded(crate::design::FINGER / 2.)
+        })
+        .icon(Icon::new(Lucide::Ellipsis).text_color(cx.theme().muted_foreground))
         .accessibility_label("More")
         .tooltip("More")
         .dropdown_menu(move |menu, _, _| {
             let copy_text = Rc::clone(&copy_text);
-            let copy = PopupMenuItem::new("Copy")
+            let copy = PopupMenuItem::new(if id.is_some() { "Copy text" } else { "Copy" })
                 .icon(Lucide::Copy)
                 .on_click(move |_, _, cx| {
                     let text = copy_text(ix, cx);
                     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
                 });
-            let menu = menu.item(copy);
+            let menu = menu.item(copy).when_some(id.clone(), |menu, id| {
+                menu.item(
+                    PopupMenuItem::new("Copy message ID")
+                        .icon(Lucide::Hash)
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                        }),
+                )
+            });
             match &moves {
                 Some(moves) => moves.add_to(menu),
                 None => menu,
             }
         });
     let time = arrived.map(|at| time_label(format!("{kind}-{ix}-time"), at, cx));
-    let shown = h_flex().gap(space::SIBLING).child(button).children(time);
-    OnReach::new(format!("{kind}-{ix}-more"), reach, shown)
+    let shown = h_flex()
+        .children(buttons)
+        .child(button)
+        .children(time.map(|t| div().ml(space::SIBLING).child(t)));
+    OnReach::new(format!("{kind}-{ix}-more"), reach, shown).when(newest, OnReach::newest)
 }
 
 /// A time as the messages show it, small and faint; it says it in full on its
@@ -442,6 +465,10 @@ pub(crate) type CopyText = Rc<dyn Fn(Ix, &App) -> SharedString>;
 /// session view opens, and `moves` for a message's moves along the
 /// session's tree.
 pub(crate) struct Handlers {
+    pub(crate) bot_name: Option<SharedString>,
+    pub(crate) session: rho_ui_core::SessionId,
+    pub(crate) chat: rho_ui_core::chat::Chat,
+    pub(crate) message: MessageHandler,
     pub(crate) act: ActionHandler,
     pub(crate) open: link::OpenHandler,
     pub(crate) copy_text: CopyText,
@@ -602,6 +629,7 @@ pub(crate) struct Transcript {
     /// model Retry hands off to.
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
+    pub(crate) reactions: rho_ui_core::chat::Marks,
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
     sending: HashMap<String, bool>,
@@ -679,6 +707,7 @@ impl Transcript {
             providers: Rc::from([]),
             latest_handoff: None,
             retry: None,
+            reactions: rho_ui_core::chat::Marks::default(),
             chat: None,
             sending: HashMap::new(),
             arrivals: Vec::new(),
@@ -1110,11 +1139,6 @@ impl Transcript {
             .collect();
         let added = self.items.borrow_mut().extend(counts);
         self.splice(added, cx);
-        if live {
-            for ix in seen_entries..entries.len() {
-                self.reacted(ix, entries, cx);
-            }
-        }
         let known = self.clock.turns();
         let turns = self.timeline.turns().len();
         if turns > known {
@@ -1247,7 +1271,6 @@ impl Transcript {
             self.open_views(ix, entries, cx);
         }
         if let Some(row) = self.timeline.row_of(ix) {
-            self.reacted(ix, entries, cx);
             self.remeasure(row..row + 1, cx);
             // One that grows moves no line.
             if !matches!(entries[ix], Entry::Agent(_) | Entry::Thought(_)) {
@@ -1945,7 +1968,6 @@ impl Transcript {
                     div().into_any_element()
                 }
                 message => {
-                    let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
                         offer: offer.as_ref(),
@@ -1953,7 +1975,7 @@ impl Transcript {
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
-                        attachments,
+                        attachments: self.attachments.get(*entry).map_or(&[][..], Vec::as_slice),
                         search: &self.find,
                         pictures: &self.pictures,
                         links: &self.links,
@@ -1961,11 +1983,18 @@ impl Transcript {
                         room,
                         gap: self.button_gap(),
                     };
-                    let text = &handlers.copy_text;
                     let reactions =
-                        self.render_reaction(*entry, entries, window, MessageAlignment::Start, cx);
+                        self.render_reaction(*entry, window, MessageAlignment::Start, cx);
                     let ix = self.ix(*entry);
-                    let row = render_message(message, ix, &shown, reactions, text, cx);
+                    let row = render_message(
+                        message,
+                        ix,
+                        &shown,
+                        reactions,
+                        self.controls(ix, entries, handlers, room),
+                        handlers,
+                        cx,
+                    );
                     self.with_entrance(message, row, cx)
                 }
             },
@@ -2013,7 +2042,7 @@ impl Transcript {
     /// Markdown.
     pub(crate) fn copied(&self, ix: Ix, entries: &[Entry]) -> Option<String> {
         match entries.get(self.names.now(ix)?)? {
-            Entry::User(message) => Some(message.text().to_owned()),
+            Entry::User(message) => Some(message.words().to_owned()),
             Entry::Agent(message) => Some(message.text().to_owned()),
             Entry::Notice(notice) => answered::copied(notice),
             entry => chat::post(entry).map(|post| self.posted(post)),
@@ -2357,7 +2386,7 @@ fn reply_part(
     };
     let more = holds.then(|| {
         let moves = offer.and_then(MenuMoves::of_reply);
-        more("reply", ix, &reach, copy_text, moves, arrived, cx)
+        more(("reply", None), ix, &reach, copy_text, moves, arrived, cx)
     });
     if room == Room::Page {
         let row = v_flex()
@@ -2417,16 +2446,24 @@ fn reach_line(more: OnReach) -> gpui_kit::Div {
 fn user_bubble(
     ix: Ix,
     message: &UserMessage,
-    (bubble, switcher): (Bubble, Option<AnyElement>),
-    offer: Option<&Offer<'_>>,
+    (bubble, switcher): (AnyElement, Option<AnyElement>),
+    controls: Option<message_actions::Controls>,
     copy_text: &CopyText,
     shown: &Shown<'_>,
     cx: &App,
 ) -> AnyElement {
     let reach = Reach::new(MESSAGE_GROUP);
-    let moves = offer.and_then(MenuMoves::of_prompt);
-    let more = more("user", ix, &reach, copy_text, moves, message.arrived(), cx);
-    let said = (bubble.into_any_element(), switcher);
+    let moves = shown.offer.and_then(MenuMoves::of_prompt);
+    let more = more(
+        ("user", controls),
+        ix,
+        &reach,
+        copy_text,
+        moves,
+        message.arrived(),
+        cx,
+    );
+    let said = (bubble, switcher);
     own_row(
         format!("user-{ix}").into(),
         reach,
@@ -2465,6 +2502,31 @@ fn own_row(
     reach.row(id, row.w_full()).into_any_element()
 }
 
+fn message_attachments(
+    ix: Ix,
+    attachments: &[Preview],
+    reactions: &mut Option<BubbleReactions>,
+) -> (Option<gpui_kit::Div>, Option<gpui_kit::Div>) {
+    let mut cell = |n, preview: &Preview, card| {
+        let tile = attachment_cell(ix, n, preview, card);
+        match reactions.take() {
+            Some(mark) => div().relative().child(tile).child(mark).into_any_element(),
+            None => tile,
+        }
+    };
+    let numbered = || attachments.iter().enumerate();
+    let images = attachment_row(numbered().filter_map(|(n, preview)| {
+        let tile = preview.image()?.tile(IMAGE_HEIGHT);
+        Some(cell(n, preview, tile))
+    }));
+    let files = attachment_row(
+        numbered()
+            .filter(|(_, preview)| preview.image().is_none())
+            .map(|(n, preview)| cell(n, preview, preview.card())),
+    );
+    (images, files)
+}
+
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
 /// session's tree; `copy_text` is what its Copy takes. Tool calls and thoughts
@@ -2474,7 +2536,8 @@ fn render_message(
     ix: Ix,
     shown: &Shown<'_>,
     mut reactions: Option<BubbleReactions>,
-    copy_text: &CopyText,
+    controls: Option<message_actions::Controls>,
+    handlers: &Handlers,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2489,6 +2552,7 @@ fn render_message(
         room,
         ..
     } = *shown;
+    let copy_text = &handlers.copy_text;
     let key = ElementId::Name(format!("row-{ix}").into());
     match entry {
         Entry::User(message) => {
@@ -2496,35 +2560,24 @@ fn render_message(
             // row, then the file chips on the next: one height to a row.
             // IDs number the attachments in the order they were sent.
             let raised = reactions.is_some();
-            let mut cell = |n, preview: &Preview, card| {
-                let tile = attachment_cell(ix, n, preview, card);
-                match reactions.take() {
-                    Some(mark) => div().relative().child(tile).child(mark).into_any_element(),
-                    None => tile,
-                }
-            };
-            let numbered = || attachments.iter().enumerate();
-            let images = attachment_row(numbered().filter_map(|(n, preview)| {
-                let tile = preview.image()?.tile(IMAGE_HEIGHT);
-                Some(cell(n, preview, tile))
-            }));
-            let files = attachment_row(
-                numbered()
-                    .filter(|(_, preview)| preview.image().is_none())
-                    .map(|(n, preview)| cell(n, preview, preview.card())),
-            );
-            let text = text.map(|text| {
-                Bubble::new().with_variant(BubbleVariant::Muted).child(
-                    div()
-                        .id(SharedString::from(format!("user-{ix}")))
-                        .test_support()
-                        .child(wide_tables::draw_in_bubble(
-                            message_text(text, ix.now, None, pictures, links, search),
-                            text,
-                            message_style(small_text(cx), cx),
-                            cx,
-                        )),
-                )
+            let (images, files) = message_attachments(ix, attachments, &mut reactions);
+            let quote = rho_ui_core::chat::quote(message.about())
+                .map(|a| message_actions::quote(ix, a, handlers, cx));
+            let text = (text.is_some() || quote.is_some()).then(|| {
+                Bubble::new()
+                    .with_variant(BubbleVariant::Muted)
+                    .children(quote)
+                    .children(text.map(|text| {
+                        div()
+                            .id(SharedString::from(format!("user-{ix}")))
+                            .test_support()
+                            .child(wide_tables::draw_in_bubble(
+                                message_text(text, ix.now, None, pictures, links, search),
+                                text,
+                                message_style(small_text(cx), cx),
+                                cx,
+                            ))
+                    }))
             });
             let mut switcher = offer.and_then(|offer| {
                 offer
@@ -2532,10 +2585,27 @@ fn render_message(
                     .version
                     .map(|version| moves::switcher(ix, version, offer, cx))
             });
-            let text = text.map(|bubble| {
-                let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
+            let mut images = images;
+            let mut files = files;
+            let body = text
+                .map(|bubble| {
+                    bubble
+                        .when_some(reactions.take(), Bubble::reactions)
+                        .into_any_element()
+                })
+                .or_else(|| {
+                    controls.as_ref()?;
+                    Some(
+                        v_flex()
+                            .items_end()
+                            .children(images.take())
+                            .children(files.take())
+                            .into_any_element(),
+                    )
+                });
+            let text = body.map(|bubble| {
                 let under = (room == Room::Page).then(|| switcher.take()).flatten();
-                user_bubble(ix, message, (bubble, under), offer, copy_text, shown, cx)
+                user_bubble(ix, message, (bubble, under), controls, copy_text, shown, cx)
             });
             let content = MessageContent::new()
                 .children(images)

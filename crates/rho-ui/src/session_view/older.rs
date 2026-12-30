@@ -168,6 +168,7 @@ impl SessionView {
                     if let Some(messages) = &mut self.messages {
                         messages.entries_moved(added);
                     }
+                    self.sync_marks(cx);
                     self.sync_messages(cx);
                     self.surfaces.sync(&mut self.session, window, cx);
                     // Who wrote the page's messages, for what they offer.

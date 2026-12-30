@@ -323,6 +323,9 @@ impl SessionView {
             }
         }
         for message in listed {
+            if rho_ui_core::chat::is_reaction(message.about.as_deref()) {
+                continue;
+            }
             let from_person = rho_ui_core::told::from_person(message.from.as_ref());
             if let Some(known) = queued.get_mut(&message.turn) {
                 known.from_person = from_person;
@@ -341,7 +344,7 @@ impl SessionView {
                 if !whole {
                     // It may be another client's that starts the same.
                     let sent = Some(Rc::clone(&sent.prompt));
-                    Self::read_whole(&self.daemon, self.session.id(), &message.turn, sent, cx);
+                    Self::read_whole(&self.daemon, self.session.id(), message, sent, cx);
                 }
                 sent.turn = Some(message.turn.clone());
                 Queued {
@@ -351,7 +354,7 @@ impl SessionView {
                     attached: 0,
                 }
             } else if let Some(prompt) = Self::upload_listed(&mut self.outgoing, message) {
-                Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
+                Self::read_whole(&self.daemon, self.session.id(), message, None, cx);
                 Queued {
                     from_person,
                     prompt,
@@ -359,7 +362,7 @@ impl SessionView {
                     attached: 0,
                 }
             } else {
-                Self::read_whole(&self.daemon, self.session.id(), &message.turn, None, cx);
+                Self::read_whole(&self.daemon, self.session.id(), message, None, cx);
                 Queued {
                     from_person,
                     prompt: Prompt::new(message.text.clone(), Vec::new()),
@@ -377,16 +380,17 @@ impl SessionView {
     fn read_whole(
         daemon: &rho_ui_core::Daemon,
         session: &rho_ui_core::SessionId,
-        turn: &TurnId,
+        listed: &rho_ui_core::QueuedMessage,
         sent: Option<Rc<Prompt>>,
         cx: &Context<'_, Self>,
     ) {
-        let (daemon, session, turn) = (daemon.clone(), session.clone(), turn.clone());
+        let (daemon, session, listed) = (daemon.clone(), session.clone(), listed.clone());
         cx.spawn(async move |this, cx| {
             // One that can't be read shows as the queue lists it.
-            let Ok(prompt) = daemon.read_queued(&session, &turn).await else {
+            let Ok(prompt) = daemon.read_waiting(&session, &listed).await else {
                 return;
             };
+            let turn = listed.turn;
             let _ = this.update(cx, |this, cx| {
                 if let Some(sent) = sent.filter(|sent| **sent == prompt) {
                     this.unread.kept_by_rho = Rc::downgrade(&sent);
@@ -564,7 +568,8 @@ impl SessionView {
             }
             (Back::Waiting, _) => self.take_back_waiting(window, cx),
             (Back::Queued(turn), TakeBack::Edit) => {
-                self.edit_queued(vec![turn.clone()], window, cx);
+                let turn = turn.clone();
+                self.edit_queued(&[turn], window, cx);
             }
             (Back::Queued(turn), TakeBack::Remove) | (Back::Theirs(turn), _) => {
                 self.remove_queued(turn.clone(), cx);

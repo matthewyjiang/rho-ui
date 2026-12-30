@@ -101,7 +101,7 @@ impl Transcript {
             .children(answers);
         let reach = Reach::new(MESSAGE_GROUP);
         let more = more(
-            "answered",
+            ("answered", None),
             at,
             &reach,
             copy_text,

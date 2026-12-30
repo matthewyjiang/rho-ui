@@ -34,8 +34,8 @@ use rho_ui_core::{
 use super::{
     find::{CardPart, Field},
     finished::Cut,
-    message_style, message_text, more, reach_line, reason, small_text, Action, ActionHandler,
-    CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP, REACH_LINE_IN_GAP,
+    message_style, message_text, more, reach_line, reason, small_text, Action, CopyText, Handlers,
+    Ix, Place, Transcript, MESSAGE_GROUP, REACH_LINE_IN_GAP,
 };
 use crate::{
     bot::Details,
@@ -138,6 +138,18 @@ pub(crate) fn why_failed(tool: &ToolCall) -> Option<&str> {
         ToolContent::Text(why) => Some(why.as_str()),
         _ => None,
     })
+}
+
+fn task_author(asked: &Asked) -> String {
+    let approved = if asked.approved {
+        ", approved by you"
+    } else {
+        ""
+    };
+    format!(
+        "Asked for by {} in #{}{approved}",
+        asked.name, asked.channel
+    )
 }
 
 fn reaction_edge(message: &DiscordMessage) -> MessageAlignment {
@@ -328,6 +340,12 @@ impl Transcript {
     /// Whether `row` is there but doesn't show, as the details don't, nor
     /// what a line above has.
     pub(super) fn is_hidden(&self, row: usize, entries: &[Entry]) -> bool {
+        if let Some(Row::Message(ix)) = self.timeline.rows().get(row) {
+            if matches!(&entries[*ix], Entry::User(user) if rho_ui_core::chat::is_reaction(user.about()))
+            {
+                return true;
+            }
+        }
         if self.is_told(row, entries) {
             self.is_in_block(row, entries)
         } else {
@@ -446,36 +464,24 @@ impl Transcript {
         }
     }
 
-    /// What the bot reacted with to entry `ix`, the message that began its
-    /// turn.
-    fn reaction_to<'a>(&self, ix: usize, entries: &'a [Entry]) -> Option<&'a str> {
-        let is_message = matches!(entries[ix], Entry::User(_));
-        self.chat.filter(|_| is_message)?;
-        let turn = self.timeline.turn_of(self.timeline.row_of(ix)?)?;
-        let joined = self.timeline.joined(turn, entries);
-        if joined.start != turn {
-            return None;
+    pub(crate) fn set_reactions(
+        &mut self,
+        entries: &[Entry],
+        marks: rho_ui_core::chat::Marks,
+        cx: &mut App,
+    ) {
+        let previous = std::mem::replace(&mut self.reactions, marks);
+        for ix in 0..entries.len() {
+            if previous.get(ix) != self.reactions.get(ix) {
+                self.reacted(ix, cx);
+            }
         }
-        entries[self.timeline.entries_of(joined)]
-            .iter()
-            .find_map(reaction)
     }
 
-    /// A completed reaction grows the prompt at the top, not the bottom.
-    /// Hold its bottom edge, even if the next item is off screen.
-    pub(super) fn reacted(&self, ix: usize, entries: &[Entry], cx: &mut App) {
-        if self.chat.is_none() || reaction(&entries[ix]).is_none() {
-            return;
-        }
-        let Some(turn) = self
-            .timeline
-            .row_of(ix)
-            .and_then(|row| self.timeline.turn_of(row))
-        else {
+    fn reacted(&self, ix: usize, cx: &mut App) {
+        let Some(row) = self.timeline.row_of(ix) else {
             return;
         };
-        let first = self.timeline.joined(turn, entries).start;
-        let row = self.timeline.turn_rows(first).start;
         let Some(item) = self.items.borrow().of(row..row + 1).next() else {
             return;
         };
@@ -490,12 +496,12 @@ impl Transcript {
     pub(super) fn render_reaction(
         &self,
         ix: usize,
-        entries: &[Entry],
         window: &Window,
         edge: MessageAlignment,
         cx: &App,
     ) -> Option<BubbleReactions> {
-        let emoji = self.reaction_to(ix, entries)?;
+        let reaction = self.reactions.get(ix)?;
+        let emoji = &reaction.emoji;
         // As much as there is of one emoji: it may be any text.
         let shown: String = emoji.chars().take(12).collect();
         let mark = if emoji::AS_IMAGES && emoji::is_emoji(&shown) {
@@ -539,6 +545,7 @@ impl Transcript {
                     div()
                         .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
                         .test_support()
+                        .when(!reaction.taken, |mark| mark.opacity(0.5))
                         .aria_label(format!("Reacted with {emoji}"))
                         .child(mark),
                 ),
@@ -563,11 +570,11 @@ impl Transcript {
             entry if posted_to(entry).is_some() => None,
             Entry::User(message) => message
                 .asked()
-                .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
+                .map(|asked| self.render_asked(ix, asked, entries, handlers, window, cx)),
             Entry::Tool(tool) => match tool.sent() {
                 Some(SentMessage::To(_)) => None,
                 Some(SentMessage::Failed(to)) => Some(self.render_undelivered(ix, tool, to, cx)),
-                None => Some(self.render_post(ix, tool, &handlers.copy_text, window, cx)),
+                None => Some(self.render_post(ix, tool, entries, handlers, window, cx)),
             },
             Entry::Notice(notice) if notice.ends_bot_approval() => {
                 Some(self.render_work_ended(ix, notice, &handlers.open, cx))
@@ -641,24 +648,18 @@ impl Transcript {
         ix: usize,
         asked: &Asked,
         entries: &[Entry],
-        act: &ActionHandler,
+        handlers: &Handlers,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let Asked {
-            messages,
-            older_left_out,
-            approved,
-            name,
-            channel,
-        } = asked;
+        let messages = &asked.messages;
         let is_task = asked.task().is_some();
         let at = self.ix(ix);
         let key = SharedString::from(format!("asked-{at}"));
         let opens = folded(messages);
         let open = self.details.get(ix).is_some_and(|shows| shows.is_open());
         let toggle = (opens > 0).then(|| {
-            let act = Rc::clone(act);
+            let act = Rc::clone(&handlers.act);
             h_flex().child(
                 Button::new(SharedString::from(format!("{key}-earlier")))
                     .ghost()
@@ -672,21 +673,17 @@ impl Transcript {
                     .on_click(move |_, window, cx| act(Action::Card { entry: ix }, window, cx)),
             )
         });
-        let left_out = (*older_left_out && (open || opens == 0)).then(|| {
+        let left_out = (asked.older_left_out && (open || opens == 0)).then(|| {
             over(
                 format!("{key}-left-out"),
                 "Older messages left out".to_owned(),
                 cx,
             )
         });
-        let whose = is_task.then(|| {
-            let approved = if *approved { ", approved by you" } else { "" };
-            let said = format!("Asked for by {name} in #{channel}{approved}");
-            over(format!("{key}-asked-for"), said, cx)
-        });
+        let whose = is_task.then(|| over(format!("{key}-asked-for"), task_author(asked), cx));
         let mut reactions = messages
             .last()
-            .and_then(|last| self.render_reaction(ix, entries, window, reaction_edge(last), cx));
+            .and_then(|last| self.render_reaction(ix, window, reaction_edge(last), cx));
         let lines = (messages.iter().enumerate())
             .skip(if open { 0 } else { opens })
             .map(|(n, said)| {
@@ -730,7 +727,7 @@ impl Transcript {
                     Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
                     None => self.avatars.sender(said).into_any_element(),
                 };
-                message
+                let message = message
                     .avatar_slot(beside(sender))
                     .content(
                         MessageContent::new()
@@ -738,7 +735,13 @@ impl Transcript {
                             .when(is_task, gpui_kit::Styled::flex_row)
                             .bubble(bubble),
                     )
-                    .with_stack_style(gpui_kit::StyleRefinement::default().gap(space::PART))
+                    .with_stack_style(gpui_kit::StyleRefinement::default().gap(space::PART));
+                // Earlier lines are context, not separate Rho messages.
+                if n + 1 == messages.len() {
+                    self.discord_row(ix, entries, handlers, (message, said.owner), window, cx)
+                } else {
+                    message.into_any_element()
+                }
             })
             .collect::<Vec<_>>();
         v_flex()
@@ -750,13 +753,54 @@ impl Transcript {
             .into_any_element()
     }
 
+    /// A Discord message in the channel or in the opened list of posts.
+    pub(crate) fn discord_row(
+        &self,
+        entry: usize,
+        entries: &[Entry],
+        handlers: &Handlers,
+        (message, right): (Message, bool),
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let ix = self.ix(entry);
+        let room = Room::of(window);
+        let Some(controls) = self.controls(ix, entries, handlers, room) else {
+            return message.into_any_element();
+        };
+        let reach = Reach::new(MESSAGE_GROUP);
+        let menu = more(
+            ("discord", Some(controls)),
+            ix,
+            &reach,
+            &handlers.copy_text,
+            None,
+            None,
+            cx,
+        );
+        let row = match room {
+            Room::Sides => h_flex()
+                .when(right, gpui_kit::Styled::flex_row_reverse)
+                .gap(space::PART)
+                .child(message)
+                .child(menu),
+            Room::Page => v_flex()
+                .child(message)
+                .child(reach_line(menu).when(right, gpui_kit::Styled::justify_end)),
+        };
+        reach
+            .row(format!("discord-{ix}"), row.w_full())
+            .into_any_element()
+    }
+
     /// Entry `ix`, at `row`: the message `tool` sent as the bot. One on its
     /// way or refused, which shows with details, doesn't look sent.
     fn render_post(
         &self,
         ix: usize,
         tool: &ToolCall,
-        copy_text: &CopyText,
+        entries: &[Entry],
+        handlers: &Handlers,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -778,7 +822,17 @@ impl Transcript {
             ToolStatus::Done => {
                 // The call's last news is that it was sent.
                 let (ix, sent) = (self.ix(ix), tool.updated());
-                let bubble = Self::post_box(ix, body, sent, copy_text, window, cx);
+                let controls = self.controls(ix, entries, handlers, Room::of(window));
+                let mark = self.render_reaction(ix.now, window, MessageAlignment::End, cx);
+                let bubble = Self::post_box(
+                    ix,
+                    body,
+                    sent,
+                    &handlers.copy_text,
+                    (controls, mark),
+                    window,
+                    cx,
+                );
                 let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
                     return bubble;
                 };
@@ -820,7 +874,7 @@ impl Transcript {
             .when(
                 tool.post()
                     .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
-                |line| line.child(Self::reply(body, None)),
+                |line| line.child(Self::reply(body, None, None)),
             )
             .into_any_element()
     }
@@ -851,6 +905,10 @@ impl Transcript {
         body: impl IntoElement,
         arrived: Option<DateTime<Utc>>,
         copy_text: &CopyText,
+        (controls, mark): (
+            Option<super::message_actions::Controls>,
+            Option<BubbleReactions>,
+        ),
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -860,16 +918,17 @@ impl Transcript {
             .id(SharedString::from(format!("{id}-text")))
             .test_support()
             .child(body);
-        let more = more("post", ix, &reach, copy_text, None, arrived, cx);
+        let more = more(("post", controls), ix, &reach, copy_text, None, arrived, cx);
         let row = v_flex()
+            .when(mark.is_some(), |row| row.mt(ABOVE))
             .id(id.clone())
             .test_support()
             .w_full()
             .gap(space::PART);
         let row = match Room::of(window) {
-            Room::Sides => row.child(Self::reply(body, Some(more))),
+            Room::Sides => row.child(Self::reply(body, Some(more), mark)),
             Room::Page => row
-                .child(Self::reply(body, None))
+                .child(Self::reply(body, None, mark))
                 .mb(-REACH_LINE_IN_GAP)
                 .child(reach_line(more)),
         };
@@ -877,9 +936,14 @@ impl Transcript {
     }
 
     /// `body` in the bot's bubble, and what is `beside` that.
-    fn reply(body: impl IntoElement, beside: Option<OnReach>) -> Message {
+    fn reply(
+        body: impl IntoElement,
+        beside: Option<OnReach>,
+        mark: Option<BubbleReactions>,
+    ) -> Message {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
+            .when_some(mark, Bubble::reactions)
             .child(body);
         // Size the bubble across first. In a column its height can be set
         // before it shrinks to the longest line, making the reply wrap again.

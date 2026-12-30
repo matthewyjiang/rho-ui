@@ -58,7 +58,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, TextareaState},
     list::ListItem,
-    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
     ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -147,6 +147,8 @@ pub(crate) struct ComposerState {
     attachments: Vec<Item>,
     /// What is quoted, in the order added.
     quotes: Vec<quotes::Quote>,
+    pub(crate) reply: Option<Box<rho_ui_core::chat::PromptAbout>>,
+    pub(crate) bot_name: Option<SharedString>,
     /// What is selected, for the user to quote.
     offer: Option<quotes::Offer>,
     /// Names the next attachment or quote. Never reused, so a card keeps
@@ -372,6 +374,8 @@ impl ComposerState {
             input,
             attachments: Vec::new(),
             quotes: Vec::new(),
+            reply: None,
+            bot_name: None,
             offer: None,
             next_id: 0,
             refusal: None,
@@ -499,6 +503,10 @@ impl ComposerState {
     fn menu_key(&mut self, key: MenuKey, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         self.update_menu(cx);
         let Some(menu) = &mut self.menu else {
+            if matches!(key, MenuKey::Escape) && self.reply.take().is_some() {
+                cx.notify();
+                return true;
+            }
             return false;
         };
         let last = menu.choices.len() - 1;
@@ -848,7 +856,11 @@ impl ComposerState {
         let quotes = self.quotes.iter().map(|quote| quote.quoted.text.as_str());
         let text = with_quotes(quotes, typed.trim());
         let attachments = self.attachments.iter().map(|item| item.attachment.clone());
-        Prompt::new(text, attachments.collect())
+        let prompt = Prompt::new(text, attachments.collect());
+        match self.reply.as_deref() {
+            Some(about) => prompt.with_about(about.clone()),
+            None => prompt,
+        }
     }
 
     /// Removes quote `id`.
@@ -865,6 +877,7 @@ impl ComposerState {
         // Their decoded images stay: the transcript shows the same ones.
         self.attachments.clear();
         self.quotes.clear();
+        self.reply = None;
         self.delivery = None;
         self.unsupported = false;
         self.refusal = None;
@@ -884,6 +897,11 @@ impl ComposerState {
         cx: &mut Context<'_, Self>,
     ) -> Given {
         let before = self.input.read(cx).value();
+        if self.reply.is_none() {
+            self.reply = rho_ui_core::chat::quote(prompt.about())
+                .cloned()
+                .map(Box::new);
+        }
         let (mut text, attachments) = prompt.into_parts();
         if !text.is_empty() {
             let selected = self.input.read(cx).selected_range();
@@ -2018,8 +2036,59 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
     }
 }
 
+impl Composer {
+    fn reply_draft(&self, window: &Window, cx: &App) -> Option<gpui_kit::Div> {
+        self.state.read(cx).reply.as_deref().map(|about| {
+            let state = self.state.clone();
+            let name = if about.author == rho_ui_core::chat::AboutAuthor::Person {
+                "You".into()
+            } else {
+                state
+                    .read(cx)
+                    .bot_name
+                    .clone()
+                    .unwrap_or_else(|| "Bot".into())
+            };
+            h_flex()
+                .gap_2()
+                .mb_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(Lucide::Reply).small())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(cx.theme().foreground)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(rho_ui_core::chat::quote_text(&about.text)),
+                )
+                .child(
+                    Button::new("cancel-reply")
+                        .ghost()
+                        .xsmall()
+                        .touch_area(window)
+                        .icon(Lucide::X)
+                        .accessibility_label("Cancel reply")
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| {
+                                state.reply = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+        })
+    }
+}
+
 impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let reply = self.reply_draft(window, cx);
         let (fits, fit) = self.fit(window, cx);
         let added = self.render_added(fit, window, cx);
         let refusal = self.render_refusal(Composition::Editable, cx);
@@ -2119,6 +2188,7 @@ impl RenderOnce for Composer {
                 }
             })
             .children(menu)
+            .children(reply)
             .child(added)
             .child(over_footer(text_box, footer, room));
         v_flex().w_full().gap_2().children(refusal).child(input_box)

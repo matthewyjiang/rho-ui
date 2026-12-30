@@ -35,7 +35,7 @@ use crate::{
     transcript::{
         chat::why_failed,
         messaged::{aside, mark, Party, MARK},
-        Transcript,
+        Handlers, Transcript,
     },
 };
 
@@ -315,10 +315,22 @@ impl SessionView {
                 this.close_messages(window, cx);
             }));
         let view = cx.entity().downgrade();
+        let posts = matches!(messages.about, About::Posts(_)).then(|| {
+            let mut handlers = self.transcript_handlers(&view);
+            let owner = view.clone();
+            handlers.message = std::rc::Rc::new(move |action, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.close_messages(window, cx);
+                    this.chat_action(action, window, cx);
+                });
+            });
+            handlers
+        });
         let list = MessageScroller::new("messages-list", messages.scroller.clone(), {
-            move |ix, _, cx| {
+            move |ix, window, cx| {
                 let view = view.upgrade();
-                let row = view.and_then(|view| view.read(cx).message_row(ix, cx));
+                let row =
+                    view.and_then(|view| view.read(cx).message_row(ix, posts.as_ref(), window, cx));
                 row.unwrap_or_else(div).into_any_element()
             }
         })
@@ -508,7 +520,13 @@ impl SessionView {
         Party::of(session, called, self.transcript.links(), cx)
     }
 
-    fn message_row(&self, ix: usize, cx: &App) -> Option<Div> {
+    fn message_row(
+        &self,
+        ix: usize,
+        posts: Option<&Handlers>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Div> {
         let messages = self.messages.as_ref()?;
         let row = v_flex()
             .w_full()
@@ -537,11 +555,19 @@ impl SessionView {
                 let now = u64::try_from(time::now_unix()).unwrap_or_default();
                 said_aside(format!("said-{ix}-time"), time::clock_beside(at, now), cx)
             });
-        let said = self.render_said(ix, part, messages, cx);
+        let said = self.render_said(ix, part, messages, posts, window, cx);
         Some(row.children(when).child(said))
     }
 
-    fn render_said(&self, ix: usize, part: &Part, messages: &Messages, cx: &App) -> AnyElement {
+    fn render_said(
+        &self,
+        ix: usize,
+        part: &Part,
+        messages: &Messages,
+        posts: Option<&Handlers>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         use {BubbleVariant as Bubbles, MessageAlignment as At};
         let id = format!("said-{ix}");
         let mark_id = format!("{id}-mark");
@@ -607,6 +633,17 @@ impl SessionView {
             )
             .when_some(name, Message::header)
             .content(MessageContent::new().bubble(bubble));
+        let message = match posts {
+            Some(handlers) => self.transcript.discord_row(
+                part.entry,
+                self.drawn(),
+                handlers,
+                (message, true),
+                window,
+                cx,
+            ),
+            None => message.into_any_element(),
+        };
         // Clear of the mark beside the bubble, which it stands under.
         let under = under.map(|under| {
             h_flex()

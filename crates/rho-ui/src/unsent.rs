@@ -23,8 +23,10 @@ use std::{
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    platform, surface::Entered, AttachedFile, Attachment, DaemonId, Image, ImageFormat, Prompt,
-    SessionListing,
+    chat::{self, PromptAbout},
+    platform,
+    surface::Entered,
+    AttachedFile, Attachment, DaemonId, Image, ImageFormat, Prompt, SessionListing,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -39,6 +41,7 @@ use crate::{
 pub(crate) struct Message {
     /// The quotes and the text, as they would be sent.
     pub(crate) text: String,
+    pub(crate) reply: Option<Box<PromptAbout>>,
     pub(crate) attachments: Vec<Attached>,
     /// It was sent, and nothing says whether it arrived.
     pub(crate) maybe_sent: bool,
@@ -86,6 +89,7 @@ impl From<&Prompt> for Message {
     fn from(prompt: &Prompt) -> Self {
         Self {
             text: prompt.text().to_owned(),
+            reply: chat::quote(prompt.about()).cloned().map(Box::new),
             attachments: prompt.attachments().iter().map(Attached::from).collect(),
             maybe_sent: false,
         }
@@ -100,6 +104,8 @@ impl Message {
         }
         self.text.push_str(&later.text);
         self.attachments.extend(later.attachments);
+        // The composer comes last. Keep its choice when two replies meet.
+        self.reply = later.reply.or(self.reply);
         self.maybe_sent |= later.maybe_sent;
         self
     }
@@ -553,11 +559,12 @@ fn said(read: rusqlite::Result<Option<KeptSession>>) -> Option<KeptSession> {
 fn read(db: &StateDb, owner: &Owner) -> rusqlite::Result<Option<KeptSession>> {
     let owner = owner.to_string();
     let mut messages = db.try_query(
-        "SELECT text, maybe_sent FROM unsent WHERE owner = ?1",
+        "SELECT text, maybe_sent, CASE WHEN session IS NOT NULL THEN draft END \
+         FROM unsent WHERE owner = ?1",
         [&owner],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?)),
     )?;
-    let Some((text, maybe_sent)) = messages.pop() else {
+    let Some((text, maybe_sent, reply)) = messages.pop() else {
         return Ok(None);
     };
     let attachments = db.try_query(
@@ -578,6 +585,7 @@ fn read(db: &StateDb, owner: &Owner) -> rusqlite::Result<Option<KeptSession>> {
         .and_then(|json| serde_json::from_str(json).ok());
     let message = Message {
         text,
+        reply: reply.and_then(|json| serde_json::from_str(&json).ok()),
         attachments: attachments.into_iter().flatten().collect(),
         maybe_sent,
     };
@@ -635,7 +643,11 @@ fn write_message(db: &StateDb, whose: &Whose, message: &Message) -> rusqlite::Re
     let (session, daemon, draft) = match whose {
         Whose::Session { key, daemon, .. } => {
             let daemon = daemon.as_ref().map(DaemonId::as_str);
-            (Some(key.id.as_str()), daemon, None)
+            let reply = message
+                .reply
+                .as_ref()
+                .and_then(|r| serde_json::to_string(r).ok());
+            (Some(key.id.as_str()), daemon, reply)
         }
         Whose::Draft { draft, .. } => (None, None, serde_json::to_string(draft).ok()),
     };
@@ -727,6 +739,13 @@ mod tests {
         let there = AttachedFile::on_daemon("file:///w/my%20log".to_owned(), "/w/my log");
         let message = Message {
             text: "it's\nthis".to_owned(),
+            reply: Some(Box::new(PromptAbout::reply(
+                chat::SearchLocation::ToolCall {
+                    id: serde_json::from_str(r#""call""#).expect("a call id"),
+                },
+                chat::AboutAuthor::Bot,
+                "Which file?",
+            ))),
             attachments: vec![
                 Attached::ByPath(PathBuf::from("/w/report final.pdf")),
                 Attached::Whole(Attachment::Image(Image::new(

@@ -1,6 +1,6 @@
 //! Going to a turn, from a click on the rail, its keys, or the commands
 //! for the turn before and after, which work with no rail too; and to what
-//! waits for the user on a surface.
+//! waits for the user on a surface or the original of a quote.
 //!
 //! The transcript glides to a prompt that is loaded. One that isn't is
 //! sought: the view stays still while pages of older history come in
@@ -12,7 +12,7 @@ use web_time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Pixels, Rems, SharedString, Window};
-use rho_ui_core::{Entry, SessionTree};
+use rho_ui_core::{chat::SearchLocation, Entry, SessionTree};
 
 use super::super::Transcript;
 use crate::surface_view::{PartId, Surfaces};
@@ -35,6 +35,8 @@ pub(crate) enum Goal {
     Turn(SharedString),
     /// What waits for the user.
     Part(PartId),
+    /// The message a reply quotes.
+    Quote(SearchLocation),
 }
 
 impl Jump {
@@ -42,7 +44,7 @@ impl Jump {
     pub(super) fn turn(&self) -> Option<&SharedString> {
         match &self.goal {
             Goal::Turn(id) => Some(id),
-            Goal::Part(_) => None,
+            Goal::Part(_) | Goal::Quote(_) => None,
         }
     }
 }
@@ -59,8 +61,7 @@ struct Spot {
 pub(super) enum Stage {
     /// Pages come in since then, until its prompt is loaded.
     Sought(Instant),
-    /// Its surface is drawn out of view first, to know where on it the part
-    /// is.
+    /// Measure the quoted message or locate the part on its surface.
     Finding,
     /// It glides there, or will from the next frame.
     Landing(Option<Glide>),
@@ -93,7 +94,7 @@ impl Goal {
     fn first_stage(&self) -> Stage {
         match self {
             Self::Turn(_) => Stage::Landing(None),
-            Self::Part(_) => Stage::Finding,
+            Self::Part(_) | Self::Quote(_) => Stage::Finding,
         }
     }
 }
@@ -155,7 +156,7 @@ impl Transcript {
     pub(crate) fn goes_to_part(&self) -> Option<PartId> {
         match &self.rail.jump.borrow().as_ref()?.goal {
             Goal::Part(part) => Some(part.clone()),
-            Goal::Turn(_) => None,
+            Goal::Turn(_) | Goal::Quote(_) => None,
         }
     }
 
@@ -213,7 +214,20 @@ impl Transcript {
             window.request_animation_frame();
             return None;
         }
-        let landing = LANDING.to_pixels(window.rem_size()) - down.unwrap_or_default();
+        let landing = if matches!(jump.goal, Goal::Quote(_)) {
+            // A newly loaded message may have no height until the list draws it.
+            let view = self.scroll.view().size.height;
+            let height = self.scroll.heights.borrow().of(item);
+            if height.is_none() && matches!(jump.stage, Stage::Finding) {
+                self.scroll.put(item, Pixels::ZERO, cx);
+                jump.stage = Stage::Landing(None);
+                window.request_animation_frame();
+                return None;
+            }
+            (view - height.unwrap_or(view)).max(Pixels::ZERO) / 2.
+        } else {
+            LANDING.to_pixels(window.rem_size()) - down.unwrap_or_default()
+        };
         let now = cx.background_executor().now();
         let glide = glide.unwrap_or_else(|| Glide {
             from: self.short_of(item, landing),
@@ -311,6 +325,22 @@ impl Transcript {
                 item: self.prompt_item(id, entries)?,
                 down: Some(Pixels::ZERO),
             }),
+            Goal::Quote(message) => {
+                let item = match message {
+                    SearchLocation::Message { id } => self.prompt_item(id.as_str(), entries)?,
+                    SearchLocation::ToolCall { id } => {
+                        let entry = entries.iter().rposition(
+                            |entry| matches!(entry, Entry::Tool(call) if call.id() == id.as_str()),
+                        )?;
+                        self.item_of_row(self.timeline.row_of(entry)?)
+                    }
+                    _ => return None,
+                };
+                Some(Spot {
+                    item,
+                    down: Some(Pixels::ZERO),
+                })
+            }
             Goal::Part(part) => {
                 let entry = surface_entry(part.surface(), entries, surfaces)?;
                 Some(Spot {
