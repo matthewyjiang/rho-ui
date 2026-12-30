@@ -15,7 +15,16 @@ use rho_protocol::{
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
 use crate::PermissionMode;
-use rho_protocol::methods::BotLook;
+use rho_protocol::methods::{BotLook, BotPicture};
+
+/// What to do with the PNG when changing a look.
+#[derive(Debug)]
+pub enum DiscordPicture {
+    /// Keep it for a later sign-in, leaving the Discord account alone.
+    Save(BotPicture),
+    /// Also replace the picture on the Discord account.
+    Replace(BotPicture),
+}
 
 impl DaemonInfo {
     /// Whether it can sign in as a bot (`bot`).
@@ -28,7 +37,21 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::BotLook)
     }
 
-    fn check_bot_look(&self, look: Option<&BotLook>) -> Result<(), DaemonError> {
+    /// Whether Rho can keep a PNG for Discord with a bot's look.
+    pub fn bot_discord_picture(&self) -> bool {
+        self.features.contains(&DaemonFeature::BotDiscordPicture)
+    }
+
+    fn check_bot_look(
+        &self,
+        look: Option<&BotLook>,
+        picture: Option<&BotPicture>,
+    ) -> Result<(), DaemonError> {
+        if picture.is_some() && !self.bot_discord_picture() {
+            return Err(DaemonError::Refused(
+                "Rho there is too old to save a Discord picture.".to_owned(),
+            ));
+        }
         if look.is_some() && !self.bot_look() {
             return Err(DaemonError::Refused(
                 "Rho there is too old to save a bot's look.".to_owned(),
@@ -122,7 +145,7 @@ impl Daemon {
     ///
     /// Fails if the daemon refuses the bot or disconnects.
     pub async fn add_bot(&self, name: String, face: BotFace) -> Result<(), DaemonError> {
-        self.add_bot_with_look(name, face, None).await
+        self.add_bot_with_look(name, face, None, None).await
     }
 
     /// Adds a bot in Rho alone. A look supplies its own fallback face.
@@ -135,10 +158,12 @@ impl Daemon {
         name: String,
         face: BotFace,
         look: Option<BotLook>,
+        picture: Option<BotPicture>,
     ) -> Result<(), DaemonError> {
-        self.info.check_bot_look(look.as_ref())?;
+        self.info.check_bot_look(look.as_ref(), picture.as_ref())?;
         let mut params = BotAddParams::new(name, look.as_ref().map_or(face, BotLook::face));
         params.look = look;
+        params.picture = picture;
         let params = if self.info.multiple_bots() {
             params.additional()
         } else {
@@ -187,7 +212,7 @@ impl BotClient {
     ///
     /// Fails if it has none, or the connection is gone.
     pub async fn rename_bot(&self, name: String) -> Result<(), DaemonError> {
-        self.edit(Some(name), None).await
+        self.edit(Some(name), None, None).await
     }
 
     /// Changes the name, look or both in one request. Omitted fields stay as they are.
@@ -199,10 +224,19 @@ impl BotClient {
         &self,
         name: Option<String>,
         look: Option<BotLook>,
+        picture: Option<DiscordPicture>,
     ) -> Result<(), DaemonError> {
-        self.daemon.info.check_bot_look(look.as_ref())?;
+        let on_discord = matches!(picture, Some(DiscordPicture::Replace(_)));
+        let picture = picture.map(|choice| match choice {
+            DiscordPicture::Save(png) | DiscordPicture::Replace(png) => png,
+        });
+        self.daemon
+            .info
+            .check_bot_look(look.as_ref(), picture.as_ref())?;
         let mut params = BotSetParams::new(name, None);
         params.look = look;
+        params.picture = picture;
+        params.on_discord = on_discord;
         self.daemon
             .client
             .request::<methods::BotSet>(&target!(self, params))

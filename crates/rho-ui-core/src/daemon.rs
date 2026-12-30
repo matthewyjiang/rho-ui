@@ -141,7 +141,7 @@ mod worktrees;
 
 pub use agents::AgentError;
 pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
-pub use bot::{BotChannelChange, BotClient};
+pub use bot::{BotChannelChange, BotClient, DiscordPicture};
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;

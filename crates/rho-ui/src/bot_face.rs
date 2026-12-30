@@ -2,7 +2,9 @@
 //! `e10afe4`, <https://github.com/DominikScholz/open-bot-avatar>; its notice is
 //! beside them in `assets/faces`), in its own colour on light and dark.
 
+mod picture;
 mod portrait;
+pub(crate) use picture::picture;
 pub(crate) use portrait::{saved, Portrait, Previews};
 use rho_ui_mascot::Shape;
 use std::{
