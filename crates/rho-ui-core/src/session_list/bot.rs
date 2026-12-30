@@ -88,6 +88,12 @@ impl Row {
 }
 
 impl SessionList {
+    /// The roster entry behind a private chat, including a placeholder chat.
+    pub fn chat_bot(&self, row: &Row) -> Option<&Bot> {
+        row.bot?;
+        self.bots.get(&row.id.machine)?.get(&row.bot_id)
+    }
+
     /// What bot `row` does, itself or in a channel.
     pub fn bot_does(&self, row: &Row) -> BotDoes {
         let types = |open: &super::Open| open.live.id == row.id && open.live.typing;

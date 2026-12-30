@@ -70,6 +70,8 @@ pub struct BotHeader {
     pub name: String,
     /// Its selected face.
     pub face: crate::BotFace,
+    /// Custom portrait, when supplied.
+    pub look: Option<crate::BotLook>,
     /// The channel name, without the leading number sign.
     pub channel: Option<String>,
     /// The validated URL for Open in Discord.

@@ -175,10 +175,15 @@ pub fn rows(
                             } else {
                                 None
                             };
-                            let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
-                                row.bot
+                            let content = if let Some(ListBotKind::Chat {
+                                face,
+                                ref look,
+                                unread,
+                                ..
+                            }) = row.bot
                             {
-                                let portrait = crate::portrait::Portrait::new(face, None);
+                                let portrait =
+                                    crate::portrait::Portrait::from_bot(face, look.as_ref());
                                 bot(row.title.clone(), unread, portrait, move || {
                                     open(row.clone())
                                 })

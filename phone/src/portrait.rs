@@ -21,7 +21,11 @@ pub(crate) struct Portrait {
 }
 
 impl Portrait {
-    pub(crate) fn new(face: BotFace, look: Option<Look>) -> Self {
+    pub(crate) fn from_bot(face: BotFace, look: Option<&rho_mobile_core::BotLook>) -> Self {
+        Self::new(face, look.and_then(custom))
+    }
+
+    fn new(face: BotFace, look: Option<Look>) -> Self {
         Self {
             face,
             look: look.filter(|l| (3..=8).contains(&l.depth)),
@@ -68,6 +72,21 @@ impl Portrait {
             layers.show(src).await;
         }
     }
+}
+
+fn custom(look: &rho_mobile_core::BotLook) -> Option<Look> {
+    fn color(value: &str) -> Option<[u8; 3]> {
+        let hex = value.strip_prefix('#')?;
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        (hex.len() == 6).then_some([r, g, b])
+    }
+    Some(Look {
+        shape: Shape::from_id(&look.shape)?,
+        material: Material::from_id(&look.material).unwrap_or(Material::Flat),
+        body: color(&look.body)?,
+        eyes: color(&look.eyes)?,
+        depth: look.depth,
+    })
 }
 
 // Keep just the last colours and finish for each bundled shape at each icon size.
@@ -238,6 +257,31 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn future_material_keeps_the_shape_but_future_shape_uses_the_old_face() {
+        let mut look = rho_mobile_core::BotLook {
+            shape: "penguin".into(),
+            material: "linen".into(),
+            body: "#0012fe".into(),
+            eyes: "#9876ef".into(),
+            depth: 3,
+        };
+        let draw =
+            |look: &rho_mobile_core::BotLook| Portrait::from_bot(BotFace::Cat, Some(look)).look;
+        assert_eq!(
+            draw(&look),
+            Some(Look {
+                shape: Shape::Penguin,
+                material: Material::Flat,
+                body: [0, 18, 254],
+                eyes: [152, 118, 239],
+                depth: 3
+            })
+        );
+        look.shape = "future".into();
+        assert_eq!(draw(&look), None);
+    }
 
     #[component]
     fn Preview() -> impl IntoElement {

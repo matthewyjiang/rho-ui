@@ -32,7 +32,7 @@ pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement 
                 .children(session.map(crate::model))
                 .into_element();
         };
-        let portrait = crate::portrait::Portrait::new(bot.face, None);
+        let portrait = crate::portrait::Portrait::from_bot(bot.face, bot.look.as_ref());
         view()
             .flex_row()
             .items_center()
@@ -116,8 +116,9 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
         })
     });
     let portrait = computed(move || {
-        let face = header(open).map(|h| h.face).unwrap_or_default();
-        crate::portrait::Portrait::new(face, None)
+        header(open)
+            .map(|h| crate::portrait::Portrait::from_bot(h.face, h.look.as_ref()))
+            .unwrap_or_default()
     });
     dynamic(move || {
         let what = state.get()?;
