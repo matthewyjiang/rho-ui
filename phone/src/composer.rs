@@ -412,8 +412,12 @@ pub(crate) fn compose(
                     .child(row),
             );
     }
+    let card_height = signal(px(0.));
     let card = view()
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            card_height.set(bounds.size.height);
+        })
         .element_ref(&composer_card)
         .rounded(px(24.))
         .bg(chat_fill)
@@ -424,19 +428,22 @@ pub(crate) fn compose(
             .bg(chat_fill)
             .child(attachments.strip(locked)),
     );
+    let top = move || if short() { px(4.) } else { px(12.) };
+    let bottom = move || {
+        if short() {
+            px(4.)
+        } else if keyboard_height() > px(0.) {
+            px(10.)
+        } else {
+            safe_area().bottom
+        }
+    };
     view()
         .pl(|| safe_area().left + px(12.))
         .pr(|| safe_area().right + px(12.))
-        .pt(move || if short() { px(4.) } else { px(12.) })
-        .pb(move || {
-            if short() {
-                px(4.)
-            } else if keyboard_height() > px(0.) {
-                px(10.)
-            } else {
-                safe_area().bottom
-            }
-        })
+        .pt(top)
+        .pb(bottom)
+        .min_h(move || top() + card_height.get() + bottom())
         .flex_shrink_1()
         .child(extras)
         .child(card.flex_shrink_0())
