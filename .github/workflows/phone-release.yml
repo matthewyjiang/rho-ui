@@ -33,10 +33,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
           PUBLISH: ${{ inputs.publish }}
+          CERT: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
           repo="repos/$GITHUB_REPOSITORY"
           [[ $GITHUB_REPOSITORY == matthewyjiang/rho-ui && $GITHUB_REF == refs/heads/main && $SHA =~ ^[a-fA-F0-9]{40}$ ]] || {
             echo '::error::Run from rho-ui main with a full commit SHA'; exit 1;
+          }
+          [[ ${CERT//:/} =~ ^[a-fA-F0-9]{64}$ ]] || {
+            echo '::error::Set repository variable ANDROID_CERT_SHA256 to the signing certificate SHA-256'; exit 1;
           }
           tip=$(gh api "$repo/branches/main" --jq 'select(.protected) | .commit.sha')
           [[ -n $tip ]] || { echo '::error::main must be protected'; exit 1; }
@@ -59,9 +63,11 @@ jobs:
   build:
     needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Clean arm64 took 9m45s on node0. Phone CI took 29m for two ABIs (run 52507270102).
+    timeout-minutes: 60
     outputs:
       code: ${{ steps.package.outputs.code }}
+      digest: ${{ steps.package.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,6 +105,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           nsh package --target android --abi arm64-v8a --out dist --app-version "$VERSION" --build "$code"
           mv dist/*.apk app.apk
+          echo "digest=$(sha256sum app.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: placeholder
@@ -112,6 +119,7 @@ jobs:
     environment: android-signing
     outputs:
       fingerprint: ${{ steps.sign.outputs.fingerprint }}
+      digest: ${{ steps.sign.outputs.digest }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/download-artifact@v8
@@ -121,12 +129,17 @@ jobs:
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           CODE: ${{ needs.build.outputs.code }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          CERT: ${{ vars.ANDROID_CERT_SHA256 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           if [[ -z $ANDROID_KEYSTORE_BASE64 || -z $ANDROID_KEYSTORE_PASSWORD ]]; then
             echo '::error::Set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD in android-signing'; exit 1
           fi
+          CERT=${CERT//:/}
+          [[ $CERT =~ ^[a-fA-F0-9]{64}$ ]] || { echo '::error::Invalid ANDROID_CERT_SHA256'; exit 1; }
+          [[ $(sha256sum app.apk) == "$DIGEST  app.apk" ]] || { echo '::error::Build APK checksum mismatch'; exit 1; }
           export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
           info=$(aapt2 dump badging app.apk)
           expected="package: name='com.matthewyjiang.rho' versionCode='$CODE' versionName='$VERSION'"
@@ -135,19 +148,22 @@ jobs:
           fi
 
           apk="rho-phone-$VERSION-arm64.apk"
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
+          private=$(mktemp -d)
+          trap 'rm -rf "$private"' EXIT
+          key="$private/key.p12"
           base64 --decode <<< "$ANDROID_KEYSTORE_BASE64" > "$key"
           apksigner sign --ks "$key" --ks-key-alias rho --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --out "$apk" app.apk
-          certs=$(apksigner verify --print-certs "$apk")
+            --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$private/signed.apk" app.apk
+          certs=$(apksigner verify --print-certs "$private/signed.apk")
           fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")
-          if [[ ! $fingerprint =~ ^[a-f0-9]{64}$ || $certs == *'Signer #2'* || $certs == *'CN=Android Debug'* ]]; then
-            echo '::error::Expected one non-debug signer'; exit 1
+          if [[ $fingerprint != "${CERT,,}" || $certs == *'Signer #2'* || $certs == *'CN=Android Debug'* ]]; then
+            echo '::error::Expected one non-debug signer matching ANDROID_CERT_SHA256'; exit 1
           fi
           echo "Signing certificate SHA-256: $fingerprint"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          mv "$private/signed.apk" "$apk"
           sha256sum "$apk" > "$apk.sha256"
+          echo "digest=$(cut -d' ' -f1 < "$apk.sha256")" >> "$GITHUB_OUTPUT"
       - id: upload
         uses: actions/upload-artifact@v7
         with:
@@ -174,17 +190,25 @@ jobs:
           SHA: ${{ inputs.sha }}
           VERSION: ${{ needs.gate.outputs.version }}
           CODE: ${{ needs.build.outputs.code }}
+          DIGEST: ${{ needs.sign.outputs.digest }}
           FINGERPRINT: ${{ needs.sign.outputs.fingerprint }}
         run: |
+          if [[ $GITHUB_RUN_ATTEMPT != 1 ]]; then
+            echo '::error::Start a new run to publish with a fresh versionCode'; exit 1
+          fi
           tag="phone-v$VERSION"
           apk="rho-phone-$VERSION-arm64.apk"
+          [[ $(sha256sum "$apk") == "$DIGEST  $apk" ]] || { echo '::error::Signed APK checksum mismatch'; exit 1; }
+          sha256sum "$apk" > "$apk.sha256"
           refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
           # Include drafts, which need not have a tag yet.
           releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
           if grep -Fxq "refs/tags/$tag" <<< "$refs" || grep -Fxq "$tag" <<< "$releases"; then
             echo "::error::$tag exists. Bump MARKETING_VERSION."; exit 1
           fi
-          gh release create "$tag" --target "$SHA" --latest=false --title "$tag" "$apk" "$apk.sha256" \
+          # --target alone silently accepts a tag created since the check above.
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA"
+          gh release create "$tag" --verify-tag --target "$SHA" --latest=false --title "$tag" "$apk" "$apk.sha256" \
             --notes "On an arm64 Android phone, download and open $apk to install or update Rho.
 
           Commit: $SHA

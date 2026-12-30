@@ -50,6 +50,8 @@ On an arm64 phone, open [Releases](https://github.com/matthewyjiang/rho-ui/relea
 
 For updates with Obtainium, add `https://github.com/matthewyjiang/rho-ui` and set **Filter release titles by regex** to `^phone-v`. Each matching release has one APK. Leave the APK filter empty.
 
+To refresh the Android icon from the iPhone artwork, run `ffmpeg -i ios/Rho/Resources/AppIcon.icon/Assets/rho.svg -vf 'scale=320:320,pad=432:432:-1:-1:color=black@0' -frames:v 1 assets/rho.png` here.
+
 ### Publish an APK
 
 Once, outside the repository, generate a signing key. Back up the keystore and password securely. Losing either means users must uninstall Rho and pair again to use a new key.
@@ -58,9 +60,16 @@ Once, outside the repository, generate a signing key. Back up the keystore and p
 keytool -genkeypair -storetype PKCS12 -keystore rho.p12 -alias rho -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-Create the `android-signing` GitHub environment, allow deployments only from the `main` branch and add two environment secrets: `ANDROID_KEYSTORE_BASE64` (base64 of `rho.p12`) and `ANDROID_KEYSTORE_PASSWORD` (the same password for the store and key).
+Create the `android-signing` GitHub environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only the branch `main`, no tags. Add two secrets to this environment, not the repository: `ANDROID_KEYSTORE_BASE64` (base64 of `rho.p12`) and `ANDROID_KEYSTORE_PASSWORD` (the same password for the store and key).
 
-In **Actions → Phone release → Run workflow**, select `main` and enter the full TestFlight commit SHA. Leave **Publish a GitHub release** off to download a signed APK and checksum from the run. Turn it on to publish `phone-v<MARKETING_VERSION>` from [ios/project.yml](ios/project.yml). Use a new version for each release. If GitHub [refuses to tag an older commit](https://github.com/cli/cli/issues/9514) with HTTP 403 because workflows changed, build both platforms from the current `main` tip instead. If a tag or draft already exists, bump the version first.
+Print the certificate fingerprint and copy the `SHA256` value into the repository variable when prompted:
+
+```sh
+keytool -list -v -keystore rho.p12 -alias rho
+gh variable set ANDROID_CERT_SHA256 --repo matthewyjiang/rho-ui
+```
+
+In **Actions → Phone release → Run workflow**, select `main` and enter the full TestFlight commit SHA. Leave **Publish a GitHub release** off to download a signed APK and checksum from the run. Turn it on to publish `phone-v<MARKETING_VERSION>` from [ios/project.yml](ios/project.yml). Use a new version for each release. To retry publication, start a new run for a fresh Android versionCode rather than rerunning failed jobs. If GitHub [refuses to tag an older commit](https://github.com/cli/cli/issues/9514) with HTTP 403 because workflows changed, build both platforms from the current `main` tip instead. If a tag or draft already exists, bump the version first.
 
 Keep desktop updates on the desktop release. Edit phone releases only with `gh release edit phone-v<version> --latest=false`. If you delete the newest desktop release, run `gh release edit v<version> --latest` on the newest remaining desktop release.
 
