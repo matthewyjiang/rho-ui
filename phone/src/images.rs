@@ -21,29 +21,51 @@ use crate::{
 #[derive(Clone, Copy)]
 struct Gallery {
     open: Open,
-    cache: Stored<Thumbnails>,
-    shown: Signal<Option<ImageRef>>,
+    shown: Signal<Option<(ImageRef, Option<u64>)>>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry(pub Option<u32>);
 
-type Thumbnail = (ImageSrc, f32);
-type Thumbnails = std::collections::VecDeque<(u64, ImageRef, Thumbnail)>;
+type Thumbnail = (ImageSrc, f32, Option<u64>);
+type Thumbnails = std::collections::VecDeque<(ImageRef, Thumbnail)>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pictures {
+    generation: Signal<u64>,
+    cache: Stored<Thumbnails>,
+}
+
+impl Pictures {
+    pub(crate) fn new() -> Self {
+        Self {
+            generation: signal(0),
+            cache: stored(Default::default()),
+        }
+    }
+
+    pub(crate) fn truncate(self, from: u32) {
+        self.cache.with(|cache| {
+            cache.retain(|(key, _)| matches!(key, ImageRef::File {entry,..} if *entry < from))
+        });
+        self.generation.update(|n| *n += 1);
+    }
+}
+
 type Preview = Signal<Option<Result<Thumbnail, ImageError>>>;
 
 fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
     let loaded = signal(None);
     effect(move || {
-        let generation = gallery.open.pictures.get_untracked();
+        let generation = gallery.open.pictures.generation.get_untracked();
         if loaded.get().is_some() {
             return;
         }
-        let cached = gallery.cache.with(|cache| {
+        let cached = gallery.open.pictures.cache.with(|cache| {
             cache
                 .iter()
-                .find(|(n, key, _)| cacheable && *n == generation && key == &source)
-                .map(|(_, _, image)| image.clone())
+                .find(|(key, _)| cacheable && key == &source)
+                .map(|(_, image)| image.clone())
         });
         if let Some(value) = cached {
             loaded.set(Some(Ok(value)));
@@ -53,14 +75,14 @@ fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
         let client = gallery.open.client.get_untracked();
         let source = source.clone();
         spawn(async move {
-            let result = fetch(client, machine, session, source.clone(), false).await;
-            if generation != gallery.open.pictures.get_untracked() {
+            let result = fetch(client, machine, session, source.clone(), false, None).await;
+            if generation != gallery.open.pictures.generation.get_untracked() {
                 return;
             }
             if cacheable && let Ok(value) = &result {
-                gallery.cache.with(|cache| {
+                gallery.open.pictures.cache.with(|cache| {
                     // Two screens at four tiles per screen. At 640² RGBA this retains at most 12.5 MiB.
-                    cache.push_front((generation, source, value.clone()));
+                    cache.push_front((source, value.clone()));
                     cache.truncate(8);
                 });
             }
@@ -75,7 +97,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     let Some(gallery) = use_context::<Gallery>() else {
         return doc;
     };
-    gallery.open.pictures.get();
+    gallery.open.pictures.generation.get();
     let entry = use_context::<Entry>().and_then(|e| e.0);
     let picture = move |src: &str| ImageRef::File {
         entry: entry.unwrap_or_default(),
@@ -84,21 +106,38 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     let owner = Owner::current();
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
     doc.render_image(
-        move |InContext(item, _): &InContext<Image, TextViewImageContext>| {
+        move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
             let frame = view()
                 .w(px(290.))
                 .max_w_full()
                 .h(px(174.))
                 .items_center()
                 .justify_center();
+            let unlinked = context.link.is_none();
             let src = item.src.clone();
             if src.starts_with("https://")
                 || src.starts_with("http://")
                 || src.starts_with("data:image/")
             {
-                return frame
-                    .child(image(src).size_full().object_fit(ResizeMode::Contain))
-                    .into_element();
+                let fallback = signal(false);
+                let alt = if item.alt.is_empty() {
+                    "Image".to_owned()
+                } else {
+                    item.alt.clone()
+                };
+                return dynamic(move || {
+                    if fallback.get() {
+                        return text(alt.clone()).text_color(quiet).into_element();
+                    }
+                    image(src.clone())
+                        .w(px(290.))
+                        .max_w_full()
+                        .h(px(174.))
+                        .object_fit(ResizeMode::Contain)
+                        .on_error(move |_: &str| fallback.set(true))
+                        .into_element()
+                })
+                .into_element();
             }
             let caption = if item.alt.is_empty() {
                 "Image".to_owned()
@@ -113,7 +152,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             frame
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
-                    Some(Ok((src, _))) => image(src)
+                    Some(Ok((src, _, _))) => image(src)
                         .test_id("markdown-picture")
                         .size_full()
                         .object_fit(ResizeMode::Contain)
@@ -122,9 +161,14 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         .items_center()
                         .child(text(caption.clone()).text_size(SMALL))
                         .child(
-                            text(format!("{error} · Retry"))
-                                .text_color(quiet)
-                                .text_size(SMALL),
+                            text(match error {
+                                ImageError::Unread { message } if unlinked => {
+                                    format!("{message} · Retry")
+                                }
+                                other => other.to_string(),
+                            })
+                            .text_color(quiet)
+                            .text_size(SMALL),
                         )
                         .into_element(),
                 }))
@@ -137,12 +181,12 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             return;
         };
         match loaded.get_untracked() {
-            Some(Err(_)) => loaded.set(None),
-            Some(Ok(_)) => {
+            Some(Err(ImageError::Unread { .. })) => loaded.set(None),
+            Some(Ok((_, _, hash))) => {
                 dismiss_keyboard();
-                gallery.shown.set(Some(picture(&item.src)));
+                gallery.shown.set(Some((picture(&item.src), hash)));
             }
-            None => (),
+            None | Some(Err(ImageError::Refused { .. })) => (),
         }
     })
 }
@@ -154,22 +198,18 @@ pub(crate) fn showing() -> impl Fn() -> bool + Copy {
 
 pub(crate) fn viewer(open: Open) -> impl IntoElement {
     let shown = signal(None);
-    let gallery = Gallery {
-        open,
-        shown,
-        cache: stored(Default::default()),
-    };
+    let gallery = Gallery { open, shown };
     provide_context(gallery);
     let close = move || shown.set(None);
     dynamic(move || {
-        let source = shown.get()?;
+        let (source, hash) = shown.get()?;
         let viewer = modal().status_bar(StatusBarStyle::Light);
         Some(
             viewer.on_cancel(close).child(
                 view()
                     .flex_1()
                     .bg(AdaptiveColor::rgb(0x111215, 0x111215))
-                    .child(pixels(gallery, source, None))
+                    .child(pixels(gallery, source, None, hash))
                     .child(
                         button()
                             .absolute()
@@ -215,7 +255,7 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
         } else {
             frame.items_start()
         };
-        frame.child(pixels(gallery, source, Some((i + 1, count))))
+        frame.child(pixels(gallery, source, Some((i + 1, count)), None))
     };
     let mut images = images.into_iter().enumerate();
     let mut group = view()
@@ -241,7 +281,12 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
     (if mine { outer.justify_end() } else { outer }).child(group)
 }
 
-fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> impl IntoElement {
+fn pixels(
+    gallery: Gallery,
+    picture: ImageRef,
+    tile: Option<(usize, usize)>,
+    expected: Option<u64>,
+) -> impl IntoElement {
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
@@ -256,7 +301,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
         // request belongs to the tile, not to the button that started it.
         owner.run(|| {
             spawn(async move {
-                let result = fetch(client, machine, session, source, full).await;
+                let result = fetch(client, machine, session, source, full, expected).await;
                 loaded.set(Some(result));
             });
         });
@@ -297,7 +342,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
                     .child(text("Retry").text_size(SMALL).text_color(quiet)),
             )
             .into_element(),
-        Some(Ok((src, _))) if full => scroll()
+        Some(Ok((src, _, _))) if full => scroll()
             .flex_1()
             .zoom_range(1., 12.)
             .center_content(true)
@@ -308,7 +353,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
                     .object_fit(ResizeMode::Contain),
             )
             .into_element(),
-        Some(Ok((src, aspect))) => {
+        Some(Ok((src, aspect, _))) => {
             let (position, count) = tile.unwrap();
             let show = picture.clone();
             let tile = button()
@@ -317,7 +362,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
                 .accessibility_label(format!("Image {position}"))
                 .on_press(move || {
                     dismiss_keyboard();
-                    gallery.shown.set(Some(show.clone()));
+                    gallery.shown.set(Some((show.clone(), None)));
                 });
             let tile = if count == 1 || aspect < 1.0 {
                 tile.h_full()
@@ -339,17 +384,30 @@ async fn fetch(
     session: String,
     source: ImageRef,
     full: bool,
-) -> Result<(ImageSrc, f32), ImageError> {
+    expected: Option<u64>,
+) -> Result<Thumbnail, ImageError> {
     // Let another tile load while one source is slow. Recycled cells drop
     // their wait; a decode already started holds its permit until done.
     static FETCH: Semaphore = Semaphore::const_new(2);
     static DECODE: Semaphore = Semaphore::const_new(1);
     let fetch = FETCH.acquire().await.expect("never closed");
+    let file = matches!(source, ImageRef::File { .. });
     let bytes = client.image(&machine, &session, source).await?;
     let decode = DECODE.acquire().await.expect("never closed");
-    let rgba = tokio::task::spawn_blocking(move || {
+    let (rgba, hash) = tokio::task::spawn_blocking(move || {
         let _permits = (fetch, decode);
-        decode_image(bytes, full)
+        let hash = file.then(|| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            bytes.hash(&mut h);
+            h.finish()
+        });
+        if expected.is_some() && expected != hash {
+            return Err(ImageError::Refused {
+                message: "The picture has changed.".into(),
+            });
+        }
+        decode_image(bytes, full).map(|rgba| (rgba, hash))
     })
     .await
     .map_err(|_| unreadable())??;
@@ -357,6 +415,7 @@ async fn fetch(
     Ok((
         ImageSrc::rgba(rgba.width(), rgba.height(), rgba.into_raw()),
         aspect,
+        hash,
     ))
 }
 
