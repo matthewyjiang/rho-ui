@@ -171,20 +171,15 @@ impl AgentsSurface {
         }
     }
 
-    /// What its tab says: "Agents", and how many there are once there are
-    /// any, as "Agents · 5".
-    pub(in crate::right_panel) fn label(&self, cx: &App) -> SharedString {
-        let base = Surface::Agents.label();
-        match self
-            .sidebar
-            .read(cx)
-            .list()
-            .agents_of(&self.session)
-            .count()
-        {
-            0 => base.into(),
-            count => format!("{base} · {count}").into(),
+    pub(in crate::right_panel) fn needs_you(&self, cx: &App) -> bool {
+        let list = self.sidebar.read(cx).list();
+        if self.kind == Kind::Lead {
+            return list
+                .lead_tree(&self.session)
+                .is_some_and(|tree| !tree.waiting.is_empty());
         }
+        list.agent_counts(&self.session)
+            .is_some_and(|counts| counts.waiting > 0)
     }
 
     /// The session's kind is decided as `kind`, after this tab opened

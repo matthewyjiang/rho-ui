@@ -47,7 +47,7 @@ fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
 }
 
 /// A session that isn't a lead opens Agents by itself with its first agent,
-/// counting them in its tab: a subagent and a session it started on Claude
+/// showing a subagent and a session it started on Claude
 /// Code, each with what it runs in, and its ⋯ menu offers Agents, but not
 /// Background work for a subagent. A subagent whose run ends folds away
 /// behind "Finished · 1", and stays out of the panel's Background tab,
@@ -80,7 +80,6 @@ fn a_sessions_agents_open_with_its_first_agent() {
     });
     let app = ui.app.clone();
     ui.act(|_, cx| assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Agents]));
-    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 2"));
     let runtime = format!("{}-runtime", agent_row(AGENTS_SESSION));
     ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's mark"));
     ui.shot("working");
@@ -127,7 +126,6 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.fake().unlist_subagent("sub-1");
     let ended = ["panel-ended-0".to_owned()];
     wait_for_rows(&mut ui, "the subagent among the ended work", &ended);
-    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 1"));
 
     // Closed, Agents stays closed as the sidebar changes and the user comes
     // back.

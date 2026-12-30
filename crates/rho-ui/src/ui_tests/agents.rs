@@ -640,10 +640,19 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), RETITLED);
 
     ui.toggle_panel_key();
-    ui.wait_for_label("panel-tab-agents", "Agents · 2");
+    ui.wait_for_label("agents-finished", "Finished · 1");
     ui.fake().unlist_subagent("sub-1");
-    // The session list no longer has it, nor the Agents tab that reads it.
-    ui.wait_for_label("panel-tab-agents", "Agents · 1");
+    advance_until(
+        &mut ui,
+        Duration::from_secs(1),
+        "only the started session",
+        |ui| {
+            ui.label("agents-finished").is_none()
+                && ui
+                    .label(format!("agents-item-local-{AGENTS_SESSION}"))
+                    .is_some()
+        },
+    );
     let status = card_of(&mut ui, "sub-1", "-status").expect("its card");
     assert_eq!(ui.label(status).as_deref(), Some("Done"));
     assert_eq!(

@@ -2027,11 +2027,10 @@ impl RightPanel {
         let key = tab.key();
         let (surface, id) = (key.surface, key.id());
         let label = tab.label(cx);
-        let unsaved = matches!(tab, Tab::Files(files) if files.read(cx).holds_unsaved(cx));
-        let said = if unsaved {
-            format!("{label}, unsaved changes").into()
-        } else {
-            label.clone()
+        let status = tab.status(cx);
+        let said = match status {
+            Some((_, state)) => format!("{label}, {state}").into(),
+            None => label.clone(),
         };
         // × replaces the icon while hovered, so the tab keeps its width.
         let close = self.session.as_ref().filter(|_| self.hovered == Some(key));
@@ -2057,9 +2056,8 @@ impl RightPanel {
                 .into_any_element()
         } else {
             let icon = tab.icon(cx).small();
-            if unsaved {
-                let dot = Mark::Dot(cx.theme().primary);
-                StatusMark::new(icon, dot).into_any_element()
+            if let Some((color, _)) = status {
+                StatusMark::new(icon, Mark::Dot(color)).into_any_element()
             } else {
                 icon.into_any_element()
             }

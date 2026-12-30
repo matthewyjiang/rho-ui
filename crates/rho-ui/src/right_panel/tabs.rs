@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::component::{attachment::AttachmentGroup, ActiveTheme as _, ElementExt as _, Icon};
 use gpui_kit::{
-    div, point, App, Context, Entity, IntoElement, ParentElement as _, Pixels, ScrollHandle,
+    div, point, App, Context, Entity, Hsla, IntoElement, ParentElement as _, Pixels, ScrollHandle,
     SharedString, Styled as _, Subscription, WeakEntity,
 };
 
@@ -130,7 +130,7 @@ impl Tab {
 
     /// What the tab says: a terminal's names the program it runs, as `vim`,
     /// a PR's its number, as `#12`, a side chat after the first its own, as
-    /// `Side chat 2`, and Agents how many, as `Agents · 5`.
+    /// `Side chat 2`.
     pub(super) fn label(&self, cx: &App) -> SharedString {
         match self {
             Tab::Terminal { view, .. } => view
@@ -138,13 +138,13 @@ impl Tab {
                 .program(cx)
                 .unwrap_or_else(|| Surface::Terminal.label().into()),
             Tab::PullRequest { view, .. } => view.read(cx).label(),
-            Tab::Agents(agents) => agents.read(cx).label(cx),
             Tab::Custom { view, .. } => view.read(cx).panel().read(cx).title(),
             Tab::SideChat { number: 1, .. } => Surface::SideChat.label().into(),
             Tab::SideChat { number, .. } => {
                 format!("{} {number}", Surface::SideChat.label()).into()
             }
             Tab::Background
+            | Tab::Agents(_)
             | Tab::Diff(_)
             | Tab::Files(_)
             | Tab::Brief(_)
@@ -153,6 +153,19 @@ impl Tab {
             | Tab::Context(_)
             | Tab::Hooks(_)
             | Tab::History(_) => self.key().surface.label().into(),
+        }
+    }
+
+    /// The tab's status dot and what it says to a screen reader.
+    pub(super) fn status(&self, cx: &App) -> Option<(Hsla, &'static str)> {
+        match self {
+            Tab::Files(files) if files.read(cx).holds_unsaved(cx) => {
+                Some((cx.theme().primary, "unsaved changes"))
+            }
+            Tab::Agents(agents) if agents.read(cx).needs_you(cx) => {
+                Some((cx.theme().warning, "needs you"))
+            }
+            _ => None,
         }
     }
 

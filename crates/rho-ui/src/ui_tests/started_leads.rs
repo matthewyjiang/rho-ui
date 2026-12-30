@@ -46,7 +46,6 @@ fn a_lead_another_lead_started_is_a_main_session() {
     ui.wait_until("the first lead's agents", |window, _, _| {
         is_visible(window, "agents-item-local-w1") && is_visible(window, "agents-item-local-second")
     });
-    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 1"));
     ui.act(|window, _| {
         for id in ["agents-needs-you", "agents-item-local-orch"] {
             assert!(!is_visible(window, id), "{id} is the second lead's");

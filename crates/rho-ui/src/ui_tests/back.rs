@@ -37,9 +37,8 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
         session.state() == &RunState::Idle
     });
     ui.toggle_panel_key();
-    advance_until(&mut ui, Duration::from_secs(1), "the tree", |ui| {
-        ui.label("panel-tab-agents").as_deref() == Some("Agents · 31")
-    });
+    let lexer = agent_row("lexer");
+    ui.wait_until("the tree", |window, _, _| is_visible(window, lexer));
     ui.act(|window, _| assert!(!is_visible(window, "title-back"), "nothing above a lead"));
     let down = ScrollDelta::Pixels(point(px(0.), px(-400.)));
     ui.act(|window, cx| window.scroll("agents", down, cx));
@@ -56,7 +55,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     let up = ScrollDelta::Pixels(point(px(0.), px(5000.)));
     ui.act(|window, cx| window.scroll("agents", up, cx));
     ui.settle();
-    ui.click(agent_row("lexer"));
+    ui.click(lexer);
     wait_for_shown(&mut ui, "lexer");
     // Opened again from its own row, it still goes back there.
     ui.search_sidebar("lexer");
@@ -74,7 +73,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
 
     ui.click(agent_row("parser"));
     wait_for_shown(&mut ui, "parser");
-    ui.click(agent_row("lexer"));
+    ui.click(lexer);
     wait_for_shown(&mut ui, "lexer");
     // From the composer, which has the keyboard, with a message in it.
     ui.type_in("half a message");
@@ -95,7 +94,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     assert_eq!(ui.composer_text(), "half a message");
     ui.click("title-back");
     wait_for_shown(&mut ui, "parser");
-    ui.click(agent_row("lexer"));
+    ui.click(lexer);
     wait_for_shown(&mut ui, "lexer");
 
     ui.search_sidebar("Write the parser");
