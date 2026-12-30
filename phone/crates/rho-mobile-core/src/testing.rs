@@ -505,6 +505,17 @@ impl FakeMachine {
         client.connect_bridge(id, target);
     }
 
+    /// Allow a new model to be picked before the next turn.
+    pub fn defer_model_switch(&self, session: &str) {
+        self.daemon
+            .hand_off_model_changes(&SessionId::from(session));
+    }
+
+    /// Upload with the original filename, as on a current Rho.
+    pub fn enable_named_uploads(&self) {
+        self.daemon.enable_named_uploads();
+    }
+
     /// Pause file uploads before dispatch.
     pub fn hold_uploads(&self) {
         self.daemon.enable_uploads();

@@ -218,7 +218,7 @@ pub(crate) fn compose(
                     }
                     attachments.missing.set(false);
                     if crate::saved::BoxId::New
-                        .save(text, !attachments.is_empty())
+                        .save(text, !attachments.is_empty(), None)
                         .is_err()
                     {
                         error.set("Couldn’t save draft".into());

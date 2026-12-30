@@ -15,9 +15,48 @@ pub struct MessageActions {
     /// Text for Copy message ID.
     pub copy_id: String,
     /// The reply target, only in a private chat.
-    pub reply: Option<PromptAbout>,
+    pub reply: Option<Reply>,
     /// Whether to offer the emoji row.
     pub react: bool,
+}
+
+/// A quote belongs to one chat, even while that chat is not open.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Object)]
+pub struct Reply {
+    machine: String,
+    session: String,
+    about: PromptAbout,
+}
+
+impl Reply {
+    pub(super) fn new(machine: &str, session: &str, about: PromptAbout) -> Self {
+        Self {
+            machine: machine.into(),
+            session: session.into(),
+            about,
+        }
+    }
+
+    /// The original and the words to show, even before loading its page.
+    pub fn about(&self) -> &PromptAbout {
+        &self.about
+    }
+
+    /// A saved reply cannot be used in another chat or to send a reaction.
+    pub fn belongs_to(&self, machine: &str, session: &str) -> bool {
+        self.machine == machine
+            && self.session == session
+            && rho_ui_core::chat::quote(Some(&self.about)).is_some()
+    }
+}
+
+/// The unread text and first quote recovered by Stop.
+#[derive(Debug, Default, uniffi::Record)]
+pub struct StoppedDraft {
+    /// Text in queue order.
+    pub text: String,
+    /// The first quote among the messages returned.
+    pub reply: Option<Arc<Reply>>,
 }
 
 #[derive(Debug)]
@@ -64,6 +103,19 @@ impl LinkState {
 }
 
 impl Client {
+    /// Read a sent reply's quote without loading the original page.
+    pub fn chat_quote(&self, machine: &str, session: &str, entry: u32) -> Option<PromptAbout> {
+        let link = self.inner.machine(machine).ok()?;
+        let state = link.state();
+        let open = state.sessions.get(session)?;
+        open.transcript.chat_kind()?;
+        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
+        let Entry::User(message) = open.transcript.entries(&open.session).get(ix)? else {
+            return None;
+        };
+        rho_ui_core::chat::quote(message.about()).cloned()
+    }
+
     /// The actions on this delivered entry, if supported by the connected Rho.
     pub fn message_actions(
         &self,
@@ -76,7 +128,9 @@ impl Client {
         let (_, actions) = state.actions(session, entry)?;
         Some(MessageActions {
             copy_id: actions.copy_id(&SessionId::from(session)),
-            reply: actions.reply(),
+            reply: actions
+                .reply()
+                .map(|about| Reply::new(machine, session, about)),
             react: actions.react,
         })
     }

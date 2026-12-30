@@ -103,6 +103,7 @@ impl Attachments {
         machine: &str,
         session: &str,
         text: &str,
+        reply: Option<&rho_mobile_core::Reply>,
         turn: Option<RunningTurn>,
     ) -> bool {
         let previous = self.transfer.get();
@@ -131,6 +132,7 @@ impl Attachments {
                         machine,
                         session,
                         text,
+                        reply,
                         parts,
                         turn,
                         async {

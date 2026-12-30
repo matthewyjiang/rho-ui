@@ -1,5 +1,11 @@
 use super::*;
 
+fn sent(text: &str, key: &PromptKey) -> crate::session::Submission {
+    let mut send = crate::session::Submission::new(text.into(), vec![], None);
+    send.key = key.clone();
+    send
+}
+
 fn has_key(path: &std::path::Path, key: &PromptKey) -> bool {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -32,10 +38,10 @@ fn reading_after_a_restart_is_private_to_the_pairing_and_tolerates_damage() {
     let first = PromptKey::new();
     let second = PromptKey::new();
     store
-        .sending(&a, "latest", &first, "", false, false)
+        .sending(&a, &sent("latest", &first), "", false, None)
         .unwrap();
     store
-        .sending(&b, "separate", &second, "", false, false)
+        .sending(&b, &sent("separate", &second), "", false, None)
         .unwrap();
     assert!(has_key(&path, &first) && has_key(&path, &second));
     assert!(
@@ -93,7 +99,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
     restart().replace(&target, text).unwrap();
     assert!(restart().text(&target) == text);
     restart()
-        .sending(&target, text, &key, "", false, false)
+        .sending(&target, &sent(text, &key), "", false, None)
         .unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
@@ -153,7 +159,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             assert!(restart().text(&target).is_empty());
             assert!(!has_key(&path, &key));
             store
-                .sending(&target, text, &key, "later", false, false)
+                .sending(&target, &sent(text, &key), "later", false, None)
                 .unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
@@ -166,7 +172,7 @@ fn restart_while_sending_checks_the_original_key_without_resending() {
             assert!(restart().text(&target) == "later");
             assert!(!has_key(&path, &key));
             store
-                .sending(&target, text, &key, "", false, false)
+                .sending(&target, &sent(text, &key), "", false, None)
                 .unwrap();
             let store = restart();
             let draft = store.pending().pop().unwrap();
@@ -207,7 +213,13 @@ fn damaged_receipt_keeps_the_text() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "", false, false)
+        .sending(
+            &target(),
+            &sent("waiting", &PromptKey::new()),
+            "",
+            false,
+            None,
+        )
         .unwrap();
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert!(json[0]["pending"]["key"].is_string());
@@ -222,7 +234,13 @@ fn a_failed_write_does_not_hide_an_unconfirmed_message() {
     let file = dir.path().join("drafts");
     let store = Store::open(file.clone());
     store
-        .sending(&target(), "waiting", &PromptKey::new(), "", false, false)
+        .sending(
+            &target(),
+            &sent("waiting", &PromptKey::new()),
+            "",
+            false,
+            None,
+        )
         .unwrap();
     let tmp = file.with_extension("new");
     fs::create_dir(&tmp).unwrap();
@@ -317,14 +335,14 @@ fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed
     let restart = || Store::open(dir.path().join("drafts"));
     for id in [BoxId::New, target()] {
         for text in ["Map", ""] {
-            restart().write(&id, text, true, None).unwrap();
-            assert_eq!(restart().restore(&id), (text.into(), true));
+            restart().write(&id, text, true, None, None).unwrap();
+            assert_eq!(restart().restore(&id), (text.into(), true, None));
             restart().replace(&id, text).unwrap();
-            assert_eq!(restart().restore(&id), (text.into(), false));
+            assert_eq!(restart().restore(&id), (text.into(), false, None));
         }
     }
     let send = crate::session::Submission::new(String::new(), vec![], None);
-    restart().write(&BoxId::New, "", true, None).unwrap();
+    restart().write(&BoxId::New, "", true, None, None).unwrap();
     let store = restart();
     store.first(&target(), &send, true).unwrap();
     assert!(restart().restore(&target()).1);
@@ -334,19 +352,72 @@ fn restart_reports_lost_attachments_even_without_text_until_removed_or_confirmed
     store.settle(&target(), &send, true).unwrap();
     assert!(!restart().restore(&target()).1);
     assert!(!restart().restore(&BoxId::New).1);
+    let mut photo_send = sent("", &send.key);
+    photo_send.attachments.push(std::sync::Arc::new(
+        rho_mobile_core::OutgoingAttachment::Image {
+            bytes: vec![1],
+            mime_type: "image/png".into(),
+        },
+    ));
     restart()
-        .sending(&target(), "", &send.key, "", false, true)
+        .sending(&target(), &photo_send, "", false, None)
         .unwrap();
     let photo = restart().pending().pop().unwrap();
     assert!(restart().restore(&target()).1);
-    restart().return_held(&target(), "held").unwrap();
+    restart().return_held(&target(), "held", None).unwrap();
     assert!(restart().restore(&target()).1);
     assert_eq!(restart().confirm(&photo).as_deref(), Some("held"));
     assert!(!restart().restore(&target()).1);
     restart()
-        .sending(&target(), "Earlier", &send.key, "", true, false)
+        .sending(&target(), &sent("Earlier", &send.key), "", true, None)
         .unwrap();
     let earlier = restart().pending().pop().unwrap();
     restart().confirm(&earlier).unwrap();
-    assert_eq!(restart().restore(&target()), (String::new(), true));
+    assert_eq!(restart().restore(&target()), (String::new(), true, None));
+}
+
+/// A receipt owns the sent quote, never a later quote-only draft. The same
+/// draft file must still load text from older versions and unrelated sessions.
+#[test]
+fn restart_and_receipt_keep_the_right_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drafts");
+    let restart = || Store::open(path.clone());
+    fs::write(&path, br#"[{"target":"New","text":"earlier"}]"#).unwrap();
+    let reply = |id: &str| -> Reply {
+        serde_json::from_value(serde_json::json!({
+            "machine": "desk", "session": "atlas",
+            "about": {"message": {"kind": "tool_call", "id": id}, "author": "bot", "text": id, "act": {"kind": "reply"}}
+        })).unwrap()
+    };
+    let mut send = sent("sent", &PromptKey::new());
+    send.reply = Some(reply("original"));
+    let later = reply("later");
+    restart()
+        .sending(&target(), &send, "", false, Some(later.clone()))
+        .unwrap();
+    let pending = restart().pending().pop().unwrap();
+    assert_eq!(
+        restart().restore(&target()),
+        ("sent".into(), false, send.reply.clone())
+    );
+    restart().confirm(&pending).unwrap();
+    assert_eq!(
+        restart().restore(&target()),
+        (String::new(), false, Some(later))
+    );
+    assert_eq!(restart().text(&BoxId::New), "earlier");
+    let other = BoxId::Session {
+        machine: "other".into(),
+        session: "atlas".into(),
+    };
+    restart()
+        .write(&other, "unrelated", false, send.reply.clone(), None)
+        .unwrap();
+    assert_eq!(restart().restore(&other), ("unrelated".into(), false, None));
+    restart().uploading(&target(), &send).unwrap();
+    assert_eq!(
+        restart().restore(&target()),
+        ("sent".into(), true, send.reply)
+    );
 }

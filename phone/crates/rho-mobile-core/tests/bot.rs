@@ -850,3 +850,167 @@ fn older_rho_has_no_message_actions() {
         assert_eq!(machine.prompts(&chat), 0);
     }));
 }
+
+/// The prompt receipt settles once after reconnect, and both inline content
+/// and a separate uploaded file keep the reply's original message identity.
+#[test]
+fn quoted_attachments_and_receipts() {
+    use rho_mobile_core::{OutgoingAttachment, PromptKey, UploadPart};
+    block_on(within("quoted attachments", async {
+        let machine = FakeMachine::start_with_bot();
+        machine.enable_named_uploads();
+        let (client, chat, entry) = private_post(&machine).await;
+        let reply = client
+            .message_actions("devbox", &chat, entry)
+            .unwrap()
+            .reply
+            .unwrap();
+        assert!(client
+            .reply("devbox", "s1", "wrong", vec![], &PromptKey::new(), &reply)
+            .await
+            .is_err());
+        assert_eq!(machine.prompts("s1"), 0);
+        let key = PromptKey::new();
+        machine.hold_prompt_answers();
+        let inline = OutgoingAttachment::Image {
+            bytes: include_bytes!("../src/testing/plot.png").to_vec(),
+            mime_type: "image/png".into(),
+        };
+        let mut send =
+            std::pin::pin!(client.reply("devbox", &chat, "map", vec![inline], &key, &reply));
+        assert!(futures::poll!(&mut send).is_pending());
+        while !machine.waiting(Answers::PromptAnswers) {
+            smol::future::yield_now().await;
+        }
+        machine.lose_answer(Answers::PromptAnswers);
+        send.await.unwrap();
+        assert!(client.steer_known("devbox", &chat, &key).await.unwrap());
+        assert_eq!(machine.prompts(&chat), 1);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"chart").unwrap();
+        let part = UploadPart::File {
+            path: file.path().to_owned(),
+            name: "chart.bin".into(),
+        };
+        assert!(client
+            .upload(
+                "devbox",
+                &chat,
+                "",
+                Some(&reply),
+                vec![part],
+                None,
+                std::future::pending(),
+                |_| {}
+            )
+            .await
+            .is_ok());
+        loop {
+            let rows = client
+                .timeline("devbox", &chat)
+                .unwrap()
+                .bot_chat
+                .unwrap()
+                .rows;
+            if let [_, BotChatRow::Person {
+                entry: image,
+                images,
+                ..
+            }, BotChatRow::Person {
+                entry: file, files, ..
+            }] = rows.as_slice()
+            {
+                assert_eq!(images.len(), 1);
+                assert_eq!(files, &["chart.bin"]);
+                for ix in [*image, *file] {
+                    assert_eq!(
+                        client.chat_quote("devbox", &chat, ix).as_ref(),
+                        Some(reply.about())
+                    );
+                }
+                break;
+            }
+            client.next_event().await;
+        }
+    }));
+}
+
+/// The model-switch fallback would discard quotes. Stop must restore only
+/// unread replies, in order, with the first original, not the waiting reaction.
+#[test]
+fn stop_quoted_steers_while_switching() {
+    use rho_mobile_core::{PromptKey, Setting};
+    block_on(within("stopped replies", async {
+        let machine = FakeMachine::start_with_bot();
+        let (client, chat, entry) = private_post(&machine).await;
+        let first = client
+            .message_actions("devbox", &chat, entry)
+            .unwrap()
+            .reply
+            .unwrap();
+        machine.post(&chat, "Another one");
+        let second = loop {
+            let rows = client
+                .timeline("devbox", &chat)
+                .unwrap()
+                .bot_chat
+                .unwrap()
+                .rows;
+            if let [_, BotChatRow::Post { entry, .. }] = rows.as_slice() {
+                break client
+                    .message_actions("devbox", &chat, *entry)
+                    .unwrap()
+                    .reply
+                    .unwrap();
+            }
+            client.next_event().await;
+        };
+        machine.defer_model_switch(&chat);
+        machine.ask_approval(&chat);
+        let timeline = || client.timeline("devbox", &chat).unwrap();
+        while timeline().inputs.is_empty() {
+            client.next_event().await;
+        }
+        let input = timeline().inputs[0].id;
+        let before = client.session_settings("devbox", &chat).unwrap();
+        let to = before
+            .models
+            .into_iter()
+            .find(|m| m != &before.model)
+            .unwrap();
+        client
+            .change_setting(
+                "devbox",
+                &chat,
+                Setting::Model {
+                    to,
+                    confirmed_from: Some(before.model),
+                },
+            )
+            .unwrap();
+        assert!(client.session_settings("devbox", &chat).unwrap().waiting);
+        client
+            .reply("devbox", &chat, "first", vec![], &PromptKey::new(), &first)
+            .await
+            .unwrap();
+        client.react("devbox", &chat, entry, "👍").await.unwrap();
+        client
+            .reply(
+                "devbox",
+                &chat,
+                "second",
+                vec![],
+                &PromptKey::new(),
+                &second,
+            )
+            .await
+            .unwrap();
+        assert_eq!(timeline().inputs[0].id, input);
+        let stopped = client.stop("devbox", &chat, None).await.unwrap();
+        assert_eq!(stopped.text, "first\nsecond");
+        assert_eq!(stopped.reply.as_deref(), Some(&first));
+        assert!(
+            matches!(&timeline().bot_chat.unwrap().rows[0], BotChatRow::Post { reaction: Some(mark), .. } if mark.taken)
+        );
+    }));
+}

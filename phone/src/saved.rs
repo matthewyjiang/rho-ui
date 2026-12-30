@@ -1,7 +1,7 @@
 //! Private composer text, independent of the lifetime of a session page.
 
 use nsh_core::prelude::*;
-use rho_mobile_core::{Client, ConnectionState, PromptKey};
+use rho_mobile_core::{Client, ConnectionState, PromptKey, Reply};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::Mutex};
 
@@ -23,7 +23,7 @@ impl BoxId {
         })
     }
 
-    pub fn restore(&self) -> (String, bool) {
+    pub fn restore(&self) -> (String, bool, Option<Reply>) {
         store().map(|s| s.restore(self)).unwrap_or_default()
     }
 
@@ -32,17 +32,9 @@ impl BoxId {
         send: &crate::session::Submission,
         later: &str,
         attached: bool,
+        reply: Option<Reply>,
     ) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| {
-            s.sending(
-                self,
-                &send.text,
-                &send.key,
-                later,
-                attached && send.attachments.is_empty(),
-                !send.attachments.is_empty(),
-            )
-        })
+        store().map_or(Ok(()), |s| s.sending(self, send, later, attached, reply))
     }
 
     pub fn uploading(&self, send: &crate::session::Submission) -> Result<(), ()> {
@@ -57,12 +49,12 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.settle(self, send, accepted))
     }
 
-    pub fn return_held(&self, text: &str) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.return_held(self, text))
+    pub fn return_held(&self, text: &str, reply: Option<Reply>) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.return_held(self, text, reply))
     }
 
-    pub fn save(&self, text: &str, attached: bool) -> Result<(), ()> {
-        store().map_or(Ok(()), |s| s.write(self, text, attached, None))
+    pub fn save(&self, text: &str, attached: bool, reply: Option<Reply>) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.write(self, text, attached, reply, None))
     }
 }
 
@@ -90,6 +82,12 @@ struct Pending {
     #[serde(default)]
     attached: bool,
     text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_reply"
+    )]
+    reply: Option<Reply>,
     // A damaged receipt must not make the text unreadable.
     #[serde(default)]
     key: serde_json::Value,
@@ -103,7 +101,20 @@ struct Draft {
     #[serde(default)]
     attached: bool,
     text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_reply"
+    )]
+    reply: Option<Reply>,
     pending: Option<Pending>,
+}
+
+// A damaged or newer quote must not make the whole draft file unreadable.
+fn read_reply<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Reply>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
 impl Draft {
@@ -111,6 +122,7 @@ impl Draft {
         Self {
             target: target.clone(),
             text: send.text.clone(),
+            reply: send.reply.clone(),
             attached: true,
             pending: None,
             upload: Some(send.key.clone()),
@@ -255,12 +267,22 @@ impl Store {
         self.restore(target).0
     }
 
-    fn restore(&self, target: &BoxId) -> (String, bool) {
+    fn restore(&self, target: &BoxId) -> (String, bool, Option<Reply>) {
         self.with(|drafts| {
             drafts.iter().find(|d| &d.target == target).map(|d| {
                 (
                     d.visible(),
                     d.attached || d.pending.as_ref().is_some_and(|p| p.attached),
+                    match target {
+                        BoxId::New => None,
+                        BoxId::Session { machine, session } => d
+                            .pending
+                            .as_ref()
+                            .and_then(|p| p.reply.as_ref())
+                            .or(d.reply.as_ref())
+                            .filter(|r| r.belongs_to(machine, session))
+                            .cloned(),
+                    },
                 )
             })
         })
@@ -271,25 +293,31 @@ impl Store {
 
     #[cfg(test)]
     fn replace(&self, target: &BoxId, text: &str) -> Result<(), ()> {
-        self.write(target, text, false, None)
+        self.write(target, text, false, None, None)
     }
 
     fn sending(
         &self,
         target: &BoxId,
-        text: &str,
-        key: &PromptKey,
+        send: &crate::session::Submission,
         later: &str,
         attached: bool,
-        sent_attachment: bool,
+        reply: Option<Reply>,
     ) -> Result<(), ()> {
         let pending = Pending {
             live: true,
-            attached: sent_attachment,
-            text: text.to_owned(),
-            key: serde_json::to_value(key).map_err(|_| ())?,
+            attached: !send.attachments.is_empty(),
+            text: send.text.clone(),
+            reply: send.reply.clone(),
+            key: serde_json::to_value(&send.key).map_err(|_| ())?,
         };
-        self.write(target, later, attached, Some(pending))
+        self.write(
+            target,
+            later,
+            attached && !pending.attached,
+            reply,
+            Some(pending),
+        )
     }
 
     fn uploading(&self, target: &BoxId, send: &crate::session::Submission) -> Result<(), ()> {
@@ -319,10 +347,12 @@ impl Store {
                     upload: None,
                     attached: false,
                     text: String::new(),
+                    reply: None,
                     pending: Some(Pending {
                         live: true,
                         attached,
                         text: send.text.clone(),
+                        reply: None,
                         key,
                     }),
                 });
@@ -350,6 +380,7 @@ impl Store {
                         upload: None,
                         attached: original.attached || !send.attachments.is_empty(),
                         text: send.text.clone(),
+                        reply: None,
                         pending: None,
                     });
                 }
@@ -397,10 +428,11 @@ impl Store {
         self.confirm(draft)
     }
 
-    fn return_held(&self, target: &BoxId, text: &str) -> Result<(), ()> {
+    fn return_held(&self, target: &BoxId, text: &str, reply: Option<Reply>) -> Result<(), ()> {
         self.change(|drafts| {
             if let Some(row) = drafts.iter_mut().find(|d| &d.target == target) {
                 row.text = text.to_owned();
+                row.reply = reply;
             }
         })
     }
@@ -414,7 +446,7 @@ impl Store {
             {
                 let current = &drafts[index];
                 result = Some(current.text.clone());
-                if current.text.is_empty() && !current.attached {
+                if current.text.is_empty() && current.reply.is_none() && !current.attached {
                     drafts.remove(index);
                 } else {
                     drafts[index].pending = None;
@@ -430,16 +462,18 @@ impl Store {
         target: &BoxId,
         text: &str,
         attached: bool,
+        reply: Option<Reply>,
         pending: Option<Pending>,
     ) -> Result<(), ()> {
         self.change(|drafts| {
             drafts.retain(|draft| &draft.target != target);
-            if attached || !text.is_empty() || pending.is_some() {
+            if attached || !text.is_empty() || reply.is_some() || pending.is_some() {
                 drafts.push(Draft {
                     target: target.clone(),
                     upload: None,
                     attached,
                     text: text.to_owned(),
+                    reply,
                     pending,
                 });
             }
