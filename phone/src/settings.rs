@@ -19,6 +19,22 @@ fn label(s: &SessionSettings) -> String {
     .join(" · ")
 }
 
+const SHIELD: f32 = 18.;
+const CHEVRON: f32 = 13.;
+
+fn summary_min(s: &SessionSettings) -> Points {
+    let font = format!("{}px system-ui", SMALL.0 * font_scale());
+    let measure = |text: &str| measure_text(&font, text);
+    let part = |value: &str| measure(value) + measure("·") + PART * 2.;
+    let model = &s.model.label;
+    let truncated = format!("{model:.1}…");
+    px(SHIELD + CHEVRON)
+        + PART * 2.
+        + s.mode.map_or(Points::ZERO, |m| part(m.label()))
+        + measure(model).min(measure(&truncated))
+        + s.reasoning.map_or(Points::ZERO, |r| part(r.label()))
+}
+
 pub(crate) fn picker(
     choices: Choices,
     focused: Signal<bool>,
@@ -28,9 +44,14 @@ pub(crate) fn picker(
 ) -> impl IntoElement {
     let showing = signal(false);
     let restore = signal(false);
+    let width = signal(Points::ZERO);
     let active = move || choices.with(|s| s.is_some());
+    let fits = move || {
+        summary() && choices.with(|s| s.as_ref().is_some_and(|s| summary_min(s) <= width.get()))
+    };
     let trigger = button()
         .test_id("settings-picker")
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
         .min_h(px(48.))
         .min_w(px(48.))
         .flex_row()
@@ -67,11 +88,11 @@ pub(crate) fn picker(
                 } else {
                     Icon::Shield
                 },
-                18.,
+                SHIELD,
                 quiet,
             )
         }))
-        .child(when(summary, move || {
+        .child(when(fits, move || {
             dynamic(move || {
                 let mut row = view()
                     .test_id("settings-label")
@@ -105,7 +126,7 @@ pub(crate) fn picker(
                 row
             })
         }))
-        .child(icon(Icon::Open, 13., quiet));
+        .child(icon(Icon::Open, CHEVRON, quiet));
     view()
         .style_when(summary, |s| s.flex_1())
         .child(trigger)
@@ -531,7 +552,23 @@ mod tests {
         app.type_text("id:composer", "Include the ridge")?;
         app.wait_for("id:settings-label")?;
         assert!(app.screen().layout("id:composer")?.unwrap().bounds.top() < compact);
-        app.set_environment("keyboard", |e| e.keyboard_height = px(303.))?;
+        app.set_environment("large text", |e| e.font_scale = 53. / 17.)?;
+        app.wait_for_gone("id:settings-label", Duration::from_secs(5))?;
+        assert!(app.screen().matches("label:Auto · Small · Medium")?);
+        app.set_viewport(Size {
+            width: px(844.),
+            height: px(390.),
+        })?;
+        app.wait_for("id:settings-label")?;
+        app.set_viewport(Size {
+            width: px(393.),
+            height: px(852.),
+        })?;
+        app.wait_for_gone("id:settings-label", Duration::from_secs(5))?;
+        app.set_environment("keyboard", |e| {
+            e.font_scale = 1.;
+            e.keyboard_height = px(303.);
+        })?;
         app.press("id:settings-picker")?;
         app.wait_for("text:Mode")?;
         app.press("label:Plan")?;
