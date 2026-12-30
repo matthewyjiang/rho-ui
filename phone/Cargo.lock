@@ -3158,6 +3158,7 @@ dependencies = [
  "dispatch2",
  "env_logger",
  "getrandom 0.4.4",
+ "gif",
  "image",
  "jni 0.21.1",
  "log",

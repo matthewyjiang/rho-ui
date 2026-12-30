@@ -252,9 +252,18 @@ impl Attachments {
             } else {
                 file.name.clone()
             };
-            let result = tokio::task::spawn_blocking(move || prepare(source, &file))
-                .await
-                .unwrap_or_else(|_| Err("couldn’t read file".into()));
+            let result = tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "ios")]
+                let file = if matches!(source, Source::Library) && file.status == PickedStatus::Read
+                {
+                    photo::library(file, nsh_platform_ios::prepare_image)?
+                } else {
+                    file
+                };
+                prepare(source, &file)
+            })
+            .await
+            .unwrap_or_else(|_| Err("couldn’t read file".into()));
             match result {
                 Ok(item) if selected_bytes + item.selected_bytes() > pick::BUDGET => {
                     self.errors.update(|errors| {
