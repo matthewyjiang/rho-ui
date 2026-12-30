@@ -8,7 +8,7 @@ use nsh_base::{button, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 use rho_mobile_core::{
     BridgeRefusal, ConnectionFailure, ConnectionState, ListBotKind, ListFold, ListItem, ListRow,
-    ListToggle, Mark, MarkKind, SectionHeader, bot_face_still,
+    ListToggle, Mark, MarkKind, SectionHeader,
 };
 
 const TITLE: AdaptiveColor = AdaptiveColor::rgb(0x303341, 0xdbdde5);
@@ -178,13 +178,10 @@ pub fn rows(
                             let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
                                 row.bot
                             {
-                                let frame = bot_face_still(face, 144);
-                                bot(
-                                    row.title.clone(),
-                                    unread,
-                                    ImageSrc::rgba(frame.width, frame.height, frame.rgba),
-                                    move || open(row.clone()),
-                                )
+                                let portrait = crate::portrait::Portrait::new(face, None);
+                                bot(row.title.clone(), unread, portrait, move || {
+                                    open(row.clone())
+                                })
                                 .into_element()
                             } else {
                                 session(row, label, compact, open, now, actions, badge.is_some())
@@ -244,7 +241,12 @@ fn heading(
         .child(icon(arrow, 12. * font_scale(), quiet))
 }
 
-fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) -> impl IntoElement {
+fn bot(
+    name: String,
+    unread: bool,
+    face: crate::portrait::Portrait,
+    open: impl Fn() + 'static,
+) -> impl IntoElement {
     let row = button()
         .flex_1()
         .accessibility_label(name.clone())
@@ -254,7 +256,7 @@ fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) ->
         .flex_row()
         .items_center()
         .gap(scale(SIBLING))
-        .child(image(face).size(scale(px(48.0))))
+        .child(view().size(scale(px(48.0))).child(face.still(144)))
         .child(
             text(name)
                 .text_size(BODY)

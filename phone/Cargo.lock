@@ -556,6 +556,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bot-mascot-cpu"
+version = "0.1.0"
+dependencies = [
+ "bot-mascot-core",
+ "bot-mascot-render",
+ "glam",
+ "naga-rust-rt",
+ "tiny-skia",
+]
+
+[[package]]
 name = "bot-mascot-render"
 version = "0.1.0"
 dependencies = [
@@ -1697,6 +1708,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
 name = "glib"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2777,6 +2794,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "mutants"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "add0ac067452ff1aca8c5002111bd6b1c895baee6e45fcbc44e0193aea17be56"
+
+[[package]]
 name = "naga"
 version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2799,6 +2822,17 @@ dependencies = [
  "rustc-hash 1.1.0",
  "thiserror 2.0.21",
  "unicode-ident",
+]
+
+[[package]]
+name = "naga-rust-rt"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58d5d4540a756ebbba0af22c761205ccd200c49e207ee58a9ca5f7f691e81c57"
+dependencies = [
+ "mutants",
+ "num-traits",
+ "paste",
 ]
 
 [[package]]
@@ -2882,6 +2916,7 @@ dependencies = [
  "nsh-core",
  "nsh-engine",
  "nsh-extra",
+ "nsh-platform-android",
  "nsh-platform-ios",
  "nsh-platform-linux",
  "nsh-platform-macos",
@@ -2894,6 +2929,7 @@ dependencies = [
  "plist",
  "rho-mobile-core",
  "rho-protocol",
+ "rho-ui-mascot",
  "security-framework-sys",
  "serde",
  "serde_json",
@@ -3599,6 +3635,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4199,6 +4241,17 @@ dependencies = [
  "web-time",
  "winapi-util",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rho-ui-mascot"
+version = "0.1.0"
+dependencies = [
+ "bot-mascot-core",
+ "bot-mascot-cpu",
+ "bot-mascot-render",
+ "serde_json",
+ "tiny-skia",
 ]
 
 [[package]]
