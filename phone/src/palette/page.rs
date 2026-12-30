@@ -244,7 +244,7 @@ fn sample(p: &Paint, dark: bool) -> impl IntoElement {
                 .child(
                     text("main.rs")
                         .underline()
-                        .text_color(p.role("primary"))
+                        .text_color(p.role("link"))
                         .text_size(BODY),
                 ),
         )

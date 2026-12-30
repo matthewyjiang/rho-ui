@@ -12,7 +12,7 @@ use rho_mobile_core::{
 
 use crate::design::{
     self, BODY, BODY_LINE, CONTENT_WIDTH, GROUP, ICON_COLUMN, Icon, PART, SIBLING, SMALL,
-    SMALL_LINE, XSMALL, icon, ink, link, quiet, thought,
+    SMALL_LINE, XSMALL, icon, ink, quiet, thought,
 };
 use crate::session::History;
 
@@ -748,9 +748,17 @@ fn open_link(event: &nsh_base::TextViewLinkPressEvent) {
     }
 }
 
-pub(crate) fn personal(markdown: String) -> impl IntoElement {
+pub(crate) fn markdown_view(markdown: String) -> nsh_base::TextViewElement {
     text_view()
         .markdown(markdown)
+        .classes(nsh_base::TextViewClasses {
+            link: Some("text-link decoration-link".into()),
+            ..Default::default()
+        })
+}
+
+pub(crate) fn personal(markdown: String) -> impl IntoElement {
+    markdown_view(markdown)
         .on_link_press(open_link)
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
@@ -763,8 +771,7 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
-    text_view()
-        .markdown(markdown)
+    markdown_view(markdown)
         .on_link_press(open_link)
         .selectable(true)
         .code_block_actions(vec![
@@ -973,7 +980,6 @@ fn markdown_parts() -> TextViewParts {
         .part(TextViewPart::Code, |s| {
             s.bg(theme().accent).rounded(px(4.0))
         })
-        .part(TextViewPart::Link, |s| s.text_color(link()))
         .part(TextViewPart::CodeBlock, |s| {
             s.bg(theme().muted).border(px(0.0)).rounded(px(6.0))
         })
@@ -1000,6 +1006,35 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[component]
+    fn Links() -> impl IntoElement {
+        crate::palette::install();
+        provide_context(markdown_parts());
+        view()
+            .child(reply("[Answer](https://example.org)".into()))
+            .child(bubble("[Question](https://example.org)".into()))
+    }
+
+    /// Markdown defaults to the button color, even on a pale background.
+    #[test]
+    fn links_and_their_underlines_follow_the_theme() -> Result<(), String> {
+        use nsh_core::{Color, platform::ColorScheme};
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Links>())).unwrap();
+        app.wait_for("Answer")?;
+        for (scheme, link) in [
+            (ColorScheme::Light, Color(0x375d_b2ff)),
+            (ColorScheme::Dark, Color(0xa5bf_ffff)),
+        ] {
+            app.set_environment("appearance", |env| env.color_scheme = scheme)?;
+            for label in ["text:Answer", "text:Question"] {
+                let style = app.screen().span_style(label)?;
+                assert_eq!((style.color, style.decoration_color), (link, Some(link)));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_tap_on_answer_survives_replay_of_the_same_question() -> Result<(), String> {
