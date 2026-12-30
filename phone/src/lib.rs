@@ -82,6 +82,7 @@ fn startup(load: impl Fn() -> Result<machines::Listing, ()> + Copy + 'static) ->
 
 fn application(saved: machines::Listing) -> impl IntoElement {
     let live = live::Live::start(saved);
+    portrait::install(live.sessions);
     provide_context(live);
     let owner = Owner::current();
     let sessions = stored(HashMap::new());

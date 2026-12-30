@@ -19,8 +19,9 @@ fn header(open: Open) -> Option<BotHeader> {
 
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
     let info = computed(move || session.and_then(header));
+    let known = computed(move || info.with(Option::is_some));
     view().flex_1().py(SIBLING).child(dynamic(move || {
-        let Some(bot) = info.get() else {
+        if !known.get() {
             return view()
                 .child(
                     text(title.clone())
@@ -32,24 +33,36 @@ pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement 
                 .children(session.map(crate::model))
                 .into_element();
         };
-        let portrait = crate::portrait::Portrait::from_bot(bot.face, bot.look.as_ref());
+        let portrait = move || {
+            info.with(|h| {
+                h.as_ref()
+                    .map(|bot| crate::portrait::Portrait::from_bot(bot.face, bot.look.as_ref()))
+                    .unwrap_or_default()
+            })
+        };
         view()
             .flex_row()
             .items_center()
             .gap(SIBLING)
-            .child(view().size(px(32.)).child(portrait.still(96)))
             .child(
-                text(bot.name)
+                view()
+                    .size(px(32.))
+                    .child(crate::portrait::still(96, portrait)),
+            )
+            .child(
+                text(move || info.get().map(|bot| bot.name).unwrap_or_default())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .text_size(BODY)
                     .truncate(),
             )
-            .children(bot.channel.map(|channel| {
-                text(format!("/  #{channel}"))
-                    .text_size(SMALL)
-                    .text_color(quiet)
-                    .truncate()
+            .child(dynamic(move || {
+                info.get()?.channel.map(|channel| {
+                    text(format!("/  #{channel}"))
+                        .text_size(SMALL)
+                        .text_color(quiet)
+                        .truncate()
+                })
             }))
             .into_element()
     }))

@@ -5,8 +5,8 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use rho_mobile_core::{BotFace, MascotAnimator, MascotFrame, bot_face_still};
 use rho_ui_mascot::{Look, Material, Moving, Shape};
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::oneshot, task::spawn_blocking};
@@ -32,29 +32,27 @@ impl Portrait {
         }
     }
 
-    pub(crate) fn still(self, side: u32) -> impl IntoElement {
-        if self.look.is_none() {
-            return image(source(bot_face_still(self.face, side)))
-                .size_full()
-                .into_element();
-        }
-        let layers = Layers::new();
-        spawn(self.rest(layers, side));
-        layers.view().into_element()
-    }
-
-    async fn rest(self, layers: Layers, side: u32) {
+    async fn rest(self, layers: Layers, side: u32, working: bool) {
         let Some(look) = self.look else {
             let face = self.face;
-            if let Ok(frame) =
-                spawn_blocking(move || MascotAnimator::new().frame(face, 0., false, side, true))
-                    .await
+            if let Ok(frame) = layers
+                .paint(move || {
+                    if working {
+                        MascotAnimator::new().frame(face, 0., false, side, true)
+                    } else {
+                        bot_face_still(face, side)
+                    }
+                })
+                .await
             {
                 layers.show(source(frame)).await;
             }
             return;
         };
-        if let Some(src) = cached(look, side) {
+        if let Some(src) = layers
+            .cache
+            .with(|images| images.get(&(look, side)).cloned())
+        {
             layers.show(src).await;
             return;
         }
@@ -63,12 +61,14 @@ impl Portrait {
                 material: Material::Flat,
                 ..look
             };
-            if let Some(src) = render(flat, side).await {
+            if let Some(src) = render(layers, flat, side).await {
                 layers.show(src).await;
             }
         }
-        if let Some(src) = render(look, side).await {
-            STILLS.with_borrow_mut(|images| images.insert((look.shape, side), (look, src.clone())));
+        if let Some(src) = render(layers, look, side).await {
+            layers
+                .cache
+                .with(|images| images.insert((look, side), src.clone()));
             layers.show(src).await;
         }
     }
@@ -89,20 +89,43 @@ fn custom(look: &rho_mobile_core::BotLook) -> Option<Look> {
     })
 }
 
-// Keep just the last colours and finish for each bundled shape at each icon size.
-thread_local! {
-    static STILLS: RefCell<HashMap<(Shape, u32), (Look, ImageSrc)>> = RefCell::default();
+type Cache = Stored<HashMap<(Look, u32), ImageSrc>>;
+
+pub(crate) fn install(sessions: Signal<rho_mobile_core::SessionListing>) {
+    let cache: Cache = stored(HashMap::new());
+    provide_context(cache);
+    effect(move || {
+        let active: HashSet<_> = sessions.with(|list| {
+            list.rows
+                .iter()
+                .filter_map(|row| {
+                    let Some(rho_mobile_core::ListBotKind::Chat {
+                        look: Some(look), ..
+                    }) = &row.bot
+                    else {
+                        return None;
+                    };
+                    custom(look)
+                })
+                .collect()
+        });
+        cache.with(|images| images.retain(|(look, _), _| active.contains(look)));
+    });
 }
 
-fn cached(look: Look, side: u32) -> Option<ImageSrc> {
-    STILLS.with_borrow(|images| {
-        let (saved, src) = images.get(&(look.shape, side))?;
-        (*saved == look).then(|| src.clone())
-    })
+pub(crate) fn still(side: u32, portrait: impl Fn() -> Portrait + 'static) -> impl IntoElement {
+    let portrait = computed(portrait);
+    let layers = Layers::new();
+    effect(move || {
+        let task = spawn(portrait.get().rest(layers, side, false));
+        cleanup(move || task.cancel());
+    });
+    layers.view()
 }
 
-async fn render(look: Look, side: u32) -> Option<ImageSrc> {
-    let frame = spawn_blocking(move || rho_ui_mascot::still(&look, side))
+async fn render(layers: Layers, look: Look, side: u32) -> Option<ImageSrc> {
+    let frame = layers
+        .paint(move || rho_ui_mascot::still(&look, side))
         .await
         .ok()?;
     Some(ImageSrc::rgba(frame.width, frame.height, frame.rgba))
@@ -127,7 +150,7 @@ pub(crate) fn working(
         let still = reduce_motion() || saver.get();
         let task = spawn(async move {
             if still {
-                portrait.rest(layers, SIDE).await;
+                portrait.rest(layers, SIDE, true).await;
             } else {
                 animate(layers, portrait, started).await;
             }
@@ -151,16 +174,17 @@ pub(crate) fn working(
 }
 
 async fn animate(layers: Layers, portrait: Portrait, started: Instant) {
-    let Ok(mut draw) = spawn_blocking(move || painter(portrait)).await else {
+    let Ok(mut draw) = layers.paint(move || painter(portrait)).await else {
         return;
     };
     loop {
         let next = Instant::now() + TICK;
-        let Ok((renderer, frame)) = spawn_blocking(move || {
-            let frame = draw(started.elapsed());
-            (draw, frame)
-        })
-        .await
+        let Ok((renderer, frame)) = layers
+            .paint(move || {
+                let frame = draw(started.elapsed());
+                (draw, frame)
+            })
+            .await
         else {
             return;
         };
@@ -194,6 +218,8 @@ fn painter(portrait: Portrait) -> impl FnMut(Duration) -> MascotFrame {
 // to its own native node, including after a cancelled load.
 #[derive(Clone, Copy)]
 struct Layers {
+    cache: Cache,
+    worker: Stored<Arc<tokio::sync::Mutex<()>>>,
     front: Signal<u64>,
     frames: Signal<Vec<(u64, ImageSrc)>>,
     completion: Stored<Option<oneshot::Sender<bool>>>,
@@ -202,10 +228,26 @@ struct Layers {
 impl Layers {
     fn new() -> Self {
         Self {
+            cache: use_context::<Cache>().unwrap_or_else(|| stored(HashMap::new())),
+            worker: stored(Arc::default()),
             front: signal(0),
             frames: signal(Vec::new()),
             completion: stored(None),
         }
+    }
+
+    // Cancelling the waiting task cannot interrupt a CPU draw. Keep its permit
+    // inside the worker until it returns, even across a change of look.
+    async fn paint<T: Send + 'static>(
+        self,
+        draw: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let permit = self.worker.with(|gate| gate.clone()).lock_owned().await;
+        spawn_blocking(move || {
+            let _permit = permit;
+            draw()
+        })
+        .await
     }
 
     async fn show(self, src: ImageSrc) {
