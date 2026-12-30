@@ -2,7 +2,7 @@
 title: Install by hand
 ---
 
-None of the builds is signed yet, so each OS asks once whether to trust one downloaded from a browser. Download your OS's build from the [releases page](https://github.com/matthewyjiang/rho-ui/releases).
+None of the builds is signed yet, so each OS asks once whether to trust one downloaded from a browser. Download your OS's build from the [latest desktop release](https://github.com/matthewyjiang/rho-ui/releases/latest).
 
 A release laid out as below still [updates itself](./update-rho-ui).
 

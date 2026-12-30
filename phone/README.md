@@ -44,6 +44,35 @@ In **Settings → Theme**, choose a light theme and a dark theme. **System** fol
 
 From the repository root, `RHO_UPDATE_PHONE_THEMES=1 cargo test -p rho-ui phone_catalog_matches_bundled_themes` refreshes `catalog.json` from Rho UI’s bundled themes. The Android package and emulator run in [Phone CI](../.github/workflows/phone.yml).
 
+## Install on Android
+
+On an arm64 phone, open [Releases](https://github.com/matthewyjiang/rho-ui/releases), find the newest `phone-v` release and open `rho-phone-<version>-arm64.apk`. If Android asks, allow your browser to install apps. Open the next APK the same way to update without losing your machines.
+
+For updates with Obtainium, add `https://github.com/matthewyjiang/rho-ui` and set **Filter release titles by regex** to `^phone-v`. Each matching release has one APK. Leave the APK filter empty.
+
+To refresh the Android icon from the iPhone artwork, run `ffmpeg -i ios/Rho/Resources/AppIcon.icon/Assets/rho.svg -vf 'scale=320:320,pad=432:432:-1:-1:color=black@0' -frames:v 1 assets/rho.png` here.
+
+### Publish an APK
+
+Once, outside the repository, generate a signing key. Back up the keystore and password securely. Losing either means users must uninstall Rho and pair again to use a new key.
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore rho.p12 -alias rho -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Rho"
+```
+
+Create the `android-signing` GitHub environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only the branch `main`, no tags. Add two secrets to this environment, not the repository: `ANDROID_KEYSTORE_BASE64` (base64 of `rho.p12`) and `ANDROID_KEYSTORE_PASSWORD` (the same password for the store and key).
+
+Print the certificate fingerprint and copy the `SHA256` value into the repository variable when prompted:
+
+```sh
+keytool -list -v -keystore rho.p12 -alias rho
+gh variable set ANDROID_CERT_SHA256 --repo matthewyjiang/rho-ui
+```
+
+In **Actions → Phone release → Run workflow**, select `main` and enter the full TestFlight commit SHA. Leave **Publish a GitHub release** off to download a signed APK and checksum from the run. Turn it on to publish `phone-v<MARKETING_VERSION>` from [ios/project.yml](ios/project.yml). Use a new version for each release. To retry publication, start a new run for a fresh Android versionCode rather than rerunning failed jobs. If GitHub [refuses to tag an older commit](https://github.com/cli/cli/issues/9514) with HTTP 403 because workflows changed, build both platforms from the current `main` tip instead. If a tag or draft already exists, bump the version first.
+
+Keep desktop updates on the desktop release. Edit phone releases only with `gh release edit phone-v<version> --latest=false`. If you delete the newest desktop release, run `gh release edit v<version> --latest` on the newest remaining desktop release.
+
 ## Link for iPhone on Linux
 
 Use Rust's `aarch64-apple-ios` target, Swift 6.4.0 in mise and a Darwin Swift SDK with iPhoneOS 27.0 and `ld64.lld` at `~/.swiftpm/swift-sdks/darwin.artifactbundle` (see the paths in `ios/build.py`). From this directory:
