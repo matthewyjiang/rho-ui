@@ -559,7 +559,7 @@ fn terminal_button(open: session::Open) -> impl IntoElement {
                     dismiss_keyboard();
                     showing.set(true);
                 })
-                .child(icon(Icon::Execute, 22., ink))
+                .child(icon(Icon::Execute, 20., quiet))
         },
     )
 }
@@ -575,6 +575,7 @@ fn conversation(
     view()
         .flex_1()
         .pb_keyboard()
+        .pt(|| safe_area().top)
         .child(header(title, back, Some(open)))
         .child(transcript::transcript(open, list))
         .child(cards::cards(open))
@@ -620,32 +621,51 @@ fn header(
     back: impl Fn() + 'static,
     session: Option<session::Open>,
 ) -> impl IntoElement {
-    header_row()
-        .child(
-            button()
-                .accessibility_label("Back")
-                .size(px(48.))
-                .items_center()
-                .justify_center()
-                .active(|s| s.opacity(0.65))
-                .on_press(back)
-                .child(icon(Icon::Back, 23., ink)),
-        )
-        .child(if session.is_some() {
-            bot_chat::heading(session, title).into_element()
-        } else {
-            text(title)
-                .flex_1()
-                .py(SIBLING)
-                .text_size(BODY)
-                .text_color(ink)
-                .font_weight(FontWeight::SEMIBOLD)
-                .number_of_lines(2)
-                .into_element()
-        })
-        .children(session.map(agents::header))
-        .children(session.map(terminal_button))
-        .children(session.map(bot_chat::details))
+    let chat = session.is_some();
+    let row = if let Some(open) = session {
+        view()
+            .flex_row()
+            .items_center()
+            .bg(|| theme().background)
+            .pl(|| safe_area().left)
+            .pr(|| safe_area().right + px(10.))
+            .min_h(move || {
+                if composer::compact(open) {
+                    px(44.)
+                } else {
+                    composer::header_height()
+                }
+            })
+            .style_when(move || composer::hide_header(open), |s| s.hidden())
+    } else {
+        header_row()
+    };
+    row.child(
+        button()
+            .accessibility_label("Back")
+            .size(px(if chat { 44. } else { 48. }))
+            .when(chat, |b| b.mr(px(4.)))
+            .items_center()
+            .justify_center()
+            .active(|s| s.opacity(0.65))
+            .on_press(back)
+            .child(icon(Icon::Back, if chat { 22. } else { 23. }, ink)),
+    )
+    .child(if session.is_some() {
+        bot_chat::heading(session, title).into_element()
+    } else {
+        text(title)
+            .flex_1()
+            .py(SIBLING)
+            .text_size(BODY)
+            .text_color(ink)
+            .font_weight(FontWeight::SEMIBOLD)
+            .number_of_lines(2)
+            .into_element()
+    })
+    .children(session.map(terminal_button))
+    .children(session.map(agents::header))
+    .children(session.map(bot_chat::details))
 }
 fn model(open: session::Open) -> impl IntoElement {
     let model = move || {
@@ -683,7 +703,8 @@ fn model(open: session::Open) -> impl IntoElement {
         .items_center()
         .child(
             text(model)
-                .text_size(SMALL)
+                .text_size(px(13.))
+                .line_height(px(16.))
                 .flex_1()
                 .text_color(move || if waiting() { theme().primary } else { quiet() })
                 .number_of_lines(1),
@@ -840,6 +861,43 @@ mod tests {
         })))
         .unwrap()
     }
+    #[test]
+    fn send_stays_above_the_landscape_keyboard() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("trails", "Plot a route");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Plot a route")?;
+        app.press("label:Plot a route")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "Start")?;
+        // Pixel 5 with Gboard, 440 dpi, cutout on the left.
+        let point = |pixels: f32| px(pixels / 2.75);
+        app.set_viewport(size(point(2340.), point(1080.)))?;
+        app.set_environment("landscape", |env| {
+            env.safe_area.left = point(136.);
+            env.safe_area.top = point(66.);
+            env.safe_area.bottom = point(66.);
+            env.keyboard_height = point(683.);
+        })?;
+        for draft in [" here", "one\ntwo\nthree\nfour\nfive\nsix"] {
+            app.type_text("id:composer", draft)?;
+            let send = app.screen().layout("id:send")?.unwrap().bounds;
+            let editor = app.screen().layout("id:composer")?.unwrap().bounds;
+            assert!(send.bottom() <= point(397.), "{send:?}");
+            assert!(
+                editor.right() <= send.left() && editor.bottom() <= point(397.),
+                "{editor:?}"
+            );
+            app.set_environment("dismiss", |env| env.keyboard_height = px(0.))?;
+            app.wait_for("label:Back")?;
+            app.set_environment("reopen", |env| env.keyboard_height = point(683.))?;
+        }
+        app.press("id:send")?;
+        app.wait_for("label:Allow once")?;
+        assert_eq!(desk.prompts("trails"), 1);
+        Ok(())
+    }
+
     #[test]
     fn unreadable_roster_names_its_machine_and_still_allows_sending() -> Result<(), String> {
         let desk = FakeMachine::unreadable_bots();

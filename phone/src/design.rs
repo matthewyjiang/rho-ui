@@ -72,6 +72,34 @@ pub(crate) fn link() -> AdaptiveColor {
     token("link")
 }
 
+pub(crate) fn chat_fill() -> AdaptiveColor {
+    token("chat-fill")
+}
+
+pub(crate) fn link_on(fill: AdaptiveColor) -> AdaptiveColor {
+    let ground = color(nsh_base::theme().background).blend(color(fill));
+    if ground.contrast_ratio(ground.blend(color(link()))) < 4.5 {
+        ink()
+    } else {
+        link()
+    }
+}
+
+pub(crate) fn on_primary() -> AdaptiveColor {
+    let theme = nsh_base::theme();
+    let ground = color(theme.background).blend(color(theme.primary));
+    let contrast = |c| ground.contrast_ratio(ground.blend(color(c)));
+    let mut best = theme.primary_foreground;
+    if contrast(best) < 4.5 {
+        for candidate in [theme.foreground, theme.background] {
+            if contrast(candidate) > contrast(best) {
+                best = candidate;
+            }
+        }
+    }
+    best
+}
+
 /// A thought's icon.
 pub(crate) fn thought() -> AdaptiveColor {
     token("thought")

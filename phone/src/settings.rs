@@ -22,6 +22,7 @@ fn label(s: &SessionSettings) -> String {
 pub(crate) fn picker(
     choices: Choices,
     focused: Signal<bool>,
+    summary: impl Fn() -> bool + Copy + 'static,
     editor: ElementRef,
     choose: impl Fn(Setting) -> Option<ModelPick> + Copy + 'static,
 ) -> impl IntoElement {
@@ -35,7 +36,7 @@ pub(crate) fn picker(
         .flex_row()
         .items_center()
         .gap(PART)
-        .style_when(focused, |s| s.flex_1())
+        .style_when(summary, |s| s.flex_1())
         .disabled(move || !active())
         .expanded(move || Some(showing.get()))
         .has_popup(true)
@@ -70,7 +71,7 @@ pub(crate) fn picker(
                 quiet,
             )
         }))
-        .child(when(focused, move || {
+        .child(when(summary, move || {
             dynamic(move || {
                 let mut row = view()
                     .test_id("settings-label")
@@ -104,9 +105,9 @@ pub(crate) fn picker(
                 row
             })
         }))
-        .child(icon(Icon::Open, 14., quiet));
+        .child(icon(Icon::Open, 13., quiet));
     view()
-        .style_when(focused, |s| s.flex_1())
+        .style_when(summary, |s| s.flex_1())
         .child(trigger)
         .child(
             sheet()

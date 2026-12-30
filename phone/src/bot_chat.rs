@@ -20,17 +20,23 @@ fn header(open: Open) -> Option<BotHeader> {
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
     let info = computed(move || session.and_then(header));
     let known = computed(move || info.with(Option::is_some));
-    view().flex_1().py(SIBLING).child(dynamic(move || {
+    view().flex_1().child(dynamic(move || {
         if !known.get() {
             return view()
                 .child(
                     text(title.clone())
+                        .line_height(px(20.))
                         .text_size(BODY)
                         .text_color(ink)
                         .font_weight(FontWeight::SEMIBOLD)
                         .number_of_lines(1),
                 )
-                .children(session.map(crate::model))
+                .children(session.map(|open| {
+                    when(
+                        move || !crate::composer::compact(open),
+                        move || crate::model(open),
+                    )
+                }))
                 .into_element();
         };
         let portrait = move || {
