@@ -672,10 +672,12 @@ mod tests {
         app.wait_for("text:Unreachable")?;
         assert!(!app.screen().matches("id:terminal-keys")?);
         app.press_char("x")?;
+        app.compose("id:terminal-input", "discard")?;
         app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
         app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
         app.wait_for("id:terminal-keys")?;
         assert!(!app.screen().matches("text:Unreachable")?);
+        app.press_key("Enter")?;
         app.press_char("y")?;
         app.wait_until("reattached", std::time::Duration::from_secs(5), |_| {
             fake.shell_input("shell-1") == b"y"

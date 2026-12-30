@@ -458,11 +458,12 @@ impl Terminal {
         }
     }
     /// Pin delayed input (a paste confirmation or held key) to this attachment.
-    pub fn writer(&self) -> Option<impl Fn(&[u8]) + '_> {
+    pub fn writer(self: &Arc<Self>) -> Option<impl Fn(&[u8]) + use<>> {
+        let terminal = Arc::clone(self);
         let input = Arc::downgrade(lock(&self.input).as_ref()?);
         Some(move |bytes: &[u8]| {
             if let Some(input) = input.upgrade() {
-                self.send(&input, bytes);
+                terminal.send(&input, bytes);
             }
         })
     }
