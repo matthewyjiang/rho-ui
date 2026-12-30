@@ -37,6 +37,10 @@ enum Jump {
 }
 
 impl Arrivals {
+    pub(super) fn following(&self) -> bool {
+        self.jump == Jump::Following
+    }
+
     pub fn truncate(&mut self, from: u32) {
         self.pending.retain(|entry| *entry < from);
         if matches!(self.jump, Jump::Reply { first } if first >= from) {

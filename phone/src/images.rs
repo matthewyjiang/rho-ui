@@ -110,7 +110,6 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             let frame = view()
                 .w(px(290.))
                 .max_w_full()
-                .h(px(174.))
                 .items_center()
                 .justify_center();
             let unlinked = context.link.is_none();
@@ -149,7 +148,20 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     owner.run(|| preview(gallery, picture(&src), entry.is_some()))
                 })
             });
+            // Sample follow mode when the picture arrives, never resize on scroll.
+            let height = computed(move || {
+                loaded.with(|result| match result {
+                    Some(Ok((_, aspect))) if *aspect < 1.
+                        && gallery.open.arrivals.with_untracked(|a| a.following()) =>
+                    {
+                        // Cap the portrait at the inverse of the 290 × 174 landscape frame.
+                        px(290. / aspect.max(174. / 290.))
+                    }
+                    _ => px(174.),
+                })
+            });
             frame
+                .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
                     Some(Ok((src, _))) => image(src)
