@@ -57,6 +57,9 @@ impl std::fmt::Debug for ProviderLimit {
 impl ProviderLimit {
     fn from_section(daemon: &Daemon, mut section: LimitsSection) -> Self {
         let monitor = is_monitor(&section);
+        if monitor {
+            "CLIProxyAPI".clone_into(&mut section.label);
+        }
         if let Some(sample) = &mut section.sample {
             for window in &mut sample.windows {
                 if !monitor {
@@ -307,7 +310,7 @@ fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
     let [row] = sections else {
         return sections.is_empty();
     };
-    row.label == "CLIProxyAPI (daemon)"
+    matches!(row.label.as_str(), "CLIProxyAPI" | "CLIProxyAPI (daemon)")
         && is_monitor(row)
         && row.id.as_str() != "monitor-unavailable"
         && row.sample.as_ref().is_none_or(|sample| {

@@ -71,6 +71,8 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
             .await
             .expect("anonymous monitor")
             .remove(0);
+        assert_eq!(row.label(), "CLIProxyAPI");
+        proxy.label = "CLIProxyAPI".into();
         for (label, note, allowed) in [
             ("Account 1 / Window 1", None, true),
             ("Monitor", Some("quota: 1024 B > 512 B"), true),
@@ -84,11 +86,9 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
             fake.answer_limits(vec![proxy.clone()]);
             let answer = row.refresh().await;
             if allowed {
-                assert!(answer
-                    .expect("anonymous")
-                    .expect("monitor")
-                    .sample()
-                    .is_some());
+                let refreshed = answer.expect("anonymous").expect("monitor");
+                assert_eq!(refreshed.label(), "CLIProxyAPI");
+                assert!(refreshed.sample().is_some());
             } else {
                 assert_eq!(answer.unwrap_err(), LimitsError::Denied);
             }
