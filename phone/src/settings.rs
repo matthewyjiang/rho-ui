@@ -117,7 +117,7 @@ pub(crate) fn picker(
                 .open(move || Some(showing.get() && active()))
                 .close_on_swipe(true)
                 .accessibility_label("Session settings")
-                .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
+                .backdrop_style(|s| s.bg(crate::design::backdrop))
                 .on_open_change(move |e: &SheetEvent| {
                     if let SheetEvent::OpenChange(next, _) = e {
                         showing.set(*next)
@@ -426,7 +426,7 @@ fn panel(
         }
         body
     });
-    view()
+    crate::design::sheet_body()
         .rounded_t(px(20.))
         .bg(|| theme().background)
         .px_4()

@@ -46,7 +46,7 @@ pub(crate) fn quiet() -> AdaptiveColor {
     nsh_base::theme().muted_foreground
 }
 
-/// One of rho's own colors in `theme.json`: the destructive color, which
+/// One of rho's own colors in `catalog.json`: the destructive color, which
 /// looks wrong in review, if the theme names no `name`.
 fn token(name: &str) -> AdaptiveColor {
     let theme = nsh_base::theme();
@@ -56,6 +56,10 @@ fn token(name: &str) -> AdaptiveColor {
 /// The bands of controls around the content, rho-ui's title bar.
 pub(crate) fn chrome() -> AdaptiveColor {
     token("chrome")
+}
+
+pub(crate) fn backdrop() -> AdaptiveColor {
+    AdaptiveColor::new(ink().opacity(0.32).light, token("overlay").dark)
 }
 
 /// Selected terminal cells.
@@ -154,3 +158,10 @@ pub(crate) fn icon(
 /// One focus change, not a transition on every edit or transcript update.
 pub(crate) const COMPOSER_FOCUS: nsh_core::LayoutTransition =
     nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, SWAP_MS);
+
+pub(crate) fn sheet_body() -> View {
+    view().border_t_1().border_color(|| {
+        let border = nsh_base::theme().border;
+        AdaptiveColor::new(border.light, border.dark.blend(ink().dark.opacity(0.10)))
+    })
+}

@@ -1,0 +1,973 @@
+{
+  "light": [
+    {
+      "name": "rho Light",
+      "colors": {
+        "comment": "#007fff",
+        "syntax": {
+          "comment": {
+            "color": "#007fff"
+          },
+          "keyword": {
+            "color": "#0433ff"
+          },
+          "string": {
+            "color": "#036a07"
+          },
+          "number": {
+            "color": "#0433ff"
+          },
+          "title": {
+            "color": "#0433ff"
+          },
+          "attribute": {
+            "color": "#957931"
+          },
+          "type": {
+            "color": "#6f42c1"
+          },
+          "operator": {
+            "color": "#0433ff"
+          }
+        },
+        "background": "#ffffff",
+        "foreground": "#1d1e25",
+        "card": "#fafafb",
+        "card-foreground": "#1b1b1f",
+        "popover": "#fafafb",
+        "popover-foreground": "#1d1e25",
+        "primary": "#873d1c",
+        "primary-foreground": "#fff9f3",
+        "secondary": "#f6f6f8",
+        "secondary-foreground": "#1d1e25",
+        "muted": "#edf0f8",
+        "muted-foreground": "#5e6372",
+        "accent": "#efeff2",
+        "accent-foreground": "#1d1e25",
+        "destructive": "#b52c21",
+        "border": "#e4e4ea",
+        "input": "#cfd2dc",
+        "ring": "#486ac7",
+        "link": "#375db2",
+        "thought": "#8b4fc4",
+        "added": "#19734e",
+        "removed": "#b52c21",
+        "chrome": "#f3f3f5",
+        "selection": "#4a6fd033",
+        "overlay": "#0000001f",
+        "red": "#b52c21",
+        "green": "#19734e"
+      }
+    },
+    {
+      "name": "Ayu Light",
+      "colors": {
+        "comment": "#898d90",
+        "syntax": {
+          "comment": {
+            "color": "#898d90"
+          },
+          "keyword": {
+            "color": "#fa8d3e"
+          },
+          "string": {
+            "color": "#86b300"
+          },
+          "number": {
+            "color": "#a37acc"
+          },
+          "title": {
+            "color": "#5c6166",
+            "font_weight": 700
+          },
+          "attribute": {
+            "color": "#3b9ee5"
+          },
+          "type": {
+            "color": "#389ee6"
+          },
+          "operator": {
+            "color": "#ed9365"
+          }
+        },
+        "background": "#fcfcfc",
+        "foreground": "#33383c",
+        "card": "#f6f6f6",
+        "card-foreground": "#33383c",
+        "popover": "#ececed",
+        "popover-foreground": "#2f3944",
+        "primary": "#55b4d3",
+        "primary-foreground": "#fafafa",
+        "secondary": "#ececed",
+        "secondary-foreground": "#2f3944",
+        "muted": "#f4f4f5",
+        "muted-foreground": "#53595f",
+        "accent": "#dadadc",
+        "accent-foreground": "#2f3944",
+        "destructive": "#a42a33",
+        "border": "#cfd1d2",
+        "input": "#d9dce3",
+        "ring": "#ff9940",
+        "link": "#55b4d3",
+        "thought": "#9371f0",
+        "added": "#466001",
+        "removed": "#a42a33",
+        "chrome": "#ececed",
+        "selection": "#55b4d34d",
+        "overlay": "#0000000d",
+        "red": "#a42a33",
+        "green": "#466001"
+      }
+    },
+    {
+      "name": "Catppuccin Latte",
+      "colors": {
+        "comment": "#7c7f93",
+        "syntax": {
+          "comment": {
+            "color": "#7c7f93",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#8839ef"
+          },
+          "string": {
+            "color": "#85dc78"
+          },
+          "number": {
+            "color": "#fe640b"
+          },
+          "title": {
+            "color": "#4c4f69",
+            "font_weight": 800
+          },
+          "attribute": {
+            "color": "#fe640b"
+          },
+          "type": {
+            "color": "#df8e1d"
+          },
+          "operator": {
+            "color": "#04a5e5"
+          }
+        },
+        "background": "#e5e9ef",
+        "foreground": "#2d2f47",
+        "card": "#e1e5ec",
+        "card-foreground": "#2d2f47",
+        "popover": "#e5e9ef",
+        "popover-foreground": "#2d2f47",
+        "primary": "#7287fd",
+        "primary-foreground": "#eff1f5",
+        "secondary": "#dce0e8",
+        "secondary-foreground": "#2d2f47",
+        "muted": "#dce0e8",
+        "muted-foreground": "#525467",
+        "accent": "#d3d8e0",
+        "accent-foreground": "#2d2f47",
+        "destructive": "#96331e",
+        "border": "#ccd0da",
+        "input": "#acb0be",
+        "ring": "#7287fd",
+        "link": "#7287fd",
+        "thought": "#8778dc",
+        "added": "#276801",
+        "removed": "#96331e",
+        "chrome": "#dce0e8",
+        "selection": "#7287fd4d",
+        "overlay": "#0000000d",
+        "red": "#96331e",
+        "green": "#276801"
+      }
+    },
+    {
+      "name": "Everforest Light",
+      "colors": {
+        "comment": "#959a9d",
+        "syntax": {
+          "comment": {
+            "color": "#959a9d",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#e67e80"
+          },
+          "string": {
+            "color": "#a7c080"
+          },
+          "number": {
+            "color": "#e69875"
+          },
+          "title": {
+            "color": "#e69875",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#dbbc7f"
+          },
+          "type": {
+            "color": "#7fbbb3"
+          },
+          "operator": {
+            "color": "#e67e80"
+          }
+        },
+        "background": "#fefcee",
+        "foreground": "#2e3b43",
+        "card": "#f8f5e6",
+        "card-foreground": "#2e3b43",
+        "popover": "#fefcee",
+        "popover-foreground": "#2e3b43",
+        "primary": "#e69875",
+        "primary-foreground": "#fefcee",
+        "secondary": "#eeeada",
+        "secondary-foreground": "#2e3b43",
+        "muted": "#f1f0e2",
+        "muted-foreground": "#5b5f62",
+        "accent": "#e7e5d4",
+        "accent-foreground": "#2e3b43",
+        "destructive": "#9e3e43",
+        "border": "#e7e5d4",
+        "input": "#e7e5d4",
+        "ring": "#2c6862",
+        "link": "#e69875",
+        "thought": "#d699b6",
+        "added": "#506528",
+        "removed": "#9e3e43",
+        "chrome": "#f9f5e4",
+        "selection": "#e698754d",
+        "overlay": "#0000000d",
+        "red": "#9e3e43",
+        "green": "#506528"
+      }
+    },
+    {
+      "name": "Flexoki Light",
+      "colors": {
+        "comment": "#b7b5ac",
+        "syntax": {
+          "comment": {
+            "color": "#b7b5ac"
+          },
+          "keyword": {
+            "color": "#66800b"
+          },
+          "string": {
+            "color": "#24837b"
+          },
+          "number": {
+            "color": "#5e409d"
+          },
+          "title": {
+            "color": "#24837b",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#205ea6"
+          },
+          "type": {
+            "color": "#ad8301"
+          },
+          "operator": {
+            "color": "#66800b"
+          }
+        },
+        "background": "#fffcf0",
+        "foreground": "#100f0f",
+        "card": "#faf7ec",
+        "card-foreground": "#100f0f",
+        "popover": "#fffcf0",
+        "popover-foreground": "#100f0f",
+        "primary": "#3aa99f",
+        "primary-foreground": "#fafafa",
+        "secondary": "#f2f0e5",
+        "secondary-foreground": "#100f0f",
+        "muted": "#f2f0e5",
+        "muted-foreground": "#5f5e59",
+        "accent": "#e8e4ce",
+        "accent-foreground": "#100f0f",
+        "destructive": "#b02d25",
+        "border": "#e6e4d9",
+        "input": "#e6e4d9",
+        "ring": "#d0a215",
+        "link": "#3aa99f",
+        "thought": "#ce5d97",
+        "added": "#566501",
+        "removed": "#b02d25",
+        "chrome": "#f2f0e5",
+        "selection": "#d0a21577",
+        "overlay": "#0000000d",
+        "red": "#b02d25",
+        "green": "#566501"
+      }
+    },
+    {
+      "name": "Gruvbox Light",
+      "colors": {
+        "comment": "#928374",
+        "syntax": {
+          "comment": {
+            "color": "#928374",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#cc241d"
+          },
+          "string": {
+            "color": "#79740e"
+          },
+          "number": {
+            "color": "#cc241d"
+          },
+          "title": {
+            "color": "#b57614",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#b57614"
+          },
+          "type": {
+            "color": "#b57614"
+          },
+          "operator": {
+            "color": "#cc241d"
+          }
+        },
+        "background": "#fbf1c7",
+        "foreground": "#363230",
+        "card": "#f5e8bf",
+        "card-foreground": "#363230",
+        "popover": "#fbf1c7",
+        "popover-foreground": "#363230",
+        "primary": "#d79921",
+        "primary-foreground": "#fbf1c7",
+        "secondary": "#ebdbb2",
+        "secondary-foreground": "#363230",
+        "muted": "#d5c4a166",
+        "muted-foreground": "#5e5042",
+        "accent": "#e6d19e",
+        "accent-foreground": "#363230",
+        "destructive": "#a70f01",
+        "border": "#d5c4a1",
+        "input": "#d5c4a1",
+        "ring": "#d79921",
+        "link": "#d79921",
+        "thought": "#8f3f71",
+        "added": "#255f00",
+        "removed": "#a70f01",
+        "chrome": "#ebdbb2",
+        "selection": "#d799214d",
+        "overlay": "#0000000d",
+        "red": "#a70f01",
+        "green": "#255f00"
+      }
+    },
+    {
+      "name": "Solarized Light",
+      "colors": {
+        "comment": "#93a1a1",
+        "syntax": {
+          "comment": {
+            "color": "#93a1a1",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#dc322f"
+          },
+          "string": {
+            "color": "#859900"
+          },
+          "number": {
+            "color": "#d33682"
+          },
+          "title": {
+            "color": "#073642",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#b58900"
+          },
+          "type": {
+            "color": "#2aa198"
+          },
+          "operator": {
+            "color": "#dc322f"
+          }
+        },
+        "background": "#fdf6e3",
+        "foreground": "#253a40",
+        "card": "#f7f0dd",
+        "card-foreground": "#253a40",
+        "popover": "#fdf6e3",
+        "popover-foreground": "#073642",
+        "primary": "#586e75",
+        "primary-foreground": "#fdf6e3",
+        "secondary": "#eee8d5",
+        "secondary-foreground": "#073642",
+        "muted": "#eee8d5",
+        "muted-foreground": "#515e5e",
+        "accent": "#ebe4ce",
+        "accent-foreground": "#073642",
+        "destructive": "#725556",
+        "border": "#dcd4bc",
+        "input": "#dcd4bc",
+        "ring": "#4d5e6a",
+        "link": "#586e75",
+        "thought": "#755866",
+        "added": "#5b5e42",
+        "removed": "#725556",
+        "chrome": "#f4ecd7",
+        "selection": "#586e754d",
+        "overlay": "#0000000d",
+        "red": "#725556",
+        "green": "#5b5e42"
+      }
+    }
+  ],
+  "dark": [
+    {
+      "name": "rho Dark",
+      "colors": {
+        "comment": "#9d9d9d",
+        "syntax": {
+          "comment": {
+            "color": "#9d9d9d"
+          },
+          "keyword": {
+            "color": "#87b1f6"
+          },
+          "string": {
+            "color": "#a3e09f"
+          },
+          "number": {
+            "color": "#cc9e00"
+          },
+          "title": {
+            "color": "#cc9e00",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#7faef9"
+          },
+          "type": {
+            "color": "#cba6f7"
+          },
+          "operator": {
+            "color": "#87b1f6"
+          }
+        },
+        "background": "#1c1d21",
+        "foreground": "#eff0f5",
+        "card": "#222329",
+        "card-foreground": "#e6e6ea",
+        "popover": "#222329",
+        "popover-foreground": "#eff0f5",
+        "primary": "#ffcaab",
+        "primary-foreground": "#3c2319",
+        "secondary": "#25262c",
+        "secondary-foreground": "#eff0f5",
+        "muted": "#2b2f3b",
+        "muted-foreground": "#a7aab8",
+        "accent": "#3d3f48",
+        "accent-foreground": "#eff0f5",
+        "destructive": "#ff7f71",
+        "border": "#32343d",
+        "input": "#474955",
+        "ring": "#85a8f6",
+        "link": "#a5bfff",
+        "thought": "#b48ce0",
+        "added": "#79d5ab",
+        "removed": "#ff7f71",
+        "chrome": "#151619",
+        "selection": "#6b8fe04d",
+        "overlay": "#0000004d",
+        "red": "#ff7f71",
+        "green": "#79d5ab"
+      }
+    },
+    {
+      "name": "rho Blue",
+      "colors": {
+        "comment": "#a09eb8",
+        "syntax": {
+          "comment": {
+            "color": "#a09eb8"
+          },
+          "keyword": {
+            "color": "#a8bcff"
+          },
+          "string": {
+            "color": "#a9e0ba"
+          },
+          "number": {
+            "color": "#ffca9c"
+          },
+          "title": {
+            "color": "#ffca9c",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#9fd8ec"
+          },
+          "type": {
+            "color": "#cbb0fa"
+          },
+          "operator": {
+            "color": "#a8bcff"
+          }
+        },
+        "background": "#1e1e2d",
+        "foreground": "#fffaf3",
+        "card": "#232334",
+        "card-foreground": "#dedcec",
+        "popover": "#252537",
+        "popover-foreground": "#fffaf3",
+        "primary": "#a8bcff",
+        "primary-foreground": "#161623",
+        "secondary": "#28283b",
+        "secondary-foreground": "#fffaf3",
+        "muted": "#2b2b40",
+        "muted-foreground": "#aeacc4",
+        "accent": "#3f3f5a",
+        "accent-foreground": "#fffaf3",
+        "destructive": "#ff8f94",
+        "border": "#393949",
+        "input": "#4f4f69",
+        "ring": "#a8bcff",
+        "link": "#a8bcff",
+        "thought": "#cbb0fa",
+        "added": "#8adcb0",
+        "removed": "#ff8f94",
+        "chrome": "#191927",
+        "selection": "#a8bcff40",
+        "overlay": "#0b0b1480",
+        "red": "#ff8f94",
+        "green": "#8adcb0"
+      }
+    },
+    {
+      "name": "rho Black",
+      "colors": {
+        "comment": "#9d9d9d",
+        "syntax": {
+          "comment": {
+            "color": "#9d9d9d"
+          },
+          "keyword": {
+            "color": "#87b1f6"
+          },
+          "string": {
+            "color": "#a3e09f"
+          },
+          "number": {
+            "color": "#cc9e00"
+          },
+          "title": {
+            "color": "#cc9e00",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#7faef9"
+          },
+          "type": {
+            "color": "#cba6f7"
+          },
+          "operator": {
+            "color": "#87b1f6"
+          }
+        },
+        "background": "#000000",
+        "foreground": "#e9e9ed",
+        "card": "#121212",
+        "card-foreground": "#e6e6ea",
+        "popover": "#121212",
+        "popover-foreground": "#e6e6ea",
+        "primary": "#ffcaab",
+        "primary-foreground": "#3c2319",
+        "secondary": "#161616",
+        "secondary-foreground": "#e6e6ea",
+        "muted": "#1c1c1c",
+        "muted-foreground": "#a7aab8",
+        "accent": "#303030",
+        "accent-foreground": "#e6e6ea",
+        "destructive": "#ff7f71",
+        "border": "#303030",
+        "input": "#454545",
+        "ring": "#85a8f6",
+        "link": "#a5bfff",
+        "thought": "#b48ce0",
+        "added": "#79d5ab",
+        "removed": "#ff7f71",
+        "chrome": "#000000",
+        "selection": "#6b8fe04d",
+        "overlay": "#0000004d",
+        "red": "#ff7f71",
+        "green": "#79d5ab"
+      }
+    },
+    {
+      "name": "Ayu Dark",
+      "colors": {
+        "comment": "#8c8b88",
+        "syntax": {
+          "comment": {
+            "color": "#8c8b88"
+          },
+          "keyword": {
+            "color": "#ff8f3f"
+          },
+          "string": {
+            "color": "#a9d94b"
+          },
+          "number": {
+            "color": "#d2a6ff"
+          },
+          "title": {
+            "color": "#bfbdb6",
+            "font_weight": 700
+          },
+          "attribute": {
+            "color": "#5ac1fe"
+          },
+          "type": {
+            "color": "#59c2ff"
+          },
+          "operator": {
+            "color": "#f29668"
+          }
+        },
+        "background": "#0d1016",
+        "foreground": "#b3b1ad",
+        "card": "#12151b",
+        "card-foreground": "#b3b1ad",
+        "popover": "#0d1016",
+        "popover-foreground": "#b3b1ad",
+        "primary": "#5ac1fe",
+        "primary-foreground": "#1f2430",
+        "secondary": "#1f2127",
+        "secondary-foreground": "#b3b1ad",
+        "muted": "#16191f",
+        "muted-foreground": "#908f8c",
+        "accent": "#20242b",
+        "accent-foreground": "#b3b1ad",
+        "destructive": "#ef7177",
+        "border": "#292a2c",
+        "input": "#2d2f34",
+        "ring": "#ffb454",
+        "link": "#5ac1fe",
+        "thought": "#d2a6ff",
+        "added": "#aad84c",
+        "removed": "#ef7177",
+        "chrome": "#16191f",
+        "selection": "#5ac1fe4d",
+        "overlay": "#00000033",
+        "red": "#ef7177",
+        "green": "#aad84c"
+      }
+    },
+    {
+      "name": "Catppuccin Mocha",
+      "colors": {
+        "comment": "#6c7086",
+        "syntax": {
+          "comment": {
+            "color": "#6c7086",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#f5c2e7"
+          },
+          "string": {
+            "color": "#a6e3a1"
+          },
+          "number": {
+            "color": "#f9e2af"
+          },
+          "title": {
+            "color": "#f5c2e7",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#f9e2af"
+          },
+          "type": {
+            "color": "#89b4fa"
+          },
+          "operator": {
+            "color": "#f5c2e7"
+          }
+        },
+        "background": "#181825",
+        "foreground": "#cdd6f4",
+        "card": "#1f1e2d",
+        "card-foreground": "#cdd6f4",
+        "popover": "#1e1e2e",
+        "popover-foreground": "#cdd6f4",
+        "primary": "#89b4fa",
+        "primary-foreground": "#1e1e2e",
+        "secondary": "#302d41",
+        "secondary-foreground": "#cdd6f4",
+        "muted": "#302d41",
+        "muted-foreground": "#b2b6ce",
+        "accent": "#2e2e3e",
+        "accent-foreground": "#cdd6f4",
+        "destructive": "#ff98b4",
+        "border": "#313244",
+        "input": "#6c7086",
+        "ring": "#cba6f7",
+        "link": "#89b4fa",
+        "thought": "#f5c2e7",
+        "added": "#a6e3a1",
+        "removed": "#ff98b4",
+        "chrome": "#11111b",
+        "selection": "#89b4fa4d",
+        "overlay": "#00000033",
+        "red": "#ff98b4",
+        "green": "#a6e3a1"
+      }
+    },
+    {
+      "name": "Flexoki Dark",
+      "colors": {
+        "comment": "#575653",
+        "syntax": {
+          "comment": {
+            "color": "#575653"
+          },
+          "keyword": {
+            "color": "#879a39"
+          },
+          "string": {
+            "color": "#3aa99f"
+          },
+          "number": {
+            "color": "#8b7ec8"
+          },
+          "title": {
+            "color": "#d0a215",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#4385be"
+          },
+          "type": {
+            "color": "#d0a215"
+          },
+          "operator": {
+            "color": "#879a39"
+          }
+        },
+        "background": "#100f0f",
+        "foreground": "#cecdc3",
+        "card": "#161514",
+        "card-foreground": "#cecdc3",
+        "popover": "#100f0f",
+        "popover-foreground": "#cecdc3",
+        "primary": "#24837b",
+        "primary-foreground": "#fffcf0",
+        "secondary": "#232221",
+        "secondary-foreground": "#cecdc3",
+        "muted": "#1c1b1a",
+        "muted-foreground": "#8d8b86",
+        "accent": "#242221",
+        "accent-foreground": "#cecdc3",
+        "destructive": "#ea675a",
+        "border": "#282726",
+        "input": "#282726",
+        "ring": "#ad8301",
+        "link": "#24837b",
+        "thought": "#a02f6f",
+        "added": "#7a952b",
+        "removed": "#ea675a",
+        "chrome": "#191818",
+        "selection": "#d0a21577",
+        "overlay": "#00000033",
+        "red": "#ea675a",
+        "green": "#7a952b"
+      }
+    },
+    {
+      "name": "Spaceduck",
+      "colors": {
+        "comment": "#4b6479",
+        "syntax": {
+          "comment": {
+            "color": "#4b6479",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#c86d8c"
+          },
+          "string": {
+            "color": "#5ccc96"
+          },
+          "number": {
+            "color": "#f2ce00"
+          },
+          "title": {
+            "color": "#f2ce00",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#f2ce00"
+          },
+          "type": {
+            "color": "#089cc5"
+          },
+          "operator": {
+            "color": "#c86d8c"
+          }
+        },
+        "background": "#0f111b",
+        "foreground": "#acada6",
+        "card": "#151728",
+        "card-foreground": "#acada6",
+        "popover": "#0f111b",
+        "popover-foreground": "#acada6",
+        "primary": "#089cc5",
+        "primary-foreground": "#ecf0c1",
+        "secondary": "#242547",
+        "secondary-foreground": "#acada6",
+        "muted": "#272c4255",
+        "muted-foreground": "#7e99af",
+        "accent": "#212440",
+        "accent-foreground": "#acada6",
+        "destructive": "#ff613f",
+        "border": "#272c42",
+        "input": "#272c42",
+        "ring": "#00a3cc",
+        "link": "#089cc5",
+        "thought": "#c86d8c",
+        "added": "#5ccc96",
+        "removed": "#ff613f",
+        "chrome": "#141724",
+        "selection": "#089cc54d",
+        "overlay": "#00000033",
+        "red": "#ff613f",
+        "green": "#5ccc96"
+      }
+    },
+    {
+      "name": "Tokyo Moon",
+      "colors": {
+        "comment": "#6e738d",
+        "syntax": {
+          "comment": {
+            "color": "#6e738d",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#ed8796"
+          },
+          "string": {
+            "color": "#c3e88d"
+          },
+          "number": {
+            "color": "#ffc777"
+          },
+          "title": {
+            "color": "#82aaff",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#ffc777"
+          },
+          "type": {
+            "color": "#86e1fc"
+          },
+          "operator": {
+            "color": "#ed8796"
+          }
+        },
+        "background": "#222436",
+        "foreground": "#c0caf5",
+        "card": "#25283c",
+        "card-foreground": "#c0caf5",
+        "popover": "#222436",
+        "popover-foreground": "#c0caf5",
+        "primary": "#82aaff",
+        "primary-foreground": "#222436",
+        "secondary": "#2d3149",
+        "secondary-foreground": "#a2abcc",
+        "muted": "#2d3149",
+        "muted-foreground": "#9ea3bf",
+        "accent": "#32364e",
+        "accent-foreground": "#c0caf5",
+        "destructive": "#ff858c",
+        "border": "#323752",
+        "input": "#444b6a",
+        "ring": "#82aaff",
+        "link": "#82aaff",
+        "thought": "#6e738d",
+        "added": "#c3e88d",
+        "removed": "#ff858c",
+        "chrome": "#1e2030",
+        "selection": "#82aaff4d",
+        "overlay": "#00000033",
+        "red": "#ff858c",
+        "green": "#c3e88d"
+      }
+    },
+    {
+      "name": "Tokyo Night",
+      "colors": {
+        "comment": "#565f89",
+        "syntax": {
+          "comment": {
+            "color": "#565f89",
+            "font_style": "italic"
+          },
+          "keyword": {
+            "color": "#f7768e"
+          },
+          "string": {
+            "color": "#9ece6a"
+          },
+          "number": {
+            "color": "#e0af68"
+          },
+          "title": {
+            "color": "#7aa2f7",
+            "font_weight": 600
+          },
+          "attribute": {
+            "color": "#e0af68"
+          },
+          "type": {
+            "color": "#7dcfff"
+          },
+          "operator": {
+            "color": "#f7768e"
+          }
+        },
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "card": "#1f212e",
+        "card-foreground": "#c0caf5",
+        "popover": "#1a1b26",
+        "popover-foreground": "#c0caf5",
+        "primary": "#7aa2f7",
+        "primary-foreground": "#1a1b26",
+        "secondary": "#292e42",
+        "secondary-foreground": "#c0caf5",
+        "muted": "#2c304544",
+        "muted-foreground": "#8c96c4",
+        "accent": "#2c3045",
+        "accent-foreground": "#c0caf5",
+        "destructive": "#f7768e",
+        "border": "#292e42",
+        "input": "#292e42",
+        "ring": "#7aa2f7",
+        "link": "#7aa2f7",
+        "thought": "#565f89",
+        "added": "#9ece6a",
+        "removed": "#f7768e",
+        "chrome": "#161720",
+        "selection": "#7aa2f74d",
+        "overlay": "#00000033",
+        "red": "#f7768e",
+        "green": "#9ece6a"
+      }
+    }
+  ]
+}

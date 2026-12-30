@@ -19,6 +19,10 @@ fn attached<T>(run: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>) -> std::result::R
 }
 
 pub(super) fn directory() -> std::result::Result<PathBuf, ()> {
+    Ok(private_dir()?.join("pairing"))
+}
+
+pub(crate) fn private_dir() -> std::result::Result<PathBuf, ()> {
     attached(|env| {
         let raw = env.get_raw();
         // SAFETY: this attached thread has a live JNI table. NSH retains the global
@@ -35,7 +39,7 @@ pub(super) fn directory() -> std::result::Result<PathBuf, ()> {
             .call_method(dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?
             .l()?;
         let path: String = env.get_string(&JString::from(path))?.into();
-        Ok(PathBuf::from(path).join("pairing"))
+        Ok(PathBuf::from(path))
     })
 }
 

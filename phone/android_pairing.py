@@ -204,8 +204,13 @@ def run(server, port, package):
         tap(action)
     tap("Remove")
     find("Machines · 0")
+    tap("Theme")
+    tap("Dark")
+    tap("rho Black")
     restart()
     find("Pair a machine")
+    tap("Settings")
+    find("rho Black")
 
 
 def main():

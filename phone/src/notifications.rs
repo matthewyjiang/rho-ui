@@ -191,6 +191,7 @@ mod tests {
                     Token::Kept(m.token.clone()),
                 )]
             });
+            crate::palette::install();
             let buttons = actions
                 .with(|actions| actions.clone())
                 .map(|(name, value)| {
@@ -231,7 +232,11 @@ mod tests {
         app.wait_for("label:Service")?;
         app.press("label:unreadable")?;
         app.wait_for("label:Settings")?;
-        app.press("label:Survey")?;
+        app.press("label:Settings")?;
+        app.wait_for("id:theme")?;
+        app.press("id:theme")?;
+        app.wait_for("id:appearance-System")?;
+        app.press("label:request")?;
         app.wait_for("id:composer")?;
         app.press("label:wrong pairing")?;
         app.wait_for("label:Settings")?;
