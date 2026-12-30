@@ -1179,6 +1179,14 @@ pub struct UndoMove {
 }
 
 impl Client {
+    /// A route or the foreground returned. Wake only machines between tries:
+    /// unlike a resume this neither starts a suspended link nor retries a refusal.
+    pub fn retry_waiting(&self) {
+        for machine in self.inner.machines() {
+            machine.retry.notify_waiters();
+        }
+    }
+
     /// Like [`Self::move_session`], returning an inverse for a reversible single move.
     /// When undoing, pass the original mark so a newer change wins.
     ///
@@ -1396,6 +1404,7 @@ impl Client {
             pairing: self.inner.next_pairing.fetch_add(1, Ordering::Relaxed),
             target: DaemonTarget::Bridge(target),
             commands,
+            retry: Notify::new(),
             task: Mutex::new(None),
             relist: Notify::new(),
             pull_request_events: Mutex::new(HashMap::new()),
@@ -2123,6 +2132,7 @@ pub(crate) struct MachineLink {
     pairing: u64,
     pub(crate) target: DaemonTarget,
     commands: mpsc::UnboundedSender<Command>,
+    pub(crate) retry: Notify,
     task: Mutex<Option<JoinHandle<()>>>,
     /// Lists the machine's saved sessions again, through its connection's
     /// follow loop ([`session_list::follow`]), which alone reads them.
@@ -2694,10 +2704,7 @@ impl MachineLink {
                 let state = self.state();
                 if state.gone
                     || !state.suspending
-                    || matches!(
-                        state.connection,
-                        Some(ConnectionState::Suspended | ConnectionState::Failed { .. })
-                    )
+                    || matches!(state.connection, Some(ConnectionState::Suspended))
                 {
                     return;
                 }

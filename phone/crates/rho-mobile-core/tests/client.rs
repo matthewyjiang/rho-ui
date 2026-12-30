@@ -3295,46 +3295,59 @@ fn a_refused_certificate_says_so() {
     assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
 }
 
-/// A machine the network can't reach is dialed again as each try ends
-/// until the first connect's deadline, then said to be unreachable.
-/// Shortened from 15 s: tokio's paused clock would jump to the deadline
-/// while a try waits on rho-ui-core's own I/O runtime, which runs on real
-/// time.
+/// Showing the first connection error doesn't end the tries. The next
+/// answer can still say the token was refused, without a manual retry.
 #[test]
-fn a_first_connect_gives_up_at_its_deadline() {
-    // A port nothing listens on: each try fails at once.
-    let closed = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let port = closed.local_addr().expect("an address").port();
-    drop(closed);
-    let client = Client::new();
-    client.set_timing(Duration::from_millis(100), Duration::from_millis(800));
-    let started = std::time::Instant::now();
-    client
-        .connect(&Machine {
-            id: "devbox".to_owned(),
-            address: format!("ws://127.0.0.1:{port}/ws"),
-            token: TOKEN.to_owned(),
-        })
-        .expect("a valid machine");
+fn a_first_connect_keeps_trying_after_showing_the_network_error() {
+    use smol::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     block_on(async {
-        let failure = until(&client, "giving up", |event| match event {
-            ClientEvent::Connection {
-                state: ConnectionState::Failed { failure },
-                ..
-            } => Some(failure),
-            _ => None,
-        })
-        .await;
-        assert!(
-            matches!(&failure, ConnectionFailure::Failed(message) if message.contains("127.0.0.1")),
-            "the last try's reason, in rho's words: {failure:?}"
+        let listener = smol::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let client = Client::new();
+        client.set_timing(Duration::from_millis(10), Duration::from_millis(200));
+        client
+            .connect(&Machine {
+                id: "devbox".to_owned(),
+                address: format!("ws://{address}/ws"),
+                token: TOKEN.to_owned(),
+            })
+            .expect("a valid machine");
+        let failure = || async {
+            until(&client, "the reason", |event| match event {
+                ClientEvent::Connection {
+                    state: ConnectionState::Failed { failure },
+                    ..
+                } => Some(failure),
+                _ => None,
+            })
+            .await
+        };
+        for status in [502, 401] {
+            let (mut socket, _) = within("a try", listener.accept())
+                .await
+                .expect("a connection");
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).await.expect("an upgrade");
+                request.push(byte[0]);
+            }
+            if status == 401 {
+                // Keep the retry open across the deadline. Reporting the
+                // previous failure must not cancel this request.
+                assert!(matches!(failure().await, ConnectionFailure::Failed(_)));
+            }
+            let response = format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\n\r\n");
+            socket.write_all(response.as_bytes()).await.expect("answer");
+        }
+        assert_eq!(
+            failure().await,
+            ConnectionFailure::Refused(BridgeRefusal::Token)
         );
     });
-    let took = started.elapsed();
-    assert!(
-        took >= Duration::from_millis(800) && took < Duration::from_secs(5),
-        "gave up after {took:?}"
-    );
 }
 
 /// Two machines in one client: each connects on its own, and the list

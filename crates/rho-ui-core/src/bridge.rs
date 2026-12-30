@@ -456,6 +456,7 @@ mod native {
     use tokio_tungstenite::{
         tungstenite::{
             client::IntoClientRequest as _,
+            error::ProtocolError,
             http::{header::AUTHORIZATION, HeaderValue, StatusCode},
             Bytes, Error as WsError, Message,
         },
@@ -1015,10 +1016,16 @@ mod native {
                             name: address.host(),
                         })
                     }
-                    status => DaemonError::Unreachable(format!(
-                        "the bridge at {address} answered {status}: {}",
-                        body.trim()
-                    )),
+                    status => {
+                        let why =
+                            format!("the bridge at {address} answered {status}: {}", body.trim());
+                        match status {
+                            StatusCode::BAD_GATEWAY
+                            | StatusCode::SERVICE_UNAVAILABLE
+                            | StatusCode::GATEWAY_TIMEOUT => DaemonError::Offline(why),
+                            _ => DaemonError::Unreachable(why),
+                        }
+                    }
                 }
             }
             WsError::Io(error) => match refused_certificate(address, &error) {
@@ -1027,6 +1034,9 @@ mod native {
                     "the connection to the bridge at {address} failed: {error}"
                 )),
             },
+            WsError::Protocol(ProtocolError::HandshakeIncomplete) => DaemonError::Offline(format!(
+                "the bridge at {address} closed the connection during setup"
+            )),
             other => DaemonError::Unreachable(format!(
                 "couldn't open a WebSocket to the bridge at {address}: {other}"
             )),
@@ -1151,6 +1161,39 @@ mod native {
         /// The route to a bridge at `address`.
         fn route(address: &str) -> BridgeRoute {
             BridgeRoute::new(BridgeAddress::parse(address).expect("an address"))
+        }
+
+        /// A proxy may answer while its bridge restarts. An address that
+        /// serves a web page instead needs fixing, not another try.
+        #[test]
+        fn a_bridge_behind_a_proxy_is_tried_again() {
+            use crate::Redial::{Again, Cut, Stop};
+            use tokio_tungstenite::tungstenite::{error::ProtocolError, http::Response};
+
+            let address = route("wss://devbox:443/ws").address;
+            let retry = |error| refusal(&address, error).redial();
+            assert_eq!(
+                retry(WsError::Protocol(ProtocolError::HandshakeIncomplete)),
+                Again
+            );
+            for (status, expected) in [
+                (502, Again),
+                (503, Again),
+                (504, Again),
+                (401, Cut),
+                (404, Stop),
+                (200, Stop),
+            ] {
+                let response = Response::builder()
+                    .status(status)
+                    .body(None)
+                    .expect("a response");
+                assert_eq!(
+                    retry(WsError::Http(Box::new(response))),
+                    expected,
+                    "HTTP {status}"
+                );
+            }
         }
 
         /// A TLS handshake that failed on the bridge's certificate is the
