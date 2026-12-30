@@ -136,7 +136,7 @@ enum Item {
 fn row_space(previous: Option<&TimelineRow>, item: &Item) -> Points {
     let gap = match (previous, item) {
         (_, Item::Row(TimelineRow::User { origin: None, .. }, _) | Item::Waiting(_)) => px(24.),
-        (Some(TimelineRow::User { origin: None, .. }), _) => px(14.),
+        (Some(TimelineRow::User { origin: None, .. }) | None, _) => px(14.),
         _ => GROUP,
     };
     if matches!(previous, Some(TimelineRow::Work(_)))
