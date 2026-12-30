@@ -166,7 +166,7 @@ fn header_icon(waiting: bool) -> impl IntoElement {
                 .top(px(-4.))
                 .size(px(12.))
                 .rounded_full()
-                .bg(crate::design::chrome)
+                .bg(|| theme().background)
                 .items_center()
                 .justify_center()
                 .child(view().size(px(8.)).rounded_full().bg(rows::WARNING))

@@ -3,11 +3,50 @@ use std::time::Duration;
 use nsh_base::{button, input, theme};
 use nsh_core::{prelude::*, time};
 
-use crate::design::{BODY, Icon, SIBLING, icon, ink, quiet};
+use crate::design::{BODY, Icon, SIBLING, chat_fill, icon, ink, on_primary, quiet};
 use crate::session::Open;
 
 // NSH's editor uses 300 ms for a double tap. Don't let the second tap cancel the send.
 pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy)]
+pub(super) struct EditorHeight(pub Signal<Points>);
+
+pub(super) fn header_height() -> Points {
+    px(48.).max(px(40.) * font_scale())
+}
+
+// Decide from the room before layout: hiding the header changes the measured transcript.
+pub(super) fn compact(open: Open) -> bool {
+    let natural = use_context::<EditorHeight>().map_or(editor_min(), |h| {
+        (h.0.get() + px(24.)).min(px(144.)).max(editor_min())
+    });
+    keyboard_height() > px(0.)
+        && available(open) < header_height() + px(22. + 48.) + natural + px(88.) * font_scale()
+}
+
+fn editor_min() -> Points {
+    px(48.).max(px(22.) * font_scale())
+}
+
+fn available(open: Open) -> Points {
+    window().height
+        - keyboard_height()
+        - safe_area().top
+        - if open.attachments.is_empty() {
+            px(0.)
+        } else {
+            px(56.)
+        }
+}
+
+fn editor_budget(open: Open) -> Points {
+    available(open) - px(8.) - px(44.) * font_scale()
+}
+
+pub(super) fn hide_header(open: Open) -> bool {
+    compact(open) && editor_budget(open) < px(44.) + editor_min()
+}
 
 pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
     compose(
@@ -48,10 +87,11 @@ pub(crate) fn compose(
     choose: impl Fn(rho_mobile_core::Setting) -> Option<rho_mobile_core::ModelPick> + Copy + 'static,
     send: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let chat = open.is_some();
     let starting = move || open.is_none() && busy().0;
     let running = move || open.is_some_and(Open::running);
     let composer_card = element_ref();
-    let height = signal(px(24.0));
+    let height = use_context::<EditorHeight>().map_or_else(|| signal(px(24.)), |h| h.0);
     let focused = signal(false);
     let focus = move |next| {
         if !reduce_motion() && focused.get_untracked() != next {
@@ -66,8 +106,37 @@ pub(crate) fn compose(
                 .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
         })
     };
-    let expanded =
-        move || (focused.get() && eligible()) || !attachments.is_empty() || attachments.loading();
+    const HINT: &str = "Message";
+    let width = signal(px(0.));
+    let metrics = computed(|| {
+        let font = format!("{}px system-ui", BODY.0 * font_scale());
+        nsh_core::element::text_metrics(&font, HINT)
+    });
+    let needs_line = computed(move || {
+        let box_width = width.get();
+        if !chat || box_width == px(0.) {
+            return false;
+        }
+        let controls = px(44. + 48.) + if eligible() { px(48.) } else { px(0.) };
+        metrics.get().width > box_width - controls - px(24.)
+    });
+    let short = move || open.is_some_and(compact);
+    let editor_height = computed(move || {
+        let mut limit = px(144.);
+        if let Some(open) = open.filter(|_| short()) {
+            limit =
+                limit.min(editor_budget(open) - if hide_header(open) { px(0.) } else { px(44.) });
+        }
+        (height.get() + px(24.)).min(limit).max(editor_min())
+    });
+    let summary = move || focused.get() && !short();
+    let expanded = move || {
+        !short()
+            && (needs_line.get()
+                || (focused.get() && eligible())
+                || !attachments.is_empty()
+                || attachments.loading())
+    };
     let locked = move || busy().1 || (busy().0 && !attachments.is_empty());
     let adding = move || busy().0 || locked() || attachments.loading();
     let sent = signal(None::<time::Instant>);
@@ -124,15 +193,8 @@ pub(crate) fn compose(
             editor.commit_composition();
         }
     };
-    let card = view()
-        .element_ref(&composer_card)
+    let row = view()
         .style_when(move || !expanded(), |s| s.flex_row().items_end())
-        .p(px(4.0))
-        .rounded(px(20.0))
-        .border_1()
-        .border_color(move || theme().input)
-        .bg(move || theme().secondary)
-        .child(attachments.strip(locked))
         .child(
             input()
                 .element_ref(&editor)
@@ -163,14 +225,18 @@ pub(crate) fn compose(
                     }
                     draft.set(text.to_owned());
                 })
-                .placeholder("Message")
+                .placeholder(HINT)
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
                 .test_id("composer")
                 .style_when(move || !expanded(), |s| s.flex_1().ml(px(44.)))
-                .h(move || height.get().max(px(24.0)).min(px(120.0)) + px(24.0))
+                .h(move || editor_height.get())
                 .px(px(12.0))
-                .py(px(12.0))
+                .py(move || {
+                    let line = metrics.get().height;
+                    let inset = (editor_min() - height.get()).max(px(24.));
+                    (editor_height.get() - line).max(px(0.)).min(inset) * 0.5
+                })
                 .text_size(BODY)
                 .text_color(ink),
         )
@@ -180,7 +246,7 @@ pub(crate) fn compose(
                 .items_center()
                 .style_when(expanded, |s| s.pl(px(44.)))
                 .child(when(eligible, move || {
-                    crate::settings::picker(settings, focused, editor, choose)
+                    crate::settings::picker(settings, focused, summary, editor, choose)
                 }))
                 .child(when(
                     move || expanded() && !focused.get(),
@@ -205,15 +271,19 @@ pub(crate) fn compose(
                         .on_press(submit)
                         .child(
                             view()
-                                .size(px(40.0))
-                                .rounded(px(14.0))
+                                .size(px(if chat { 34. } else { 40. }))
+                                .rounded(px(if chat { 17. } else { 14. }))
                                 .items_center()
                                 .justify_center()
                                 .bg(move || {
                                     if stop() {
-                                        theme().destructive
+                                        if chat { ink() } else { theme().destructive }
                                     } else if empty() {
-                                        theme().border
+                                        if chat {
+                                            theme().primary.opacity(0.)
+                                        } else {
+                                            theme().border
+                                        }
                                     } else {
                                         theme().primary
                                     }
@@ -231,7 +301,7 @@ pub(crate) fn compose(
                                         image(asset!("rows/circle-dashed.svg"))
                                             .absolute()
                                             .size(px(22.))
-                                            .tint_color(|| theme().primary_foreground)
+                                            .tint_color(on_primary)
                                             .when(!reduce_motion(), |i| i.animate_spin())
                                     },
                                 ))
@@ -241,13 +311,13 @@ pub(crate) fn compose(
                                         text("×")
                                             .absolute()
                                             .text_size(px(15.))
-                                            .text_color(|| theme().primary_foreground)
+                                            .text_color(on_primary)
                                     },
                                 ))
                                 .child(
                                     view()
                                         .absolute()
-                                        .size(px(14.0))
+                                        .size(px(if chat { 12. } else { 14. }))
                                         .rounded(px(3.0))
                                         .bg(move || theme().background)
                                         .opacity(move || if stop() { 1.0 } else { 0.0_f32 })
@@ -271,13 +341,17 @@ pub(crate) fn compose(
                                         .when(!reduce_motion(), |v| {
                                             v.transition_opacity().duration(crate::design::SWAP_MS)
                                         })
-                                        .child(icon(Icon::Send, 22.0, move || {
-                                            if empty() && !stop() {
-                                                quiet()
-                                            } else {
-                                                theme().primary_foreground
-                                            }
-                                        })),
+                                        .child(icon(
+                                            Icon::Send,
+                                            if chat { 20. } else { 22. },
+                                            move || {
+                                                if empty() && !stop() {
+                                                    quiet()
+                                                } else {
+                                                    on_primary()
+                                                }
+                                            },
+                                        )),
                                 ),
                         ),
                 ),
@@ -285,21 +359,11 @@ pub(crate) fn compose(
         .child(
             view()
                 .absolute()
-                .left(px(4.))
-                .bottom(px(6.))
+                .left(px(0.))
+                .bottom(px(2.))
                 .child(attachments.add(adding)),
         );
-    view()
-        .px_4()
-        .pt(SIBLING)
-        .pb(move || {
-            SIBLING
-                + if keyboard_height() > px(0.0) {
-                    px(0.0)
-                } else {
-                    safe_area().bottom
-                }
-        })
+    let notices = view()
         .child(dynamic(move || {
             let status = settings.with(|s| {
                 let s = s.as_ref()?;
@@ -322,6 +386,58 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
-        .child(attachments.warning())
-        .child(card)
+        .child(attachments.warning());
+    if !chat {
+        return view()
+            .px_4()
+            .pt(SIBLING)
+            .pb(|| {
+                SIBLING
+                    + if keyboard_height() > px(0.) {
+                        px(0.)
+                    } else {
+                        safe_area().bottom
+                    }
+            })
+            .child(notices)
+            .child(
+                view()
+                    .element_ref(&composer_card)
+                    .p(px(4.))
+                    .rounded(px(20.))
+                    .border_1()
+                    .border_color(|| theme().input)
+                    .bg(|| theme().secondary)
+                    .child(attachments.strip(locked))
+                    .child(row),
+            );
+    }
+    let card = view()
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .element_ref(&composer_card)
+        .rounded(px(24.))
+        .bg(chat_fill)
+        .child(row);
+    let extras = scroll().flex_shrink_1().child(notices).child(
+        view()
+            .rounded(px(24.))
+            .bg(chat_fill)
+            .child(attachments.strip(locked)),
+    );
+    view()
+        .pl(|| safe_area().left + px(12.))
+        .pr(|| safe_area().right + px(12.))
+        .pt(move || if short() { px(4.) } else { px(12.) })
+        .pb(move || {
+            if short() {
+                px(4.)
+            } else if keyboard_height() > px(0.) {
+                px(10.)
+            } else {
+                safe_area().bottom
+            }
+        })
+        .flex_shrink_1()
+        .child(extras)
+        .child(card.flex_shrink_0())
 }
