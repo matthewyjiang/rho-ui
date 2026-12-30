@@ -178,7 +178,7 @@ impl Fake {
         }
         // The steer is saved with the session, as a prompt is.
         session.updated_at = date;
-        session.show_steer(&id, content);
+        session.show_steer(&id, content, None);
         session.answer_steer(&id, &params.text);
         Ok(SessionSteerResponse { id })
     }
@@ -419,13 +419,7 @@ fn summary(id: &str, session: &FakeSession) -> SessionSummary {
     }
 }
 
-/// Starts the turn of the prompt `params` from `prompter`, as each prompt
-/// scripts it.
-pub(super) fn start_prompt(
-    state: &mut State,
-    params: &SessionPromptParams,
-    prompter: Prompter,
-) -> Result<SessionPromptResponse, RpcError> {
+fn checked_text(params: &SessionPromptParams) -> Result<String, RpcError> {
     let prompt = match params.content.first() {
         Some(ContentBlock::Text { text }) => text.clone(),
         _ => String::new(),
@@ -433,6 +427,18 @@ pub(super) fn start_prompt(
     if let Some(refusal) = refused_prompt(&prompt) {
         return Err(refusal);
     }
+    Ok(prompt)
+}
+
+/// Starts the turn of the prompt `params` from `prompter`, as each prompt
+/// scripts it.
+pub(super) fn start_prompt(
+    state: &mut State,
+    params: &SessionPromptParams,
+    prompter: Prompter,
+    about: Option<&rho_protocol::PromptAbout>,
+) -> Result<SessionPromptResponse, RpcError> {
+    let prompt = checked_text(params)?;
     let date = state.next_date();
     let turn = state.next_turn();
     let holders = state.holders;
@@ -449,6 +455,10 @@ pub(super) fn start_prompt(
         return Err(RpcError::new(ErrorCode::InvalidParams, NOTHING_TO_HAND_OFF));
     }
     session.prompted(date);
+    if let Some(about) = about {
+        session.take_about(turn, params, Box::new(about.clone()));
+        return Ok(SessionPromptResponse { turn: turn_id });
+    }
     if prompt.ends_with("busy") && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
@@ -726,13 +736,36 @@ fn busy() -> RpcError {
 }
 
 impl FakeSession {
+    /// The fake bot reads a reaction or reply without posting anything.
+    pub(super) fn take_about(
+        &mut self,
+        turn: Turn,
+        params: &SessionPromptParams,
+        about: Box<rho_protocol::PromptAbout>,
+    ) {
+        let id = self.begin_own_turn(turn);
+        self.left_queue();
+        self.publish_with(echo(&id, params), Stamp::Timed(None), None, Some(about));
+        self.answered("", rho_protocol::AnswerStop::EndTurn);
+    }
+
     /// The conversation has steer `id`.
-    pub(super) fn show_steer(&mut self, id: &rho_protocol::SteerId, content: Vec<ContentBlock>) {
-        self.publish(SessionEvent::UserMessage {
-            message: MessageId::new(format!("u-{id}")),
-            content,
-            steer: Some(id.clone()),
-        });
+    pub(super) fn show_steer(
+        &mut self,
+        id: &rho_protocol::SteerId,
+        content: Vec<ContentBlock>,
+        about: Option<Box<rho_protocol::PromptAbout>>,
+    ) {
+        self.publish_with(
+            SessionEvent::UserMessage {
+                message: MessageId::new(format!("u-{id}")),
+                content,
+                steer: Some(id.clone()),
+            },
+            Stamp::Timed(None),
+            None,
+            about,
+        );
     }
 
     /// The model answers steer `id`, which says `text`.
@@ -1427,6 +1460,87 @@ fn open_session(
 }
 
 impl Fake {
+    pub(super) async fn try_prompt(
+        &self,
+        params: SessionPromptParams,
+        about: Option<&rho_protocol::PromptAbout>,
+    ) -> Result<SessionPromptResponse, RpcError> {
+        if std::mem::take(&mut self.lock().restart_at_prompt) {
+            self.restart_now();
+            return Err(RpcError::new(
+                ErrorCode::DaemonStopping,
+                "the daemon is restarting",
+            ));
+        }
+        let wait = self.lock().answer_holds.of(Answers::Prompts).arrive();
+        hold::released(wait).await?;
+        self.start_slowly(&params.session).await?;
+        let (started, wait) = {
+            // One lock from the key's check to its record, so two tries of one
+            // prompt can't both start a turn.
+            let mut state = self.lock();
+            let retain_receipts = state.uploads.is_some() || about.is_some();
+            let session = state.session(&params.session)?;
+            session.refuse_other_hook_trust(&params.environment)?;
+            let again = session
+                .last_prompt
+                .as_ref()
+                .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
+                .map(|(_, turn)| turn)
+                .or_else(|| {
+                    session
+                        .prompt_receipts
+                        .get(params.idempotency_key.as_ref()?)
+                });
+            if let Some(turn) = again {
+                return Ok(SessionPromptResponse { turn: turn.clone() });
+            }
+            if params
+                .idempotency_key
+                .as_ref()
+                .and_then(|key| session.messages.sent_with(key))
+                .is_some()
+            {
+                return Err(busy());
+            }
+            session.allow_prompt(&params.content)?;
+            session.refuse_prompt_in_handoff()?;
+            let started = start_prompt(&mut state, &params, Prompter::Person, about)?;
+            let engine = {
+                let session = state.session(&params.session)?;
+                session.prompts += 1;
+                if retain_receipts {
+                    if let Some(key) = params.idempotency_key {
+                        session.prompt_receipts.insert(key, started.turn.clone());
+                    }
+                } else {
+                    session.last_prompt = params
+                        .idempotency_key
+                        .map(|key| (key, started.turn.clone()));
+                }
+                session.engine()
+            };
+            if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
+                state.antigravity = Antigravity::Installed;
+            }
+            if state
+                .uploads
+                .as_mut()
+                .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
+            {
+                return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
+            }
+            let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
+            (started, wait)
+        };
+        hold::released(wait).await?;
+        if let Some(delay) = prompt_delay() {
+            // timing-ok: a slow link, for runs by hand that ask for one
+            tokio::time::sleep(delay).await;
+        }
+        Ok(started)
+    }
+
     /// Stops the turn under way, if it is `only` where that names one.
     pub(super) async fn stop(
         &self,
@@ -1744,72 +1858,7 @@ impl Service for Fake {
         &self,
         params: SessionPromptParams,
     ) -> Result<SessionPromptResponse, RpcError> {
-        if std::mem::take(&mut self.lock().restart_at_prompt) {
-            self.restart_now();
-            return Err(RpcError::new(
-                ErrorCode::DaemonStopping,
-                "the daemon is restarting",
-            ));
-        }
-        let wait = self.lock().answer_holds.of(Answers::Prompts).arrive();
-        hold::released(wait).await?;
-        self.start_slowly(&params.session).await?;
-        let (started, wait) = {
-            // One lock from the key's check to its record, so two tries of one
-            // prompt can't both start a turn.
-            let mut state = self.lock();
-            let retain_receipts = state.uploads.is_some();
-            let session = state.session(&params.session)?;
-            session.refuse_other_hook_trust(&params.environment)?;
-            let again = session
-                .last_prompt
-                .as_ref()
-                .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
-                .map(|(_, turn)| turn)
-                .or_else(|| {
-                    session
-                        .prompt_receipts
-                        .get(params.idempotency_key.as_ref()?)
-                });
-            if let Some(turn) = again {
-                return Ok(SessionPromptResponse { turn: turn.clone() });
-            }
-            session.allow_prompt(&params.content)?;
-            session.refuse_prompt_in_handoff()?;
-            let started = start_prompt(&mut state, &params, Prompter::Person)?;
-            let engine = {
-                let session = state.session(&params.session)?;
-                session.prompts += 1;
-                if retain_receipts {
-                    if let Some(key) = params.idempotency_key {
-                        session.prompt_receipts.insert(key, started.turn.clone());
-                    }
-                } else {
-                    session.last_prompt = params
-                        .idempotency_key
-                        .map(|key| (key, started.turn.clone()));
-                }
-                session.engine()
-            };
-            if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
-                state.antigravity = Antigravity::Installed;
-            }
-            if state
-                .uploads
-                .as_mut()
-                .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
-            {
-                return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
-            }
-            let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
-            (started, wait)
-        };
-        hold::released(wait).await?;
-        if let Some(delay) = prompt_delay() {
-            // timing-ok: a slow link, for runs by hand that ask for one
-            tokio::time::sleep(delay).await;
-        }
-        Ok(started)
+        self.try_prompt(params, None).await
     }
 
     async fn answer_prompt_query(

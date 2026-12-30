@@ -331,6 +331,8 @@ gpui_kit::assets::icon_assets!(
         CircleDashed,
         // A reaction no font has.
         FaceSlightlySmiling,
+        FaceSlightlySmilingPlus,
+        Reply,
         // The onboarding's login page and machine chip.
         ArrowUpRight,
         Server,

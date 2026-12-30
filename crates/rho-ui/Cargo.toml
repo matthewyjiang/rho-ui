@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+emojis = "0.9.1"
 bot-mascot-core = { path = "../../vendor/bot-mascot-core" }
 bot-mascot-render = { path = "../../vendor/bot-mascot-render" }
 rho-ui-mascot = { path = "../rho-ui-mascot", features = ["discord-png"] }

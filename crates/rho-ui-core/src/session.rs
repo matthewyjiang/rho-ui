@@ -92,6 +92,7 @@ pub struct SessionUpdate {
     pub(crate) after_entry: Option<EntryId>,
     /// Who wrote the event, a user message, when the person did not.
     pub(crate) origin: Option<Origin>,
+    pub(crate) about: Option<Box<crate::chat::PromptAbout>>,
 }
 
 impl SessionUpdate {
@@ -103,6 +104,7 @@ impl SessionUpdate {
             at,
             notification,
             after_entry,
+            about,
             origin,
             ..
         } = envelope;
@@ -112,6 +114,7 @@ impl SessionUpdate {
             at: at.and_then(unix_millis),
             notification,
             after_entry,
+            about,
             origin: origin.map(Origin::from_wire),
         };
         (params.session.into(), update)
@@ -776,6 +779,11 @@ impl RhoNotice {
 }
 
 impl UserMessage {
+    /// The original message for a reply or reaction.
+    pub fn about(&self) -> Option<&crate::chat::PromptAbout> {
+        self.prompt.about()
+    }
+
     /// The daemon's ID for the message.
     pub fn id(&self) -> &str {
         &self.id
@@ -2561,6 +2569,7 @@ impl Session {
             at,
             notification,
             after_entry,
+            about,
             origin,
         } = update;
         self.seq = self.seq.max(seq);
@@ -2603,7 +2612,7 @@ impl Session {
             }
         }
         let shown = self.entries.len();
-        let changed = self.apply_change(event, arrival, notification, origin);
+        let changed = self.apply_change(event, arrival, notification, origin, about);
         if let Some(entry) = after {
             self.saved = Some(SavedPoint {
                 entry,
@@ -2707,6 +2716,7 @@ impl Session {
         arrival: Arrival,
         notification: Option<Box<NotificationInfo>>,
         origin: Option<Origin>,
+        about: Option<Box<crate::chat::PromptAbout>>,
     ) -> Option<usize> {
         let arrived = arrival.time();
         self.open_turn(&event, arrived);
@@ -2724,9 +2734,11 @@ impl Session {
                 if let Some(steer) = steer {
                     self.steer_applied(SteerId(steer.as_str().to_owned()));
                 }
+                let mut prompt = Prompt::from_wire(&content);
+                prompt.about = about;
                 Some(self.put_user(UserMessage {
                     id: message.as_str().to_owned(),
-                    prompt: Prompt::from_wire(&content),
+                    prompt,
                     steer: is_steer,
                     arrived,
                     origin,

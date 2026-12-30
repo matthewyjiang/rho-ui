@@ -1125,8 +1125,8 @@ fn the_private_chat_shows_only_what_was_said() {
             .is_empty()
     });
     ui.settle();
-    let mark = ui.bounds_of("reaction-0");
-    let text = ui.bounds_of("user-0");
+    let mark = ui.bounds_of("reaction-2");
+    let text = ui.bounds_of("user-2");
     assert!(mark.center().y < text.top() && mark.right() < text.left());
     let has_details = |window: &Window| {
         let mut ids = (0..9).map(|ix| SharedString::from(format!("reply-{ix}")));
@@ -1215,6 +1215,94 @@ fn a_post_to_a_channel_is_a_line_that_opens_it() {
     assert_eq!(ui.label("said-0-failed").as_deref(), Some(WHY));
 }
 
+/// Cancelling a quote keeps the draft. Replying to a different post sends
+/// that quote with the text, while a reaction stays on the original post.
+#[test]
+fn bot_actions_follow_the_chosen_post() {
+    let (mut ui, id) = open_chat("bot-actions");
+    let first = Delivered::Post("", "The tests passed.", Ok(()));
+    let next = Delivered::Post("", "Should I publish?", Ok(()));
+    ui.fake().deliver_messages(&id, &[first, next], "");
+    ui.wait_until("both posts", |w, _, _| is_visible(w, "post-2"));
+    ui.wait_for_session("idle", |s| !s.state().is_busy());
+    ui.settle();
+
+    hover(&mut ui, "post-1".into());
+    ui.click("Reply-1");
+    ui.type_in("Not yet.");
+    ui.click("cancel-reply");
+    assert!(!shows(&mut ui, "cancel-reply"));
+    assert_eq!(ui.composer_text(), "Not yet.");
+
+    hover(&mut ui, "post-2".into());
+    ui.click("Reply-2");
+    assert!(shows(&mut ui, "cancel-reply"));
+    ui.act(|w, cx| w.press("enter", cx));
+    ui.wait_for_session("the sent reply", |s| {
+        s.entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::User(user) if user.words() == "Not yet."))
+            && !s.state().is_busy()
+    });
+    let session = ui.session();
+    let (ix, quote) = session
+        .entries()
+        .iter()
+        .enumerate()
+        .find_map(|(ix, entry)| match entry {
+            Entry::User(user) => rho_ui_core::chat::quote(user.about()).map(|quote| (ix, quote)),
+            _ => None,
+        })
+        .expect("a reply");
+    assert_eq!(quote.text, "Should I publish?");
+    let sent = SharedString::from(format!("quote-{ix}"));
+    ui.wait_until("the sent quote", |w, _, _| is_visible(w, sent.clone()));
+    assert!(!shows(&mut ui, "cancel-reply"));
+
+    hover(&mut ui, "post-1".into());
+    ui.click("React-1");
+    ui.click("🎉");
+    ui.wait_for_session("the sent reaction", |s| {
+        s.entries().iter().any(|entry| {
+            matches!(entry, Entry::User(user) if rho_ui_core::chat::is_reaction(user.about()))
+        })
+    });
+    ui.wait_until("the mark", |w, _, _| is_visible(w, "reaction-1"));
+    assert!(!shows(&mut ui, "reaction-2"));
+}
+
+/// Hover still reaches the menu, but cannot start a private reply or
+/// reaction in a channel or with a Rho that would drop its target.
+#[test]
+fn bot_actions_need_a_private_chat_and_a_supporting_rho() {
+    let daemon = FakeDaemon::start(Script {
+        bot: BotMethods::Served,
+        ..Script::default()
+    });
+    daemon.without_prompt_about();
+    let check = |mut ui: Harness| {
+        let id = ui.session().id().clone();
+        let post = Delivered::Post("", "Ready.", Ok(()));
+        ui.fake().deliver_messages(&id, &[post], "");
+        ui.wait_until("the post", |w, _, _| is_visible(w, "post-1"));
+        ui.settle();
+        hover(&mut ui, "post-1".into());
+        assert!(shows(&mut ui, "post-1-menu"));
+        assert!(!shows(&mut ui, "React-1"));
+        assert!(!shows(&mut ui, "Reply-1"));
+    };
+    let mut old = Harness::start_on("bot-old", daemon, &["s1"]);
+    open_settings(&mut old);
+    open_settings_page(&mut old, "Bot");
+    check(open_chat_from(old).0);
+
+    let mut channel = open_bot("bot-channel-actions", &["c-agents"]);
+    channel.click("bot-channel-open-c-agents");
+    channel.settle();
+    channel.wait_for_session("the channel", |s| !s.is_replaying());
+    check(channel);
+}
+
 /// The text on the clipboard.
 fn copied(ui: &mut Harness) -> String {
     let item = ui.cx.update(|cx| cx.read_from_clipboard());
@@ -1293,7 +1381,11 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         for (row, more, menu, text) in &messages {
             // Nothing is under the pointer, nor was it tapped.
             reach(&mut ui, "composer");
-            assert!(!shows(&mut ui, more), "{more} at rest, {step}");
+            assert_eq!(
+                shows(&mut ui, more),
+                *row == "post-2",
+                "{more} at rest, {step}"
+            );
             let was = places(&mut ui);
             reach(&mut ui, row);
             assert!(shows(&mut ui, more), "{more} once reached for, {step}");
@@ -1317,7 +1409,7 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
             if *row == "post-1" {
                 shots(&mut ui, &format!("{step}-menu"));
             }
-            click_menu_item(&mut ui, "Copy");
+            click_menu_item(&mut ui, "Copy text");
             assert_eq!(&copied(&mut ui), text, "{row}, {step}");
         }
     }
@@ -1331,7 +1423,8 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         presses += 1;
         assert!(presses < 100, "Tab never reached the message's menu");
     }
-    for key in ["enter", "down", "enter"] {
+    // From React, past Reply to the menu.
+    for key in ["tab", "tab", "enter", "down", "enter"] {
         ui.act(|window, cx| window.press(key, cx));
         ui.settle();
     }

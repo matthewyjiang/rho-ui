@@ -65,6 +65,7 @@ mod outputs;
 mod paging;
 mod queue;
 mod quote;
+mod reactions;
 mod recovery;
 mod unread;
 pub(crate) use history::{HistoryShown, Moves};
@@ -547,6 +548,7 @@ pub(crate) struct SessionView {
     height: Pixels,
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
+    reactions: reactions::Sending,
     /// Why the composer's message stayed there on the last send, shown
     /// while it holds, and that message.
     refused: Option<(SendRefusal, Prompt)>,
@@ -772,6 +774,7 @@ impl SessionView {
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
+            reactions: reactions::Sending::default(),
             refused: None,
             in_flight: Vec::new(),
             command_refresh: CommandRefresh::default(),
@@ -1243,6 +1246,7 @@ impl SessionView {
         }
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_chat(chat, entries, cx);
+        self.sync_marks(cx);
         self.sync_kind(window, cx);
         self.sync_settings(window, cx);
         self.forget_tree(cx);
@@ -2487,6 +2491,7 @@ impl SessionView {
             self.transcript.set_boxed(cut);
             self.transcript.tells_ends = self.daemon.info().tells_past_ends();
             self.transcript.sync(self.session.entries(), feed, cx);
+            self.sync_marks(cx);
             if replaced {
                 self.close_story(window, cx);
             }
@@ -2751,6 +2756,18 @@ impl SessionView {
             self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
+        if current.about().is_some() {
+            if behind {
+                self.refuse_send(SendRefusal::Unanswered, cx);
+                return;
+            }
+            let prompt = self
+                .composer
+                .update(cx, |composer, cx| composer.take(window, cx));
+            self.transcript.jump_to_end(cx);
+            self.send_prompt(Unsent::new(prompt, During::Steer, cx), window, cx);
+            return;
+        }
         let message = current.text();
         let side = side_question(message).map(str::to_owned);
         if side.is_some() && self.awaiting_join() {
@@ -2809,7 +2826,12 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.in_channel() || self.link != Link::Following || !self.session.state().is_busy() {
+        if prompt.about().is_some() {
+            self.send_prompt(Unsent::new(prompt, During::Steer, cx), window, cx);
+        } else if self.in_channel()
+            || self.link != Link::Following
+            || !self.session.state().is_busy()
+        {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {
             self.steer(prompt, window, cx);
@@ -2850,6 +2872,7 @@ impl SessionView {
     /// answered, if one does, unless it follows up a subagent the view
     /// hasn't attached to yet.
     fn send_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.send_reaction(window, cx);
         if self.joins_first(cx) {
             return;
         }
@@ -4151,9 +4174,10 @@ impl SessionView {
 
     /// What builds the transcript's items.
     fn item_builder(
+        &self,
         view: &WeakEntity<Self>,
     ) -> impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static {
-        let handlers = Rc::new(Self::transcript_handlers(view));
+        let handlers = Rc::new(self.transcript_handlers(view));
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
@@ -4205,7 +4229,7 @@ impl SessionView {
         }
 
         let view = cx.entity().downgrade();
-        let build = Self::item_builder(&view);
+        let build = self.item_builder(&view);
         let near_top = {
             let view = view.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -4751,7 +4775,7 @@ impl SessionView {
     }
 
     /// What a click in the transcript of `view` calls.
-    fn transcript_handlers(view: &WeakEntity<Self>) -> Handlers {
+    fn transcript_handlers(&self, view: &WeakEntity<Self>) -> Handlers {
         let act: ActionHandler = {
             let view = view.clone();
             Rc::new(move |action, _, cx| {
@@ -4807,6 +4831,7 @@ impl SessionView {
             })
         };
         let view = view.clone();
+        let owner = view.clone();
         let retry_handoff: HandoffRetry = Rc::new(move |model, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 // The user said yes to this switch before its handoff
@@ -4818,6 +4843,18 @@ impl SessionView {
             });
         });
         Handlers {
+            session: self.session.id().clone(),
+            chat: if !self.daemon.info().prompt_about() || self.bot_session().is_none() {
+                rho_ui_core::chat::Chat::Unsupported
+            } else if self.in_channel() {
+                rho_ui_core::chat::Chat::Channel
+            } else {
+                rho_ui_core::chat::Chat::Private
+            },
+            bot_name: self.bot_session().and_then(|bot| bot.name.clone()),
+            message: Rc::new(move |action, window, cx| {
+                let _ = owner.update(cx, |this, cx| this.chat_action(action, window, cx));
+            }),
             act,
             open,
             copy_text,

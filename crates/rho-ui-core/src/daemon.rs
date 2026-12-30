@@ -643,6 +643,11 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::PromptSteers)
     }
 
+    /// Whether private bot chats support replies and reactions.
+    pub fn prompt_about(&self) -> bool {
+        self.features.contains(&DaemonFeature::PromptAbout)
+    }
+
     /// Whether it chooses the forge that serves a pull request's host
     /// (`forges`, rho 3.29 on): it serves [`crate::Host::forges`] and
     /// [`crate::Host::act_on_pull_request`], and says what can be done to
@@ -2358,24 +2363,30 @@ impl Daemon {
     fn prompt_query(
         &self,
         id: &SessionId,
-        content: Vec<rho_protocol::ContentBlock>,
+        prompt: &Prompt,
         key: &PromptKey,
         during: During,
-    ) -> SessionPromptQuery {
+    ) -> Option<SessionPromptQuery> {
         let query = SessionPromptQuery::new(SessionPromptParams {
             session: id.to_wire(),
-            content,
+            content: prompt.to_wire(),
             timeout_ms: None,
             environment: self.prompt_environment(),
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
         });
-        match during {
+        if let Some(about) = prompt.about() {
+            return self
+                .info
+                .prompt_about()
+                .then(|| query.steering().about(about.clone()));
+        }
+        Some(match during {
             During::Steer if self.info.keeps_steers() => query.steering(),
             _ if self.info.keeps_queue() => query.queued(),
             _ => query,
-        }
+        })
     }
 
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
@@ -2421,7 +2432,9 @@ impl Daemon {
         key: &PromptKey,
         during: During,
     ) -> Result<Prompted, DaemonError> {
-        let query = self.prompt_query(id, prompt.to_wire(), key, during);
+        let query = self
+            .prompt_query(id, prompt, key, during)
+            .ok_or_else(|| DaemonError::Refused("Update Rho to reply or react.".into()))?;
         let answer = self
             .client
             .request::<methods::SessionPromptQueried>(&query)
@@ -2451,6 +2464,11 @@ impl Daemon {
         key: &PromptKey,
         turn: Option<&TurnId>,
     ) -> Result<SteerId, DaemonError> {
+        if steer.about().is_some() {
+            return Err(DaemonError::Refused(
+                "Send replies and reactions as messages instead.".into(),
+            ));
+        }
         let params = SessionSteerParams {
             session: id.to_wire(),
             text: steer.text().to_owned(),

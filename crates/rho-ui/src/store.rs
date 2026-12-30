@@ -81,9 +81,9 @@ const ADDED: &str = "
     ) STRICT, WITHOUT ROWID;
 
     -- Each message typed and not sent, in the order last changed (rowid):
-    -- a draft's, with where it starts and its settings as JSON, or a
-    -- session's, with the daemon that has the session, if it names itself;
-    -- see crate::unsent.
+    -- draft holds JSON: for a new session, where it starts and its settings;
+    -- for an existing session, the message being replied to, if any.
+    -- See crate::unsent.
     CREATE TABLE IF NOT EXISTS unsent (
         owner TEXT NOT NULL UNIQUE,
         machine TEXT NOT NULL,
@@ -658,7 +658,10 @@ fn fill_image(connection: &mut Connection, unsent: &[&str]) -> rusqlite::Result<
             "INSERT INTO image.\"{name}\" SELECT * FROM main.\"{name}\""
         );
         if name == "unsent" && !unsent.contains(&"unsent_attachments") {
-            batch.push_str(" WHERE text <> '' OR owner IN (SELECT owner FROM main.unsent_inputs)");
+            batch.push_str(
+                " WHERE text <> '' OR (session IS NOT NULL AND draft IS NOT NULL) \
+                 OR owner IN (SELECT owner FROM main.unsent_inputs)",
+            );
         }
         // Some tables are in the order their rows were added.
         if !without_rowid {

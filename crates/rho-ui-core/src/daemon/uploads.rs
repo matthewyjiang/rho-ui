@@ -218,7 +218,8 @@ impl Daemon {
         mut progress: impl FnMut(UploadProgress),
     ) -> Result<PreparedUpload, RemoteSendError> {
         if !self.info.uploads_attachments()
-            || (matches!(action, UploadAction::Steer(_)) && !self.info.steers_with_attachments())
+            || (matches!(action, UploadAction::Steer(_))
+                && (original.about().is_some() || !self.info.steers_with_attachments()))
         {
             return Err(RemoteSendError::Unsupported);
         }
@@ -261,12 +262,14 @@ impl Daemon {
                 }
             }
         }
-        let message = Prompt::new(text, attachments);
+        let mut message = Prompt::new(text, attachments);
+        message.about.clone_from(&original.about);
         let key = PromptKey::generate();
         let request = match action {
-            UploadAction::Prompt(during) => {
-                Request::Prompt(self.prompt_query(id, message.to_wire(), &key, during))
-            }
+            UploadAction::Prompt(during) => Request::Prompt(
+                self.prompt_query(id, &message, &key, during)
+                    .ok_or(RemoteSendError::Unsupported)?,
+            ),
             UploadAction::Steer(turn) => {
                 let mut query = SessionSteerQuery::new(
                     SessionSteerParams {

@@ -88,9 +88,15 @@ pub(crate) struct OnReach {
     group: &'static str,
     tapped: Rc<Cell<bool>>,
     buttons: AnyElement,
+    newest: bool,
 }
 
 impl OnReach {
+    pub(crate) fn newest(mut self) -> Self {
+        self.newest = true;
+        self
+    }
+
     pub(crate) fn new(
         id: impl Into<SharedString>,
         reach: &Reach,
@@ -101,6 +107,7 @@ impl OnReach {
             group: reach.group,
             tapped: Rc::clone(&reach.tapped),
             buttons: buttons.into_any_element(),
+            newest: false,
         }
     }
 }
@@ -113,7 +120,7 @@ impl RenderOnce for OnReach {
             .read(cx)
             .clone();
         let focused = focus.contains_focused(window, cx);
-        let shown = focused || self.tapped.get();
+        let shown = self.newest || focused || self.tapped.get();
         div()
             .id(self.id)
             .test_support()

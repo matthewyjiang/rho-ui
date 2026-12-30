@@ -2357,6 +2357,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8976,8 +8985,8 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.39.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=290f145ef1fec48c2ad32d9060153fe55177eb33#290f145ef1fec48c2ad32d9060153fe55177eb33"
+version = "1.40.0"
+source = "git+https://github.com/matthewyjiang/rho?rev=769fcd91996c68f297ea24669d825169c5be5798#769fcd91996c68f297ea24669d825169c5be5798"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -9008,6 +9017,7 @@ dependencies = [
  "chrono",
  "dunce",
  "embed-resource",
+ "emojis",
  "futures",
  "gethostname",
  "getrandom 0.3.4",
@@ -9085,6 +9095,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "libc",
+ "markdown",
  "netdev",
  "portable-pty",
  "rcgen",
@@ -10593,7 +10604,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

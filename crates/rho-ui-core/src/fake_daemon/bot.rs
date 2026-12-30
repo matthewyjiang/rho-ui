@@ -99,6 +99,15 @@ impl FakeBot {
         self.state.borrow().bot.clone()
     }
 
+    pub(super) fn is_chat(&self, session: &SessionId) -> bool {
+        let state = self.state.borrow();
+        state
+            .bot
+            .iter()
+            .chain(state.bots.iter().filter_map(|entry| entry.bot.as_ref()))
+            .any(|bot| bot.chat.as_ref() == Some(session))
+    }
+
     fn insert(&mut self, bot: Bot) -> BotEntry {
         assert_eq!(
             self.methods,

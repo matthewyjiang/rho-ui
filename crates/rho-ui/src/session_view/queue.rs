@@ -1,5 +1,5 @@
 //! The messages that wait in the daemon's queue, for the turn under way to
-//! read ([`QueuedMessage::steer`]) or for a turn of their own: every client
+//! read ([`rho_ui_core::QueuedMessage::steer`]) or for a turn of their own: every client
 //! that shows the session has them ([`super::unread`]). Each can be edited,
 //! which takes it out of the queue into the composer, or removed.
 //!
@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{App, Context, Window};
-use rho_ui_core::{DaemonError, Prompt, QueuedMessage, RunState, TurnId, Unqueued};
+use rho_ui_core::{DaemonError, Prompt, RunState, TurnId, Unqueued};
 
 use super::{side_chat::Discarding, SessionView};
 
@@ -76,17 +76,15 @@ impl SessionView {
             return;
         }
         self.stopped = None;
-        let own = |message: &&QueuedMessage| message.from.is_none();
-        let turn = |message: &QueuedMessage| message.turn.clone();
-        let unread = queue.messages.iter().filter(|message| message.steer);
-        let mut turns: Vec<_> = unread.filter(own).map(turn).collect();
         let free = self.composer.read(cx).is_empty(cx)
             && self.outgoing.is_none()
             && self.in_flight.is_empty();
-        if turns.is_empty() && free {
-            turns.extend(first.filter(own).map(turn));
-        }
-        self.edit_queued(turns, window, cx);
+        let turns: Vec<_> = queue
+            .take_back_stopped()
+            .filter(|m| m.steer || free)
+            .map(|m| m.turn.clone())
+            .collect();
+        self.edit_queued(&turns, window, cx);
     }
 
     /// Moves the messages that wait as `turns` into the composer, together.
@@ -94,22 +92,31 @@ impl SessionView {
     /// it.
     pub(super) fn edit_queued(
         &mut self,
-        turns: Vec<TurnId>,
+        turns: &[TurnId],
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if turns.is_empty() {
+        let waiting: Vec<_> = self
+            .session
+            .queue()
+            .messages
+            .iter()
+            .filter(|m| m.editable() && turns.contains(&m.turn))
+            .cloned()
+            .collect();
+        if waiting.is_empty() {
             return;
         }
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut taken = Vec::new();
-            for turn in turns {
+            for listed in waiting {
+                let turn = listed.turn.clone();
                 let here = this.read_with(cx, |this, _| this.whole_queued(&turn));
                 let read = match here {
                     Ok(Some(message)) => Ok(message),
-                    Ok(None) => daemon.read_queued(&id, &turn).await,
+                    Ok(None) => daemon.read_waiting(&id, &listed).await,
                     Err(_) => return,
                 };
                 let message = match read {

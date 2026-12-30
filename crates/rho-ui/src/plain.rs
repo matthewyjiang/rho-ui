@@ -18,11 +18,7 @@ pub(crate) enum Lead {
 /// line, read as Kit reads it; none when no block is one. Text that panics
 /// the parser has none (see [`crate::figures::diagram_sources`]).
 pub(crate) fn lead(text: &str, which: Lead) -> Option<SharedString> {
-    let parsed =
-        std::panic::catch_unwind(|| markdown::to_mdast(text, &crate::figures::parse_options()));
-    let Ok(Ok(root)) = parsed else {
-        return None;
-    };
+    let root = rho_ui_core::chat::parse_markdown(text)?;
     let block = root
         .children()?
         .iter()

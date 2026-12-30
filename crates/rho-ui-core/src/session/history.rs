@@ -105,6 +105,7 @@ impl HistoryPage {
                 // A page's stamps count the pages before it: no cursor
                 // for what follows the session's newest entries.
                 after_entry: None,
+                about: sent.about,
                 origin: sent.origin.map(Origin::from_wire),
             })
             .collect();

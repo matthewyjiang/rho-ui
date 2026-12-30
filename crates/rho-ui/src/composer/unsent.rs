@@ -15,7 +15,7 @@ impl ComposerState {
     /// too, by their paths, but not an MCP resource that is, which only the
     /// session can read.
     pub(crate) fn unsent(&self, cx: &App) -> Option<Message> {
-        if !self.has_message(cx) {
+        if self.reply.is_none() && !self.has_message(cx) {
             return None;
         }
         let held = self
@@ -27,6 +27,7 @@ impl ComposerState {
         attachments.sort_by_key(|(order, _)| *order);
         Some(Message {
             text: self.prompt(cx).into_parts().0,
+            reply: self.reply.clone(),
             attachments: attachments.into_iter().map(|(_, held)| held).collect(),
             maybe_sent: matches!(
                 self.delivery,
@@ -44,7 +45,11 @@ impl ComposerState {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.give_back(Prompt::from(message.text), window, cx);
+        let mut prompt = Prompt::from(message.text);
+        if let Some(reply) = message.reply {
+            prompt = prompt.with_about(*reply);
+        }
+        self.give_back(prompt, window, cx);
         for attached in message.attachments {
             match attached {
                 Attached::Whole(attachment) => self.put_back_whole(attachment),

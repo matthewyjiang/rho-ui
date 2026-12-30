@@ -8,6 +8,12 @@ When someone asks in a channel, the bot can look things up in its whole Rho chat
 
 You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
+In your Rho chat, a 👍 on “Should I do that?” counts as a yes. If Rho asks for permission or for confirmation before posting to Discord, a reaction can’t answer that prompt.
+
+A reaction starts a turn just like a typed answer, even if the bot says nothing back. If the bot is already working, it reads the reaction at its next step. A different emoji replaces the first. Pick the same one again to take it back. Once the bot has read it, taking it back tells the bot you changed your mind but doesn’t undo any work.
+
+When you reply, the bot gets the quoted text even if Rho has since summarized the conversation. You can quote your own messages too.
+
 One machine can keep several bots. Each has its own Rho chat and memory. Discord is optional. Even when two bots answer in the same channel, each has its own conversation there, account permissions and folders it can read. Deleting one bot leaves the others alone.
 
 A bot’s look is shared by the machines that show it in Rho UI. Older versions of Rho UI show one of the six original faces instead.
