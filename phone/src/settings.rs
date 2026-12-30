@@ -35,7 +35,7 @@ pub(crate) fn picker(
         .flex_row()
         .items_center()
         .gap(PART)
-        .style_when(focused, |s| s.flex_1().pl(GROUP))
+        .style_when(focused, |s| s.flex_1())
         .disabled(move || !active())
         .expanded(move || Some(showing.get()))
         .has_popup(true)
@@ -74,6 +74,7 @@ pub(crate) fn picker(
             dynamic(move || {
                 let mut row = view()
                     .test_id("settings-label")
+                    .gap(PART)
                     .flex_row()
                     .items_center()
                     .flex_shrink_1();
@@ -81,13 +82,11 @@ pub(crate) fn picker(
                     s.as_ref()
                         .map(|s| (s.mode, s.model.label.clone(), s.reasoning))
                 }) {
+                    let part = |value: &'static str| text(value).text_size(SMALL).flex_shrink_0();
                     if let Some(mode) = mode {
-                        row = row.child(
-                            text(format!("{} · ", mode.label()))
-                                .text_size(SMALL)
-                                .text_color(ink)
-                                .flex_shrink_0(),
-                        );
+                        row = row
+                            .child(part(mode.label()).text_color(ink))
+                            .child(part("·").text_color(ink));
                     }
                     row = row.child(
                         text(model)
@@ -97,12 +96,9 @@ pub(crate) fn picker(
                             .number_of_lines(1),
                     );
                     if let Some(level) = level {
-                        row = row.child(
-                            text(format!(" · {}", level.label()))
-                                .text_size(SMALL)
-                                .text_color(quiet)
-                                .flex_shrink_0(),
-                        );
+                        row = row
+                            .child(part("·").text_color(quiet))
+                            .child(part(level.label()).text_color(quiet));
                     }
                 }
                 row
@@ -543,6 +539,11 @@ mod tests {
         app.wait_for_gone("id:settings-done", Duration::from_secs(5))?;
         app.wait_for("id:settings-label")?;
         app.wait_for("text:Small · High")?;
+        let bounds = |name| app.screen().layout(name).unwrap().unwrap().bounds;
+        let model = bounds("text:Small");
+        let left = model.left() - bounds("text:Plan").right();
+        let right = bounds("text:High").left() - model.right();
+        assert!(left > px(0.) && left == right, "{left:?} vs {right:?}");
         app.press_char("!")?;
         assert_eq!(
             app.screen().input_text("id:composer")?,
