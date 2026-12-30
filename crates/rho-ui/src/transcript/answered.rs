@@ -117,7 +117,14 @@ impl Transcript {
                 .child(card)
                 .into_any_element(),
         };
-        Some(own_row(id, reach, (card, None), more, room))
+        Some(own_row(
+            id,
+            reach,
+            (card, None),
+            more,
+            room,
+            self.button_gap(),
+        ))
     }
 }
 

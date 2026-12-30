@@ -1110,6 +1110,11 @@ impl Transcript {
             .collect();
         let added = self.items.borrow_mut().extend(counts);
         self.splice(added, cx);
+        if live {
+            for ix in seen_entries..entries.len() {
+                self.reacted(ix, entries, cx);
+            }
+        }
         let known = self.clock.turns();
         let turns = self.timeline.turns().len();
         if turns > known {
@@ -1242,6 +1247,7 @@ impl Transcript {
             self.open_views(ix, entries, cx);
         }
         if let Some(row) = self.timeline.row_of(ix) {
+            self.reacted(ix, entries, cx);
             self.remeasure(row..row + 1, cx);
             // One that grows moves no line.
             if !matches!(entries[ix], Entry::Agent(_) | Entry::Thought(_)) {
@@ -1953,9 +1959,11 @@ impl Transcript {
                         links: &self.links,
                         phase,
                         room,
+                        gap: self.button_gap(),
                     };
                     let text = &handlers.copy_text;
-                    let reactions = self.render_reaction(*entry, entries, window, cx);
+                    let reactions =
+                        self.render_reaction(*entry, entries, window, MessageAlignment::Start, cx);
                     let ix = self.ix(*entry);
                     let row = render_message(message, ix, &shown, reactions, text, cx);
                     self.with_entrance(message, row, cx)
@@ -2110,7 +2118,7 @@ fn shows_images_of(previews: &[Preview], entry: &Entry) -> bool {
 
 /// One row of a user message's attachments, against the message's edge;
 /// `None` when there are none.
-fn attachment_row(cells: impl Iterator<Item = AnyElement>) -> Option<impl IntoElement> {
+fn attachment_row(cells: impl Iterator<Item = AnyElement>) -> Option<gpui_kit::Div> {
     let cells: Vec<_> = cells.collect();
     (!cells.is_empty()).then(|| {
         h_flex()
@@ -2156,6 +2164,7 @@ struct Shown<'a> {
     links: &'a Entity<PathLinks>,
     phase: Phase,
     room: Room,
+    gap: Rems,
 }
 
 /// The Markdown `entry` shows, each part to draw as an item of its own: a
@@ -2312,6 +2321,7 @@ fn reply_part(
         ends_message,
         videos,
         attachments: _,
+        gap: _,
         search,
         pictures,
         links,
@@ -2410,14 +2420,21 @@ fn user_bubble(
     (bubble, switcher): (Bubble, Option<AnyElement>),
     offer: Option<&Offer<'_>>,
     copy_text: &CopyText,
-    room: Room,
+    shown: &Shown<'_>,
     cx: &App,
 ) -> AnyElement {
     let reach = Reach::new(MESSAGE_GROUP);
     let moves = offer.and_then(MenuMoves::of_prompt);
     let more = more("user", ix, &reach, copy_text, moves, message.arrived(), cx);
     let said = (bubble.into_any_element(), switcher);
-    own_row(format!("user-{ix}").into(), reach, said, more, room)
+    own_row(
+        format!("user-{ix}").into(),
+        reach,
+        said,
+        more,
+        shown.room,
+        shown.gap,
+    )
 }
 
 /// The row of something the person said, on their side, with the `more` that
@@ -2429,12 +2446,13 @@ fn own_row(
     (said, switcher): (AnyElement, Option<AnyElement>),
     more: OnReach,
     room: Room,
+    gap: Rems,
 ) -> AnyElement {
     let row = match room {
         Room::Sides => h_flex()
             .justify_end()
             .items_center()
-            .gap_2()
+            .gap(gap)
             .child(more)
             .child(said),
         Room::Page => v_flex()
@@ -2477,15 +2495,23 @@ fn render_message(
             // Above the text, the images in their own proportions on one
             // row, then the file chips on the next: one height to a row.
             // IDs number the attachments in the order they were sent.
+            let raised = reactions.is_some();
+            let mut cell = |n, preview: &Preview, card| {
+                let tile = attachment_cell(ix, n, preview, card);
+                match reactions.take() {
+                    Some(mark) => div().relative().child(tile).child(mark).into_any_element(),
+                    None => tile,
+                }
+            };
             let numbered = || attachments.iter().enumerate();
             let images = attachment_row(numbered().filter_map(|(n, preview)| {
                 let tile = preview.image()?.tile(IMAGE_HEIGHT);
-                Some(attachment_cell(ix, n, preview, tile))
+                Some(cell(n, preview, tile))
             }));
             let files = attachment_row(
                 numbered()
                     .filter(|(_, preview)| preview.image().is_none())
-                    .map(|(n, preview)| attachment_cell(ix, n, preview, preview.card())),
+                    .map(|(n, preview)| cell(n, preview, preview.card())),
             );
             let text = text.map(|text| {
                 Bubble::new().with_variant(BubbleVariant::Muted).child(
@@ -2509,17 +2535,16 @@ fn render_message(
             let text = text.map(|bubble| {
                 let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
                 let under = (room == Room::Page).then(|| switcher.take()).flatten();
-                user_bubble(ix, message, (bubble, under), offer, copy_text, room, cx)
+                user_bubble(ix, message, (bubble, under), offer, copy_text, shown, cx)
             });
             let content = MessageContent::new()
                 .children(images)
                 .children(files)
                 .children(text)
-                // On its files alone.
-                .children(reactions.map(|reactions| div().relative().h_3().child(reactions)))
                 .children(switcher);
             Message::new()
                 .id(key)
+                .when(raised, |row| row.mt(chat::ABOVE))
                 .alignment(MessageAlignment::End)
                 .content(content)
                 .into_any_element()

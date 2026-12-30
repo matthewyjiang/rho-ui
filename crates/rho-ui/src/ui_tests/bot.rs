@@ -761,6 +761,7 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
         &id,
         &[
             Delivered::Message(from_discord("john", &read), "[Rho] Account 1 wrote:"),
+            Delivered::React("👀", Ok(())),
             Delivered::Post("[matt](https://a.test)", "It is **#412**.", Ok(())),
             Delivered::Post("john", "And more.", Err(LIMIT)),
         ],
@@ -773,6 +774,17 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     });
     ui.settle();
     let seen = ui.labels_seen();
+    let on_last = |ui: &mut Harness| {
+        let mark = ui.bounds_of("reaction-0");
+        let last = ui.bounds_of("asked-0-message-4");
+        assert!(mark.center().y < last.top() && mark.bottom() > last.top());
+    };
+    on_last(&mut ui);
+    ui.click("asked-0-earlier");
+    ui.settle();
+    on_last(&mut ui);
+    ui.click("asked-0-earlier");
+    ui.settle();
     assert!(seen.contains("matt (bot): after a *reconnect*"), "as typed");
     assert!(
         seen.contains("@[matt](https://a.test)"),
@@ -810,6 +822,64 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     ui.wait_until("the folded message", |window, _, _| {
         !window.find_all_by_label("matt: it went missing").is_empty()
     });
+}
+
+/// The mark opens room above the last writer in a Discord batch. Even the first
+/// frame with it keeps the message and the post below it still, unless the whole
+/// chat fits. Off screen, it must not move the post being read either.
+#[test]
+fn a_reaction_leaves_the_reader_in_place() {
+    use super::live_line::wheel;
+    for place in ["short", "end", "middle", "cut", "above"] {
+        let (mut ui, id) = open_chat("bot-reaction");
+        let post = Delivered::Post("", "It passed.", Ok(()));
+        if place != "short" {
+            let mut history = vec![Delivered::Prompt("Run the tests.")];
+            history.extend(vec![post.clone(); 20]);
+            ui.fake().deliver_messages(&id, &history, "");
+            ui.wait_for_session("history", |s| {
+                !s.entries().is_empty() && !s.state().is_busy()
+            });
+        }
+        let ix = ui.session().entries().len();
+        let group = from_discord(
+            "john",
+            &[("sam", "Done?", false), ("john", "Ready?", false)],
+        );
+        let count = if matches!(place, "short" | "end") {
+            1
+        } else {
+            20
+        };
+        let mut messages = vec![Delivered::Message(group, "Ready?")];
+        messages.extend(vec![post; count]);
+        ui.fake().start_messages(&id, &messages);
+        let last = SharedString::from(format!("post-{}-text", ix + count));
+        ui.wait_until("last post", |w, _, _| is_visible(w, last.clone()));
+        ui.settle();
+        let text = SharedString::from(format!("asked-{ix}-message-1"));
+        let view = ui.bounds_of("transcript");
+        if matches!(place, "middle" | "cut") {
+            wheel(&mut ui, view.size.height.into());
+            let here = ui.bounds_of(text.clone());
+            let to = if place == "cut" {
+                view.top() - here.size.height / 2.
+            } else {
+                view.center().y
+            };
+            wheel(&mut ui, (to - here.top()).into());
+        }
+        let read = if place == "above" { last } else { text };
+        let before = ui.bounds_of(read.clone());
+        ui.fake().stream(&id, StreamPart::React("👍"));
+        ui.wait_for_session("reaction", |s| s.entries().len() > ix + messages.len());
+        let after = ui.bounds_of(read);
+        if place == "short" {
+            assert_eq!(after.top() - before.top(), px(11.));
+        } else {
+            assert_eq!(after, before, "{place}");
+        }
+    }
 }
 
 /// The owner's own messages are on the other side from everyone else's, also
@@ -1055,6 +1125,9 @@ fn the_private_chat_shows_only_what_was_said() {
             .is_empty()
     });
     ui.settle();
+    let mark = ui.bounds_of("reaction-0");
+    let text = ui.bounds_of("user-0");
+    assert!(mark.center().y < text.top() && mark.right() < text.left());
     let has_details = |window: &Window| {
         let mut ids = (0..9).map(|ix| SharedString::from(format!("reply-{ix}")));
         let wrote = ids.any(|id| window.try_find(id).is_some());

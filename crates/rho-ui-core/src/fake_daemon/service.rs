@@ -550,6 +550,12 @@ impl super::FakeDaemon {
                 text: text.to_owned(),
             }),
             StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
+            StreamPart::React(emoji) => session.bot_call(
+                &format!("react-{turn}"),
+                "react",
+                serde_json::json!({"emoji":emoji}),
+                Ok("Done."),
+            ),
             StreamPart::Post(status, text) => {
                 session.publish(SessionEvent::tool_call(super::ToolCallUpdate {
                     id: super::ToolCallId::new(format!("post-{turn}")),
@@ -606,6 +612,8 @@ impl super::FakeDaemon {
 /// The event to send in the prompt "stream".
 #[derive(Clone, Copy, Debug)]
 pub enum StreamPart<'a> {
+    /// A reaction the bot sent.
+    React(&'a str),
     /// A bot post, with its text on delivery only.
     Post(crate::ToolStatus, Option<&'a str>),
     /// Append to this turn's reasoning.

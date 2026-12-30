@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    bubble::{Bubble, BubbleReactions, BubbleVariant},
+    bubble::{Bubble, BubbleReactionSide, BubbleReactions, BubbleVariant},
     button::{Button, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageAvatar, MessageContent, MessageHeader},
@@ -61,7 +61,12 @@ pub(super) fn work_ended(entry: &Entry) -> Option<&str> {
 const SHOWN: usize = 4;
 
 /// The size of an emoji the bot reacted with.
-const REACTION: Rems = Rems(1.);
+const REACTION: Rems = Rems(17. / 16.);
+const RADIUS: Rems = Rems(14. / 16.);
+/// Leave the previous row's controls clear of the top of the mark.
+pub(super) const ABOVE: Rems = Rems(11. / 16.);
+/// The mark reaches half its width past the bubble.
+const BESIDE: Rems = Rems(RADIUS.0 + space::PART.0);
 
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +138,14 @@ pub(crate) fn why_failed(tool: &ToolCall) -> Option<&str> {
         ToolContent::Text(why) => Some(why.as_str()),
         _ => None,
     })
+}
+
+fn reaction_edge(message: &DiscordMessage) -> MessageAlignment {
+    if message.owner {
+        MessageAlignment::Start
+    } else {
+        MessageAlignment::End
+    }
 }
 
 fn reaction(entry: &Entry) -> Option<&str> {
@@ -425,6 +438,14 @@ impl Transcript {
         })
     }
 
+    pub(super) fn button_gap(&self) -> Rems {
+        if self.chat.is_some() {
+            BESIDE
+        } else {
+            space::SIBLING
+        }
+    }
+
     /// What the bot reacted with to entry `ix`, the message that began its
     /// turn.
     fn reaction_to<'a>(&self, ix: usize, entries: &'a [Entry]) -> Option<&'a str> {
@@ -440,12 +461,38 @@ impl Transcript {
             .find_map(reaction)
     }
 
+    /// A completed reaction grows the prompt at the top, not the bottom.
+    /// Hold its bottom edge, even if the next item is off screen.
+    pub(super) fn reacted(&self, ix: usize, entries: &[Entry], cx: &mut App) {
+        if self.chat.is_none() || reaction(&entries[ix]).is_none() {
+            return;
+        }
+        let Some(turn) = self
+            .timeline
+            .row_of(ix)
+            .and_then(|row| self.timeline.turn_of(row))
+        else {
+            return;
+        };
+        let first = self.timeline.joined(turn, entries).start;
+        let row = self.timeline.turn_rows(first).start;
+        let Some(item) = self.items.borrow().of(row..row + 1).next() else {
+            return;
+        };
+        if self.scroll.on_screen(item) && !self.scroll.follows(cx) {
+            let bottom = self.scroll.down(item + 1, cx);
+            self.scroll.put(item + 1, bottom, cx);
+        }
+        self.scroll.remeasure(item..item + 1, cx);
+    }
+
     /// That reaction, on the edge of the message's bubble.
     pub(super) fn render_reaction(
         &self,
         ix: usize,
         entries: &[Entry],
         window: &Window,
+        edge: MessageAlignment,
         cx: &App,
     ) -> Option<BubbleReactions> {
         let emoji = self.reaction_to(ix, entries)?;
@@ -462,19 +509,39 @@ impl Transcript {
             }
         } else {
             div()
-                .max_w(rems(4.))
+                .text_size(REACTION)
+                .line_height(REACTION)
+                .max_w(REACTION)
                 .truncate()
                 .child(shown)
                 .into_any_element()
         };
         Some(
-            BubbleReactions::new().bottom(-space::GROUP).child(
-                div()
-                    .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
-                    .test_support()
-                    .aria_label(format!("Reacted with {emoji}"))
-                    .child(mark),
-            ),
+            BubbleReactions::new()
+                .side(BubbleReactionSide::Top)
+                .top(-RADIUS + rems(1. / 16.))
+                .map(|mark| {
+                    if matches!(edge, MessageAlignment::Start) {
+                        mark.alignment(MessageAlignment::Start)
+                            .left(-RADIUS)
+                            .bg(cx.theme().background)
+                    } else {
+                        mark.alignment(MessageAlignment::End)
+                            .right(-RADIUS)
+                            .bg(cx.theme().muted)
+                    }
+                })
+                .p_0()
+                .size(RADIUS * 2.)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
+                        .test_support()
+                        .aria_label(format!("Reacted with {emoji}"))
+                        .child(mark),
+                ),
         )
     }
 
@@ -617,7 +684,9 @@ impl Transcript {
             let said = format!("Asked for by {name} in #{channel}{approved}");
             over(format!("{key}-asked-for"), said, cx)
         });
-        let mut reactions = self.render_reaction(ix, entries, window, cx);
+        let mut reactions = messages
+            .last()
+            .and_then(|last| self.render_reaction(ix, entries, window, reaction_edge(last), cx));
         let lines = (messages.iter().enumerate())
             .skip(if open { 0 } else { opens })
             .map(|(n, said)| {
@@ -644,11 +713,13 @@ impl Transcript {
                 } else {
                     let name = div().min_w_0().truncate();
                     let header = MessageHeader::new()
+                        .when(reactions.is_some(), |header| header.pb(ABOVE))
                         .child(name.child(part(CardPart::Chip, &said.name)))
                         // A webhook takes any name, the person's too.
                         .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
                     (Message::new().header(header), BubbleVariant::Outline)
                 };
+                let message = message.when(said.owner && reactions.is_some(), |row| row.mt(ABOVE));
                 let bubble = Bubble::new()
                     .with_variant(variant)
                     .child(text)
@@ -815,7 +886,7 @@ impl Transcript {
         let row = MessageContent::new()
             .flex_row()
             .items_center()
-            .gap(space::SIBLING)
+            .gap(BESIDE)
             .bubble(bubble)
             .children(beside);
         Message::new().content(row)

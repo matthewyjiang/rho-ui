@@ -133,6 +133,15 @@ impl FakeDaemon {
         delivered: &[Delivered<'_>],
         reply: &str,
     ) {
+        self.messages(session, delivered, Some(reply));
+    }
+
+    /// Like [`Self::deliver_messages`], but leaves the turn open for [`Self::stream`].
+    pub fn start_messages(&self, session: &UiSessionId, delivered: &[Delivered<'_>]) {
+        self.messages(session, delivered, None);
+    }
+
+    fn messages(&self, session: &UiSessionId, delivered: &[Delivered<'_>], reply: Option<&str>) {
         let mut state = self.service.lock();
         let turn = state.next_turn();
         let session = state
@@ -163,13 +172,13 @@ impl State {
             approved: true,
         });
         let first = Delivered::Message(asked, "[Rho] for the model");
-        session.deliver_messages(turn, &[first], "I'll look into it.");
+        session.deliver_messages(turn, &[first], Some("I'll look into it."));
         self.sessions.insert(cards::WORK.to_owned(), session);
     }
 }
 
 impl FakeSession {
-    fn deliver_messages(&mut self, turn: Turn, delivered: &[Delivered<'_>], reply: &str) {
+    fn deliver_messages(&mut self, turn: Turn, delivered: &[Delivered<'_>], reply: Option<&str>) {
         let id = self.begin_own_turn(turn);
         for (n, item) in delivered.iter().enumerate() {
             match item {
@@ -235,7 +244,9 @@ impl FakeSession {
                 }
             }
         }
-        self.answer(&format!("m-{id}"), reply);
+        if let Some(reply) = reply {
+            self.answer(&format!("m-{id}"), reply);
+        }
     }
 
     /// Call `id` of `sessions`, which says `text` to session `to`.
@@ -282,7 +293,7 @@ impl FakeSession {
     }
 
     /// Call `id` of a tool that only a bot has.
-    fn bot_call(
+    pub(super) fn bot_call(
         &mut self,
         id: &str,
         tool: &str,
