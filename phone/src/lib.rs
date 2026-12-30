@@ -17,6 +17,7 @@ mod machines;
 mod notifications;
 mod pair;
 mod palette;
+mod portrait;
 #[cfg(target_os = "ios")]
 pub use palette::root as themed_root;
 #[cfg(target_os = "ios")]
@@ -81,6 +82,7 @@ fn startup(load: impl Fn() -> Result<machines::Listing, ()> + Copy + 'static) ->
 
 fn application(saved: machines::Listing) -> impl IntoElement {
     let live = live::Live::start(saved);
+    portrait::install(live.sessions);
     provide_context(live);
     let owner = Owner::current();
     let sessions = stored(HashMap::new());
@@ -106,6 +108,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         }
         _ => None,
     };
+    provide_context(ActiveConversation(computed(active)));
     // A late attach can create a subscription after detach. Order operations for
     // the same session without blocking Back on another session's network reply.
     let follows = stored(HashMap::<_, Spawned<()>>::new());
@@ -533,6 +536,9 @@ fn home(
             }),
         )
 }
+
+#[derive(Clone, Copy)]
+struct ActiveConversation(Memo<Option<session::Open>>);
 
 #[derive(Clone, Copy)]
 struct TerminalPage(Signal<bool>);

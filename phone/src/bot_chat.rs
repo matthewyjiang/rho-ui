@@ -7,8 +7,8 @@ use crate::{
 use nsh_base::{MenuButtonItem, avatar, button, menu_button, theme};
 use nsh_core::{element::ImageSrc, platform::Lifecycle, prelude::*};
 use rho_mobile_core::{
-    BotChatActivity as Activity, BotChatRow, BotFace, BotHeader, BotReaction, DiscordChatLine,
-    MascotAnimator, TimelineRow, WorkStep, bot_face_still,
+    BotChatActivity as Activity, BotChatRow, BotHeader, BotReaction, DiscordChatLine, TimelineRow,
+    WorkStep,
 };
 use std::time::Duration;
 
@@ -19,8 +19,9 @@ fn header(open: Open) -> Option<BotHeader> {
 
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
     let info = computed(move || session.and_then(header));
+    let known = computed(move || info.with(Option::is_some));
     view().flex_1().py(SIBLING).child(dynamic(move || {
-        let Some(bot) = info.get() else {
+        if !known.get() {
             return view()
                 .child(
                     text(title.clone())
@@ -32,24 +33,36 @@ pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement 
                 .children(session.map(crate::model))
                 .into_element();
         };
-        let f = bot_face_still(bot.face, 96);
+        let portrait = move || {
+            info.with(|h| {
+                h.as_ref()
+                    .map(|bot| crate::portrait::Portrait::from_bot(bot.face, bot.look.as_ref()))
+                    .unwrap_or_default()
+            })
+        };
         view()
             .flex_row()
             .items_center()
             .gap(SIBLING)
-            .child(image(ImageSrc::rgba(f.width, f.height, f.rgba)).size(px(32.)))
             .child(
-                text(bot.name)
+                view()
+                    .size(px(32.))
+                    .child(crate::portrait::still(96, portrait)),
+            )
+            .child(
+                text(move || info.get().map(|bot| bot.name).unwrap_or_default())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .text_size(BODY)
                     .truncate(),
             )
-            .children(bot.channel.map(|channel| {
-                text(format!("/  #{channel}"))
-                    .text_size(SMALL)
-                    .text_color(quiet)
-                    .truncate()
+            .child(dynamic(move || {
+                info.get()?.channel.map(|channel| {
+                    text(format!("/  #{channel}"))
+                        .text_size(SMALL)
+                        .text_color(quiet)
+                        .truncate()
+                })
             }))
             .into_element()
     }))
@@ -112,17 +125,23 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
             if what == Activity::Loading {
                 return None;
             }
-            Some((
-                what,
-                chat.header.as_ref().map(|h| h.face).unwrap_or_default(),
-            ))
+            Some(what)
         })
     });
+    let portrait = computed(move || {
+        header(open)
+            .map(|h| crate::portrait::Portrait::from_bot(h.face, h.look.as_ref()))
+            .unwrap_or_default()
+    });
     dynamic(move || {
-        let (what, face) = state.get()?;
+        let what = state.get()?;
         let shell = use_context::<crate::TerminalPage>();
+        let active = use_context::<crate::ActiveConversation>();
+        let gallery = crate::images::showing();
         let shown = move || {
             lifecycle() == Lifecycle::Active
+                && active.is_none_or(|a| a.0.get() == Some(open))
+                && !gallery()
                 && !open.details.get()
                 && open.surfaces.page.get().is_none()
                 && !shell.is_some_and(|s| s.0.get())
@@ -132,16 +151,19 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
                 .h(px(36.))
                 .pl(GROUP)
                 .justify_center()
-                .child(indicator(what, face, shown)),
+                .child(indicator(what, move || portrait.get(), shown)),
         )
     })
 }
 
 fn indicator(
     what: Activity,
-    face: BotFace,
+    portrait: impl Fn() -> crate::portrait::Portrait + Copy + 'static,
     shown: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
+    if what == Activity::Working {
+        return crate::portrait::working(portrait, shown).into_element();
+    }
     let frame = signal(0u32);
     effect(move || {
         if shown() && !reduce_motion() {
@@ -151,39 +173,31 @@ fn indicator(
             cleanup(move || timer.cancel());
         }
     });
-    let typing = what == Activity::Typing;
-    let animator = MascotAnimator::new();
+
     view()
-        .label(if typing { "Typing" } else { "Working" })
+        .label("Typing")
         .child(dynamic(move || {
             let t = f64::from(frame.get()) * 0.04;
-            if typing {
-                view()
-                    .flex_row()
-                    .h(px(26.))
-                    .items_center()
-                    .gap(PART)
-                    .children((0..3).map(|i| {
-                        let lift = if reduce_motion() {
-                            0.
-                        } else {
-                            (t * 7. - f64::from(i)).sin().max(0.) as f32 * 5.
-                        };
-                        view()
-                            .size(px(6.))
-                            .rounded(px(3.))
-                            .bg(|| theme().primary)
-                            .mb(px(lift))
-                    }))
-                    .into_element()
-            } else {
-                let f = animator.frame(face, t, false, 96, reduce_motion());
-                image(ImageSrc::rgba(f.width, f.height, f.rgba))
-                    .w(px(42.7))
-                    .h(px(32.))
-                    .into_element()
-            }
+            view()
+                .flex_row()
+                .h(px(26.))
+                .items_center()
+                .gap(PART)
+                .children((0..3).map(|i| {
+                    let lift = if reduce_motion() {
+                        0.
+                    } else {
+                        (t * 7. - f64::from(i)).sin().max(0.) as f32 * 5.
+                    };
+                    view()
+                        .size(px(6.))
+                        .rounded(px(3.))
+                        .bg(|| theme().primary)
+                        .mb(px(lift))
+                }))
+                .into_element()
         }))
+        .into_element()
 }
 
 pub(crate) fn draw(
@@ -471,7 +485,7 @@ mod tests {
                     } else {
                         super::Activity::Working
                     },
-                    Default::default(),
+                    Default::default,
                     visible,
                 )
             }))
@@ -488,7 +502,18 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Activity>())).unwrap();
         let changes = Arc::new(AtomicUsize::new(0));
         let seen = changes.clone();
+        // Headless does not decode raw images. Deliver the load event the native view sends.
+        let control = app.engine().control();
         app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let nsh_core::MountItem::Image { id, .. } = item {
+                    control.dispatch_event(
+                        *id,
+                        nsh_core::EventKind::Load,
+                        nsh_core::EventPayload::Image(Default::default()),
+                    );
+                }
+            }
             seen.fetch_add(batch.items.len(), Ordering::Relaxed);
         });
         let moves = |app: &mut Headless| -> Result<bool, String> {

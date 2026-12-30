@@ -154,6 +154,8 @@ pub enum ListBotKind {
     Chat {
         /// The bot's selected face.
         face: BotFace,
+        /// Custom portrait, when supplied.
+        look: Option<crate::BotLook>,
         /// The selected bot on a machine that supports several.
         id: Option<String>,
         /// The bot needs attention or left an unread message.
@@ -578,6 +580,7 @@ fn bot_kind(list: &SessionList, row: &Row) -> Option<ListBotKind> {
     if let Some(face) = row.bot {
         return Some(ListBotKind::Chat {
             face: face.into(),
+            look: list.chat_bot(row).and_then(crate::BotLook::of),
             id: row.bot_id.as_ref().map(|id| id.as_str().to_owned()),
             unread: list.bot_calls(row).is_some(),
             stand_in: matches!(row.opens_through_bot(), Some(BotSeat { channel: None, .. })),

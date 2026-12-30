@@ -14,6 +14,34 @@ use rho_ui_core::{
 
 use crate::{client::Client, event::ClientError};
 
+/// Optional custom portrait from the bot roster. IDs may be newer than the renderer.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BotLook {
+    /// Shape ID.
+    pub shape: String,
+    /// Material ID.
+    pub material: String,
+    /// Body colour in #rrggbb.
+    pub body: String,
+    /// Eye colour in #rrggbb.
+    pub eyes: String,
+    /// Extrusion in model units.
+    pub depth: u8,
+}
+
+impl BotLook {
+    pub(crate) fn of(bot: &Bot) -> Option<Self> {
+        let look = bot.look.as_ref()?;
+        Some(Self {
+            shape: look.shape.as_str().to_owned(),
+            material: look.material.as_str().to_owned(),
+            body: look.body.as_str().to_owned(),
+            eyes: look.eyes.as_str().to_owned(),
+            depth: look.depth.get(),
+        })
+    }
+}
+
 /// Which face a machine's bot wears.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum BotFace {
@@ -571,6 +599,7 @@ impl Bots {
                     Some(crate::BotHeader {
                         name: bot.name.clone(),
                         face: bot.face.into(),
+                        look: BotLook::of(bot),
                         channel: None,
                         url: None,
                     }),
@@ -590,6 +619,7 @@ impl Bots {
             Some(Seat::Channel(Some(crate::BotHeader {
                 name: bot.name.clone(),
                 face: bot.face.into(),
+                look: BotLook::of(bot),
                 channel: Some(channel.name.clone()),
                 url: rho_ui_core::discord::channel_url(channel),
             })))
@@ -877,8 +907,7 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn bot_changed_event_wins_over_late_read() {
+    fn reading() -> Bots {
         let mut bots = Bots::default();
         bots.machines.insert(
             "devbox".to_owned(),
@@ -891,6 +920,44 @@ mod tests {
                 roster: Roster::Reading,
             },
         );
+        bots
+    }
+
+    #[test]
+    fn a_look_change_alone_refreshes_home_and_the_open_chat() {
+        use crate::{bot_chat::Seat, session_list::Sessions, ListBotKind};
+        let mut bots = reading();
+        let mut sessions = Sessions::default();
+        let mut bot = serde_json::json!({"name":"helper","face":"cat","chat":"chat"});
+        let mut update = |value| {
+            let bot: Bot = serde_json::from_value(value).expect("valid bot");
+            assert!(bots.changed("devbox", 1, BotState::new(Some(bot), None)));
+            assert!(sessions.sync_bots(&bots));
+            let list = sessions
+                .rebuild(["devbox"], &HashSet::new())
+                .expect("new listing");
+            let Some(ListBotKind::Chat { look, .. }) = &list.rows[0].bot else {
+                panic!("expected bot row")
+            };
+            let Some(Seat::Private(Some(header), _)) = bots.seat("devbox", "chat") else {
+                panic!("expected chat")
+            };
+            assert_eq!(look, &header.look);
+            header.look
+        };
+        assert_eq!(update(bot.clone()), None);
+        bot["look"] = serde_json::json!({"shape":"ghost","material":"glass","depth":8,"body":"#010203","eyes":"#ffeedd"});
+        assert_eq!(
+            update(bot.clone()).expect("custom portrait").body,
+            "#010203"
+        );
+        bot["look"]["depth"] = 9.into();
+        assert_eq!(update(bot), None);
+    }
+
+    #[test]
+    fn bot_changed_event_wins_over_late_read() {
+        let mut bots = reading();
         assert_eq!(bots.asked().len(), 1);
 
         let pushed = Bot::new("helper", WireFace::Cat, None, None);

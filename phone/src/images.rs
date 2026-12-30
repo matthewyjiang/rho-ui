@@ -24,6 +24,11 @@ struct Gallery {
     shown: Signal<Option<ImageRef>>,
 }
 
+pub(crate) fn showing() -> impl Fn() -> bool + Copy {
+    let gallery = use_context::<Gallery>();
+    move || gallery.is_some_and(|g| g.shown.with(Option::is_some))
+}
+
 pub(crate) fn viewer(open: Open) -> impl IntoElement {
     let shown = signal(None);
     let gallery = Gallery { open, shown };

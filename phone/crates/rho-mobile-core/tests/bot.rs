@@ -100,6 +100,7 @@ fn bot_add_rename_and_session_list_pinning() {
             bot_row.bot,
             Some(ListBotKind::Chat {
                 face: BotFace::Cat,
+                look: None,
                 stand_in: true,
                 unread: false,
                 id: None,

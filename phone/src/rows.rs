@@ -8,7 +8,7 @@ use nsh_base::{button, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 use rho_mobile_core::{
     BridgeRefusal, ConnectionFailure, ConnectionState, ListBotKind, ListFold, ListItem, ListRow,
-    ListToggle, Mark, MarkKind, SectionHeader, bot_face_still,
+    ListToggle, Mark, MarkKind, SectionHeader,
 };
 
 const TITLE: AdaptiveColor = AdaptiveColor::rgb(0x303341, 0xdbdde5);
@@ -138,7 +138,40 @@ pub fn rows(
     let list = list(
         move || lines.with(Vec::len),
         move |at| {
+            let chat = computed(move || {
+                let (index, activity) = lines.with(|lines| match &lines.get(at.index())?.1 {
+                    Line::Session(i, _, activity) => Some((*i, activity.clone())),
+                    _ => None,
+                })?;
+                live.sessions.with(|list| {
+                    let row = list.rows.get(index as usize)?;
+                    matches!(row.bot, Some(ListBotKind::Chat { .. }))
+                        .then(|| (row.clone(), activity))
+                })
+            });
+            let identity = computed(move || {
+                chat.with(|chat| {
+                    chat.as_ref()
+                        .map(|(row, _)| (row.machine.clone(), row.id.clone()))
+                })
+            });
             dynamic(move || {
+                if identity.get().is_some() {
+                    return view()
+                        .flex_row()
+                        .items_center()
+                        .child(bot(chat, open))
+                        .child(dynamic(move || {
+                            let (row, activity) = chat.get()?;
+                            if activity.is_some()
+                                || matches!(filter.get(), Some(Filter::Project(_)))
+                            {
+                                crate::agents::activity(live, &row, activity)
+                            } else {
+                                None
+                            }
+                        }));
+                }
                 let line = lines.with(|l| l.get(at.index()).map(|(_, line)| line.clone()));
                 let client = live.client.get();
                 let mut cell = view();
@@ -175,21 +208,8 @@ pub fn rows(
                             } else {
                                 None
                             };
-                            let content = if let Some(ListBotKind::Chat { face, unread, .. }) =
-                                row.bot
-                            {
-                                let frame = bot_face_still(face, 144);
-                                bot(
-                                    row.title.clone(),
-                                    unread,
-                                    ImageSrc::rgba(frame.width, frame.height, frame.rgba),
-                                    move || open(row.clone()),
-                                )
-                                .into_element()
-                            } else {
-                                session(row, label, compact, open, now, actions, badge.is_some())
-                                    .into_element()
-                            };
+                            let content =
+                                session(row, label, compact, open, now, actions, badge.is_some());
                             cell = cell
                                 .flex_row()
                                 .items_center()
@@ -244,35 +264,69 @@ fn heading(
         .child(icon(arrow, 12. * font_scale(), quiet))
 }
 
-fn bot(name: String, unread: bool, face: ImageSrc, open: impl Fn() + 'static) -> impl IntoElement {
-    let row = button()
+fn bot(
+    chat: Memo<Option<(ListRow, Option<rho_mobile_core::InboxActivity>)>>,
+    open: impl Fn(ListRow) + 'static,
+) -> impl IntoElement {
+    let name = move || {
+        chat.with(|chat| {
+            chat.as_ref()
+                .map(|(row, _)| row.title.clone())
+                .unwrap_or_default()
+        })
+    };
+    let face = move || {
+        chat.with(
+            |chat| match chat.as_ref().and_then(|(row, _)| row.bot.as_ref()) {
+                Some(ListBotKind::Chat { face, look, .. }) => {
+                    crate::portrait::Portrait::from_bot(*face, look.as_ref())
+                }
+                _ => Default::default(),
+            },
+        )
+    };
+    button()
         .flex_1()
-        .accessibility_label(name.clone())
-        .on_press(open)
+        .accessibility_label(move || Some(SharedString::from(name())))
+        .on_press(move || {
+            if let Some((row, _)) = chat.get_untracked() {
+                open(row)
+            }
+        })
         .min_h(scale(px(60.0)))
         .px(px(16.0))
         .flex_row()
         .items_center()
         .gap(scale(SIBLING))
-        .child(image(face).size(scale(px(48.0))))
+        .child(
+            view()
+                .size(scale(px(48.0)))
+                .child(crate::portrait::still(144, face)),
+        )
         .child(
             text(name)
                 .text_size(BODY)
                 .text_color(TITLE)
                 .truncate()
                 .flex_1(),
-        );
-    if unread {
-        row.child(
-            view()
-                .size(scale(SIBLING))
-                .rounded(scale(PART))
-                .bg(|| theme().ring)
-                .label("Unread"),
         )
-    } else {
-        row
-    }
+        .child(when(
+            move || {
+                chat.with(|chat| {
+                    matches!(
+                        chat.as_ref().and_then(|(row, _)| row.bot.as_ref()),
+                        Some(ListBotKind::Chat { unread: true, .. })
+                    )
+                })
+            },
+            || {
+                view()
+                    .size(scale(SIBLING))
+                    .rounded(scale(PART))
+                    .bg(|| theme().ring)
+                    .label("Unread")
+            },
+        ))
 }
 
 fn session(

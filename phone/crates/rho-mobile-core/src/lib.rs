@@ -40,8 +40,8 @@ mod words;
 pub use alacritty_terminal as alacritty;
 pub use bot::{
     BotAccountSummary, BotChannelEdit, BotChannelSummary, BotConnectionState, BotDiscordSummary,
-    BotFace, BotFolderSummary, BotLevel, BotListing, BotPartKind, BotRemovalSummary, BotSummary,
-    BotVisibleChannelSummary, MachineBotEntry,
+    BotFace, BotFolderSummary, BotLevel, BotListing, BotLook, BotPartKind, BotRemovalSummary,
+    BotSummary, BotVisibleChannelSummary, MachineBotEntry,
 };
 pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::icons::ProjectBadge;
