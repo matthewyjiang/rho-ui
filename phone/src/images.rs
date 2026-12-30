@@ -223,7 +223,7 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
                 view()
                     .flex_1()
                     .bg(AdaptiveColor::rgb(0x111215, 0x111215))
-                    .child(pixels(gallery, source, None))
+                    .child(pixels(gallery, source, None, px(11.)))
                     .child(
                         button()
                             .absolute()
@@ -260,6 +260,14 @@ pub(crate) fn tool_tiles(steps: &[WorkStep]) -> Vec<impl IntoElement + use<>> {
 }
 
 pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
+    tile_group(images, mine, px(11.))
+}
+
+pub(crate) fn chat_tiles(images: Vec<ImageRef>) -> impl IntoElement {
+    tile_group(images, true, px(20.))
+}
+
+fn tile_group(images: Vec<ImageRef>, mine: bool, radius: Points) -> impl IntoElement {
     let gallery = use_context::<Gallery>().unwrap();
     let count = images.len();
     let tile = move |(i, source): (usize, ImageRef)| {
@@ -269,7 +277,7 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
         } else {
             frame.items_start()
         };
-        frame.child(pixels(gallery, source, Some((i + 1, count))))
+        frame.child(pixels(gallery, source, Some((i + 1, count)), radius))
     };
     let mut images = images.into_iter().enumerate();
     let mut group = view()
@@ -295,7 +303,12 @@ pub(crate) fn tiles(images: Vec<ImageRef>, mine: bool) -> impl IntoElement {
     (if mine { outer.justify_end() } else { outer }).child(group)
 }
 
-fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> impl IntoElement {
+fn pixels(
+    gallery: Gallery,
+    picture: ImageRef,
+    tile: Option<(usize, usize)>,
+    radius: Points,
+) -> impl IntoElement {
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
@@ -316,10 +329,10 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
         });
     };
     load();
-    let placeholder = || {
+    let placeholder = move || {
         view()
             .size_full()
-            .rounded(px(11.))
+            .rounded(radius)
             .bg(|| theme().secondary)
             .items_center()
             .justify_center()
@@ -366,7 +379,7 @@ fn pixels(gallery: Gallery, picture: ImageRef, tile: Option<(usize, usize)>) -> 
             let (position, count) = tile.unwrap();
             let show = picture.clone();
             let tile = button()
-                .rounded(px(11.))
+                .rounded(radius)
                 .overflow_hidden()
                 .accessibility_label(format!("Image {position}"))
                 .on_press(move || {
