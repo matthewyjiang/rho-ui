@@ -57,7 +57,7 @@ To refresh the Android icon from the iPhone artwork, run `ffmpeg -i ios/Rho/Reso
 Once, outside the repository, generate a signing key. Back up the keystore and password securely. Losing either means users must uninstall Rho and pair again to use a new key.
 
 ```sh
-keytool -genkeypair -storetype PKCS12 -keystore rho.p12 -alias rho -keyalg RSA -keysize 4096 -validity 10000
+keytool -genkeypair -storetype PKCS12 -keystore rho.p12 -alias rho -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Rho"
 ```
 
 Create the `android-signing` GitHub environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only the branch `main`, no tags. Add two secrets to this environment, not the repository: `ANDROID_KEYSTORE_BASE64` (base64 of `rho.p12`) and `ANDROID_KEYSTORE_PASSWORD` (the same password for the store and key).
