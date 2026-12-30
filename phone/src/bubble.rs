@@ -4,12 +4,23 @@ use std::time::SystemTime;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{GROUP, SIBLING, SMALL, XSMALL, ink, quiet};
+use crate::design::{GROUP, SIBLING, SMALL, XSMALL, bot_fill, chat_fill, ink, quiet};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Side {
     Mine,
     Theirs,
+    ChatPerson,
+    ChatBot,
+}
+
+pub(crate) fn chat_frame(mine: bool) -> View {
+    view()
+        .px(px(14.))
+        .py(px(9.))
+        .rounded(px(20.))
+        .when(mine, |v| v.rounded_br(px(6.)).bg(chat_fill))
+        .when(!mine, |v| v.rounded_bl(px(6.)).bg(bot_fill))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,25 +51,28 @@ pub(crate) fn message(
     reaction: Option<String>,
 ) -> impl IntoElement {
     let tapped = move || reveals.with(|open| open.contains(&key));
-    let mine = side == Side::Mine;
+    let mine = matches!(side, Side::Mine | Side::ChatPerson);
+    let (width, frame) = match side {
+        Side::ChatPerson | Side::ChatBot => (0.86, chat_frame(mine)),
+        Side::Mine | Side::Theirs => (
+            0.9,
+            view()
+                .px(GROUP)
+                .py(SIBLING)
+                .rounded(px(15.))
+                .when(mine, |v| v.bg(|| theme().muted))
+                .when(!mine, |v| v.border_1().border_color(|| theme().border)),
+        ),
+    };
     let copy = stored(copy);
     view()
         .when(mine, |v| v.items_end())
         .when(!mine, |v| v.items_start())
         .child(
             view()
-                .max_w(relative(0.9))
+                .max_w(relative(width))
                 .when(reaction.is_some(), |v| v.pb(px(13.)))
-                .child(
-                    view()
-                        .px(GROUP)
-                        .py(SIBLING)
-                        .rounded(px(15.))
-                        .when(mine, |v| v.bg(|| theme().muted))
-                        .when(!mine, |v| v.border_1().border_color(|| theme().border))
-                        .on_press(move || key.toggle(reveals))
-                        .child(content),
-                )
+                .child(frame.on_press(move || key.toggle(reveals)).child(content))
                 .children(reaction.map(|emoji| {
                     view()
                         .absolute()

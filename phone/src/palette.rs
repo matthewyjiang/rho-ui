@@ -52,13 +52,18 @@ struct Choice {
 impl Paint {
     fn chat_colors(&self) -> Value {
         let mut colors = self.colors.clone();
-        let fill = match self.name.as_str() {
-            "rho Light" | "rho Dark" | "rho Blue" | "rho Black" | "Catppuccin Mocha" => "muted",
-            "Ayu Light" | "Catppuccin Latte" | "Flexoki Light" | "Tokyo Moon"
-            | "Solarized Light" => "accent",
-            _ => "secondary",
+        let (person, bot) = match self.name.as_str() {
+            "rho Light" | "rho Dark" => ("muted", "secondary"),
+            "rho Blue" => ("muted", "popover"),
+            "rho Black" | "Catppuccin Mocha" => ("muted", "card"),
+            "Gruvbox Light" => ("secondary", "card"),
+            "Ayu Light" | "Catppuccin Latte" | "Flexoki Light" => ("accent", "secondary"),
+            "Tokyo Moon" => ("accent", "muted"),
+            "Solarized Light" => ("accent", "chrome"),
+            _ => ("secondary", "muted"),
         };
-        colors["chat-fill"] = self.colors[fill].clone();
+        colors["chat-fill"] = self.colors[person].clone();
+        colors["bot-fill"] = self.colors[bot].clone();
         colors
     }
 }

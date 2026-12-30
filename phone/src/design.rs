@@ -76,6 +76,10 @@ pub(crate) fn chat_fill() -> AdaptiveColor {
     token("chat-fill")
 }
 
+pub(crate) fn bot_fill() -> AdaptiveColor {
+    token("bot-fill")
+}
+
 pub(crate) fn link_on(fill: AdaptiveColor) -> AdaptiveColor {
     let ground = color(nsh_base::theme().background).blend(color(fill));
     if ground.contrast_ratio(ground.blend(color(link()))) < 4.5 {

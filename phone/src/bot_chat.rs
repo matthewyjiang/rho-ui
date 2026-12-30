@@ -1,8 +1,8 @@
 use crate::{
     bubble::{Reveal, Reveals, Side, message},
-    design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet},
+    design::{BODY, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, quiet},
     session::Open,
-    transcript::{self, line, reply},
+    transcript::{self, bot_reply},
 };
 use nsh_base::{MenuButtonItem, avatar, button, menu_button, theme};
 use nsh_core::{element::ImageSrc, platform::Lifecycle, prelude::*};
@@ -49,10 +49,11 @@ pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement 
         view()
             .flex_row()
             .items_center()
-            .gap(SIBLING)
+            .gap(px(6.))
             .child(
                 view()
-                    .size(px(32.))
+                    .flex_shrink_0()
+                    .size(px(28.))
                     .child(crate::portrait::still(96, portrait)),
             )
             .child(
@@ -60,12 +61,15 @@ pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement 
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .text_size(BODY)
+                    .line_height(px(20.))
+                    .flex_shrink_1()
                     .truncate(),
             )
             .child(dynamic(move || {
                 info.get()?.channel.map(|channel| {
                     text(format!("/  #{channel}"))
                         .text_size(SMALL)
+                        .flex_1()
                         .text_color(quiet)
                         .truncate()
                 })
@@ -118,7 +122,12 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                     }
                     _ => {}
                 })
-                .child(text("•••").text_size(SMALL).text_color(ink))
+                .child(
+                    text("•••")
+                        .allow_font_scaling(false)
+                        .text_size(SMALL)
+                        .text_color(ink),
+                )
         },
     )
 }
@@ -154,8 +163,16 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
         };
         Some(
             view()
-                .h(px(36.))
-                .pl(GROUP)
+                .pb(px(6.))
+                .pt(px(8.))
+                .pl(move || {
+                    safe_area().left
+                        + if what == Activity::Working {
+                            px(12. - 32. / 6.)
+                        } else {
+                            px(16.)
+                        }
+                })
                 .justify_center()
                 .child(indicator(what, move || portrait.get(), shown)),
         )
@@ -206,6 +223,28 @@ fn indicator(
         .into_element()
 }
 
+fn files_row(files: Vec<String>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .justify_end()
+        .gap(PART)
+        .children(files.into_iter().map(|name| {
+            view()
+                .max_w_full()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(12.))
+                .bg(chat_fill)
+                .child(
+                    text(name)
+                        .text_size(SMALL)
+                        .line_height(px(20.))
+                        .text_color(ink),
+                )
+        }))
+}
+
 pub(crate) fn draw(
     row: BotChatRow,
     open: Open,
@@ -223,44 +262,44 @@ pub(crate) fn draw(
             files,
             reaction,
         } => {
-            if images.is_empty() && !text.is_empty() {
-                let caption = message(
+            let has_images = !images.is_empty();
+            let mut parts = view().gap(PART);
+            if has_images {
+                parts = parts.child(crate::images::chat_tiles(images));
+            }
+            if !files.is_empty() {
+                parts = parts.child(files_row(files));
+            }
+            if !has_images && !text.is_empty() {
+                parts = parts.child(message(
                     reveals,
                     Reveal::Copy(entry, 0),
-                    Side::Mine,
+                    Side::ChatPerson,
                     transcript::personal(text.clone()),
                     text,
                     at,
                     reaction.map(|r| r.shown),
-                );
-                if files.is_empty() {
-                    caption.into_element()
-                } else {
-                    view()
-                        .gap(SIBLING)
-                        .child(transcript::file_chips(files, true))
-                        .child(caption)
-                        .into_element()
-                }
+                ));
             } else {
-                view()
-                    .child(plain(TimelineRow::User {
-                        entry,
-                        text,
-                        images,
-                        files,
-                        origin: None,
-                    }))
-                    .children(reaction.map(|r| {
+                if !text.is_empty() {
+                    parts = parts.child(
                         view().items_end().child(
-                            nsh_core::prelude::text(r.shown)
-                                .label(r.label)
-                                .text_size(SMALL)
-                                .text_color(ink),
-                        )
-                    }))
-                    .into_element()
+                            crate::bubble::chat_frame(true)
+                                .max_w(relative(0.86))
+                                .child(transcript::personal(text)),
+                        ),
+                    );
+                }
+                parts = parts.children(reaction.map(|r| {
+                    view().items_end().child(
+                        nsh_core::prelude::text(r.shown)
+                            .label(r.label)
+                            .text_size(SMALL)
+                            .text_color(ink),
+                    )
+                }));
             }
+            parts.into_element()
         }
         BotChatRow::Post {
             entry,
@@ -280,12 +319,13 @@ pub(crate) fn draw(
                     nsh_core::prelude::text(mentions)
                         .text_color(ink)
                         .text_size(SMALL)
+                        .line_height(px(20.))
                 }))
-                .child(reply(text));
+                .child(bot_reply(text));
             message(
                 reveals,
                 Reveal::Copy(entry, 0),
-                Side::Theirs,
+                Side::ChatBot,
                 content,
                 copy,
                 at,
@@ -299,8 +339,8 @@ pub(crate) fn draw(
         BotChatRow::Detail { row } => plain(row),
         BotChatRow::Ending {
             text, failed: true, ..
-        } => failure(text),
-        BotChatRow::Ending { text, .. } => line(Icon::Stopped, text).into_element(),
+        } => line(Icon::Failed, text),
+        BotChatRow::Ending { text, .. } => line(Icon::Stopped, text),
         BotChatRow::Discord {
             messages,
             folded,
@@ -313,13 +353,13 @@ pub(crate) fn draw(
             let expanded = computed(move || reveals.with(|open| open.contains(&key)));
             let n = messages.len();
             view()
-                .gap(GROUP)
+                .gap(px(14.))
                 .children((folded > 0).then(|| {
                     button()
                         .min_h(px(44.))
                         .flex_row()
                         .items_center()
-                        .gap(SIBLING)
+                        .gap(px(7.))
                         .on_press(move || key.toggle(reveals))
                         .child(dynamic(move || {
                             icon(
@@ -328,7 +368,7 @@ pub(crate) fn draw(
                                 } else {
                                     Icon::Folded
                                 },
-                                14.,
+                                16.,
                                 quiet,
                             )
                         }))
@@ -343,7 +383,8 @@ pub(crate) fn draw(
                                 }
                             })
                             .text_color(quiet)
-                            .text_size(SMALL),
+                            .text_size(SMALL)
+                            .line_height(px(20.)),
                         )
                 }))
                 .child(when(
@@ -353,7 +394,7 @@ pub(crate) fn draw(
                 .child(dynamic(move || {
                     let skip = if expanded.get() { 0 } else { folded as usize };
                     view()
-                        .gap(GROUP)
+                        .gap(px(14.))
                         .children(messages.iter().enumerate().skip(skip).map(|(i, m)| {
                             discord(
                                 reveals,
@@ -369,17 +410,25 @@ pub(crate) fn draw(
     })
 }
 
-pub(crate) fn failure(label: String) -> AnyElement {
+pub(crate) fn line(glyph: Icon, label: String) -> AnyElement {
+    let color = move || {
+        if glyph == Icon::Failed {
+            theme().destructive
+        } else {
+            quiet()
+        }
+    };
     view()
         .flex_row()
         .items_center()
-        .gap(SIBLING)
-        .child(icon(Icon::Failed, 16., || theme().destructive))
+        .gap(px(7.))
+        .child(icon(glyph, 16., color))
         .child(
             text(label)
                 .flex_1()
                 .text_size(SMALL)
-                .text_color(|| theme().destructive),
+                .line_height(px(20.))
+                .text_color(color),
         )
         .into_element()
 }
@@ -390,12 +439,19 @@ fn discord(
     m: &DiscordChatLine,
     reaction: Option<&BotReaction>,
 ) -> AnyElement {
-    let side = if m.owner { Side::Mine } else { Side::Theirs };
+    let side = if m.owner {
+        Side::ChatPerson
+    } else {
+        Side::ChatBot
+    };
     let bubble = message(
         reveals,
         key,
         side,
-        text(m.text.clone()).text_size(BODY).text_color(ink),
+        text(m.text.clone())
+            .text_size(BODY)
+            .line_height(px(22.))
+            .text_color(ink),
         m.text.clone(),
         None,
         reaction.map(|r| r.shown.clone()),
@@ -738,6 +794,19 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<BeforeRoster>())).unwrap();
         app.wait_for("id:transcript")?;
         assert!(!app.screen().matches("text:Check the forecast")?);
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_bot_posts_group_until_the_person_answers() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
+        app.wait_for("text:Launch")?;
+        let bounds = |name| app.screen().layout(name).unwrap().unwrap().bounds;
+        let first = bounds("text:Clear skies");
+        let second = bounds("text:Forecast >> nth=0");
+        let answer = bounds("text:Launch >> nth=0");
+        assert_eq!(second.top() - first.bottom(), px(9. + 4. + 9.));
+        assert_eq!(answer.top() - second.bottom(), px(9. + 14. + 9.));
         Ok(())
     }
 

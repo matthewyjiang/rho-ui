@@ -376,8 +376,14 @@ fn messages(
         let space = computed(move || {
             timeline.with(|t| {
                 let Some(t) = t else { return GROUP };
-                if !details && t.bot_chat.is_some() {
-                    return GROUP;
+                if !details && let Some(chat) = &t.bot_chat {
+                    let index = at.index();
+                    let previous = index.checked_sub(1).and_then(|i| chat.rows.get(i));
+                    return match (previous, chat.rows.get(index)) {
+                        (Some(BotChatRow::Person { .. }), Some(BotChatRow::Person { .. }))
+                        | (Some(BotChatRow::Post { .. }), Some(BotChatRow::Post { .. })) => PART,
+                        _ => px(14.),
+                    };
                 }
                 let previous = at.index().checked_sub(1).and_then(|i| t.rows.get(i));
                 item.with(|item| {
@@ -451,6 +457,9 @@ fn messages(
                     _ => None,
                 };
                 provide_context(crate::images::Entry(entry));
+                let in_chat = || {
+                    !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
+                };
                 let body = match item {
                     Item::Row(
                         TimelineRow::Wake {
@@ -461,7 +470,15 @@ fn messages(
                     Item::Row(TimelineRow::Surface { surface, call, .. }, _) => {
                         open.surfaces.row(open, &surface, &call)?
                     }
-                    Item::Chat(row) => crate::bot_chat::draw(row, open, showing, steps, reveals)?,
+                    Item::Chat(row) => {
+                        if matches!(row, BotChatRow::Person { .. } | BotChatRow::Post { .. }) {
+                            provide_context(
+                                markdown_parts()
+                                    .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),
+                            );
+                        }
+                        crate::bot_chat::draw(row, open, showing, steps, reveals)?
+                    }
                     Item::Exchange(line, Some(news)) => view()
                         .children(conversation.lines(line))
                         .child(draw(*news, None, open, showing, steps))
@@ -489,25 +506,37 @@ fn messages(
                     }
                     Item::Cards(cards) => events::cards(open, cards, reports),
                     Item::Returns(reports) => events::returned(reports),
-                    Item::Loading => line(Icon::Think, "Loading…".into()).into_element(),
+                    Item::Loading => crate::bot_chat::line(Icon::Think, "Loading…".into()),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
                         let label = format!("Failed · {message}");
-                        if !details
-                            && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
-                        {
-                            crate::bot_chat::failure(label)
+                        if in_chat() {
+                            crate::bot_chat::line(Icon::Failed, label)
                         } else {
                             line(Icon::Failed, label).into_element()
                         }
                     }
-                    Item::Waiting(message) => bubble_shell(
-                        text(message)
+                    Item::Waiting(message) => {
+                        let content = text(message)
                             .text_size(BODY)
                             .line_height(px(22.))
-                            .text_color(quiet),
-                    )
-                    .into_element(),
+                            .text_color(quiet);
+                        if in_chat() {
+                            view()
+                                .items_end()
+                                .child(
+                                    crate::bubble::chat_frame(true)
+                                        .max_w(relative(0.86))
+                                        .child(content),
+                                )
+                                .into_element()
+                        } else {
+                            bubble_shell(content).into_element()
+                        }
+                    }
+                    Item::Stopped if in_chat() => {
+                        crate::bot_chat::line(Icon::Stopped, "Stopped".into())
+                    }
                     Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
                 };
                 Some(
@@ -853,19 +882,22 @@ pub(crate) fn markdown_view(markdown: String) -> nsh_base::TextViewElement {
         })
 }
 
+fn filled_markdown(markdown: String, fill: fn() -> AdaptiveColor) -> nsh_base::TextViewElement {
+    markdown_view(markdown).classes(move || nsh_base::TextViewClasses {
+        link: Some(
+            if design::link_on(fill()) == ink() {
+                "text-foreground underline decoration-link"
+            } else {
+                "text-link underline decoration-link"
+            }
+            .into(),
+        ),
+        ..Default::default()
+    })
+}
+
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
-    markdown_view(markdown)
-        .classes(|| nsh_base::TextViewClasses {
-            link: Some(
-                if design::link_on(design::chat_fill()) == ink() {
-                    "text-foreground underline decoration-link"
-                } else {
-                    "text-link underline decoration-link"
-                }
-                .into(),
-            ),
-            ..Default::default()
-        })
+    filled_markdown(markdown, design::chat_fill)
         .on_link_press(open_link)
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
@@ -879,8 +911,15 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
-    markdown_view(markdown)
-        .on_link_press(open_link)
+    answer(markdown_view(markdown))
+}
+
+pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
+    answer(filled_markdown(markdown, design::bot_fill))
+}
+
+fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
+    view.on_link_press(open_link)
         .selectable(true)
         .code_block_actions(vec![
             TextViewCodeAction::new("copy").with_label("Copy code"),
