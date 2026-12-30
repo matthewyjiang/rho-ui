@@ -9,14 +9,20 @@ use crate::session::Open;
 // NSH's editor uses 300 ms for a double tap. Don't let the second tap cancel the send.
 pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
 
+#[derive(Clone, Copy)]
+pub(super) struct EditorHeight(pub Signal<Points>);
+
 pub(super) fn header_height() -> Points {
     px(48.).max(px(40.) * font_scale())
 }
 
 // Decide from the room before layout: hiding the header changes the measured transcript.
 pub(super) fn compact(open: Open) -> bool {
+    let natural = use_context::<EditorHeight>().map_or(editor_min(), |h| {
+        (h.0.get() + px(24.)).min(px(144.)).max(editor_min())
+    });
     keyboard_height() > px(0.)
-        && available(open) < header_height() + px(22. + 48.) + editor_min() + px(88.) * font_scale()
+        && available(open) < header_height() + px(22. + 48.) + natural + px(88.) * font_scale()
 }
 
 fn editor_min() -> Points {
@@ -81,10 +87,11 @@ pub(crate) fn compose(
     choose: impl Fn(rho_mobile_core::Setting) -> Option<rho_mobile_core::ModelPick> + Copy + 'static,
     send: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let chat = open.is_some();
     let starting = move || open.is_none() && busy().0;
     let running = move || open.is_some_and(Open::running);
     let composer_card = element_ref();
-    let height = signal(px(24.0));
+    let height = use_context::<EditorHeight>().map_or_else(|| signal(px(24.)), |h| h.0);
     let focused = signal(false);
     let focus = move |next| {
         if !reduce_motion() && focused.get_untracked() != next {
@@ -243,15 +250,19 @@ pub(crate) fn compose(
                         .on_press(submit)
                         .child(
                             view()
-                                .size(px(34.0))
-                                .rounded(px(17.0))
+                                .size(px(if chat { 34. } else { 40. }))
+                                .rounded(px(if chat { 17. } else { 14. }))
                                 .items_center()
                                 .justify_center()
                                 .bg(move || {
                                     if stop() {
-                                        ink()
+                                        if chat { ink() } else { theme().destructive }
                                     } else if empty() {
-                                        theme().primary.opacity(0.)
+                                        if chat {
+                                            theme().primary.opacity(0.)
+                                        } else {
+                                            theme().border
+                                        }
                                     } else {
                                         theme().primary
                                     }
@@ -269,7 +280,7 @@ pub(crate) fn compose(
                                         image(asset!("rows/circle-dashed.svg"))
                                             .absolute()
                                             .size(px(22.))
-                                            .tint_color(|| on_primary())
+                                            .tint_color(on_primary)
                                             .when(!reduce_motion(), |i| i.animate_spin())
                                     },
                                 ))
@@ -279,13 +290,13 @@ pub(crate) fn compose(
                                         text("×")
                                             .absolute()
                                             .text_size(px(15.))
-                                            .text_color(|| on_primary())
+                                            .text_color(on_primary)
                                     },
                                 ))
                                 .child(
                                     view()
                                         .absolute()
-                                        .size(px(12.0))
+                                        .size(px(if chat { 12. } else { 14. }))
                                         .rounded(px(3.0))
                                         .bg(move || theme().background)
                                         .opacity(move || if stop() { 1.0 } else { 0.0_f32 })
@@ -309,13 +320,17 @@ pub(crate) fn compose(
                                         .when(!reduce_motion(), |v| {
                                             v.transition_opacity().duration(crate::design::SWAP_MS)
                                         })
-                                        .child(icon(Icon::Send, 20.0, move || {
-                                            if empty() && !stop() {
-                                                quiet()
-                                            } else {
-                                                on_primary()
-                                            }
-                                        })),
+                                        .child(icon(
+                                            Icon::Send,
+                                            if chat { 20. } else { 22. },
+                                            move || {
+                                                if empty() && !stop() {
+                                                    quiet()
+                                                } else {
+                                                    on_primary()
+                                                }
+                                            },
+                                        )),
                                 ),
                         ),
                 ),
@@ -327,25 +342,7 @@ pub(crate) fn compose(
                 .bottom(px(2.))
                 .child(attachments.add(adding)),
         );
-    let card = view()
-        .element_ref(&composer_card)
-        .rounded(px(24.))
-        .bg(chat_fill)
-        .child(attachments.strip(locked))
-        .child(row);
-    view()
-        .pl(|| safe_area().left + px(12.))
-        .pr(|| safe_area().right + px(12.))
-        .pt(move || if short() { px(4.) } else { px(12.) })
-        .pb(move || {
-            if short() {
-                px(4.)
-            } else if keyboard_height() > px(0.) {
-                px(10.)
-            } else {
-                safe_area().bottom
-            }
-        })
+    let notices = view()
         .child(dynamic(move || {
             let status = settings.with(|s| {
                 let s = s.as_ref()?;
@@ -368,6 +365,57 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
-        .child(attachments.warning())
-        .child(card)
+        .child(attachments.warning());
+    if !chat {
+        return view()
+            .px_4()
+            .pt(SIBLING)
+            .pb(|| {
+                SIBLING
+                    + if keyboard_height() > px(0.) {
+                        px(0.)
+                    } else {
+                        safe_area().bottom
+                    }
+            })
+            .child(notices)
+            .child(
+                view()
+                    .element_ref(&composer_card)
+                    .p(px(4.))
+                    .rounded(px(20.))
+                    .border_1()
+                    .border_color(|| theme().input)
+                    .bg(|| theme().secondary)
+                    .child(attachments.strip(locked))
+                    .child(row),
+            );
+    }
+    let card = view()
+        .element_ref(&composer_card)
+        .rounded(px(24.))
+        .bg(chat_fill)
+        .child(row);
+    let extras = scroll().flex_shrink_1().child(notices).child(
+        view()
+            .rounded(px(24.))
+            .bg(chat_fill)
+            .child(attachments.strip(locked)),
+    );
+    view()
+        .pl(|| safe_area().left + px(12.))
+        .pr(|| safe_area().right + px(12.))
+        .pt(move || if short() { px(4.) } else { px(12.) })
+        .pb(move || {
+            if short() {
+                px(4.)
+            } else if keyboard_height() > px(0.) {
+                px(10.)
+            } else {
+                safe_area().bottom
+            }
+        })
+        .flex_shrink_1()
+        .child(extras)
+        .child(card.flex_shrink_0())
 }

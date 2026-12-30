@@ -570,6 +570,7 @@ fn conversation(
     owner: Owner,
     back: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    provide_context(composer::EditorHeight(signal(px(24.))));
     let list = element_ref();
     let queued = move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
     view()

@@ -151,8 +151,9 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             // Sample follow mode when the picture arrives, never resize on scroll.
             let height = computed(move || {
                 loaded.with(|result| match result {
-                    Some(Ok((_, aspect))) if *aspect < 1.
-                        && gallery.open.arrivals.with_untracked(|a| a.following()) =>
+                    Some(Ok((_, aspect)))
+                        if *aspect < 1.
+                            && gallery.open.arrivals.with_untracked(|a| a.following()) =>
                     {
                         // Cap the portrait at the inverse of the 290 × 174 landscape frame.
                         px(290. / aspect.max(174. / 290.))

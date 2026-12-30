@@ -510,7 +510,13 @@ fn messages(
                     .into_element(),
                     Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
                 };
-                Some(view().w_full().max_w(CONTENT_WIDTH).pt(move || space.get()).child(body))
+                Some(
+                    view()
+                        .w_full()
+                        .max_w(CONTENT_WIDTH)
+                        .pt(move || space.get())
+                        .child(body),
+                )
             }))
         })
     })
