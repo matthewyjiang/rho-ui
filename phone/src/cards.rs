@@ -248,23 +248,24 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
     })
 }
 
-fn approval_title(mut title: &str) -> Text {
-    let mut line = text("")
+fn approval_title(title: &str) -> Text {
+    let line = text("")
         .text_size(BODY)
         .line_height(px(22.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink);
-    while let Some((before, rest)) = title.split_once('`') {
-        let Some((command, after)) = rest.split_once('`') else {
-            break;
-        };
-        line = line.child(before.to_owned()).child(
-            text(command.to_owned())
-                .text_size(SMALL)
-                .font_family("monospace")
-                .font_weight(FontWeight::MEDIUM),
-        );
-        title = after;
+    if let Some((prefix @ ("Run " | "Allow "), rest)) = title.split_once('`')
+        && let Some(command) = rest.strip_suffix("`?")
+    {
+        return line
+            .child(prefix.to_owned())
+            .child(
+                text(command.to_owned())
+                    .text_size(SMALL)
+                    .font_family("monospace")
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child("?");
     }
     line.child(title.to_owned())
 }
@@ -278,6 +279,10 @@ fn approval_scroll(
     field_top: Signal<Points>,
 ) -> impl IntoElement {
     const PAD: Points = px(16.);
+    let more = || nsh_core::FadingEdge {
+        start: px(0.),
+        end: BODY * font_scale(),
+    };
     let outer = element_ref();
     let details = element_ref();
     let viewport = signal(px(0.));
@@ -298,6 +303,13 @@ fn approval_scroll(
     });
     scroll()
         .element_ref(&outer)
+        .fading_edge_length(move || {
+            if focused.get() {
+                Default::default()
+            } else {
+                more()
+            }
+        })
         .keyboard_taps(KeyboardTaps::Handled)
         .min_h(px(0.))
         .flex_shrink(1.)
@@ -314,6 +326,7 @@ fn approval_scroll(
                 .child(
                     scroll()
                         .element_ref(&details)
+                        .fading_edge_length(more)
                         .scrollable(move || pinned.get())
                         .max_h(move || {
                             if pinned.get() {
@@ -700,7 +713,7 @@ mod tests {
                 .map(|(id, form)| InputPrompt {
                     id: id as u64,
                     title: if id == 0 {
-                        "Run `sample` in `docs` or keep `pending?".into()
+                        "Run `echo  `pwd`/docs`?".into()
                     } else {
                         format!("Request {id}")
                     },
@@ -776,7 +789,7 @@ mod tests {
     #[test]
     fn approval_keeps_the_reason_beside_deny_through_resize() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Forms>())).unwrap();
-        app.wait_for("text:Run sample in docs or keep `pending?")?;
+        app.wait_for("text:Run echo  `pwd`/docs?")?;
         app.type_text("id:answer-field", "Later")?;
         for height in [px(130.), px(844.)] {
             app.set_viewport(size(px(390.), height))?;
@@ -843,7 +856,12 @@ mod tests {
     fn Approvals() -> impl IntoElement {
         let command = |id| InputPrompt {
             id,
-            title: format!("Command {id}"),
+            title: match id {
+                1 => "Allow `show `topic` now`?",
+                2 => "Connect to https://example.org/`route`?",
+                _ => "Read docs/`guide`?",
+            }
+            .into(),
             description: None,
             for_person: true,
             form: InputForm::Choices {
@@ -892,7 +910,7 @@ mod tests {
     fn a_press_in_flight_cannot_answer_a_leaving_request() -> Result<(), String> {
         use nsh_core::{EventKind, EventPayload};
         let mut app = Headless::start(EngineConfig::new(Root::of::<Approvals>())).unwrap();
-        app.wait_for("text:Command 1")?;
+        app.wait_for("text:Allow show `topic` now?")?;
         app.wait(DOUBLE_TAP)?;
         let resolve = app.screen().id("id:resolve")?;
         let allow = app.screen().id("label:Allow once")?;
@@ -902,7 +920,7 @@ mod tests {
                 .control()
                 .dispatch_event(target, EventKind::Press, EventPayload::None);
         }
-        app.wait_for("text:Command 2")?;
+        app.wait_for("text:Connect to https://example.org/`route`?")?;
         assert!(app.screen().matches("text:Allowed 0")?);
         Ok(())
     }
@@ -910,14 +928,14 @@ mod tests {
     #[test]
     fn double_tap_cannot_approve_the_next_command() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Approvals>())).unwrap();
-        app.wait_for("text:Command 1")?;
+        app.wait_for("text:Allow show `topic` now?")?;
         let first = app.screen().id("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
         app.press("label:Allow once")?;
         app.wait_for("text:Allowed 1")?;
         app.wait(DOUBLE_TAP)?;
         app.press("id:resolve")?;
-        app.wait_for("text:Command 2")?;
+        app.wait_for("text:Connect to https://example.org/`route`?")?;
         assert_ne!(first, app.screen().id("label:Allow once")?);
         app.press("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
@@ -927,7 +945,7 @@ mod tests {
         app.press("id:resolve")?;
         assert!(!app.screen().matches("id:request")?);
         app.press("id:ask")?;
-        app.wait_for("text:Command 3")?;
+        app.wait_for("text:Read docs/`guide`?")?;
         app.press("label:Allow once")?;
         app.wait(DOUBLE_TAP)?;
         assert!(app.screen().matches("text:Allowed 2")?);
