@@ -644,7 +644,7 @@ mod tests {
         for _ in 0..2 {
             desk.deliver("garden", &"notes".repeat(16_384));
         }
-        desk.refuse_history(true);
+        desk.history_pages(rho_mobile_core::HistoryPages::Refused);
         let mut app = crate::tests::phone(&desk, None);
         app.wait_for("label:Pine")?;
         app.press("label:Search")?;
@@ -653,7 +653,7 @@ mod tests {
         app.press("label:/[Gg]arden/")?;
         app.wait_for("id:chat-details")?;
         app.wait_for("text:Couldn't load older messages")?;
-        desk.refuse_history(false);
+        desk.history_pages(rho_mobile_core::HistoryPages::Served);
         app.press("text:Retry")?;
         app.wait_for("text:The gate is open.")
     }
