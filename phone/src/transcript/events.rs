@@ -123,19 +123,30 @@ fn working(turn: RunningTurn) -> AnyElement {
     let timer = set_interval(Duration::from_secs(1), move || time.set(elapsed()));
     cleanup(move || timer.cancel());
     view()
-        .px_4()
-        .py(SIBLING)
+        .pl(|| safe_area().left + px(16.))
+        .pr(|| safe_area().right + px(16.))
+        .min_h(px(44.))
         .flex_row()
         .items_center()
-        .gap(SIBLING)
+        .gap(px(7.))
         .child(
             image(asset!("rows/circle-dashed.svg"))
                 .size(px(16.))
                 .tint_color(quiet)
                 .when(!reduce_motion(), |i| i.animate_spin()),
         )
-        .child(text(label).text_size(SMALL).text_color(quiet))
-        .child(text(move || time.get()).text_size(SMALL).text_color(quiet))
+        .child(
+            text(label)
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(quiet),
+        )
+        .child(
+            text(move || time.get())
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(quiet),
+        )
         .into_element()
 }
 
