@@ -4,7 +4,10 @@ on:
     paths: &shared
       - Cargo.toml
       - crates/rho-ui-core/**
+      - crates/rho-ui-mascot/**
+      - assets/faces/**
       - vendor/bot-mascot-core/**
+      - vendor/bot-mascot-cpu/**
       - vendor/bot-mascot-render/**
       - .github/workflows/phone-check.yml
   push:

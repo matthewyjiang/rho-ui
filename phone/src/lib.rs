@@ -369,10 +369,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .child(dynamic(move || {
                         let current = page.get();
                         untracked(|| {
-                            let body = view()
-                                .flex_1()
-                                .bg(move || theme().background)
-                                .pt_safe_area();
+                            let body = view().flex_1().bg(move || theme().background);
                             let Some(current) = current else {
                                 return body;
                             };
@@ -408,7 +405,6 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .child(
                         view()
                             .flex_1()
-                            .pt_safe_area()
                             .bg(|| theme().background)
                             .child(conversation(title, open, owner, back)),
                     )
@@ -448,7 +444,6 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 nav_page().header_visible(false).on_dismiss(leave).child(
                     view()
                         .flex_1()
-                        .pt_safe_area()
                         .bg(design::chrome)
                         .pb(move || safe_area().bottom)
                         .child(header("Theme".into(), leave, None))
@@ -486,7 +481,7 @@ fn home(
     view()
         .flex_1()
         .bg(design::chrome)
-        .pt_safe_area()
+        .pt(|| safe_area().top)
         .child(
             view()
                 .flex_row()
@@ -500,8 +495,8 @@ fn home(
                         design::chrome()
                     }
                 })
-                .pl_4()
-                .pr(px(12.))
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(12.))
                 .gap(SIBLING)
                 .child(icon(Icon::Mark, 24., || theme().primary))
                 .child(
@@ -607,19 +602,25 @@ fn conversation(
         ))
 }
 
+fn header_row() -> View {
+    view()
+        .bg(design::chrome)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .flex_row()
+        .items_center()
+        .pt(|| safe_area().top)
+        .pl(|| safe_area().left)
+        .pr(|| safe_area().right + px(16.))
+        .min_h(|| safe_area().top + px(56.))
+}
+
 fn header(
     title: String,
     back: impl Fn() + 'static,
     session: Option<session::Open>,
 ) -> impl IntoElement {
-    view()
-        .bg(design::chrome)
-        .border_b_1()
-        .border_color(move || theme().border)
-        .flex_row()
-        .items_center()
-        .min_h(px(56.))
-        .pr_4()
+    header_row()
         .child(
             button()
                 .accessibility_label("Back")
@@ -771,6 +772,22 @@ mod tests {
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
     use std::time::Duration;
+
+    #[test]
+    fn header_keeps_back_inside_the_safe_area() -> Result<(), String> {
+        #[component]
+        fn PageHeader() -> impl IntoElement {
+            app_window().content(|| header("Settings".into(), || {}, None))
+        }
+        let mut config = EngineConfig::new(Root::of::<PageHeader>());
+        config.environment.safe_area.top = px(59.);
+        config.environment.safe_area.left = px(44.);
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Back")?;
+        let back = app.screen().layout("label:Back")?.unwrap().bounds;
+        assert!(back.top() >= px(59.) && back.left() >= px(44.));
+        Ok(())
+    }
 
     #[derive(Clone, PartialEq, Props)]
     struct TestProps {

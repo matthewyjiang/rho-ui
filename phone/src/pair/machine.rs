@@ -306,7 +306,6 @@ fn page(
         view()
             .flex_1()
             .bg(design::chrome)
-            .pt_safe_area()
             .pb(move || safe_area().bottom)
             .child(crate::header(title, back, None))
             .child(scroll().flex_1().child(view().p_4().child(body))),

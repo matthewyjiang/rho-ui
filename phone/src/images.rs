@@ -36,8 +36,9 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
     let close = move || shown.set(None);
     dynamic(move || {
         let source = shown.get()?;
+        let viewer = modal().status_bar(StatusBarStyle::Light);
         Some(
-            modal().on_cancel(close).child(
+            viewer.on_cancel(close).child(
                 view()
                     .flex_1()
                     .bg(AdaptiveColor::rgb(0x111215, 0x111215))
@@ -46,7 +47,7 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
                         button()
                             .absolute()
                             .top(move || safe_area().top)
-                            .left(px(8.))
+                            .left(|| safe_area().left + px(8.))
                             .size(px(48.))
                             .rounded_full()
                             .bg(AdaptiveColor::rgb(0x111215, 0x111215).opacity(0.65))

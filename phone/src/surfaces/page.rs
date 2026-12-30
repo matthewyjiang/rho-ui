@@ -474,7 +474,6 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         view()
             .flex_1()
             .bg(|| theme().background)
-            .pt_safe_area()
             .pb_keyboard()
             .child(crate::header(heading, back, None))
             .child(body),
