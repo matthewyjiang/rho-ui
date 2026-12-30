@@ -3762,25 +3762,17 @@ impl Open {
         });
         let continuable = self.continues;
         let queue = session.queue();
+        let own = || queue.messages.iter().filter(|m| m.from.is_none());
         Composing {
-            waiting: queue
-                .messages
-                .iter()
-                .filter(|m| m.steer && m.from.is_none())
-                .map(|m| m.text.clone())
-                .collect(),
-            queued: queue
-                .messages
-                .iter()
-                .find(|m| !m.steer && m.from.is_none())
-                .map(|next| {
-                    let status = queue.problem.as_deref().unwrap_or(if queue.held {
-                        "Held"
-                    } else {
-                        "Queued"
-                    });
-                    format!("{status} ({}): {}", queue.messages.len(), next.text)
-                }),
+            waiting: own().filter(|m| m.steer).map(|m| m.text.clone()).collect(),
+            queued: own().find(|m| !m.steer).map(|next| {
+                let status =
+                    queue
+                        .problem
+                        .as_deref()
+                        .unwrap_or(if queue.held { "Held" } else { "Queued" });
+                format!("{status} ({}): {}", own().count(), next.text)
+            }),
             writer: match self.writer {
                 Writer::Person | Writer::Joining { .. } => SessionWriter::Person,
                 Writer::Run => SessionWriter::Run {

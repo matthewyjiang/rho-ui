@@ -2262,6 +2262,44 @@ fn a_prompt_cut_mid_send_is_resent_once() {
     });
 }
 
+/// A message from another session counts no more than it shows in the queue.
+#[test]
+fn the_queue_counts_only_your_messages() {
+    let machine = Machine1::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    let client = Client::new();
+    client.connect(&machine.machine(TOKEN)).expect("connect");
+    block_on(async {
+        connected(&client).await;
+        let (other, _events) = Daemon::connect(machine.fake.target())
+            .await
+            .expect("desktop");
+        let id = SessionId::from(TUI_SESSION);
+        for text in ["Build passed", "Check the tests", "Report back"] {
+            other
+                .prompt(&id, &text.into(), &rho_ui_core::PromptKey::generate())
+                .await
+                .expect("queued");
+            if text == "Build passed" {
+                let from = rho_ui_core::Origin::Session {
+                    id: "build".into(),
+                    on: None,
+                    title: None,
+                };
+                machine.fake.queued_by(TUI_SESSION, &from);
+            }
+        }
+        client.attach("devbox", TUI_SESSION).await.expect("attach");
+        let (_, timeline) = replaced(&client, TUI_SESSION).await;
+        assert_eq!(
+            timeline.composing.queued.as_deref(),
+            Some("Queued (2): Check the tests")
+        );
+    });
+}
+
 async fn withdraw(fake: &FakeDaemon) {
     let (other, _events) = Daemon::connect(fake.target()).await.expect("second device");
     let id = SessionId::from(TUI_SESSION);
