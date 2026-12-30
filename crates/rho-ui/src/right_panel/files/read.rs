@@ -142,9 +142,13 @@ impl Read {
                 let preview = ImagePreview::from_file(bytes)?;
                 let (width, height) = preview.pixels();
                 let frame = u64::from(width) * u64::from(height) * 4;
-                let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
-                if frame * frames > budget {
+                let budget = crate::decoded::FULL_PIXELS * 4;
+                let frames = crate::pictures::frames(
+                    preview.image().bytes(),
+                    (width, height),
+                    budget / frame + 1,
+                );
+                if frames > 1 && frame * frames > budget {
                     return Err(format!(
                         "Image preview needs at least {} bytes decoded. The limit is {} MiB.",
                         frame * frames,
@@ -234,7 +238,7 @@ pub(super) fn first_page(_: Vec<u8>) -> std::future::Ready<Result<Read, String>>
 
 #[cfg(not(target_family = "wasm"))]
 pub(super) async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
-    use crate::pictures::MAX_SIDE;
+    const PAGE_SIDE: u32 = 4096;
     use futures::{AsyncReadExt as _, FutureExt as _};
     use std::{
         io::{Seek as _, Write as _},
@@ -251,7 +255,7 @@ pub(super) async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
             "-png",
             "-singlefile",
             "-scale-to",
-            &MAX_SIDE.to_string(),
+            &PAGE_SIDE.to_string(),
             "-",
             "-",
         ])
@@ -268,8 +272,8 @@ pub(super) async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
             }
         })?;
     // One RGB page plus room for PNG framing. The two local PDF manuals
-    // took 0.29–0.36 s at MAX_SIDE; allow slow machines and dense pages.
-    let limit = u64::from(MAX_SIDE).pow(2) * 4;
+    // took 0.29–0.36 s at PAGE_SIDE; allow slow machines and dense pages.
+    let limit = u64::from(PAGE_SIDE).pow(2) * 4;
     let render = async {
         let mut png = Vec::new();
         let stdout = child.stdout.take().ok_or("No PDF preview output.")?;

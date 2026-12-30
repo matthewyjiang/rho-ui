@@ -14,6 +14,11 @@
 //! [`text_view`] shows a Markdown text whose `data:` images draw this way
 //! too.
 
+mod large;
+#[cfg(target_family = "wasm")]
+pub(crate) use large::INPUT_PIXELS;
+pub(crate) use large::{check_size, large, reduced, Tile, FULL_PIXELS};
+
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use base64::Engine as _;
@@ -32,10 +37,7 @@ use image::ImageDecoder as _;
 use resvg::usvg::roxmltree;
 use web_time::Instant;
 
-use crate::{
-    attachments::Preview,
-    pictures::{percent_decoded, MAX_SIDE},
-};
+use crate::{attachments::Preview, pictures::percent_decoded};
 
 /// The most bytes pictures may take decoded before those off screen go: five
 /// photos of 4000 by 3000, at 48 MB each, or a dozen screenshots of a
@@ -157,18 +159,36 @@ impl Asset for Decoder {
         image: Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
-        let svg = cx.svg_renderer();
-        #[cfg(target_family = "wasm")]
-        let by_browser =
-            (image.format() == ImageFormat::Webp).then(|| crate::web::webp::decode(image.bytes()));
+        let decode = original(Arc::clone(&image), cx);
         async move {
-            #[cfg(target_family = "wasm")]
-            if let Some(decoded) = by_browser {
-                return decoded.await;
+            if let Some(preview) = attempt(|| large::png_preview(&image)).ok_or_else(not_drawn)? {
+                return preview;
             }
-            attempt(|| decode(&image, svg))
-                .unwrap_or_else(|| Err(ImageCacheError::Asset("its data doesn't decode".into())))
+            large::preview(decode.await?)
         }
+    }
+}
+
+pub(crate) fn tiles(image: Arc<Image>, cx: &mut App) -> Task<Option<Vec<Tile>>> {
+    let decode = original(image, cx);
+    cx.background_spawn(async move { large::tiles(decode.await.ok()?.as_ref()) })
+}
+
+fn original(
+    image: Arc<Image>,
+    cx: &mut App,
+) -> impl Future<Output = Result<Arc<RenderImage>, ImageCacheError>> + Send + use<> {
+    let svg = cx.svg_renderer();
+    #[cfg(target_family = "wasm")]
+    let by_browser =
+        (image.format() == ImageFormat::Webp).then(|| crate::web::webp::decode(image.bytes()));
+    async move {
+        #[cfg(target_family = "wasm")]
+        if let Some(decoded) = by_browser {
+            return decoded.await;
+        }
+        attempt(|| decode(&image, svg))
+            .unwrap_or_else(|| Err(ImageCacheError::Asset("its data doesn't decode".into())))
     }
 }
 
@@ -176,14 +196,28 @@ fn decode(image: &Image, svg: SvgRenderer) -> Result<Arc<RenderImage>, ImageCach
     if image.format() == ImageFormat::Svg && !stands_alone(image.bytes()) {
         return Err(not_drawn());
     }
-    if image.format() != ImageFormat::Gif {
+    let mut frames: Vec<_> = if image.format() == ImageFormat::Gif {
+        let mut frames = gif_frames(image.bytes());
+        match frames.next() {
+            Some(first) if large(first.buffer().width(), first.buffer().height()) => vec![first],
+            first => first.into_iter().chain(frames).collect(),
+        }
+    } else if image.format() == ImageFormat::Webp
+        && crate::attachments::webp_dimensions(image.bytes()).is_some_and(|(w, h)| large(w, h))
+    {
+        let mut webp = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(image.bytes()))
+            .map_err(|_| not_drawn())?;
+        let orientation = webp.orientation().map_err(|_| not_drawn())?;
+        let mut still = image::DynamicImage::from_decoder(webp).map_err(|_| not_drawn())?;
+        still.apply_orientation(orientation);
+        vec![image::Frame::new(still.into_rgba8())]
+    } else {
         #[expect(
             clippy::disallowed_methods,
             reason = "this is where images are decoded"
         )]
         return Ok(image.to_image_data(svg)?);
-    }
-    let mut frames: Vec<image::Frame> = gif_frames(image.bytes()).collect();
+    };
     if frames.is_empty() {
         return Err(ImageCacheError::Asset("no frame of the GIF decodes".into()));
     }
@@ -213,7 +247,7 @@ pub(crate) fn draws(bytes: &[u8]) -> bool {
 /// sum.
 pub(crate) fn gif_frames(bytes: &[u8]) -> impl Iterator<Item = image::Frame> + '_ {
     let mut limits = image::Limits::no_limits();
-    limits.max_alloc = Some(3 * 4 * u64::from(MAX_SIDE).pow(2));
+    limits.max_alloc = Some(3 * 4 * FULL_PIXELS);
     image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
         .and_then(|mut gif| gif.set_limits(limits).map(|()| gif))
         .into_iter()

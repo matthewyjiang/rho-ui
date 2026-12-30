@@ -73,13 +73,6 @@ const WEB_LIMIT: usize = 32;
 /// frames doesn't take the machine's memory.
 const WEB_DECODED: u64 = 1 << 30;
 
-/// The longest side of an image shown, in pixels: what rho's own
-/// `read_file` decodes (the same doc). A larger one can take hundreds of
-/// MiB decoded, and pass the GPU's largest texture, which draws nothing.
-/// Attached and tool-result images keep to it too; see
-/// [`crate::attachments::Preview::of_image`].
-pub(crate) const MAX_SIDE: u32 = 4096;
-
 /// The tallest a picture shows in a message, in rems: 384 px at 100%, so a
 /// tall screenshot leaves the text around it in view.
 const MAX_HEIGHT_REMS: f32 = 24.;
@@ -542,7 +535,11 @@ async fn fetch(
             let preview = ImagePreview::from_forge(bytes)?;
             let (width, height) = preview.pixels();
             let frame = u64::from(width) * u64::from(height) * 4;
-            let frames = frames(preview.image().bytes(), most / frame.max(1) + 1);
+            let frames = frames(
+                preview.image().bytes(),
+                (width, height),
+                most / frame.max(1) + 1,
+            );
             Ok::<_, String>((preview, frame * frames))
         })
         .await;
@@ -573,7 +570,10 @@ async fn fetch(
 /// How many frames the image `bytes` is decoded to, as GPUI keeps every
 /// frame of a GIF or WebP, counted up to `most`. A page draws only the first
 /// of a WebP.
-pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
+pub(crate) fn frames(bytes: &[u8], (width, height): (u32, u32), most: u64) -> u64 {
+    if decoded::large(width, height) {
+        return 1;
+    }
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     let count = decoded::attempt(|| count_frames(bytes, most)).unwrap_or(1);
     count.max(1).try_into().unwrap_or(u64::MAX)
@@ -727,7 +727,7 @@ pub(crate) fn sides((width, height): (u32, u32)) -> (f32, f32) {
     #[expect(
         clippy::as_conversions,
         clippy::cast_precision_loss,
-        reason = "a side of at most MAX_SIDE px is exact in f32"
+        reason = "screen layout uses fractional pixels"
     )]
     (width as f32, height as f32)
 }
@@ -1267,8 +1267,13 @@ mod tests {
         let gif = crate::attachments::gif(5);
         let still = crate::attachments::png(4, 4, [0, 0, 0, 255]);
         assert_eq!(
-            (frames(&gif, 100), frames(&gif, 3), frames(&still, 100)),
-            (5, 3, 1)
+            (
+                frames(&gif, (1, 1), 100),
+                frames(&gif, (1, 1), 3),
+                frames(&still, (4, 4), 100),
+                frames(&gif, (5000, 2000), 100)
+            ),
+            (5, 3, 1, 1)
         );
     }
 

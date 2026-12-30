@@ -162,6 +162,8 @@ pub(crate) struct Lightbox {
     picture: Picture,
     /// The picture of a drawing at the size it shows.
     sharp: Sharp,
+    tiles: Vec<decoded::Tile>,
+    _loading: Option<Task<()>>,
     caption: SharedString,
     /// `None` in a browser that can't copy it.
     copy: Option<CopyImage>,
@@ -183,12 +185,42 @@ impl Lightbox {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        cx.on_release(|this, cx| this.sharp.release(cx)).detach();
+        cx.on_release(|this, cx| {
+            this.sharp.release(cx);
+            for tile in this.tiles.drain(..) {
+                cx.drop_image(tile.image, None);
+            }
+        })
+        .detach();
+        let mut caption = caption;
+        let mut loading = None;
+        if let Picture::Image(image) = &picture {
+            let (w, h) = image.pixels();
+            if decoded::reduced(w, h) {
+                caption = if caption.is_empty() {
+                    "Shown at lower resolution".into()
+                } else {
+                    format!("Shown at lower resolution · {caption}").into()
+                };
+            } else if decoded::large(w, h) {
+                let tiles = decoded::tiles(image.image(), cx);
+                loading = Some(cx.spawn(async move |this, cx| {
+                    if let Some(tiles) = tiles.await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.tiles = tiles;
+                            cx.notify();
+                        });
+                    }
+                }));
+            }
+        }
         Self {
             copy: CopyImage::new(&picture, window, cx),
             copying: Copying::No,
             picture,
             sharp: Sharp::default(),
+            tiles: Vec::new(),
+            _loading: loading,
             caption,
             zoom: Zoom::Fit,
             offset: Point::default(),
@@ -393,6 +425,19 @@ impl Lightbox {
             (stage.height - shown.height) / 2. + self.offset.y,
         );
         let picture = match self.picture.clone() {
+            Picture::Image(_) if !self.tiles.is_empty() => div()
+                .size_full()
+                .children(self.tiles.iter().map(|tile| {
+                    let bounds = tile.bounds;
+                    img(std::sync::Arc::clone(&tile.image))
+                        .absolute()
+                        .left(shown.width * bounds.origin.x)
+                        .top(shown.height * bounds.origin.y)
+                        .w(shown.width * bounds.size.width)
+                        .h(shown.height * bounds.size.height)
+                        .object_fit(ObjectFit::Fill)
+                }))
+                .into_any_element(),
             Picture::Image(image) => {
                 decoded::playing(&image.image(), Shape::default(), decoded::broken)
                     .into_any_element()

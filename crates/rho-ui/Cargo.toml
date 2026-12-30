@@ -21,6 +21,7 @@ base64 = "0.22"
 # project's own PNG or ICO icon (see src/project_icon.rs) and the browser's
 # JPEG frames. GPUI already builds this version with these decoders.
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+png = "0.18"
 # LaTeX formulas in messages; see src/figures.rs.
 ratex-layout = "0.1.15"
 ratex-parser = "0.1.15"

@@ -8,7 +8,7 @@ Files and Changes read the session's folder on its machine when a turn ends, whe
 - **An agent can change a file while you edit it.** Your text stays, and a save asks which version to keep. If you have no unsaved text, the new version shows, and undo brings the old one back. An agent that never read the file, or that changes it with a shell command, can still replace what you saved.
 - **A save keeps** the file's permissions, line endings and byte order mark, and writes through a symlink. It breaks hard links.
 - **Files previews text up to 2 MiB** and lists at most 8 MiB of paths. Markdown renders by default, but a link to a line opens the source.
-- **Images and PDFs** can be up to 32 MiB. PNG, JPEG, GIF and WebP images are limited to 4096 px a side and 64 MiB decoded across all frames. PDF previews show the first page only, time out after 15 seconds, and require Poppler's `pdftocairo` on the computer running the desktop app, even for remote sessions.
+- **Images and PDFs** can be up to 32 MiB. PNG, JPEG and WebP images over 16 megapixels open at lower resolution. Animations can take up to 64 MiB decoded. PDF previews show the first page only, time out after 15 seconds, and require Poppler's `pdftocairo` on the computer running the desktop app, even for remote sessions.
 - **In a [browser](./browser)**, PDFs don't show, but you can download them. Text over about 100 KB shows its first part until you choose **Show all**; over about 260 KB, all of it shows without wrapping, colors or rendered Markdown.
 - **Changes shows at most 8 MiB of changes.**
 - **A folder outside any repository** shows the changes of the repositories in it, grouped, up to two folders down. Hidden folders and symlinks are passed over. All of them share the 8 MiB, in order of name.

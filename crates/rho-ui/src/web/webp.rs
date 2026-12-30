@@ -10,7 +10,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, ImageBitmap, ImageData, OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 
 use super::save::blob_of;
-use crate::pictures::MAX_SIDE;
+use crate::decoded::INPUT_PIXELS;
 
 /// Has the browser decode the WebP `bytes`. Fails if the browser refuses it,
 /// or refuses to give its pixels.
@@ -46,7 +46,7 @@ pub(super) async fn canvas(
     let bitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob?)?).await?;
     let bitmap: ImageBitmap = bitmap.dyn_into()?;
     let (width, height) = (bitmap.width(), bitmap.height());
-    if width.max(height) > MAX_SIDE {
+    if u64::from(width) * u64::from(height) > INPUT_PIXELS {
         bitmap.close();
         return Err(format!("it is {width} × {height} px").into());
     }

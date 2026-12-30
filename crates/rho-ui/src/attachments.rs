@@ -1,10 +1,8 @@
 //! Attachments as the composer and the transcript draw them, as GPUI Kit
 //! attachment cards: a file as a chip with an icon for its kind, and an
 //! image as a square tile as tall as a chip, or in the transcript, larger
-//! and in its own proportions. An image with a side over [`MAX_SIDE`] px
-//! shows as a chip saying it is too large to preview, and is sent all the
-//! same. Also reads what the user attaches, from the clipboard or from
-//! disk.
+//! and in its own proportions. Also reads what the user attaches,
+//! from the clipboard or from disk.
 
 use std::{ffi::OsStr, io::Cursor, path::Path, sync::Arc};
 
@@ -14,11 +12,12 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{rems, App, Axis, ParentElement as _, SharedString, Styled as _};
+use image::ImageDecoder as _;
 use rho_ui_core::{Attachment, Image, ImageFormat};
 
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
-use crate::{decoded, pictures::MAX_SIDE};
+use crate::decoded;
 
 /// A file to attach that hasn't been read yet: its path, or in a browser,
 /// which gives a page none, the file itself.
@@ -42,14 +41,17 @@ pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
 
 /// The most one image may take decoded in a browser, where the page ends
 /// for good at 4 GiB and GPUI keeps every frame of a GIF: four times a
-/// still's at [`MAX_SIDE`], and room for a message of several.
+/// still's at full resolution, and room for a message of several.
 const PAGE_DECODED: u64 = 256 << 20;
 
 /// Whether `bytes`, an image of `width` × `height` px, passes
 /// [`PAGE_DECODED`]. Decodes a GIF's frames up to that, one at a time.
 fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> bool {
+    if decoded::large(width, height) {
+        return false;
+    }
     let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
-    crate::pictures::frames(bytes, most + 1) > most
+    crate::pictures::frames(bytes, (width, height), most + 1) > most
 }
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
@@ -131,15 +133,15 @@ impl Preview {
         }
     }
 
-    /// The preview of `image`: a tile, or for one with a side over
-    /// [`MAX_SIDE`] px, or in a browser, more frames than fit
+    /// The preview of `image`: a tile, or for one too large to decode
+    /// safely, or in a browser, with more frames than fit
     /// [`PAGE_DECODED`], a chip saying it is too large to preview; for a GIF
     /// none of whose frames decode, a chip saying it can't be. `None` when
     /// its header doesn't read as its format.
     pub(crate) fn of_image(image: &Image) -> Option<Self> {
         let (width, height) = dimensions(image.format(), image.bytes())?;
-        let most = if width.max(height) > MAX_SIDE {
-            format!("{MAX_SIDE} px")
+        let most = if let Err(why) = decoded::check_size(image.bytes(), width, height) {
+            why
         } else if !decoded::draws(image.bytes()) {
             return Some(Self::unreadable(Some(image.clone())));
         } else if IN_PAGE && past_page_memory(image.bytes(), width, height) {
@@ -254,7 +256,7 @@ impl Preview {
 }
 
 /// An image ready to draw: a GPUI image of its bytes, its size, and its
-/// proportions for a tile. None has a side over [`MAX_SIDE`] px.
+/// proportions for a tile.
 #[derive(Clone, Debug)]
 pub(crate) struct ImagePreview {
     /// The image it was made from, sharing its bytes, to tell whether it
@@ -308,8 +310,7 @@ impl ImagePreview {
     ///
     /// # Errors
     ///
-    /// Says why when they aren't an image rho shows, or one with a side
-    /// over [`MAX_SIDE`] pixels.
+    /// Says why when they aren't an image rho shows, or would take too much memory.
     pub(crate) fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
         let format = match sniff(&bytes) {
             Sniffed::Image(format) => format,
@@ -322,11 +323,8 @@ impl ImagePreview {
         };
         let (width, height) = dimensions(format, &bytes)
             .ok_or_else(|| format!("Its {} data doesn't read.", format.name()))?;
-        if width.max(height) > MAX_SIDE {
-            return Err(format!(
-                "It's {width} × {height} px, and Rho UI shows up to {MAX_SIDE} px a side."
-            ));
-        }
+        decoded::check_size(&bytes, width, height)
+            .map_err(|why| format!("It's {width} × {height} px. Rho UI can decode up to {why}."))?;
         if !decoded::draws(&bytes) {
             return Err(format!("Its {} data doesn't decode.", format.name()));
         }
@@ -442,14 +440,24 @@ fn dimensions(format: ImageFormat, bytes: &[u8]) -> Option<(u32, u32)> {
         webp_dimensions(bytes)?
     } else {
         let reader = image::ImageReader::with_format(Cursor::new(bytes), decoder(format));
-        reader.into_dimensions().ok()?
+        let mut decoder = reader.into_decoder().ok()?;
+        let (width, height) = decoder.dimensions();
+        if decoded::large(width, height)
+            && decoder
+                .orientation()
+                .is_ok_and(|orientation| orientation.to_exif() >= 5)
+        {
+            (height, width)
+        } else {
+            (width, height)
+        }
     };
     (width > 0 && height > 0).then_some((width, height))
 }
 
 /// The width and height of `bytes`, as its first chunk says, if they are a
 /// WebP. A page leaves the rest of the file to the browser.
-fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if !matches!(sniff(bytes), Sniffed::Image(ImageFormat::Webp)) {
         return None;
     }
@@ -756,14 +764,17 @@ mod tests {
         assert!((preview.aspect - 4.).abs() < f32::EPSILON, "{preview:?}");
     }
 
-    /// An image too large for a texture shows as a chip, not a tile that
-    /// would draw nothing; it still goes as an image.
+    /// A panorama still opens at its original size from an attachment or file.
     #[test]
-    fn an_image_too_large_to_preview_shows_as_a_chip() {
-        let image = Attachment::Image(Image::new(ImageFormat::Png, png(MAX_SIDE + 1, 1)));
-        assert!(
-            matches!(Preview::new(&image), Some(Preview::File { .. })),
-            "a chip"
+    fn a_panorama_keeps_its_pixels() {
+        let bytes = png(9000, 10);
+        let image = Attachment::Image(Image::new(ImageFormat::Png, bytes.clone()));
+        assert_eq!(image_preview(&image).pixels(), (9000, 10));
+        assert_eq!(
+            ImagePreview::from_forge(bytes)
+                .expect("a PR panorama")
+                .pixels(),
+            (9000, 10)
         );
     }
 
