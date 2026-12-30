@@ -401,7 +401,22 @@ fn messages(
                 cell = cell.bind_motion(&motion().entering(spec));
             }
             cell.child(dynamic(move || {
-                let body = match item.get()? {
+                let item = item.get()?;
+                let entry = match &item {
+                    Item::Row(
+                        TimelineRow::Agent { entry, .. }
+                        | TimelineRow::User { entry, .. }
+                        | TimelineRow::Sent { entry, .. }
+                        | TimelineRow::Notice { entry, .. },
+                        _,
+                    )
+                    | Item::Chat(
+                        BotChatRow::Post { entry, .. } | BotChatRow::Person { entry, .. },
+                    ) => Some(*entry),
+                    _ => None,
+                };
+                provide_context(crate::images::Entry(entry));
+                let body = match item {
                     Item::Row(
                         TimelineRow::Wake {
                             explained: true, ..
@@ -791,7 +806,7 @@ fn open_link(event: &nsh_base::TextViewLinkPressEvent) {
 }
 
 pub(crate) fn markdown_view(markdown: String) -> nsh_base::TextViewElement {
-    text_view()
+    crate::images::markdown(text_view())
         .markdown(markdown)
         .classes(nsh_base::TextViewClasses {
             link: Some("text-link decoration-link".into()),

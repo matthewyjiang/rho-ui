@@ -774,6 +774,19 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_reply_picture_reads_the_session_folder_and_opens_in_the_viewer() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_pictures_session("atlas", "Chart routes");
+        desk.deliver("atlas", "![Route](plot.png)");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:markdown-picture")?;
+        app.press("label:Route")?;
+        app.wait_for("label:Close")
+    }
+
+    #[test]
     fn header_keeps_back_inside_the_safe_area() -> Result<(), String> {
         #[component]
         fn PageHeader() -> impl IntoElement {
