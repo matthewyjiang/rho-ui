@@ -1,39 +1,28 @@
 //! GPUI uploads one texture per frame. Keep a single smaller picture in the
 //! message cache and split the original into textures only in the lightbox.
 
-use std::{io::Cursor, sync::Arc};
+use std::sync::Arc;
 
 use gpui_kit::{Image, ImageCacheError, ImageFormat, RenderImage};
 use image::{Frame, ImageBuffer, Rgba, RgbaImage};
+use rho_ui_core::scaling::{self, TEXTURE};
+pub(crate) use rho_ui_core::scaling::{large, reduced, FULL_PIXELS};
 
 use super::not_drawn;
 
-/// The smallest texture limit we support, on phone GPUs.
-const TEXTURE: u32 = 4096;
-/// 64 MiB of BGRA. A 2400 × 6435 screenshot takes 59 MiB, peaking at
-/// 101 MiB with the decoder's RGB copy, before splitting it for upload.
-pub(crate) const FULL_PIXELS: u64 = 16_777_216;
 /// One temporary 256 MiB frame, as much as the whole off-screen cache.
 pub(crate) const INPUT_PIXELS: u64 = 4 * FULL_PIXELS;
-
-pub(crate) fn large(width: u32, height: u32) -> bool {
-    width.max(height) > TEXTURE
-}
-
-pub(crate) fn reduced(width: u32, height: u32) -> bool {
-    u64::from(width) * u64::from(height) > FULL_PIXELS
-}
 
 /// Only non-interlaced PNGs can be read a row at a time. Bound those too:
 /// one row must fit in the full picture budget, and the work to inflate
 /// one file must fit in a PR's worth of decoded pixels.
 pub(crate) fn check_size(bytes: &[u8], width: u32, height: u32) -> Result<(), String> {
     let pixels = u64::from(width) * u64::from(height);
-    let limit = if streaming(bytes) {
-        if u64::from(width) > FULL_PIXELS / 2 {
-            return Err(format!("{} pixels per row", FULL_PIXELS / 2));
+    let limit = if scaling::streaming_png(bytes).is_some() {
+        if u64::from(width) > scaling::ROW_PIXELS {
+            return Err(format!("{} pixels per row", scaling::ROW_PIXELS));
         }
-        4 * INPUT_PIXELS
+        scaling::STREAM_PIXELS
     } else if bytes.starts_with(b"GIF8") {
         FULL_PIXELS
     } else {
@@ -45,88 +34,25 @@ pub(crate) fn check_size(bytes: &[u8], width: u32, height: u32) -> Result<(), St
     Ok(())
 }
 
-fn streaming(bytes: &[u8]) -> bool {
-    png::Decoder::new(Cursor::new(bytes))
-        .read_header_info()
-        .is_ok_and(|info| !info.interlaced)
-}
-
-fn scaled(value: u32, from: u32, to: u32) -> u32 {
-    u32::try_from(u64::from(value) * u64::from(to) / u64::from(from))
-        .expect("no larger than the destination")
-}
-
-fn fitted(width: u32, height: u32) -> (u32, u32) {
-    // At 384 logical pixels a tall preview has room for a 4× display.
-    let side = if reduced(width, height) {
-        TEXTURE
-    } else {
-        TEXTURE / 2
-    };
-    let scale = |n| scaled(n, width.max(height), side).max(1);
-    (scale(width), scale(height))
-}
-
-/// Sample the rows as they arrive instead of allocating the original.
 pub(super) fn png_preview(image: &Image) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     if image.format() != ImageFormat::Png {
         return None;
     }
-    let mut decoder = png::Decoder::new(Cursor::new(image.bytes()));
-    let info = decoder.read_header_info().ok()?;
-    let (width, height) = (info.width, info.height);
-    if info.interlaced || !large(width, height) {
+    let (width, height) = scaling::streaming_png(image.bytes())?;
+    if !large(width, height) {
         return None;
     }
-    decoder.set_transformations(
-        png::Transformations::ALPHA | png::Transformations::normalize_to_color8(),
-    );
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
     Some(
-        rows(decoder, width, height)
-            .map(render)
+        scaling::png_preview(image.bytes())
+            .map(|mut pixels| {
+                // GPUI uploads BGRA.
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                render(pixels)
+            })
             .ok_or_else(not_drawn),
     )
-}
-
-fn rows(decoder: png::Decoder<Cursor<&[u8]>>, width: u32, height: u32) -> Option<RgbaImage> {
-    let mut reader = decoder.read_info().ok()?;
-    let orientation = reader
-        .info()
-        .exif_metadata
-        .as_deref()
-        .and_then(image::metadata::Orientation::from_exif_chunk);
-    let channels = reader.output_color_type().0.samples();
-    let preview = average(width, height, |sums| {
-        let row = reader.next_row().ok()??;
-        match channels {
-            4 => add_row(
-                sums,
-                row.data()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&[red, green, blue, alpha]| [blue, green, red, alpha]),
-            ),
-            2 => add_row(
-                sums,
-                row.data()
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&[gray, alpha]| [gray, gray, gray, alpha]),
-            ),
-            _ => return None,
-        }
-        Some(())
-    })?;
-    if let Some(orientation) = orientation {
-        let mut image = image::DynamicImage::ImageRgba8(preview);
-        image.apply_orientation(orientation);
-        return Some(image.into_rgba8());
-    }
-    Some(preview)
 }
 
 fn render(pixels: RgbaImage) -> Arc<RenderImage> {
@@ -148,76 +74,7 @@ pub(super) fn preview(image: Arc<RenderImage>) -> Result<Arc<RenderImage>, Image
     if !large(width, height) {
         return Ok(image);
     }
-    let mut rows = pixels.rows();
-    average(width, height, |sums| {
-        add_row(sums, rows.next()?.map(|pixel| pixel.0));
-        Some(())
-    })
-    .map(render)
-    .ok_or_else(not_drawn)
-}
-
-#[derive(Default)]
-struct Sum {
-    width: usize,
-    blue: u64,
-    green: u64,
-    red: u64,
-    alpha: u64,
-}
-
-fn add_row(sums: &mut [Sum], mut pixels: impl Iterator<Item = [u8; 4]>) {
-    for sum in sums {
-        for [blue, green, red, alpha] in pixels.by_ref().take(sum.width) {
-            let alpha = u64::from(alpha);
-            sum.blue += u64::from(blue) * alpha;
-            sum.green += u64::from(green) * alpha;
-            sum.red += u64::from(red) * alpha;
-            sum.alpha += alpha;
-        }
-    }
-}
-
-/// Accumulate a strip of source rows into one output row. Colors are
-/// weighted by coverage so a transparent pixel can't tint a thin line.
-fn average(
-    width: u32,
-    height: u32,
-    mut read: impl FnMut(&mut [Sum]) -> Option<()>,
-) -> Option<RgbaImage> {
-    let (w, h) = fitted(width, height);
-    let extent = |i, from, to| scaled(i + 1, from, to) - scaled(i, from, to);
-    let mut sums: Vec<_> = (0..w)
-        .map(|x| Sum {
-            width: usize::try_from(extent(x, w, width)).expect("an image row fits in memory"),
-            ..Sum::default()
-        })
-        .collect();
-    let mut preview = RgbaImage::new(w, h);
-    for (y, row) in (0..h).zip(preview.rows_mut()) {
-        let rows = extent(y, h, height);
-        for _ in 0..rows {
-            read(&mut sums)?;
-        }
-        for (pixel, sum) in row.zip(&mut sums) {
-            let count = u64::try_from(sum.width).ok()? * u64::from(rows);
-            let mean = |value: u64, weight: u64| {
-                u8::try_from((value + weight / 2) / weight).expect("the mean of bytes is a byte")
-            };
-            let color = |value| mean(value, sum.alpha.max(1));
-            *pixel = Rgba([
-                color(sum.blue),
-                color(sum.green),
-                color(sum.red),
-                mean(sum.alpha, count),
-            ]);
-            *sum = Sum {
-                width: sum.width,
-                ..Sum::default()
-            };
-        }
-    }
-    Some(preview)
+    scaling::preview(&pixels).map(render).ok_or_else(not_drawn)
 }
 
 pub(crate) struct Tile {
@@ -264,6 +121,8 @@ pub(super) fn tiles(image: &RenderImage) -> Option<Vec<Tile>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     /// Both sides of a texture boundary survive at full size, even for a

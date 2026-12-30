@@ -14,23 +14,26 @@ pub(super) enum Source {
     Paste,
 }
 
-// NSH returns the whole batch at once. Keep it within the same 80 MiB
-// encoded input budget as the picture viewer; more can be added in another pick.
+// Files has a byte cap. Photos only has a count limit, not a bound on original bytes.
 pub(super) const BUDGET: u64 = 80 << 20;
 // A Files pick may hold four scans or PDFs; NSH reads every selected file before returning.
 pub(super) const FILE_BYTES: u64 = BUDGET / 4;
 fn batch_limit() -> u32 {
     (BUDGET / attachment_limits().image_bytes) as u32
 }
+pub(super) fn library_request(ios: bool) -> PickRequest {
+    let mut request = PickRequest::new(true, batch_limit());
+    if !ios {
+        request.max_dimension = Some(DevicePixels(photo::MAX_SIDE as i32));
+    }
+    request
+}
+
 impl Source {
     pub(super) async fn pick(self) -> Result<Vec<PickedFile>, String> {
         match self {
             Self::Paste => unreachable!("paste comes from the editor"),
-            Self::Library => {
-                let mut request = PickRequest::new(true, batch_limit());
-                request.max_dimension = Some(DevicePixels(photo::MAX_SIDE as i32));
-                Ok(pick_images(request).await)
-            }
+            Self::Library => Ok(pick_images(library_request(cfg!(target_os = "ios"))).await),
             Self::Camera => {
                 let mut request = PhotoRequest::default();
                 request.max_dimension = Some(DevicePixels(photo::MAX_SIDE as i32));

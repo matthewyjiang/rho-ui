@@ -52,6 +52,8 @@ mod queue;
 pub mod release;
 mod rho_install;
 mod runtime;
+#[cfg(feature = "scaling")]
+pub mod scaling;
 #[cfg_attr(target_family = "wasm", path = "page_file.rs")]
 mod selection;
 pub mod server;

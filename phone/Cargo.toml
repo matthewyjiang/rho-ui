@@ -15,6 +15,7 @@ base64 = "0.22"
 nsh-extra = { version = "=0.12.0", features = ["camera"] }
 url = "2"
 chrono = "0.4"
+gif = "0.14.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 nsh-core = { version = "0.12.0", features = ["svg"] }
@@ -22,6 +23,7 @@ nsh-base = "0.12.0"
 env_logger = "0.11"
 log = "0.4"
 rho-mobile-core = { path = "crates/rho-mobile-core" }
+rho-ui-core = { workspace = true, features = ["scaling"] }
 rho-ui-mascot = { path = "../crates/rho-ui-mascot" }
 
 

@@ -23,7 +23,6 @@ base64 = "0.22"
 # project's own PNG or ICO icon (see src/project_icon.rs) and the browser's
 # JPEG frames. GPUI already builds this version with these decoders.
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
-png = "0.18"
 # LaTeX formulas in messages; see src/figures.rs.
 ratex-layout = "0.1.15"
 ratex-parser = "0.1.15"
@@ -34,7 +33,7 @@ resvg = { version = "0.49", default-features = false }
 # The terminal surface's emulator: Ghostty's libghostty-vt 1.0.1, built
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }
-rho-ui-core = { path = "../rho-ui-core", features = ["project-icons"] }
+rho-ui-core = { path = "../rho-ui-core", features = ["project-icons", "scaling"] }
 # The Machines page's graph (`settings_view/machines/graph.rs`).
 rho-ui-widgets = { path = "../rho-ui-widgets" }
 # Shows a Windows verbatim path (`\\?\C:\...`) as its plain form (see

@@ -146,8 +146,104 @@ fn larger_text_files_need_uploads_and_scans_fit_from_files_or_paste() {
             panic!("not a picture")
         };
         let png = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(png.dimensions(), (4096, 1));
+        assert_eq!(png.dimensions(), (8192, 2));
     }
+}
+
+/// Keep the full chart until the phone has inspected its pixels, but let ImageIO
+/// reduce a large photo before the encoded size check would reject it.
+#[test]
+fn iphone_photos_keeps_charts_and_resizes_over_budget_stills_before_admission() {
+    use nsh_core::picker::{Encoding, PickFormat};
+
+    let request = super::pick::library_request(true);
+    assert_eq!(request.limit, 6);
+    assert_eq!(request.format, PickFormat::Compatible);
+    let chart = Size::new(DevicePixels(2400), DevicePixels(6435));
+    for mime in ["image/jpeg", "image/png", "image/webp", "image/gif"] {
+        assert_eq!(request.needs_encoding(mime, chart), Encoding::Keep);
+    }
+    assert_eq!(
+        super::pick::library_request(false).max_dimension,
+        Some(DevicePixels(4096))
+    );
+
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode(&[0; 5000], 5000, 1, image::ExtendedColorType::L8)
+        .unwrap();
+    bytes.resize(
+        usize::try_from(rho_mobile_core::attachment_limits().image_bytes).unwrap(),
+        0,
+    );
+    let file = PickedFile::new("photo.jpg", "image/jpeg", bytes.into());
+    let ready = super::photo::library(file, |_, name, request| {
+        assert_eq!(request.max_dimension, Some(DevicePixels(4096)));
+        Some(PickedFile::new(name, "image/jpeg", tagged_photo().into()))
+    })
+    .unwrap();
+    super::prepare(Source::Library, &ready).unwrap();
+}
+
+/// A giant GIF canvas cannot be decoded just to find a second frame.
+#[test]
+fn only_a_complete_single_frame_gif_can_go_to_imageio() {
+    let make = |frames| {
+        let mut bytes = Vec::new();
+        let mut encoder =
+            gif::Encoder::new(&mut bytes, 8000, 6000, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for _ in 0..frames {
+            encoder
+                .write_frame(&gif::Frame::from_indexed_pixels(1, 1, vec![0], None))
+                .unwrap();
+        }
+        drop(encoder);
+        bytes
+    };
+    let file = |bytes: Vec<u8>| PickedFile::new("scan.gif", "image/gif", bytes.into());
+    let ready = super::photo::library(file(make(1)), |_, name, _| {
+        Some(PickedFile::new(name, "image/jpeg", tagged_photo().into()))
+    })
+    .unwrap();
+    super::prepare(Source::Library, &ready).unwrap();
+    let mut truncated = make(1);
+    truncated.pop();
+    for bytes in [make(2), truncated] {
+        assert!(
+            super::photo::library(file(bytes), |_, _, _| panic!(
+                "would flatten an unverified GIF"
+            ))
+            .is_err()
+        );
+    }
+}
+
+/// A scan beyond the full decoder's budget still sends its thin rules, not just sampled rows.
+#[test]
+fn a_large_scan_keeps_a_single_white_line() {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+
+    let mut scan = vec![0; 1024 * 24576];
+    scan[..1024].fill(255);
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&scan, 1024, 24576, image::ExtendedColorType::L8)
+        .unwrap();
+    drop(scan);
+    let file = PickedFile::new("chart.png", "image/png", bytes.into());
+    let file = super::photo::library(file, |_, _, _| {
+        panic!("a streamable PNG needs no native resize")
+    })
+    .unwrap();
+    let item = super::prepare(Source::Files, &file).unwrap();
+    let rho_mobile_core::OutgoingAttachment::Image { bytes, .. } = item.inline().unwrap().as_ref()
+    else {
+        panic!("not a picture")
+    };
+    let sent = image::load_from_memory(bytes).unwrap().into_rgba8();
+    assert_eq!(sent.dimensions(), (170, 4096));
+    assert_eq!(sent.get_pixel(0, 0).0, [43, 43, 43, 255]);
+    assert_eq!(sent.get_pixel(0, 1).0, [0, 0, 0, 255]);
 }
 
 #[component]
