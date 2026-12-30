@@ -730,9 +730,9 @@ mod tests {
         assert!(!app.screen().matches("text:Unreachable")?);
         app.press_key("Enter")?;
         app.press_char("y")?;
-        app.wait_until("reattached", std::time::Duration::from_secs(5), |_| {
+        crate::tests::wait_for_machine(&mut app, "input after reconnect", || {
             fake.shell_input("shell-1") == b"y"
-        })?;
+        });
         fake.exit_shell("shell-1");
         app.wait_for("id:new-shell")
     }

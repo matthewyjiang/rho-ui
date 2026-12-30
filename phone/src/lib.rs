@@ -879,7 +879,7 @@ mod tests {
     }
 
     // A change at the fake daemon need not produce a screen batch to wake wait_until.
-    fn wait_for_machine(app: &mut Headless, what: &str, done: impl Fn() -> bool) {
+    pub(super) fn wait_for_machine(app: &mut Headless, what: &str, done: impl Fn() -> bool) {
         let start = std::time::Instant::now();
         while !done() {
             assert!(
