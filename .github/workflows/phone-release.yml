@@ -1,0 +1,192 @@
+name: Phone release
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full TestFlight commit SHA on main
+        required: true
+        type: string
+      publish:
+        description: Publish a GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: phone-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ $GITHUB_REPOSITORY == matthewyjiang/rho-ui && $GITHUB_REF == refs/heads/main && $SHA =~ ^[a-fA-F0-9]{40}$ ]] || {
+            echo '::error::Run from rho-ui main with a full commit SHA'; exit 1;
+          }
+          tip=$(gh api "$repo/branches/main" --jq 'select(.protected) | .commit.sha')
+          [[ -n $tip ]] || { echo '::error::main must be protected'; exit 1; }
+          if [[ ${SHA,,} != "$tip" ]]; then
+            base=$(gh api "$repo/compare/$SHA...$tip" --jq .merge_base_commit.sha)
+            [[ $base == "${SHA,,}" ]] || { echo '::error::Commit is not on main'; exit 1; }
+          fi
+          version=$(gh api "$repo/contents/phone/ios/project.yml?ref=$SHA" -H 'Accept: application/vnd.github.raw+json' |
+            sed -n 's/^ *MARKETING_VERSION: "\(.*\)"$/\1/p')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Invalid MARKETING_VERSION'; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ $PUBLISH == true ]]; then
+            tag="phone-v$version"
+            refs=$(gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
+            if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+              echo "::error::$tag exists. Bump MARKETING_VERSION."; exit 1
+            fi
+          fi
+
+  build:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      code: ${{ steps.package.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+          working_directory: phone
+          cache: false
+      - name: Install NSH 0.11.1 and Android NDK
+        run: |
+          cd "$RUNNER_TEMP" || exit 1
+          base=https://github.com/longbridge/nsh/releases/download/v0.11.1
+          curl -fsSL --retry 3 -O "$base/nsh-linux-x86_64.tar.gz" -O "$base/nsh-android.tar.gz"
+          echo '2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5  nsh-linux-x86_64.tar.gz' | sha256sum -c
+          echo '551749d79b656a8e786e6e30d475a055b6c01798676589b17dfd4e08494f8f89  nsh-android.tar.gz' | sha256sum -c
+          tar xzf nsh-linux-x86_64.tar.gz
+          tar xzf nsh-android.tar.gz
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev
+          ndk=29.0.14206865
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+      - id: package
+        working-directory: phone
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          # NSH's fat LTO and single codegen unit hit 9 GiB building arm64 on node0.
+          CARGO_PROFILE_RUNNER_LTO: "off"
+          CARGO_PROFILE_RUNNER_CODEGEN_UNITS: 16
+        run: |
+          code=$(( $(date +%s) / 60 ))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          nsh package --target android --abi arm64-v8a --out dist --app-version "$VERSION" --build "$code"
+          mv dist/*.apk app.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: placeholder
+          path: phone/app.apk
+          if-no-files-found: error
+
+  sign:
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: android-signing
+    outputs:
+      fingerprint: ${{ steps.sign.outputs.fingerprint }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: placeholder
+      - id: sign
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          CODE: ${{ needs.build.outputs.code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z $ANDROID_KEYSTORE_BASE64 || -z $ANDROID_KEYSTORE_PASSWORD ]]; then
+            echo '::error::Set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD in android-signing'; exit 1
+          fi
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          info=$(aapt2 dump badging app.apk)
+          expected="package: name='com.matthewyjiang.rho' versionCode='$CODE' versionName='$VERSION'"
+          if [[ $info != "$expected "* || $info == *application-debuggable* ]]; then
+            echo "::error::Expected non-debuggable $expected"; exit 1
+          fi
+
+          apk="rho-phone-$VERSION-arm64.apk"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          base64 --decode <<< "$ANDROID_KEYSTORE_BASE64" > "$key"
+          apksigner sign --ks "$key" --ks-key-alias rho --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "$apk" app.apk
+          certs=$(apksigner verify --print-certs "$apk")
+          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")
+          if [[ ! $fingerprint =~ ^[a-f0-9]{64}$ || $certs == *'Signer #2'* || $certs == *'CN=Android Debug'* ]]; then
+            echo '::error::Expected one non-debug signer'; exit 1
+          fi
+          echo "Signing certificate SHA-256: $fingerprint"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          sha256sum "$apk" > "$apk.sha256"
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: rho-phone-${{ needs.gate.outputs.version }}-arm64
+          path: |
+            rho-phone-*.apk
+            rho-phone-*.apk.sha256
+
+  publish:
+    if: inputs.publish
+    needs: [gate, build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          CODE: ${{ needs.build.outputs.code }}
+          FINGERPRINT: ${{ needs.sign.outputs.fingerprint }}
+        run: |
+          tag="phone-v$VERSION"
+          apk="rho-phone-$VERSION-arm64.apk"
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          # Include drafts, which need not have a tag yet.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs" || grep -Fxq "$tag" <<< "$releases"; then
+            echo "::error::$tag exists. Bump MARKETING_VERSION."; exit 1
+          fi
+          gh release create "$tag" --target "$SHA" --latest=false --title "$tag" "$apk" "$apk.sha256" \
+            --notes "On an arm64 Android phone, download and open $apk to install or update Rho.
+
+          Commit: $SHA
+          versionCode: $CODE
+          Signing certificate SHA-256: $FINGERPRINT"
