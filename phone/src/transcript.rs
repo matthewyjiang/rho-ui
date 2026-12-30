@@ -207,6 +207,24 @@ fn messages(
     let viewport = signal(px(0.));
     let near_top = signal(None);
     let content = signal(None);
+    // Resizing or appending can move the end without changing the scroll offset.
+    let offset = stored(px(0.));
+    let show_arrow = signal(false);
+    let update_arrow = move || {
+        let height = viewport.get();
+        // The keyboard replaces the composer's bottom safe inset.
+        let covered = (keyboard_height() - safe_area().bottom).max(px(0.));
+        let far = content
+            .get()
+            .is_some_and(|(_, total)| total - offset.get() - height > (height + covered) * 0.5);
+        let visible = height >= px(200.) && far;
+        if visible != show_arrow.get_untracked() {
+            show_arrow.set(visible);
+        }
+    };
+    if !details {
+        effect(update_arrow);
+    }
     let loading = computed(move || {
         !details
             && timeline.with(|t| match t {
@@ -500,6 +518,8 @@ fn messages(
         if details {
             return;
         }
+        offset.replace(e.offset.y);
+        update_arrow();
         open.arrivals.update(|a| {
             if following {
                 a.jump = Jump::Following;
@@ -527,7 +547,7 @@ fn messages(
     view()
         .flex_1()
         .child(rows)
-        .children(main.then(|| jump(open, handle)))
+        .children(main.then(|| jump(open, handle, show_arrow)))
         .child(crate::panel(showing, "Work", details))
         .child(conversation.sheet())
 }
@@ -541,18 +561,36 @@ fn history_failure(retry: impl Fn() + 'static) -> impl IntoElement {
         .child(button().child(text("Retry")).on_press(retry))
 }
 
-fn jump(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
+fn jump(
+    open: crate::session::Open,
+    handle: ElementRef,
+    show_arrow: Signal<bool>,
+) -> impl IntoElement {
     let state = computed(move || open.arrivals.with(|a| a.jump));
     view()
         .absolute()
-        .bottom(GROUP)
+        .bottom(move || {
+            if state.get() == Jump::Away && !open.writable() {
+                GROUP + (safe_area().bottom - keyboard_height()).max(px(0.))
+            } else {
+                GROUP
+            }
+        })
         .left(px(0.))
         .right(px(0.))
         .items_center()
+        .style_when(move || state.get() == Jump::Away, |s| s.items_end())
+        .pr(move || {
+            if state.get() == Jump::Away {
+                GROUP + safe_area().right
+            } else {
+                px(0.)
+            }
+        })
         .pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || {
             let state = state.get();
-            if state == Jump::Following {
+            if state == Jump::Following || (state == Jump::Away && !show_arrow.get()) {
                 return None;
             }
             let reply = matches!(state, Jump::Reply { .. });
@@ -565,10 +603,14 @@ fn jump(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
                     } else {
                         "Jump to latest"
                     })
-                    .min_h(px(46.))
-                    .min_w(px(46.))
-                    .px(GROUP)
-                    .rounded(px(23.))
+                    .when(reply, |b| {
+                        b.min_h(px(46.)).min_w(px(46.)).px(GROUP).rounded(px(23.))
+                    })
+                    .when(!reply, |b| {
+                        b.size(px(36.))
+                            .rounded(px(18.))
+                            .hit_slop(EdgeInsets::all(px(4.)))
+                    })
                     .bg(|| theme().secondary)
                     .border_1()
                     .border_color(|| theme().input)
@@ -1174,6 +1216,7 @@ mod tests {
         let mounted = signal(true);
         view()
             .flex_1()
+            .pb_keyboard()
             .child(when(mounted, move || transcript(open, element_ref())))
             .child(
                 button()
@@ -1361,6 +1404,46 @@ mod tests {
         }
         assert!(transcript.len() > 1);
         Ok(())
+    }
+
+    /// A short scroll should not cover the text being read, even with the keyboard up.
+    #[test]
+    fn jump_waits_for_half_a_full_page_but_new_replies_do_not() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        let size = |height| Size {
+            width: px(390.),
+            height,
+        };
+        app.set_viewport(size(px(800.)))?;
+        app.wait_for("text:Earlier")?;
+        let controls = px(800.)
+            - app
+                .screen()
+                .layout("id:transcript")?
+                .unwrap()
+                .bounds
+                .size
+                .height;
+        app.set_viewport(size(controls + px(400.)))?;
+        app.scroll("id:transcript", px(-199.))?;
+        assert!(!app.screen().matches("id:jump-latest")?);
+        app.scroll("id:transcript", px(-1.))?;
+        assert!(!app.screen().matches("id:jump-latest")?);
+        app.scroll("id:transcript", px(-1.))?;
+        app.wait_for("label:Jump to latest")?;
+        app.scroll("id:transcript", px(10000.))?;
+        app.set_environment("keyboard", |e| e.keyboard_height = px(200.))?;
+        app.scroll("id:transcript", px(-150.))?;
+        assert!(!app.screen().matches("id:jump-latest")?);
+        app.scroll("id:transcript", px(-100.))?;
+        app.wait_for("label:Jump to latest")?;
+        app.set_viewport(size(controls + px(399.)))?;
+        assert!(!app.screen().matches("id:jump-latest")?);
+        app.scroll("id:transcript", px(10000.))?;
+        app.press("id:sent")?;
+        app.scroll("id:transcript", px(-150.))?;
+        app.press("id:reply")?;
+        app.wait_for("label:New reply, jump to latest")
     }
 
     #[test]
