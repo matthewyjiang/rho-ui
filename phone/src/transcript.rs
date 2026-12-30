@@ -809,7 +809,7 @@ pub(crate) fn draw(
                 .child(reply(text))
                 .into_element()
         }
-        TimelineRow::Agent { text, .. } => reply(text).into_element(),
+        TimelineRow::Agent { text, .. } => video::reply(text, markdown_view),
         TimelineRow::Work(work) => work_run(work, took, showing, steps).into_element(),
         TimelineRow::Notice { lines, detail, .. } => events::news(lines, detail),
         TimelineRow::Compaction { before, after, .. } => {
@@ -913,7 +913,7 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
-    video::reply(markdown, markdown_view)
+    answer(markdown_view(markdown))
 }
 
 pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {

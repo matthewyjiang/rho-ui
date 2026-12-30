@@ -140,24 +140,43 @@ async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, &'static str> {
     };
     let unavailable = "Can’t store video.";
     let root = directory().ok_or(unavailable)?;
+    // The writer can outlive the task awaiting it. Let a replacement wait
+    // for the old write to stop, and observe cancellation between writes.
+    static WRITER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = WRITER.acquire().await.expect("never closed");
+    let (send, receive) = tokio::sync::oneshot::channel();
     tokio::task::spawn_blocking(move || {
-        if !rho_ui_mp4::accepts(&bytes) {
-            return Err("Unsupported video. Use H.264 MP4 up to 30 seconds.");
-        }
-        store(&root, &bytes).map_err(|_| unavailable)
-    })
-    .await
-    .map_err(|_| unavailable)?
+        let _permit = permit;
+        let result = if rho_ui_mp4::accepts(&bytes) {
+            store(&root, &bytes, || send.is_closed()).map_err(|_| unavailable)
+        } else {
+            Err("Unsupported video. Use H.264 MP4 up to 30 seconds.")
+        };
+        let _ = send.send(result);
+    });
+    receive.await.map_err(|_| unavailable)?
 }
 
-fn store(root: &Path, bytes: &[u8]) -> std::io::Result<NamedTempFile> {
+fn store(
+    root: &Path,
+    bytes: &[u8],
+    cancelled: impl Fn() -> bool,
+) -> std::io::Result<NamedTempFile> {
+    if cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
     fs::create_dir_all(root)?;
     let mut file = tempfile::Builder::new()
         .prefix("clip-")
         .suffix(".mp4")
         .tempfile_in(root)?;
     file.as_file().try_lock()?;
-    file.write_all(bytes)?;
+    for chunk in bytes.chunks(1024 * 1024) {
+        if cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        file.write_all(chunk)?;
+    }
     Ok(file)
 }
 
@@ -228,8 +247,10 @@ mod tests {
     fn only_a_tap_reads_the_current_session_file() -> Result<(), String> {
         let desk = FakeMachine::start();
         desk.save_pictures_session("atlas", "Clips");
-        desk.deliver(
+        desk.deliver_message(
             "atlas",
+            rho_mobile_core::Origin::Other,
+            "```video\nincoming.mp4\n```",
             "```video\nclip.mp4\n```\n\n```video\nother.mp4\n```",
         );
         let root = std::path::PathBuf::from(desk.cwd("atlas").unwrap());
@@ -240,6 +261,8 @@ mod tests {
         app.wait_for("label:Clips")?;
         app.press("label:Clips")?;
         app.wait_for("label:Play clip.mp4")?;
+        app.wait_for("text:incoming.mp4")?;
+        assert!(!app.screen().matches("label:Play incoming.mp4")?);
         fs::write(root.join("clip.mp4"), CLIP).unwrap();
         fs::write(root.join("other.mp4"), b"#EXTM3U\n").unwrap();
         app.press("label:Play clip.mp4")?;
@@ -278,7 +301,17 @@ mod tests {
     #[test]
     fn cleanup_spares_open_clips_and_unrelated_files() {
         let root = tempfile::tempdir().unwrap();
-        let file = store(root.path(), CLIP).unwrap();
+        assert!(
+            store(root.path(), CLIP, || root
+                .path()
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_some())
+            .is_err()
+        );
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+        let file = store(root.path(), CLIP, || false).unwrap();
         let live = file.path().to_owned();
         let leftover = root.path().join("clip-old.mp4");
         let other = root.path().join("other.mp4");
