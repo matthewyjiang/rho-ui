@@ -76,7 +76,10 @@ mod tool_diff;
 pub mod transcript_file;
 mod turn_clock;
 pub mod usage;
+mod video;
 mod visible;
+
+pub use video::video_path;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use app_offer::{AppOffer, NewerRelease, OfferState};

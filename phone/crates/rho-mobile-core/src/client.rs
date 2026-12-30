@@ -1179,6 +1179,36 @@ pub struct UndoMove {
 }
 
 impl Client {
+    /// Read a literal video fence on the machine of the attached session.
+    ///
+    /// # Errors
+    /// Returns a display-safe reason if the fence or the connection is unavailable.
+    pub async fn video(
+        &self,
+        machine: &str,
+        session: &str,
+        fence: &str,
+        limit: u64,
+    ) -> Result<rho_ui_core::HostFile, &'static str> {
+        let path = rho_ui_core::video_path(fence).ok_or("Unsupported video path.")?;
+        let offline = "Machine disconnected.";
+        let link = self.inner.machine(machine).map_err(|_| offline)?;
+        let _turn = link.reads.lock().await;
+        let daemon = link.daemon(machine).map_err(|_| offline)?;
+        let host = daemon
+            .host()
+            .ok_or("Needs Rho 3.11 or later on the machine.")?;
+        let folder = link
+            .state()
+            .open(session)
+            .ok()
+            .and_then(|open| open.workspace.clone())
+            .ok_or("Session unavailable.")?;
+        host.read(&folder, path, limit)
+            .await
+            .map_err(|_| "Couldn’t read video.")
+    }
+
     /// A route or the foreground returned. Wake only machines between tries:
     /// unlike a resume this neither starts a suspended link nor retries a refusal.
     pub fn retry_waiting(&self) {

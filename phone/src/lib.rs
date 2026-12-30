@@ -61,6 +61,7 @@ enum Page {
 #[component]
 pub fn App() -> impl IntoElement {
     attachments::upload::cleanup();
+    transcript::video::sweep();
     startup(machines::load)
 }
 
@@ -853,14 +854,19 @@ mod tests {
         })
     }
     pub(super) fn phone(machine: &FakeMachine, second: Option<&FakeMachine>) -> Headless {
+        Headless::start(phone_config(machine, second)).unwrap()
+    }
+    pub(super) fn phone_config(
+        machine: &FakeMachine,
+        second: Option<&FakeMachine>,
+    ) -> EngineConfig {
         let first = machine.machine("Desk".into());
         let other = second.map(|m| m.machine("Laptop".into()).address);
-        Headless::start(EngineConfig::new(Root::new::<TestApp>(move || TestProps {
+        EngineConfig::new(Root::new::<TestApp>(move || TestProps {
             address: first.address.clone(),
             token: first.token.clone(),
             other: other.clone(),
-        })))
-        .unwrap()
+        }))
     }
     #[test]
     fn send_stays_above_the_landscape_keyboard() -> Result<(), String> {

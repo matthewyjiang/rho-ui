@@ -2,6 +2,7 @@
 //! person's bubbles, runs of work that fold, and replies as Markdown.
 
 mod events;
+pub(crate) mod video;
 
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
@@ -163,6 +164,7 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
 
 pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
     provide_context(markdown_parts());
+    video::install(open);
     let viewer = crate::images::viewer(open);
     // A request from Details must outlive the panel: both lists use the same page.
     let owner = Owner::current();
@@ -911,11 +913,11 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
-    answer(markdown_view(markdown))
+    video::reply(markdown, markdown_view)
 }
 
 pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
-    answer(filled_markdown(markdown, design::bot_fill))
+    video::reply(markdown, |text| filled_markdown(text, design::bot_fill))
 }
 
 fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
