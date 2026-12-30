@@ -129,6 +129,50 @@ pub fn activity(
     )
 }
 
+fn header_activity(agents: &AgentsListing) -> (usize, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut waiting = 0;
+    // Needs you comes first, so an asking workstream won't also count as working.
+    for part in &agents.parts {
+        if part.part == AgentPart::Finished {
+            continue;
+        }
+        for line in &part.lines {
+            let row = match line.item {
+                AgentItem::Ask { row, .. }
+                | AgentItem::Stream { row, .. }
+                | AgentItem::Agent { row, .. } => row,
+                AgentItem::Worker { .. } => continue,
+            };
+            if seen.insert(row) && part.part == AgentPart::NeedsYou {
+                waiting += 1;
+            }
+        }
+    }
+    (seen.len() - waiting, waiting)
+}
+
+fn header_icon(waiting: bool) -> impl IntoElement {
+    view()
+        .child(
+            image(asset!("rows/agents.svg"))
+                .size(px(19.))
+                .tint_color(quiet),
+        )
+        .children(waiting.then(|| {
+            view()
+                .absolute()
+                .right(px(-4.))
+                .top(px(-4.))
+                .size(px(12.))
+                .rounded_full()
+                .bg(crate::design::chrome)
+                .items_center()
+                .justify_center()
+                .child(view().size(px(8.)).rounded_full().bg(rows::WARNING))
+        }))
+}
+
 pub fn header(open: Open) -> impl IntoElement {
     let live = use_context::<Live>().unwrap();
     let browser = use_context::<Browser>().unwrap();
@@ -146,26 +190,29 @@ pub fn header(open: Open) -> impl IntoElement {
                 .agents(&machine, &id)
                 .filter(|l| l.count > 0)
             {
+                let (working, waiting) = header_activity(&agents);
+                let mut label = String::from("Agents");
+                if working > 0 {
+                    label.push_str(&format!(", {working} working"));
+                }
+                match waiting {
+                    0 => {}
+                    1 => label.push_str(", 1 needs you"),
+                    n => label.push_str(&format!(", {n} need you")),
+                }
                 slot = slot.child(
                     button()
-                        .accessibility_label(format!("Agents · {}", agents.count))
+                        .accessibility_label(label)
                         .test_id("agents")
                         .min_w(px(48.))
                         .min_h(px(44.))
-                        .flex_row()
-                        .gap(PART)
                         .justify_center()
                         .items_center()
                         .on_press(move || {
                             dismiss_keyboard();
                             browser.present(open.target.get());
                         })
-                        .child(tree())
-                        .child(
-                            text(agents.count.to_string())
-                                .text_size(SMALL)
-                                .text_color(|| theme().primary),
-                        ),
+                        .child(header_icon(waiting > 0)),
                 );
             }
             slot
@@ -346,6 +393,38 @@ fn panel(browser: Browser, listing: AgentsListing, finished: Signal<bool>) -> Vi
 mod tests {
     use crate::tests::phone;
     use rho_mobile_core::FakeMachine;
+
+    /// A question takes precedence over the same workstream's active line.
+    #[test]
+    fn header_counts_each_session_once() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_lead("maps", "Ship offline maps");
+        desk.start_session("maps", "tiles", "Tile cache", "orchestrator");
+        desk.start_session("tiles", "fonts", "Map fonts", "pr-worker");
+        desk.start_session("tiles", "roads", "Road names", "pr-worker");
+        desk.ask("fonts", "Keep both fonts?");
+        desk.start_session("maps", "routes", "Route export", "pr-worker");
+        desk.ask("routes", "Export routes?");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Ship offline maps")?;
+        app.press("label:Ship offline maps")?;
+        app.wait_for("label:Agents, 1 working, 2 need you")
+    }
+
+    #[test]
+    fn header_keeps_finished_agents_with_no_spoken_total() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("maps", "Ship offline maps");
+        desk.start_session("maps", "tiles", "Tile cache", "pr-worker");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Ship offline maps")?;
+        app.press("label:Ship offline maps")?;
+        app.wait_for("id:agents")?;
+        app.press("label:Agents")?;
+        app.wait_for("label:Finished")?;
+        app.press("label:Finished")?;
+        app.wait_for("label:Tile cache")
+    }
 
     /// A late bot response must not move Home's sheet onto the bot conversation.
     #[test]
