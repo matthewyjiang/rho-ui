@@ -23,7 +23,7 @@ use crate::{
     design::{Touch as _, CHROME},
     menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
-    settings_view::rename_bot,
+    settings_view::edit_bot,
 };
 
 impl SessionView {
@@ -120,6 +120,16 @@ fn bot_items(
     details: Details,
     cx: &App,
 ) -> PopupMenu {
+    let asked = view.upgrade().and_then(|view| {
+        let view = view.read(cx);
+        let bots = view.bot.bots.as_ref()?.0.clone();
+        let owner = bots.read(cx).owner(&view.key())?;
+        let revision = bots.read(cx).revision(&owner);
+        Some((bots, owner, revision))
+    });
+    let label = asked.as_ref().map_or("Rename…", |(bots, owner, _)| {
+        bots.read(cx).edit_label(owner)
+    });
     let of = view.clone();
     let menu = menu
         .item(
@@ -133,18 +143,11 @@ fn bot_items(
                     });
                 }),
         )
-        .item(PopupMenuItem::new("Rename…").on_click({
-            let asked = view.upgrade().and_then(|view| {
-                let view = view.read(cx);
-                let bots = view.bot.bots.as_ref()?.0.clone();
-                let owner = bots.read(cx).owner(&view.key())?;
-                let revision = bots.read(cx).revision(&owner);
-                Some((bots, owner, revision))
-            });
+        .item(PopupMenuItem::new(label).on_click({
             move |_, window, cx| {
                 if let Some((bots, owner, revision)) = &asked {
                     if revision.upgrade().is_some() {
-                        rename_bot(bots, owner, window, cx);
+                        edit_bot(bots, owner, window, cx);
                     }
                 }
             }

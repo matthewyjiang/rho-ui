@@ -8,10 +8,11 @@
 mod add;
 mod channel;
 mod delete;
+mod look;
 mod pick;
 mod token;
 
-pub(crate) use add::rename as rename_bot;
+pub(crate) use add::edit as edit_bot;
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -39,7 +40,7 @@ use super::{
 };
 use crate::{
     bot::{BotKey, Bots, KnownBot, Listing},
-    bot_face::face,
+    bot_face::{face, Portrait},
     design::{space, TOOL},
     machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines, RemoteMachine},
     menus::DropdownMenu as _,
@@ -396,10 +397,14 @@ fn away_row(
             .gap(space::PART)
             .child(line.children(tag.clone().map(|tag| on_machine(tag, cx))))
             .children(why);
-        head(face(bot.face, rems(1.5)), body, div())
-            .id(key.element("bot-row"))
-            .test_support()
-            .aria_label(bot.name.clone())
+        head(
+            face(Portrait::new(bot.face, bot.look.as_ref()), rems(1.5)),
+            body,
+            div(),
+        )
+        .id(key.element("bot-row"))
+        .test_support()
+        .aria_label(bot.name.clone())
     })
     .keywords(keywords)
 }
@@ -548,10 +553,13 @@ impl BotRow {
                     .filter(|_| narrow)
                     .map(|button| h_flex().child(button)),
             );
-        let mark = face(self.bot.face, rems(1.5));
+        let mark = face(Portrait::from(&self.bot), rems(1.5));
         let end = h_flex()
             .gap(space::SIBLING)
             .children(self.button().filter(|_| !narrow))
+            .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
+                end.child(self.edit())
+            })
             .child(self.menu());
         head(mark, body, end)
             .id(self.machine.element("bot-row"))
@@ -614,6 +622,21 @@ impl BotRow {
         }
     }
 
+    /// Opens its name and its look.
+    fn edit(&self) -> Button {
+        let (bots, key) = (self.bots.clone(), self.machine.clone());
+        let revision = std::rc::Weak::clone(&self.revision);
+        Button::new(self.machine.element("bot-edit"))
+            .outline()
+            .with_size(TOOL)
+            .label("Edit…")
+            .on_click(move |_, window, cx| {
+                if current(&revision, window, cx) {
+                    add::edit(&bots, &key, window, cx);
+                }
+            })
+    }
+
     fn menu(&self) -> impl IntoElement {
         let on_discord = self.bot.discord.as_ref().map(|discord: &BotDiscord| {
             let invite = discord.invite.clone();
@@ -638,16 +661,18 @@ impl BotRow {
         });
         more_button(self.machine.element("bot-menu"), &self.bot.name)
             .with_size(TOOL)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let (delete, disconnect) = (Rc::clone(&delete), Rc::clone(&delete));
                 let (bots, key, revision) = rename.clone();
-                menu.item(
-                    PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
-                        if current(&revision, window, cx) {
-                            add::rename(&bots, &key, window, cx);
-                        }
-                    }),
-                )
+                menu.when(!bots.read(cx).can_edit_look(&key), |menu| {
+                    menu.item(
+                        PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                            if current(&revision, window, cx) {
+                                add::edit(&bots, &key, window, cx);
+                            }
+                        }),
+                    )
+                })
                 .when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
                         PopupMenuItem::new("Add to server")

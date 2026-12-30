@@ -2,7 +2,7 @@
 
 `still` returns straight RGBA8. Cache that image by `Look` and side, not the renderer. Keep one `Moving` per visible working portrait and size. Use absolute elapsed time since work began; late or skipped ticks are fine. The ribbon adds `side.div_ceil(6)` pixels on either side. Drop it when work stops. Stop scheduling frames while hidden; use the still for reduced motion. Validate depth (3 through 8) before drawing. Unknown shape: use the original face. Unknown material: use flat.
 
-Prepare and draw off the UI thread, even for stills. Rho UI enables GPUI Kit's `web-threads`; GPUI Fast Web also needs shared memory and `Atomics.waitAsync`. Where these are unavailable its background executor runs on the page thread. There request only a small preview (56 px, scaled by the view), never a 320 px fluffy frame. The renderer never silently changes a requested size. Even small stills can take tens of milliseconds: reuse them and yield to the browser between pictures.
+Prepare and draw off the UI thread where possible, even for stills. Rho UI runs its web page on one thread. There, yield to the browser between expensive pictures. Use at most 56 px for tiles and the initial flat drafts, not for saved stills. On a colour change, keep the old finish until its replacement is ready. Draw the big preview first at its display size (up to 160 px for fluffy, 240 px for metal, and 320 px otherwise). On WebKit a 320 px still blocked the page for up to 222 ms for fluffy and 219 ms for metal, against 140 and 136 ms at 240 px. Under load the fluffy preview took up to 216 ms at 240 px in the editor. The renderer never silently changes a requested size.
 
 ## Comparison after a vendor update
 

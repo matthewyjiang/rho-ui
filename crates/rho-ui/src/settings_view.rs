@@ -48,7 +48,7 @@ mod theme_picker;
 mod triggers;
 mod worktrees;
 
-pub(crate) use bot::rename_bot;
+pub(crate) use bot::edit_bot;
 
 use std::rc::Rc;
 

@@ -37,6 +37,13 @@ fn private_bots_are_peers() {
         .find(|entry| entry.id != first)
         .unwrap()
         .id;
+    // Another client gave it a shape this one can’t draw. Renaming must
+    // not save the fallback in its place.
+    let mut future = local.bot_by_id(&second).unwrap().look.unwrap();
+    future.shape = rho_ui_core::LookId::parse("otter").unwrap();
+    local.edit_bot_by_id(&second, |bot| {
+        bot.as_mut().unwrap().look = Some(future.clone());
+    });
     for (page, name) in [
         ((390., 844.), "settings-390"),
         ((1200., 800.), "settings-wide"),
@@ -68,11 +75,12 @@ fn private_bots_are_peers() {
     shots(&mut ui, "sidebar-390");
     scale_window(&mut ui, 100, (1200., 800.));
     ui.click("session-menu");
-    click_menu_item(&mut ui, "Rename…");
+    click_menu_item(&mut ui, "Edit…");
     ui.settle();
     ui.act(|window, cx| window.input("Finch", cx));
     ui.click("bot-add-ok");
     ui.wait_for_label("bot-local:fake-2-title", "Finch");
+    assert_eq!(local.bot_by_id(&second).unwrap().look, Some(future));
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bot");
     ui.click("bot-menu-local-fake-2");
@@ -407,4 +415,31 @@ fn a_held_sidebar_menu_cannot_rename_a_replacement() {
     click_menu_item(&mut ui, "Rename…");
     ui.settle();
     ui.act(|window, _| assert!(window.try_find("bot-name").is_none()));
+}
+
+/// Saving a look shouldn't put back the old name after another client renamed the bot.
+#[test]
+fn a_look_follows_its_bot_through_a_rename() {
+    let local = keeper();
+    let id = local.add_bot(bot_in_rho());
+    let mut ui = open_bots("bot-look", &local, &[], StateDb::in_memory());
+    ui.wait_until("edit", |window, _, _| {
+        is_usable(window, "bot-edit-local-fake-1")
+    });
+    ui.click("bot-edit-local-fake-1");
+    ui.wait_until("shapes", |window, _, _| {
+        is_usable(window, "look-shape-bear")
+    });
+    ui.click("look-shape-bear");
+    local.edit_bot_by_id(&id, |bot| bot.as_mut().unwrap().name = "Pip".into());
+    ui.wait_for_label("bot-local:fake-1-title", "Pip");
+    ui.settle();
+    ui.click("bot-add-ok");
+    ui.settle();
+    ui.wait_until("saved", |window, _, _| {
+        window.try_find("bot-name").is_none()
+    });
+    let bot = local.bot_by_id(&id).unwrap();
+    assert_eq!(bot.name, "Pip");
+    assert_eq!(bot.look.unwrap().shape.as_str(), "bear");
 }

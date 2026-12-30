@@ -1563,7 +1563,7 @@ impl Service for Fake {
             ]);
         }
         if state.bot.methods == BotMethods::Multiple {
-            features.insert(DaemonFeature::MultipleBots);
+            features.extend([DaemonFeature::MultipleBots, DaemonFeature::BotLook]);
         }
         if state.bot.methods != BotMethods::Missing {
             features.insert(DaemonFeature::Bot);

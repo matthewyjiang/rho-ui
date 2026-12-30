@@ -343,7 +343,7 @@ pub(crate) enum SidebarEvent {
     /// Show the bot in Settings.
     BotSettings,
     /// Ask for another name for a machine's bot.
-    RenameBot(BotKey),
+    EditBot(BotKey),
     /// Show the agents of the given session.
     Agents(SessionKey),
     /// Open a session with its pull request `pr` showing.
@@ -3335,6 +3335,7 @@ impl SidebarView {
         cx: &App,
     ) -> Option<AnyElement> {
         if let Some(of) = row.bot {
+            let of = crate::bot_face::Portrait::new(of, row.bot_look.as_ref());
             return Some(face(of, side).into_any_element());
         }
         if row.in_channel {
@@ -3523,19 +3524,18 @@ fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: 
         machine: row.id.machine.clone(),
         id: row.bot_id.clone(),
     };
-    let rename = row.is_bot.then(|| {
-        let revision = view
-            .upgrade()
-            .map(|view| view.read(cx).bots.read(cx).revision(&machine));
-        PopupMenuItem::new("Rename…")
+    let edit = view.upgrade().filter(|_| row.is_bot).map(|sidebar| {
+        let bots = sidebar.read(cx).bots.read(cx);
+        let revision = bots.revision(&machine);
+        PopupMenuItem::new(bots.edit_label(&machine))
             .icon(Icon::new(Lucide::Pencil))
             .on_click(on_view(view, move |_, _, cx| {
-                if revision.as_ref().and_then(std::rc::Weak::upgrade).is_some() {
-                    cx.emit(SidebarEvent::RenameBot(machine.clone()));
+                if revision.upgrade().is_some() {
+                    cx.emit(SidebarEvent::EditBot(machine.clone()));
                 }
             }))
     });
-    let menu = rename.into_iter().fold(menu, PopupMenu::item).item(
+    let menu = edit.into_iter().fold(menu, PopupMenu::item).item(
         PopupMenuItem::new("Bot settings")
             .icon(Icon::new(Lucide::Settings))
             .on_click(on_view(view, |_, _, cx| cx.emit(SidebarEvent::BotSettings))),

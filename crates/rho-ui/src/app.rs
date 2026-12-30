@@ -1952,8 +1952,8 @@ impl RhoApp {
             SidebarEvent::BotSettings => {
                 self.open_settings_at(settings_view::Start::Bot, window, cx);
             }
-            SidebarEvent::RenameBot(machine) => {
-                settings_view::rename_bot(&self.bots, machine, window, cx);
+            SidebarEvent::EditBot(machine) => {
+                settings_view::edit_bot(&self.bots, machine, window, cx);
             }
             SidebarEvent::Agents(id) => {
                 let agents = PanelRequest::Surface(Surface::Agents);

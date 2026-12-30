@@ -23,7 +23,7 @@ use gpui_kit::{
     Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
-    presentation, session_list::BotDoes, BotFace, Delay, Entry, Lead, RetryReason, Step, ToolKind,
+    presentation, session_list::BotDoes, Delay, Entry, Lead, RetryReason, Step, ToolKind,
     ToolStatus, TurnInstant,
 };
 use web_time::Instant;
@@ -123,7 +123,7 @@ impl Doing {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BotActivity {
-    pub(crate) face: BotFace,
+    pub(crate) face: crate::bot_face::Portrait,
     pub(crate) typing: bool,
 }
 

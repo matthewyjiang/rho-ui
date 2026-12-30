@@ -183,6 +183,7 @@ pub use rho_protocol::methods::HooksReloadOutcome;
 /// The agent setting that holds rho's conversation model, unset until
 /// someone chooses one, as rho-protocol names it.
 pub use rho_protocol::methods::CONVERSATION_MODEL;
+pub use rho_protocol::methods::{BotLook, LookColor, LookDepth, LookId};
 /// A session's conversation tree's rows, which [`SessionTree`] holds, what
 /// [`Daemon::rewind_preview`] says a rewind would do, and what
 /// [`Daemon::rewind_workspace`] says it did, as rho-protocol has them.

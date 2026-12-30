@@ -161,6 +161,7 @@ impl SessionList {
         self.rows.retain(|row| row.source == Source::Session);
         for row in &mut self.rows {
             if row.bot.take().is_some() {
+                row.bot_look = None;
                 row.bot_id = None;
                 row.element_id = element_id(&row.id);
             }
@@ -184,6 +185,7 @@ impl SessionList {
                 };
                 row.title = Some(bot.name.as_str().into());
                 row.bot = Some(bot.face);
+                row.bot_look.clone_from(&bot.look);
                 row.bot_id.clone_from(owner);
                 let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
                 for channel in channels {

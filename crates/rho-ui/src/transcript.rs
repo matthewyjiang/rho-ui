@@ -93,9 +93,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, AnswerText, BotFace, ChildCall, Compaction, CutShort, DaemonId, Entry,
-    Handoff, HandoffState, ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId,
-    Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, AnswerText, ChildCall, Compaction, CutShort, DaemonId, Entry, Handoff,
+    HandoffState, ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline,
+    ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::{space, CONTENT_WIDTH, PROSE_WIDTH};
@@ -608,7 +608,7 @@ pub(crate) struct Transcript {
     arrivals: Vec<(String, Instant)>,
     avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
-    bots: Vec<(SharedString, BotFace)>,
+    bots: Vec<(SharedString, crate::bot_face::Portrait)>,
     /// Discord channels and accounts, by id; see [`Self::name_discord`].
     discord: HashMap<String, String>,
     /// The machines whose sessions open here; see [`Self::set_reached`].

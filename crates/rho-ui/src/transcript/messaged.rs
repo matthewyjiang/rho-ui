@@ -131,7 +131,14 @@ impl Transcript {
         let mut leads = Vec::new();
         let marks = whom.iter().map(|of| &of.session).filter(|of| {
             let row = self.links.read(cx).session(of.bare(), cx);
-            let lead = row.map(|(_, row)| (row.bot, row.own_project(), row.added.clone()));
+            let lead = row.map(|(_, row)| {
+                (
+                    row.bot,
+                    row.bot_look.as_ref(),
+                    row.own_project(),
+                    row.added.clone(),
+                )
+            });
             let is_new = !leads.contains(&lead);
             leads.push(lead);
             is_new

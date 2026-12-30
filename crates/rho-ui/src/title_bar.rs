@@ -37,7 +37,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Window,
 };
 
-use rho_ui_core::{BotFace, Runtime};
+use rho_ui_core::Runtime;
 
 use crate::{
     bot_face::face,
@@ -145,7 +145,7 @@ struct Path {
     on_project: Option<(ProjectClick, Go)>,
     /// The face of the bot whose session it is, in place of the projects,
     /// and its name where the title is another.
-    bot: Option<(BotFace, Option<SharedString>)>,
+    bot: Option<(crate::bot_face::Portrait, Option<SharedString>)>,
     /// The steps between the project and the title, each with what a click
     /// shows.
     parents: Vec<(SharedString, Go)>,
@@ -210,7 +210,11 @@ impl TitleBar {
 
     /// Heads the bar with the face of the bot whose session it is, and its
     /// `name` where the title is another.
-    pub(crate) fn bot(mut self, face: BotFace, name: Option<SharedString>) -> Self {
+    pub(crate) fn bot(
+        mut self,
+        face: crate::bot_face::Portrait,
+        name: Option<SharedString>,
+    ) -> Self {
         self.path.bot = Some((face, name));
         self
     }

@@ -2,6 +2,9 @@
 //! `e10afe4`, <https://github.com/DominikScholz/open-bot-avatar>; its notice is
 //! beside them in `assets/faces`), in its own colour on light and dark.
 
+mod portrait;
+pub(crate) use portrait::{saved, Portrait, Previews};
+use rho_ui_mascot::Shape;
 use std::{
     f32::consts::{PI, TAU},
     sync::Arc,
@@ -56,21 +59,64 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
     })
 }
 
-pub(crate) fn face(face: BotFace, size: Rems) -> impl IntoElement {
-    img(path(face)).size(size).flex_shrink_0()
+pub(crate) fn face(face: impl Into<Portrait>, size: Rems) -> impl IntoElement {
+    img(portrait::source(face.into(), size))
+        .size(size)
+        .flex_shrink_0()
 }
 
 /// The SVGs include the extrusion and a fixed pose. Their companion files
 /// contain just the original outlines and eye positions, before projection.
+fn original(face: BotFace) -> (Shape, &'static str, &'static str) {
+    match face {
+        BotFace::Cat => (
+            Shape::Cat,
+            include_str!("../../../assets/faces/cat.json"),
+            "#f8a01c",
+        ),
+        BotFace::Bunny => (
+            Shape::Bunny,
+            include_str!("../../../assets/faces/bunny.json"),
+            "#ec4899",
+        ),
+        BotFace::Cloud => (
+            Shape::Cloud,
+            include_str!("../../../assets/faces/cloud.json"),
+            "#14b3a5",
+        ),
+        BotFace::Shield => (
+            Shape::Shield,
+            include_str!("../../../assets/faces/shield.json"),
+            "#1f7cf2",
+        ),
+        BotFace::Sprout => (
+            Shape::Sprout,
+            include_str!("../../../assets/faces/sprout.json"),
+            "#1fbf68",
+        ),
+        _ => (
+            Shape::Chat,
+            include_str!("../../../assets/faces/chat.json"),
+            "#8b5cf6",
+        ),
+    }
+}
+fn eyes(face: BotFace) -> &'static str {
+    if face == BotFace::Cat {
+        "#1c1d21"
+    } else {
+        "#ffffff"
+    }
+}
+fn bundled(face: Portrait) -> Option<(PreparedAvatar, &'static str)> {
+    match face {
+        Portrait::Original(of) => Some(drawing(of)),
+        Portrait::Custom(_) => None,
+    }
+}
+
 fn drawing(face: BotFace) -> (PreparedAvatar, &'static str) {
-    let (source, color) = match face {
-        BotFace::Cat => (include_str!("../../../assets/faces/cat.json"), "#f8a01c"),
-        BotFace::Bunny => (include_str!("../../../assets/faces/bunny.json"), "#ec4899"),
-        BotFace::Cloud => (include_str!("../../../assets/faces/cloud.json"), "#14b3a5"),
-        BotFace::Shield => (include_str!("../../../assets/faces/shield.json"), "#1f7cf2"),
-        BotFace::Sprout => (include_str!("../../../assets/faces/sprout.json"), "#1fbf68"),
-        _ => (include_str!("../../../assets/faces/chat.json"), "#8b5cf6"),
-    };
+    let (_, source, color) = original(face);
     let def = serde_json::from_str(source).expect("bundled avatar definition");
     (
         PreparedAvatar::new(&def, None).expect("valid bundled face"),
@@ -134,7 +180,7 @@ impl Motion {
     fn of(window: &Window, cx: &App) -> Self {
         if cx.reduce_motion() {
             Self::Still
-        } else if window.is_window_active() {
+        } else if window.is_visible() && window.is_window_active() {
             Self::Moves
         } else {
             Self::Holds
@@ -171,8 +217,9 @@ pub(crate) fn next_tick(every: Duration, cx: &mut App) -> Duration {
 /// and turned into three dots of its colour as it writes. The chat's live
 /// line and the sidebar's row both draw this one.
 pub(crate) struct Mascot {
-    face: BotFace,
-    drawing: (PreparedAvatar, &'static str),
+    face: Portrait,
+    drawing: Option<(PreparedAvatar, &'static str)>,
+    working: portrait::Working,
     animator: Animator,
     began: Instant,
     /// What it fades from, and to since `turned`.
@@ -189,7 +236,7 @@ pub(crate) struct Mascot {
 /// All a raster shows.
 #[derive(Clone, Copy, PartialEq)]
 struct Pose {
-    of: BotFace,
+    of: Portrait,
     side: u32,
     /// Since the mascot began, in whole [`FACE_TICK`]s; at rest under reduced motion.
     time: Option<Duration>,
@@ -202,10 +249,12 @@ struct Pose {
 }
 
 impl Mascot {
-    pub(crate) fn new(face: BotFace, does: BotDoes, now: Instant) -> Self {
+    pub(crate) fn new(face: impl Into<Portrait>, does: BotDoes, now: Instant) -> Self {
+        let face = face.into();
         Self {
             face,
-            drawing: drawing(face),
+            drawing: bundled(face),
+            working: portrait::Working::default(),
             animator: Animator::new(),
             began: now,
             from: does,
@@ -217,9 +266,11 @@ impl Mascot {
     }
 
     /// Shows `face` doing `does`.
-    pub(crate) fn set(&mut self, face: BotFace, does: BotDoes) {
+    pub(crate) fn set(&mut self, face: impl Into<Portrait>, does: BotDoes) {
+        let face = face.into();
         if self.face != face {
-            (self.face, self.drawing) = (face, drawing(face));
+            self.face = face;
+            self.drawing = bundled(face);
         }
         self.next = does;
     }
@@ -309,12 +360,30 @@ impl Mascot {
     ) -> impl IntoElement {
         let (now, motion) = (last_tick(cx), Motion::of(window, cx));
         self.follow(motion, now);
-        let drawn = size.to_pixels(window.rem_size());
-        let drawn = u32::from(drawn.scale(window.scale_factor())).max(1);
+        let drawn = portrait::side(size, window);
         let pose = self.pose(drawn, motion, now);
         let rests = self.much(BotDoes::Rests, now);
         let margin = size.0 * (real(pose.margin()) / real(pose.side));
-        let raster = (pose.face + pose.dots > 0.).then(|| self.paint(pose, window));
+        let moving = match self.face {
+            Portrait::Custom(look) if pose.face > 0. && motion == Motion::Moves => self
+                .working
+                .frame(look, drawn, pose.time.unwrap_or_default(), window, cx),
+            _ => {
+                self.working.clear(window);
+                None
+            }
+        };
+        let custom = self.drawing.is_none();
+        let opacity = if custom {
+            self.working
+                .opacity(pose.time.unwrap_or_default())
+                .min(pose.face)
+        } else {
+            pose.face
+        };
+        let rests = rests + (pose.face - opacity);
+        let raster =
+            ((!custom && pose.face > 0.) || pose.dots > 0.).then(|| self.paint(pose, window));
         let bob = match pose.time {
             Some(time) => (1. - (time.as_secs_f32() / 1.2 * TAU).cos()) / 2.,
             None => 0.,
@@ -323,24 +392,36 @@ impl Mascot {
             .relative()
             .size(size)
             .flex_shrink_0()
-            .when(rests > 0., |all| {
-                all.child(img(path(self.face)).absolute().size_full().opacity(rests))
+            .when(custom || rests > 0., |all| {
+                all.child(
+                    img(portrait::source(self.face, size))
+                        .absolute()
+                        .size_full()
+                        .opacity(rests),
+                )
             })
-            .children(raster.map(|raster| {
-                img(raster)
-                    .absolute()
-                    .top(Rems(size.0 * -0.107 * bob * pose.face))
-                    .left(Rems(-margin))
-                    .h(size)
-                    .w(Rems(size.0 + 2. * margin))
-            }))
+            .children(
+                moving
+                    .map(|frame| (frame, opacity))
+                    .into_iter()
+                    .chain(raster.map(|frame| (frame, 1.)))
+                    .map(|(raster, opacity)| {
+                        img(raster)
+                            .opacity(opacity)
+                            .absolute()
+                            .top(Rems(size.0 * -0.107 * bob * opacity))
+                            .left(Rems(-margin))
+                            .h(size)
+                            .w(Rems(size.0 + 2. * margin))
+                    }),
+            )
     }
 
     fn paint(&mut self, pose: Pose, window: &mut Window) -> Arc<RenderImage> {
         if let Some((_, raster)) = self.raster.as_ref().filter(|(last, _)| *last == pose) {
             return Arc::clone(raster);
         }
-        let raster = pose.paint(&mut self.animator, &self.drawing);
+        let raster = pose.paint(&mut self.animator, self.drawing.as_ref());
         if let Some((_, last)) = self.raster.replace((pose, Arc::clone(&raster))) {
             let _ = window.drop_image(last);
         }
@@ -348,6 +429,7 @@ impl Mascot {
     }
 
     pub(crate) fn release(&mut self, cx: &mut App) {
+        self.working.release(cx);
         if let Some((_, raster)) = self.raster.take() {
             cx.drop_image(raster, None);
         }
@@ -372,15 +454,16 @@ impl Pose {
     fn paint(
         &self,
         animator: &mut Animator,
-        (avatar, color): &(PreparedAvatar, &'static str),
+        drawing: Option<&(PreparedAvatar, &'static str)>,
     ) -> Arc<RenderImage> {
         let (width, side) = (self.side + 2 * self.margin(), self.side);
         let mut pixels = image::RgbaImage::new(width, side);
-        if self.face > 0. {
+        if let Some((avatar, color)) = drawing.filter(|_| self.face > 0.) {
             self.paint_face(&mut pixels, animator, avatar, color);
         }
         if self.dots > 0. {
-            self.paint_dots(&mut pixels, color);
+            let [r, g, b] = self.of.look().body;
+            self.paint_dots(&mut pixels, gpui_kit::rgb(u32::from_be_bytes([0, r, g, b])));
         }
         Arc::new(RenderImage::new([image::Frame::new(pixels)]))
     }
@@ -414,11 +497,10 @@ impl Pose {
             motion_blend: step.motion_blend,
             color: Some(color.into()),
             eye_color: Some(
-                if self.of == BotFace::Cat {
-                    "#1c1d21"
-                } else {
-                    "#ffffff"
-                }
+                eyes(match self.of {
+                    Portrait::Original(face) => face,
+                    Portrait::Custom(_) => unreachable!(),
+                })
                 .into(),
             ),
             ..RenderOptions::default()
@@ -447,8 +529,7 @@ impl Pose {
 
     /// Over the face that fades. In the raster, as GPUI snaps the shapes it
     /// draws itself to whole pixels, and a hop is only a few high.
-    fn paint_dots(&self, pixels: &mut image::RgbaImage, color: &str) {
-        let color = Rgba::try_from(color).expect("a bundled face's color");
+    fn paint_dots(&self, pixels: &mut image::RgbaImage, color: Rgba) {
         let side = real(self.side);
         let radius = side * 0.1 * (0.6 + 0.4 * self.dots);
         for (dot, at) in [-0.3, 0., 0.3].into_iter().zip([0., 1., 2.]) {
@@ -487,7 +568,7 @@ impl Pose {
 #[cfg(test)]
 fn working(of: BotFace, ticks: u32, side: u32) -> Pose {
     Pose {
-        of,
+        of: of.into(),
         side,
         time: Some(TICK * ticks),
         face: 1.,
@@ -501,7 +582,7 @@ fn working(of: BotFace, ticks: u32, side: u32) -> Pose {
 #[test]
 fn every_bot_face_can_work() {
     for (face, name) in FACES {
-        let image = working(face, 0, 28).paint(&mut Animator::new(), &drawing(face));
+        let image = working(face, 0, 28).paint(&mut Animator::new(), Some(&drawing(face)));
         let pixels = image.as_bytes(0).expect("first frame");
         assert!(
             pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
@@ -515,8 +596,8 @@ fn every_bot_face_can_work() {
 fn working_ribbon_extends_past_the_face() {
     let mut animator = Animator::new();
     let chat = drawing(BotFace::Chat);
-    working(BotFace::Chat, 0, 56).paint(&mut animator, &chat);
-    let image = working(BotFace::Chat, 82, 56).paint(&mut animator, &chat);
+    working(BotFace::Chat, 0, 56).paint(&mut animator, Some(&chat));
+    let image = working(BotFace::Chat, 82, 56).paint(&mut animator, Some(&chat));
     let width = usize::from(image.size(0).width);
     let margin = (width - 56) / 2;
     let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;

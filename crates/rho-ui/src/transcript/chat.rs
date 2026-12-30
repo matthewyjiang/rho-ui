@@ -27,8 +27,8 @@ use gpui_kit::{
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Asked, BotFace, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, SentMessage,
-    ToolCall, ToolContent, ToolStatus,
+    Asked, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, SentMessage, ToolCall,
+    ToolContent, ToolStatus,
 };
 
 use super::{
@@ -230,7 +230,10 @@ impl Transcript {
 
     /// The machines' `bots`, by name, whose faces the tasks they gave show.
     /// Says whether that changed.
-    pub(crate) fn set_bots(&mut self, bots: Vec<(SharedString, BotFace)>) -> bool {
+    pub(crate) fn set_bots(
+        &mut self,
+        bots: Vec<(SharedString, crate::bot_face::Portrait)>,
+    ) -> bool {
         let changed = self.bots != bots;
         self.bots = bots;
         changed

@@ -54,7 +54,7 @@ pub enum BotMethods {
     Missing,
     /// It does, and has none until a client adds one or a test edits it.
     Served,
-    /// A roster whose calls require an explicit bot id.
+    /// A roster with custom looks whose calls require an explicit bot id.
     Multiple,
     /// As [`Self::Served`], but from before a bot could use folders of
     /// linked machines.
@@ -391,7 +391,11 @@ impl BotService for Fake {
     async fn add(&self, params: BotAddParams) -> Result<BotState, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
-        let bot = Bot::new(params.name, params.face, None, None);
+        let mut bot = Bot::new(params.name, params.face, None, None);
+        if let Some(look) = params.look {
+            bot.face = look.face();
+            bot.look = Some(look);
+        }
         if state.bot.methods == BotMethods::Multiple {
             if !params.additional && state.bot.next_id != 1 {
                 return Err(failed("Adding another bot requires multiple bot support."));
@@ -412,7 +416,13 @@ impl BotService for Fake {
         let state = self.lock();
         let mut bot = state.bot.bot(params.bot_id.as_ref())?;
         bot.name = params.name.unwrap_or(bot.name);
-        bot.face = params.face.unwrap_or(bot.face);
+        if let Some(look) = params.look {
+            bot.face = look.face();
+            bot.look = Some(look);
+        } else if let Some(face) = params.face {
+            bot.face = face;
+            bot.look = None;
+        }
         let place = params.place.filter(|_| state.keeps_order());
         bot.place = place.or(bot.place);
         state.bot.set(params.bot_id.as_ref(), Some(bot));

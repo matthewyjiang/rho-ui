@@ -429,6 +429,8 @@ pub struct Row {
     /// The face of the machine's bot, on the row of its private chat, which
     /// heads the list. As of the last rebuild.
     pub bot: Option<BotFace>,
+    /// Custom drawing of this private chat’s bot, when one is saved.
+    pub bot_look: Option<crate::BotLook>,
     /// The private chat’s owner on a multi-bot machine.
     pub bot_id: Option<BotId>,
     source: Source,
@@ -549,6 +551,7 @@ impl Row {
             kind: Kind::Session,
             in_channel: false,
             bot: None,
+            bot_look: None,
             bot_id: None,
             source: Source::Session,
             runtime: None,

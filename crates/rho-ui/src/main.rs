@@ -319,6 +319,8 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowLeftRight,
         Webhook,
+        Dices,
+        Pipette,
         GitBranch,
         GitFork,
         FolderGit2,

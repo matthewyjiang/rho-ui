@@ -9040,6 +9040,7 @@ dependencies = [
  "regex",
  "resvg 0.49.0",
  "rho-ui-core",
+ "rho-ui-mascot",
  "rho-ui-media",
  "rho-ui-widgets",
  "rqrr",

@@ -17,7 +17,7 @@ use rho_ui_core::{
 };
 
 use crate::{
-    bot_face::FACES,
+    bot_face::{Portrait, FACES},
     failure,
     machines::{MachineId, SessionKey},
     pull_requests,
@@ -167,6 +167,7 @@ struct ChannelLead {
 pub(crate) struct KnownBot {
     pub(crate) name: SharedString,
     pub(crate) face: BotFace,
+    pub(crate) look: Option<rho_ui_core::BotLook>,
 }
 
 /// Offline names and faces are for display only, never routing.
@@ -185,13 +186,14 @@ impl KnownBots {
             let (face, _) = FACES.into_iter().find(|(_, called)| *called == face)?;
             let key = BotKey {
                 machine: MachineId::remote(machine),
-                id: parts.next().map(BotId::new),
+                id: parts.next().filter(|v| !v.is_empty()).map(BotId::new),
             };
             Some((
                 key,
                 KnownBot {
                     name: name.to_owned().into(),
                     face,
+                    look: parts.next().and_then(|s| serde_json::from_str(s).ok()),
                 },
             ))
         });
@@ -215,6 +217,7 @@ impl KnownBots {
                     KnownBot {
                         name: bot.name.replace(['\n', '\r', '\t'], " ").into(),
                         face: bot.face,
+                        look: bot.look.clone(),
                     },
                 );
             }
@@ -230,7 +233,14 @@ impl KnownBots {
                 .id
                 .as_ref()
                 .map_or_default(|id| format!("\t{}", id.as_str()));
-            format!("{}\t{face}\t{}{id}", key.machine, bot.name)
+            let look = bot.look.as_ref().map_or_default(|look| {
+                let separator = if key.id.is_none() { "\t\t" } else { "\t" };
+                format!(
+                    "{separator}{}",
+                    serde_json::to_string(look).expect("bot look")
+                )
+            });
+            format!("{}\t{face}\t{}{id}{look}", key.machine, bot.name)
         });
         self.db
             .set(Key::KnownBots, &lines.collect::<Vec<_>>().join("\n"));
@@ -260,7 +270,7 @@ pub(crate) struct BotSession {
     /// Its bot's, while that is known.
     pub(crate) name: Option<SharedString>,
     owner: Option<BotKey>,
-    pub(crate) face: BotFace,
+    pub(crate) face: Portrait,
     pub(crate) seat: Seat,
     pub(crate) details: Details,
 }
@@ -407,7 +417,7 @@ impl Bots {
                 .zip(owner)
                 .map(|(bot, key)| self.label(&key.machine, key.id.as_ref(), &bot.name).into()),
             owner: owner.or(prior).cloned(),
-            face: bot.map_or_default(|bot| bot.face),
+            face: bot.map_or_else(|| BotFace::default().into(), Portrait::from),
             seat,
             details: self.details,
         })
@@ -485,6 +495,19 @@ impl Bots {
             .map_or_default(|entry| Rc::downgrade(&entry.revision))
     }
 
+    pub(crate) fn can_edit_look(&self, key: &BotKey) -> bool {
+        self.entry(&key.machine)
+            .is_some_and(|on| on.daemon.info().bot_look())
+    }
+
+    pub(crate) fn edit_label(&self, key: &BotKey) -> &'static str {
+        if self.can_edit_look(key) {
+            "Edit…"
+        } else {
+            "Rename…"
+        }
+    }
+
     pub(crate) fn client(&self, key: &BotKey) -> Option<BotClient> {
         self.bot(key)?;
         self.entry(&key.machine)?.daemon.bot_client(key.id.clone())
@@ -498,11 +521,11 @@ impl Bots {
     }
 
     /// The name and the face of each known bot.
-    pub(crate) fn faces(&self) -> Vec<(SharedString, BotFace)> {
+    pub(crate) fn faces(&self) -> Vec<(SharedString, Portrait)> {
         let bots = self
             .known()
             .flat_map(|machine| self.live(machine).map(|(_, bot)| bot));
-        bots.map(|bot| (bot.name.clone().into(), bot.face))
+        bots.map(|bot| (bot.name.clone().into(), Portrait::from(bot)))
             .collect()
     }
 

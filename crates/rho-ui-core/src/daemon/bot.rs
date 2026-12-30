@@ -15,11 +15,26 @@ use rho_protocol::{
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
 use crate::PermissionMode;
+use rho_protocol::methods::BotLook;
 
 impl DaemonInfo {
     /// Whether it can sign in as a bot (`bot`).
     pub fn keeps_bot(&self) -> bool {
         self.features.contains(&DaemonFeature::Bot)
+    }
+
+    /// Whether this connection can save a bot's look.
+    pub fn bot_look(&self) -> bool {
+        self.features.contains(&DaemonFeature::BotLook)
+    }
+
+    fn check_bot_look(&self, look: Option<&BotLook>) -> Result<(), DaemonError> {
+        if look.is_some() && !self.bot_look() {
+            return Err(DaemonError::Refused(
+                "Rho there is too old to save a bot's look.".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether every bot request needs a stable identity.
@@ -101,14 +116,29 @@ impl Daemon {
             .await?)
     }
 
-    /// Gives the machine a bot of this name and face, which lives in Rho
-    /// alone.
+    /// Adds a bot in Rho alone with a face but no custom look.
     ///
     /// # Errors
     ///
-    /// Fails if an older machine already has one, or the connection is gone.
+    /// Fails if the daemon refuses the bot or disconnects.
     pub async fn add_bot(&self, name: String, face: BotFace) -> Result<(), DaemonError> {
-        let params = BotAddParams::new(name, face);
+        self.add_bot_with_look(name, face, None).await
+    }
+
+    /// Adds a bot in Rho alone. A look supplies its own fallback face.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't save the look, refuses the bot, or disconnects.
+    pub async fn add_bot_with_look(
+        &self,
+        name: String,
+        face: BotFace,
+        look: Option<BotLook>,
+    ) -> Result<(), DaemonError> {
+        self.info.check_bot_look(look.as_ref())?;
+        let mut params = BotAddParams::new(name, look.as_ref().map_or(face, BotLook::face));
+        params.look = look;
         let params = if self.info.multiple_bots() {
             params.additional()
         } else {
@@ -157,9 +187,25 @@ impl BotClient {
     ///
     /// Fails if it has none, or the connection is gone.
     pub async fn rename_bot(&self, name: String) -> Result<(), DaemonError> {
+        self.edit(Some(name), None).await
+    }
+
+    /// Changes the name, look or both in one request. Omitted fields stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't save the look, refuses the edit, or disconnects.
+    pub async fn edit(
+        &self,
+        name: Option<String>,
+        look: Option<BotLook>,
+    ) -> Result<(), DaemonError> {
+        self.daemon.info.check_bot_look(look.as_ref())?;
+        let mut params = BotSetParams::new(name, None);
+        params.look = look;
         self.daemon
             .client
-            .request::<methods::BotSet>(&target!(self, BotSetParams::new(Some(name), None)))
+            .request::<methods::BotSet>(&target!(self, params))
             .await?;
         Ok(())
     }

@@ -8,7 +8,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, Rems, Render, StyleRefinement, Styled as _,
     Task, Window,
 };
-use rho_ui_core::{session_list::BotDoes, BotFace};
+use rho_ui_core::session_list::BotDoes;
 
 use crate::bot_face::{self, Mascot};
 use crate::session_list::{Item, SessionList};
@@ -17,13 +17,13 @@ use crate::session_list::{Item, SessionList};
 const SIZE: Rems = Rems(3.);
 
 pub(super) struct Face {
-    shows: (BotFace, BotDoes),
+    shows: (bot_face::Portrait, BotDoes),
     mascot: Mascot,
     tick: Option<Task<()>>,
 }
 
 impl Face {
-    fn new(shows: (BotFace, BotDoes), cx: &mut App) -> Entity<Self> {
+    fn new(shows: (bot_face::Portrait, BotDoes), cx: &mut App) -> Entity<Self> {
         let now = bot_face::last_tick(cx);
         cx.new(|cx| {
             cx.on_release(|this: &mut Self, cx| this.mascot.release(cx))
@@ -62,7 +62,13 @@ impl Faces {
             .filter_map(|&item| match item {
                 Item::Session(ix) => {
                     let row = list.row_at(ix);
-                    Some((&row.element_id, (row.bot?, list.bot_does(row))))
+                    Some((
+                        &row.element_id,
+                        (
+                            bot_face::Portrait::new(row.bot?, row.bot_look.as_ref()),
+                            list.bot_does(row),
+                        ),
+                    ))
                 }
                 _ => None,
             })
