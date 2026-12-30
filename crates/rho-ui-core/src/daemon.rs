@@ -1794,7 +1794,9 @@ impl Daemon {
     }
 
     /// [`Self::list_sessions`], which, when it takes several pages, hands
-    /// `part` each as it lands: a busy daemon takes seconds for each.
+    /// `part` each as it lands: a busy daemon takes seconds for each. From a
+    /// rho whose first page brings the later ones' sessions that place all
+    /// others, `part` gets that page with those, and no other.
     ///
     /// # Errors
     ///
@@ -1812,7 +1814,8 @@ impl Daemon {
                         remote: page.remote,
                         by_holder: page.remote_by_holder,
                     };
-                    (listing, page.next_cursor)
+                    let top = page.top.into_iter().map(SessionSummary::from_detailed);
+                    (listing, page.next_cursor, top.collect())
                 })
                 .await;
             match detailed {
@@ -1829,7 +1832,7 @@ impl Daemon {
                     sessions: sessions.map(SessionSummary::from_wire).collect(),
                     ..SessionListing::default()
                 };
-                (listing, page.next_cursor)
+                (listing, page.next_cursor, Vec::new())
             })
             .await?;
         Ok(listing)
@@ -1845,7 +1848,7 @@ impl Daemon {
     async fn list_pages<M>(
         &self,
         part: &mut impl FnMut(&SessionListing),
-        read: impl Fn(M::Result) -> (SessionListing, Option<String>),
+        read: impl Fn(M::Result) -> (SessionListing, Option<String>, Vec<SessionSummary>),
     ) -> Result<SessionListing, ClientError>
     where
         M: methods::Method<Params = SessionListParams>,
@@ -1858,19 +1861,25 @@ impl Daemon {
             };
             Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
         };
-        let (mut listing, mut next) = page(None, Some(SESSIONS_PAGE)).await?;
+        let (mut listing, mut next, top) = page(None, Some(SESSIONS_PAGE)).await?;
         if next.is_none() {
             return Ok(listing);
         }
+        // `top` is shown but not kept: its sessions come again on their pages.
+        let (alone, has_top) = (listing.sessions.len(), !top.is_empty());
+        listing.sessions.extend(top);
         part(&listing);
+        listing.sessions.truncate(alone);
         while let Some(cursor) = next {
-            let (more, after) = page(Some(cursor), Some(SESSIONS_PAGE)).await?;
-            part(&more);
+            let (more, after, _) = page(Some(cursor), Some(SESSIONS_PAGE)).await?;
+            if !has_top {
+                part(&more);
+            }
             listing.sessions.extend(more.sessions);
             next = after;
         }
         // Rho's own page size, 100, holds all that was saved meanwhile.
-        let (first, _) = page(None, None).await?;
+        let (first, ..) = page(None, None).await?;
         let mut listed = HashSet::new();
         let mut sessions: Vec<_> = first
             .sessions

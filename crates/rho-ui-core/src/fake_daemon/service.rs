@@ -2375,7 +2375,13 @@ impl Service for Fake {
                 None => (state.mesh.remote.clone(), Vec::new()),
                 Some(_) => (Vec::new(), Vec::new()),
             };
+            let is_first = params.cursor.is_none();
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
+                let saved = state.saved();
+                let top = saved
+                    .iter()
+                    .filter(|(id, _)| is_first && state.top.contains(*id));
+                let top = top.map(|(id, session)| detailed(id, session, runtimes));
                 let sessions = page
                     .sessions
                     .iter()
@@ -2400,6 +2406,7 @@ impl Service for Fake {
                 SessionListDetailedResponse::new(sessions.collect(), page.next_cursor)
                     .with_remote(remote)
                     .with_remote_by_holder(by_holder)
+                    .with_top(top.collect())
             });
             (
                 answer,
