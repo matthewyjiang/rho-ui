@@ -201,7 +201,7 @@ impl Actions {
             .close_on_swipe(true)
             .on_close(move || self.held.set(None))
             .accessibility_label("Session actions")
-            .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
+            .backdrop_style(|s| s.bg(crate::design::backdrop))
             .on_open_change(move |event: &SheetEvent| {
                 if let SheetEvent::OpenChange(false, _) = event {
                     self.held.set(None)
@@ -284,7 +284,7 @@ impl Actions {
             };
             items = items.child(choice(step).child(line(glyph, words(step).0)));
         }
-        view()
+        crate::design::sheet_body()
             .rounded_t(px(20.))
             .bg(|| theme().background)
             .px_4()

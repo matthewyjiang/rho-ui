@@ -13,6 +13,8 @@ pub(crate) mod custom;
 pub(crate) mod folder;
 mod match_colors;
 #[cfg(test)]
+mod phone;
+#[cfg(test)]
 mod readable_tests;
 
 pub(crate) use match_colors::{luminance, MatchColors};

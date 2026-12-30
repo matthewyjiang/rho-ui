@@ -188,7 +188,7 @@ pub fn sheet_for(parent: Option<Open>) -> impl IntoElement {
         .open(move || Some(list.with(Option::is_some)))
         .close_on_swipe(true)
         .accessibility_label("Agents")
-        .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
+        .backdrop_style(|s| s.bg(crate::design::backdrop))
         .on_open_change(move |e: &SheetEvent| {
             if let SheetEvent::OpenChange(false, _) = e {
                 browser.target.set(None)
@@ -301,7 +301,7 @@ fn panel(browser: Browser, listing: AgentsListing, finished: Signal<bool>) -> Vi
             items = items.child(entry.on_press(move || browser.visit(row.clone())));
         }
     }
-    view()
+    crate::design::sheet_body()
         .bg(|| theme().background)
         .rounded_t(px(20.))
         .px_4()

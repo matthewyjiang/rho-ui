@@ -6,7 +6,7 @@ mod android;
 #[path = "machines/android/files.rs"]
 mod android_files;
 #[cfg(target_os = "android")]
-pub(crate) use android::{forget, keep, load, prepare};
+pub(crate) use android::{forget, keep, load, prepare, private_dir};
 
 #[derive(Clone, PartialEq)]
 #[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]

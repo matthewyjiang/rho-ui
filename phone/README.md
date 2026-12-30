@@ -40,7 +40,9 @@ mkdir -p shots
 xvfb-run -a nsh test --target linux --headless
 ```
 
-`python3 theme.py` refreshes the colors from Rho UI's light and dark themes. The Android package and emulator run in [Phone CI](../.github/workflows/phone.yml).
+In **Settings → Theme**, choose a light theme and a dark theme. **System** follows the phone and lets you preview either theme without switching the whole app. **Light** and **Dark** keep one appearance until you choose another. Choices stay on this phone.
+
+From the repository root, `RHO_UPDATE_PHONE_THEMES=1 cargo test -p rho-ui phone_catalog_matches_bundled_themes` refreshes `catalog.json` from Rho UI’s bundled themes. The Android package and emulator run in [Phone CI](../.github/workflows/phone.yml).
 
 ## Link for iPhone on Linux
 

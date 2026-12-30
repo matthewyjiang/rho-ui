@@ -1,5 +1,6 @@
 mod files;
 mod keystore;
+pub(crate) use keystore::private_dir;
 
 use files::{Secret, identity, write};
 

@@ -175,7 +175,7 @@ impl Panel {
             .open(move || Some(current.with(Option::is_some)))
             .close_on_swipe(true)
             .accessibility_label("Conversation")
-            .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
+            .backdrop_style(|s| s.bg(crate::design::backdrop))
             .on_open_change(move |e: &SheetEvent| {
                 if let SheetEvent::OpenChange(false, _) = e {
                     self.selected.set(None);
@@ -235,7 +235,7 @@ impl Panel {
                     ("Sessions".into(), rows.into_element())
                 };
                 Some(
-                    view()
+                    crate::design::sheet_body()
                         .h(move || window().height - safe_area().top)
                         .bg(|| theme().background)
                         .px_4()

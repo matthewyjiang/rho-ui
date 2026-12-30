@@ -16,6 +16,9 @@ mod machines;
 #[cfg(any(test, target_os = "ios"))]
 mod notifications;
 mod pair;
+mod palette;
+#[cfg(target_os = "ios")]
+pub use palette::root as themed_root;
 #[cfg(target_os = "ios")]
 mod phone;
 #[cfg(any(test, target_os = "ios"))]
@@ -61,6 +64,7 @@ pub fn App() -> impl IntoElement {
 }
 
 fn startup(load: impl Fn() -> Result<machines::Listing, ()> + Copy + 'static) -> impl IntoElement {
+    palette::install();
     app_window().id("main").content(move || {
         let retry = signal(false);
         dynamic(move || {
@@ -88,6 +92,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         });
     });
     let page = signal(None);
+    let themes = signal(false);
     let shell = signal(false);
     provide_context(TerminalPage(shell));
     let pair = pair::Pair::new();
@@ -324,6 +329,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         pending.set(None);
         browser.dismiss();
         shell.set(false);
+        themes.set(false);
         if let Some(open) = untracked(active) {
             surfaces::page::leave(open);
             if let Some(d) = &destination
@@ -378,7 +384,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                                     .bg(design::chrome)
                                     .pb(move || safe_area().bottom)
                                     .child(header("Settings".into(), back, None))
-                                    .child(pair.settings(live)),
+                                    .child(pair.settings(live, move || themes.set(true))),
                             }
                         })
                     }))
@@ -430,6 +436,21 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     .header_visible(false)
                     .on_dismiss(leave)
                     .child(terminal::page(client, machine, session, folder, leave))
+            },
+        ))
+        .child(when(
+            move || themes.get(),
+            move || {
+                let leave = move || themes.set(false);
+                nav_page().header_visible(false).on_dismiss(leave).child(
+                    view()
+                        .flex_1()
+                        .pt_safe_area()
+                        .bg(design::chrome)
+                        .pb(move || safe_area().bottom)
+                        .child(header("Theme".into(), leave, None))
+                        .child(palette::page()),
+                )
             },
         ))
         .child(pair.machine.detail(live, pair, removed))
@@ -684,14 +705,14 @@ fn panel(
         .open(move || Some(showing.get()))
         .close_on_swipe(true)
         .accessibility_label(title.clone())
-        .backdrop_style(|s| s.bg(theme().foreground.opacity(0.32)))
+        .backdrop_style(|s| s.bg(design::backdrop))
         .on_open_change(move |e: &SheetEvent| {
             if let SheetEvent::OpenChange(next, _) = e {
                 showing.set(*next);
             }
         })
         .child(
-            view()
+            design::sheet_body()
                 .rounded_t(px(20.0))
                 .bg(move || theme().card)
                 .px_4()

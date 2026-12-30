@@ -110,39 +110,44 @@ impl Pair {
             .child(panel(Step::Ready, true, move || self.show(None)))
     }
 
-    pub fn settings(self, live: Live) -> impl IntoElement {
-        scroll().flex_1().child(dynamic(move || {
-            let machines = live.machines().get();
-            view()
-                .p_4()
-                .gap_2()
-                .child(
-                    text(format!("Machines · {}", machines.len()))
-                        .text_color(quiet)
-                        .text_size(SMALL),
-                )
-                .children(machines.into_iter().map(move |m| self.row(m)))
-                .child(
-                    button()
-                        .accessibility_label("Pair a machine")
-                        .flex_row()
-                        .items_center()
-                        .min_h(px(52.))
-                        .gap_3()
-                        .on_press(move || self.show(None))
-                        .child(
-                            image(asset!("icons/plus.svg"))
-                                .size(px(22.))
-                                .tint_color(|| theme().primary),
-                        )
-                        .child(
-                            text("Pair a machine")
-                                .flex_1()
-                                .text_size(BODY)
-                                .text_color(|| theme().primary),
-                        ),
-                )
-        }))
+    pub fn settings(self, live: Live, themes: impl Fn() + Copy + 'static) -> impl IntoElement {
+        scroll()
+            .flex_1()
+            .child(view().px_4().pt_4().child(crate::palette::row(themes)))
+            .child(dynamic(move || {
+                let machines = live.machines().get();
+                view()
+                    .px_4()
+                    .pb_4()
+                    .pt_2()
+                    .gap_2()
+                    .child(
+                        text(format!("Machines · {}", machines.len()))
+                            .text_color(quiet)
+                            .text_size(SMALL),
+                    )
+                    .children(machines.into_iter().map(move |m| self.row(m)))
+                    .child(
+                        button()
+                            .accessibility_label("Pair a machine")
+                            .flex_row()
+                            .items_center()
+                            .min_h(px(52.))
+                            .gap_3()
+                            .on_press(move || self.show(None))
+                            .child(
+                                image(asset!("icons/plus.svg"))
+                                    .size(px(22.))
+                                    .tint_color(|| theme().primary),
+                            )
+                            .child(
+                                text("Pair a machine")
+                                    .flex_1()
+                                    .text_size(BODY)
+                                    .text_color(|| theme().primary),
+                            ),
+                    )
+            }))
     }
 
     fn row(self, machine: LiveMachine) -> impl IntoElement {
