@@ -567,6 +567,8 @@ fn clippy_web() -> Result<()> {
             "-p",
             "rho-ui-core",
             "-p",
+            "rho-ui-mascot",
+            "-p",
             "rho-ui",
             "--",
             "-D",

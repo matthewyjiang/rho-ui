@@ -1,0 +1,9 @@
+[package]
+name = "translate"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+naga-rust-back = "0.5.1"
+naga = { version = "31", features = ["wgsl-in"] }

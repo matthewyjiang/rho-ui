@@ -1,0 +1,13 @@
+[package]
+name = "bot-mascot-cpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+bot-mascot-core = { path = "../bot-mascot-core" }
+bot-mascot-render = { path = "../bot-mascot-render" }
+glam = "0.30"
+naga-rust-rt = "0.4.1"
+tiny-skia = "0.12"
