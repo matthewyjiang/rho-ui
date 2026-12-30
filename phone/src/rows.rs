@@ -604,11 +604,26 @@ pub(crate) fn age(updated: i64, now: std::time::SystemTime) -> String {
     }
 }
 
+pub(crate) fn failure_reason(failure: &ConnectionFailure) -> &'static str {
+    use ConnectionFailure::*;
+    match failure {
+        Refused(BridgeRefusal::NoToken) => "Token missing",
+        Refused(BridgeRefusal::Keychain(_)) => "Keychain locked",
+        Refused(BridgeRefusal::Token) => "Token refused",
+        Refused(BridgeRefusal::Certificate { .. }) => "Certificate refused",
+        Refused(BridgeRefusal::Host { .. }) => "Host refused",
+        Refused(_) => "Untrusted network",
+        OlderDaemon { .. } | OlderRho => "Update rho",
+        NewerDaemon => "Update app",
+        Stopped => "Stopped",
+        _ => "Unreachable",
+    }
+}
+
 pub fn connections(live: Live) -> impl IntoElement {
     dynamic(move || {
         live.machines().with(|machines| {
             view().children(machines.iter().filter_map(|machine| {
-                use ConnectionFailure::*;
                 use ConnectionState::*;
                 let name = &machine.saved.label;
                 let label = match &machine.state {
@@ -629,18 +644,7 @@ pub fn connections(live: Live) -> impl IntoElement {
                     Connecting => format!("Connecting to {name}"),
                     Reconnecting | Stalled => format!("Reconnecting to {name}"),
                     ConnectionState::Failed { failure } => {
-                        let reason = match failure {
-                            Refused(BridgeRefusal::NoToken) => "Token missing",
-                            Refused(BridgeRefusal::Keychain(_)) => "Keychain locked",
-                            Refused(BridgeRefusal::Token) => "Token refused",
-                            Refused(BridgeRefusal::Certificate { .. }) => "Certificate refused",
-                            Refused(BridgeRefusal::Host { .. }) => "Host refused",
-                            Refused(_) => "Untrusted network",
-                            OlderDaemon { .. } | OlderRho => "Update rho",
-                            NewerDaemon => "Update app",
-                            Stopped => "Stopped",
-                            _ => "Unreachable",
-                        };
+                        let reason = failure_reason(failure);
                         format!("{name} · {reason}")
                     }
                 };

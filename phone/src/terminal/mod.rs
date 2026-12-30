@@ -78,13 +78,17 @@ pub(crate) fn page(
         });
     };
     let open = move || start(Start::New);
-    let disconnected = move || {
-        live.is_some_and(|live| {
+    let connection = move || {
+        use rho_mobile_core::ConnectionState;
+        live.and_then(|live| {
             live.machines().with(|machines| {
-                machines.iter().any(|m| {
-                    m.saved.id == machine.get()
-                        && m.state != rho_mobile_core::ConnectionState::Connected
-                })
+                match &machines.iter().find(|m| m.saved.id == machine.get())?.state {
+                    ConnectionState::Connected => None,
+                    ConnectionState::Failed { failure } => {
+                        Some(crate::rows::failure_reason(failure))
+                    }
+                    _ => Some("Connection lost"),
+                }
             })
         })
     };
@@ -134,7 +138,7 @@ pub(crate) fn page(
                 .child(dynamic(move || {
                     selected
                         .get()
-                        .map(|shell| untracked(|| terminal(shell, disconnected, available, open)))
+                        .map(|shell| untracked(|| terminal(shell, connection, available, open)))
                 })),
         )
         .child(dynamic(move || {
@@ -332,7 +336,7 @@ fn watch_end(shell: Arc<Terminal>) -> Signal<bool> {
 
 fn terminal(
     shell: Arc<Terminal>,
-    disconnected: impl Fn() -> bool + Copy + 'static,
+    connection: impl Fn() -> Option<&'static str> + Copy + 'static,
     available: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
@@ -340,10 +344,11 @@ fn terminal(
     let focused = signal(false);
     let preedit = signal(String::new());
     let ended = watch_end(shell.clone());
+    let attached = signal(false);
     view()
         .key(format!("terminal-{}", shell.number()))
         .flex_1()
-        .child(grid::screen(shell.clone(), focused, preedit))
+        .child(grid::screen(shell.clone(), focused, preedit, attached))
         .child(
             when(ended, move || {
                 view()
@@ -364,8 +369,9 @@ fn terminal(
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ink),
                             )
-                            .child(when(disconnected, || {
-                                text("Connection lost").text_size(SMALL).text_color(quiet)
+                            .child(dynamic(move || {
+                                connection()
+                                    .map(|message| text(message).text_size(SMALL).text_color(quiet))
                             })),
                     )
                     .child(
@@ -387,7 +393,9 @@ fn terminal(
                             ),
                     )
             })
-            .otherwise(move || keys::keyboard(shell.clone(), focused, preedit)),
+            .otherwise(move || {
+                keys::keyboard(shell.clone(), focused, preedit, attached, connection)
+            }),
         )
 }
 
@@ -626,17 +634,114 @@ mod tests {
     use crate::tests::phone;
     use rho_mobile_core::FakeMachine;
 
-    /// At capacity, ending another shell must free a slot without losing the active one.
-    #[test]
-    fn kept_shell_limit_allows_closing_a_background_shell() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
+    fn open(desk: &FakeMachine) -> Result<nsh_testing::Headless, String> {
         desk.save_pictures_session("atlas", "Chart routes");
-        let mut app = phone(&desk, None);
+        let mut app = phone(desk, None);
         app.wait_for("label:Chart routes")?;
         app.press("label:Chart routes")?;
         app.wait_for("id:terminal")?;
         app.press("id:terminal")?;
         app.wait_for("id:terminal-grid")?;
+        Ok(app)
+    }
+
+    /// Clearing the selection must not cancel the clipboard write.
+    #[test]
+    fn copy_survives_dismissing_the_selection() -> Result<(), String> {
+        use nsh_core::prelude::{point, px};
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        desk.shells().print_shell("shell-1", b"pears");
+        app.long_press_at("id:terminal-grid", point(px(32.), px(24.)))?;
+        app.wait_for("text:Copy")?;
+        app.press("text:Copy")?;
+        app.wait_until("copied", std::time::Duration::from_secs(5), |screen| {
+            screen.clipboard() == Some("pears") && screen.matches("text:Copy") == Ok(false)
+        })
+    }
+
+    /// A listed shell has no input until selected, even on a healthy link.
+    #[test]
+    fn waiting_for_a_kept_shell_is_not_a_connection_loss() -> Result<(), String> {
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Root};
+        use rho_mobile_core::Client;
+
+        #[component]
+        fn Waiting() -> impl IntoElement {
+            let desk = FakeMachine::start_kept();
+            desk.save_pictures_session("atlas", "Chart routes");
+            let shell = signal_with(None, SignalEquals::Never);
+            spawn(async move {
+                let connect = async || {
+                    let client = Client::new();
+                    client.connect(&desk.machine("desk".into())).unwrap();
+                    while !client.can_open_terminal("desk", "atlas") {
+                        client.next_event().await;
+                    }
+                    client
+                };
+                connect()
+                    .await
+                    .open_terminal("desk", "atlas", (80, 15))
+                    .await
+                    .unwrap();
+                let client = connect().await;
+                shell.set(
+                    client
+                        .machine_terminals("desk", "atlas")
+                        .await
+                        .unwrap()
+                        .pop(),
+                );
+                stored((client, desk));
+            });
+            dynamic(move || {
+                shell
+                    .get()
+                    .map(|shell| super::terminal(shell, || None, || false, || {}))
+            })
+        }
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<Waiting>())).unwrap();
+        app.wait_for("id:terminal-grid")?;
+        assert!(!app.screen().matches("text:Connection lost")?);
+        Ok(())
+    }
+
+    /// A dropped link must take the keys away without losing focus or ending the shell.
+    #[test]
+    fn kept_shell_recovers_with_the_keyboard_open() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        app.press("id:terminal-grid")?;
+        app.wait_for("id:terminal-keys")?;
+        let fake = desk.shells();
+        use nsh_core::platform::Lifecycle;
+        fake.turn_away(1);
+        fake.crash();
+        app.wait_for("text:Unreachable")?;
+        assert!(!app.screen().matches("id:terminal-keys")?);
+        app.press_char("x")?;
+        app.compose("id:terminal-input", "discard")?;
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+        app.wait_for("id:terminal-keys")?;
+        assert!(!app.screen().matches("text:Unreachable")?);
+        app.press_key("Enter")?;
+        app.press_char("y")?;
+        crate::tests::wait_for_machine(&mut app, "input after reconnect", || {
+            fake.shell_input("shell-1") == b"y"
+        });
+        fake.exit_shell("shell-1");
+        app.wait_for("id:new-shell")
+    }
+
+    /// At capacity, ending another shell must free a slot without losing the active one.
+    #[test]
+    fn kept_shell_limit_allows_closing_a_background_shell() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
         let timeout = std::time::Duration::from_secs(5);
         let ready = |screen: &nsh_testing::Screen| {
             screen.matches("id:done") == Ok(false) && screen.enabled("id:terminals") == Ok(true)

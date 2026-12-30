@@ -35,7 +35,7 @@ pub struct Terminal {
     id: Option<String>,
     opened_at: Option<u64>,
     program: Mutex<Option<String>>,
-    input: Mutex<Option<ShellInput>>,
+    input: Mutex<Option<Arc<ShellInput>>>,
     replies: Arc<Mutex<Option<ShellInput>>>,
     stop_reader: std::sync::OnceLock<tokio::sync::Notify>,
     control: Mutex<Option<ShellControl>>,
@@ -210,7 +210,7 @@ impl Client {
                     .as_secs(),
             );
         }
-        *lock(&terminal.input) = Some(shell.input.clone());
+        *lock(&terminal.input) = Some(Arc::new(shell.input.clone()));
         let terminal = Arc::new(terminal);
         self.start_reader(&terminal, Some((shell, lease)));
         Ok(terminal)
@@ -332,11 +332,16 @@ impl Terminal {
         self.number
     }
     fn end(&self) {
+        lock(&self.input).take();
         lock(&self.control).take();
         self.finished.send_replace(true);
         self.changed.send_replace(());
     }
-    /// Whether the shell has closed or lost its connection.
+    /// A kept shell can lose input without ending. See [`Self::changes`].
+    pub fn attached(&self) -> bool {
+        lock(&self.input).is_some()
+    }
+    /// Whether the last output has been read and no new attachment will follow.
     pub fn ended(&self) -> bool {
         (self.exited && self.stop_reader.get().is_none()) || *self.finished.borrow()
     }
@@ -452,11 +457,24 @@ impl Terminal {
             self.write(&report.repeat(count));
         }
     }
+    /// Pin delayed input (a paste confirmation or held key) to this attachment.
+    pub fn writer(self: &Arc<Self>) -> Option<impl Fn(&[u8]) + use<>> {
+        let terminal = Arc::clone(self);
+        let input = Arc::downgrade(lock(&self.input).as_ref()?);
+        Some(move |bytes: &[u8]| {
+            if let Some(input) = input.upgrade() {
+                terminal.send(&input, bytes);
+            }
+        })
+    }
     /// Send a key to this shell, never a replacement.
     pub fn write(&self, bytes: &[u8]) {
         if let Some(input) = lock(&self.input).as_ref() {
-            input.write(bytes);
+            self.send(input, bytes);
         }
+    }
+    fn send(&self, input: &ShellInput, bytes: &[u8]) {
+        input.write(bytes);
         if let Ok(mut screen) = self.screen.try_lock() {
             if screen.grid().display_offset() != 0 {
                 screen.scroll_display(Scroll::Bottom);

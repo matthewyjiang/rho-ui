@@ -21,6 +21,8 @@ pub(super) fn keyboard(
     shell: Arc<Terminal>,
     focused: Signal<bool>,
     preedit: Signal<String>,
+    attached: Signal<bool>,
+    connection: impl Fn() -> Option<&'static str> + Copy + 'static,
 ) -> impl IntoElement {
     let keys = Keys {
         shell: stored(shell),
@@ -28,6 +30,13 @@ pub(super) fn keyboard(
         composing: signal(false),
     };
     let editor = element_ref();
+    let composition = stored(None);
+    effect(move || {
+        if !attached.get() {
+            keys.ctrl.set(false);
+            preedit.set(String::new());
+        }
+    });
     let value = signal(String::new());
     effect(move || {
         if focused.get() {
@@ -70,16 +79,32 @@ pub(super) fn keyboard(
                 .on_focus(move || focused.set(true))
                 .on_blur(move || focused.set(false))
                 .on_composition_change(move |edit: &Composition| {
+                    if edit.composing && !keys.composing.get_untracked() {
+                        composition.replace(keys.shell.get().writer());
+                    } else if !edit.composing {
+                        composition.replace(None);
+                    }
                     keys.composing.set(edit.composing);
-                    preedit.set(edit.text.clone());
+                    if attached.get_untracked() {
+                        preedit.set(edit.text.clone());
+                    }
                 })
                 // NSH reports a commit before composition ends. KeyPress, by
                 // contrast, also sees the individual edits of the marked text.
                 .value(value)
                 .on_change(move |text: &str| {
                     value.with_untracked(|previous| {
-                        if !previous.starts_with(text) {
-                            keys.type_text(text.strip_prefix(previous).unwrap_or(text));
+                        if attached.get_untracked() && !previous.starts_with(text) {
+                            let typed = text.strip_prefix(previous).unwrap_or(text);
+                            if keys.composing.get_untracked() {
+                                composition.with(|writer| {
+                                    if let Some(write) = writer.as_ref() {
+                                        keys.type_text(typed, write);
+                                    }
+                                });
+                            } else {
+                                keys.type_text(typed, |bytes| keys.shell.get().write(bytes));
+                            }
                         }
                     });
                     value.set(text.to_owned());
@@ -93,11 +118,32 @@ pub(super) fn keyboard(
                 .paste_behavior(PasteBehavior::Report)
                 .paste_max_size(0)
                 .on_paste(move |event: &PasteEvent| {
-                    let text = event.text.clone();
-                    spawn(async move { keys.paste(text).await });
+                    keys.paste(std::future::ready(event.text.clone()));
                 }),
         )
-        .child(when(move || focused.get(), move || keys.row()))
+        .child(when(
+            move || focused.get() && attached.get(),
+            move || keys.row(),
+        ))
+        .child(dynamic(move || {
+            if attached.get() {
+                return None;
+            }
+            let Some(message) = connection() else {
+                return focused.get().then(|| view().h(px(48.)));
+            };
+            let notice = view()
+                .h(px(48.))
+                .bg(chrome)
+                .items_center()
+                .justify_center()
+                .child(text(message).text_size(BODY).text_color(ink));
+            Some(if focused.get() {
+                notice
+            } else {
+                notice.absolute().bottom_0().left_0().right_0()
+            })
+        }))
 }
 
 impl Keys {
@@ -108,9 +154,9 @@ impl Keys {
         }
     }
 
-    fn type_text(self, text: &str) {
+    fn type_text(self, text: &str, write: impl Fn(&[u8])) {
         if !self.ctrl.get_untracked() {
-            self.shell.get().write(text.as_bytes());
+            write(text.as_bytes());
             return;
         }
         self.ctrl.set(false);
@@ -121,48 +167,58 @@ impl Keys {
             b'?' => 0x7f,
             other => other,
         };
-        self.shell.get().write(&bytes);
+        write(&bytes);
     }
 
-    async fn paste(self, text: String) {
-        if text.is_empty() || self.composing.get_untracked() {
+    fn paste(self, text: impl Future<Output = String> + 'static) {
+        let Some(write) = self.shell.get().writer() else {
             return;
-        }
-        let shell = self.shell.get();
-        let bracketed = shell.bracketed_paste();
-        if text.contains(['\r', '\n']) && !bracketed {
-            let answer = alert_dialog()
-                .title("Paste multiple lines?")
-                .description("This may run commands immediately.")
-                .cancel("cancel", "Cancel")
-                .action("paste", "Paste")
-                .show()
-                .await;
-            if !answer.is_ok_and(|r| r.action.as_deref() == Some("paste")) {
+        };
+        spawn(async move {
+            let text = text.await;
+            if text.is_empty() || self.composing.get_untracked() {
                 return;
             }
-        }
-        self.ctrl.set(false);
-        if bracketed {
-            shell.write(
-                format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes(),
-            );
-        } else {
-            shell.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-        }
+            let shell = self.shell.get();
+            let bracketed = shell.bracketed_paste();
+            if text.contains(['\r', '\n']) && !bracketed {
+                let answer = alert_dialog()
+                    .title("Paste multiple lines?")
+                    .description("This may run commands immediately.")
+                    .cancel("cancel", "Cancel")
+                    .action("paste", "Paste")
+                    .show()
+                    .await;
+                if !answer.is_ok_and(|r| r.action.as_deref() == Some("paste")) {
+                    return;
+                }
+            }
+            self.ctrl.set(false);
+            if bracketed {
+                write(
+                    format!("\x1b[200~{}\x1b[201~", text.replace(['\x1b', '\x03'], "")).as_bytes(),
+                );
+            } else {
+                write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+            }
+        });
     }
 
     fn arrow(self, code: u8, modifier: Option<u8>) {
+        self.arrow_to(code, modifier, |bytes| self.send(bytes));
+    }
+
+    fn arrow_to(self, code: u8, modifier: Option<u8>, send: impl Fn(&[u8])) {
         let modifier = modifier.or_else(|| self.ctrl.get_untracked().then_some(b'5'));
         if let Some(modifier) = modifier {
-            self.send(&[0x1b, b'[', b'1', b';', modifier, code]);
+            send(&[0x1b, b'[', b'1', b';', modifier, code]);
         } else {
             let prefix = if self.shell.get().application_cursor() {
                 b'O'
             } else {
                 b'['
             };
-            self.send(&[0x1b, prefix, code]);
+            send(&[0x1b, prefix, code]);
         }
     }
 
@@ -264,7 +320,7 @@ impl Keys {
                 .justify_center()
                 .accessibility_label("Paste")
                 .on_press(move || {
-                    spawn(async move { self.paste(clipboard_text().await).await });
+                    self.paste(clipboard_text());
                 })
                 .child(
                     image(asset!("icons/clip.svg"))
@@ -285,6 +341,9 @@ impl Keys {
             .accessibility_label(name)
             .on_press_down(move || {
                 pressed.replace(true);
+                let Some(write) = self.shell.get().writer() else {
+                    return;
+                };
                 self.arrow(code, None);
                 if let Some(task) = repeat.replace(None) {
                     task.cancel();
@@ -293,7 +352,9 @@ impl Keys {
                     // Match NSH's hardware repeat on iOS.
                     timer(Duration::from_millis(400)).await;
                     loop {
-                        self.arrow(code, None);
+                        if !self.composing.get_untracked() {
+                            self.arrow_to(code, None, &write);
+                        }
                         timer(Duration::from_millis(100)).await;
                     }
                 })));
