@@ -626,7 +626,7 @@ fn discord(
 mod tests {
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
+    use nsh_testing::{DragOptions, Headless};
     use rho_mobile_core::{
         BotChat, BotChatRow, Client, Composing, SessionTimeline, SessionWriter, TimelineRow,
         TurnState,
@@ -852,6 +852,88 @@ mod tests {
             "label:You reacted with 👍",
             std::time::Duration::from_secs(5),
         )
+    }
+
+    /// Holding any part of a message presses in all of it, and lets go when
+    /// the menu opens or the finger lifts. A picture and a quote also take
+    /// taps, so the bubble around them hears nothing of the hold itself.
+    #[test]
+    fn a_held_message_presses_in_until_its_menu_opens() -> Result<(), String> {
+        use std::{sync::Mutex, time::Duration};
+        let desk = rho_mobile_core::FakeMachine::picture_chat();
+        desk.post("atlas", "![Map](plot.png)");
+        desk.post("atlas", "Map ready");
+        let mut app = crate::tests::phone(&desk, None);
+        let scales = Arc::new(Mutex::new(Vec::new()));
+        let seen = scales.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let nsh_core::MountItem::ViewStyle { id, style } = item {
+                    seen.lock().unwrap().extend(
+                        style
+                            .transform
+                            .ops()
+                            .iter()
+                            .filter(|op| op.kind == nsh_core::TransformKind::Scale)
+                            .map(|op| (*id, op.value)),
+                    );
+                }
+            }
+        });
+        // Other bubbles fade behind the menu: follow the one that was pressed.
+        let moves = move || {
+            let mut all = std::mem::take(&mut *scales.lock().unwrap());
+            let pressed = all.first().map(|(id, _)| *id);
+            all.retain(|(id, _)| Some(*id) == pressed);
+            all.dedup();
+            all.into_iter().map(|(_, scale)| scale).collect::<Vec<_>>()
+        };
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Map ready")?;
+        app.long_press("text:Map ready")?;
+        app.press("text:Reply")?;
+        app.type_text("id:composer", "Thanks")?;
+        app.press("id:send")?;
+        app.wait_for("label:Atlas Map ready")?;
+        app.wait_for("id:markdown-picture")?;
+        for (part, held, menu) in [
+            ("label:Map", 300, false),
+            ("label:Map", 600, true),
+            ("text:Map ready >> nth=0", 600, true),
+            ("label:Atlas Map ready", 600, true),
+        ] {
+            moves();
+            let hold = DragOptions::default().hold(Duration::from_millis(held));
+            app.drag_and_hold(part, point(px(0.), px(0.)), hold)?;
+            if menu {
+                app.wait_for("text:Copy message ID")?;
+                assert_eq!(moves(), [0.96, 1.], "{part}, finger still down");
+            }
+            app.drop_held()?;
+            app.wait(Duration::from_millis(100))?;
+            if menu {
+                app.press("text:Copy message ID")?;
+            } else {
+                assert_eq!(moves(), [0.96, 1.], "{part}, lifted early");
+            }
+        }
+        Ok(())
+    }
+
+    /// A picture's name would hide the reason it didn't load from VoiceOver.
+    #[test]
+    fn a_failed_picture_is_read_by_its_error() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::picture_chat();
+        desk.post("atlas", "![Map](plot.png)");
+        desk.post("atlas", "![Chart lost](lost.png)");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Chart lost")?;
+        app.wait_for("label:Map")?;
+        assert!(!app.screen().matches("label:Chart lost")?);
+        Ok(())
     }
 
     #[test]

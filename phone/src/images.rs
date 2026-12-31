@@ -108,16 +108,48 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
     let mark = use_context::<crate::bot_chat::PictureMark>();
     let first = std::cell::Cell::new(mark);
+    let show = move |src: &str| {
+        let Some(loaded) = previews.with(|map| map.get(src).copied()) else {
+            return;
+        };
+        match loaded.get_untracked() {
+            Some(Err(ImageError::Unread { .. })) => loaded.set(None),
+            Some(Ok(_)) => {
+                dismiss_keyboard();
+                gallery.shown.set(Some(picture(src)));
+            }
+            None | Some(Err(ImageError::Refused { .. })) => (),
+        }
+    };
     doc.render_image(
         move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
             let mark = first.take();
+            let alt = if item.alt.is_empty() {
+                "Image".to_owned()
+            } else {
+                item.alt.clone()
+            };
             let frame = view()
-                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
+                .when_some(hold, |v, hold| {
+                    // TextView would take the tap, and with it the press. It
+                    // still names and focuses a linked picture, no other.
+                    let (src, link) = (item.src.clone(), context.link.clone());
+                    v.focusable(link.is_none())
+                        .when(link.is_none(), |v| v.role(AccessibilityRole::ImageButton))
+                        .on_press_down(move || hold.press(true))
+                        .on_press_up(move || hold.press(false))
+                        .on_long_press(move || hold.show())
+                        .on_press(move || match &link {
+                            Some(link) => crate::transcript::open_link(&link.url),
+                            None => show(&src),
+                        })
+                })
                 .w(px(290.))
                 .max_w_full()
                 .items_center()
                 .justify_center();
             let unlinked = context.link.is_none();
+            let named = hold.is_some() && unlinked;
             let src = item.src.clone();
             if src.starts_with("https://")
                 || src.starts_with("http://")
@@ -125,11 +157,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             {
                 let fallback = signal(false);
                 let aspect = mark.map(|_| signal(None));
-                let alt = if item.alt.is_empty() {
-                    "Image".to_owned()
-                } else {
-                    item.alt.clone()
-                };
+                let frame = frame.when(named, |v| v.label(alt.clone()));
                 let frame = frame.child(dynamic(move || {
                     if fallback.get() {
                         return text(alt.clone()).text_color(quiet).into_element();
@@ -155,11 +183,6 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     })
                     .into_element();
             }
-            let caption = if item.alt.is_empty() {
-                "Image".to_owned()
-            } else {
-                item.alt.clone()
-            };
             let loaded = previews.with(|map| {
                 *map.entry(src.clone()).or_insert_with(|| {
                     owner.run(|| preview(gallery, picture(&src), entry.is_some()))
@@ -179,7 +202,15 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     _ => px(174.),
                 })
             });
+            let name = alt.clone();
             frame
+                .when(named, |v| {
+                    // VoiceOver reads a failed picture's own text, with the error.
+                    v.optional_label(move || {
+                        let failed = loaded.with(|p| matches!(p, Some(Err(_))));
+                        (!failed).then(|| name.clone().into())
+                    })
+                })
                 .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
@@ -190,7 +221,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         .into_element(),
                     Some(Err(error)) => view()
                         .items_center()
-                        .child(text(caption.clone()).text_size(SMALL))
+                        .child(text(alt.clone()).text_size(SMALL))
                         .child(
                             text(match error {
                                 ImageError::Unread { message } if unlinked => {
@@ -211,20 +242,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 .into_element()
         },
     )
-    .on_image_press(move |item: &Image| {
-        // TextView owns the hit target and routes linked images to on_link_press.
-        let Some(loaded) = previews.with(|map| map.get(&item.src).copied()) else {
-            return;
-        };
-        match loaded.get_untracked() {
-            Some(Err(ImageError::Unread { .. })) => loaded.set(None),
-            Some(Ok(_)) => {
-                dismiss_keyboard();
-                gallery.shown.set(Some(picture(&item.src)));
-            }
-            None | Some(Err(ImageError::Refused { .. })) => (),
-        }
-    })
+    .on_image_press(move |item: &Image| show(&item.src))
 }
 
 pub(crate) fn showing() -> impl Fn() -> bool + Copy {
@@ -410,6 +428,10 @@ fn pixels(
                 .on_press(move || {
                     dismiss_keyboard();
                     gallery.shown.set(Some(show.clone()));
+                })
+                .when_some(hold, |tile, hold| {
+                    tile.on_press_down(move || hold.press(true))
+                        .on_press_up(move || hold.press(false))
                 });
             let frame = if count == 1 || aspect < 1.0 {
                 view()

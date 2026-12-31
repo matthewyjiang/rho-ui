@@ -123,6 +123,8 @@ pub(super) fn sent(
                 search.find(about.message.clone());
             }
         })
+        .on_press_down(move || hold.press(true))
+        .on_press_up(move || hold.press(false))
         .on_long_press(move || hold.show())
         .child(preview.line(13., 18., 2));
     let frame = chat_frame(true)
