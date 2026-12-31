@@ -416,6 +416,8 @@ fn session(
         .as_ref()
         .filter(|mark| has_agents && matches!(mark.kind, MarkKind::NeedsYou | MarkKind::Asking));
     let machine = asset!("rows/laptop.svg");
+    let project = !record.project_names.is_empty();
+    let badge_width = (has_agents && !stacked).then(|| signal(px(0.)));
     let mut row = row
         .min_h(px(60.))
         .py(px(8.))
@@ -445,8 +447,9 @@ fn session(
                 .flex_row()
                 .items_center()
                 .gap(px(7.))
+                .pr(move || badge_width.map_or(px(0.), |width| width.get()))
                 .children(mark)
-                .children((!record.project_names.is_empty()).then(|| {
+                .children(project.then(|| {
                     text(record.project_names)
                         .max_w(relative(1. / 3.))
                         .text_size(SMALL)
@@ -460,7 +463,7 @@ fn session(
                         .flex_row()
                         .items_center()
                         .gap(PART)
-                        .pl(px(3.))
+                        .pl(if project { px(3.) } else { px(0.) })
                         .child(
                             image(machine)
                                 .flex_shrink_0()
@@ -482,14 +485,18 @@ fn session(
                 ),
         );
     if let Some(badge) = badge {
-        if stacked {
+        let Some(width) = badge_width else {
             return view().child(row).child(badge.pl_4());
-        }
-        // Center on the metadata line, leaving the entire trailing column tappable.
-        return view()
-            .flex_row()
-            .child(row.flex_1())
-            .child(badge.pt(px(22.) * font_scale() + px(2.)));
+        };
+        // Only metadata gives up space. The transparent top of the target can span the title.
+        let target = view()
+            .absolute()
+            .right(px(0.))
+            .top(px(0.))
+            .bottom(px(0.))
+            .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+            .child(badge.flex_1().pt(px(22.) * font_scale() + px(2.)));
+        return view().child(row).child(target);
     }
     if stacked {
         row = row.child(home_status(record.status.as_ref(), record.updated, now));
@@ -598,7 +605,7 @@ fn project_tile(home: bool, name: &str, art: Option<ImageSrc>) -> impl IntoEleme
 pub(crate) enum StatusPlace {
     Standard,
     Home,
-    BesideTitleInfo,
+    Agents,
 }
 
 pub(crate) fn status(
@@ -659,7 +666,7 @@ fn mark_view(kind: MarkKind, label: String, place: StatusPlace) -> impl IntoElem
         Watching | CiUnknown | Draft | Open => (Some(asset!("rows/info.svg")), quiet()),
         Idle => (None, quiet()),
     };
-    let glyph = glyph.filter(|_| !(place == StatusPlace::BesideTitleInfo && kind == NeedsYou));
+    let glyph = glyph.filter(|_| place != StatusPlace::Agents);
     let label = text(label).text_size(SMALL).text_color(color);
     view()
         .flex_row()

@@ -127,12 +127,12 @@ pub fn activity(
             },
         ));
     } else {
-        let place = if matches!(row.bot, Some(rho_mobile_core::ListBotKind::Chat { .. })) {
-            rows::StatusPlace::Home
-        } else {
-            rows::StatusPlace::BesideTitleInfo
-        };
-        badge = badge.child(rows::state(row.status.as_ref(), row.updated, now, place));
+        badge = badge.child(rows::state(
+            row.status.as_ref(),
+            row.updated,
+            now,
+            rows::StatusPlace::Agents,
+        ));
     }
     Some(badge)
 }
