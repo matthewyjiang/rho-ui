@@ -151,7 +151,10 @@ fn compare_and_refresh_selection() {
         ui.label("limits-local-1-0").as_deref(),
         Some("Weekly: 0% left")
     );
-    assert_eq!(ui.fake().limits_reads()[2..], [refresh.clone()]);
+    assert_eq!(
+        ui.fake().limits_reads()[2..],
+        std::slice::from_ref(&refresh)
+    );
     assert_eq!(remote.limits_reads()[2..], [refresh.clone(), refresh]);
     remote.answer_limits(Vec::new());
     remote.restart();
@@ -171,6 +174,24 @@ fn compare_and_refresh_selection() {
         app.sidebar_search(cx).is_focused(window)
     });
     ui.shot("return");
+}
+
+/// A provider whose reading fails as the page opens keeps its last one, and
+/// takes no other provider's with it.
+#[test]
+fn a_failed_reading_leaves_the_others() {
+    let mut ui = Harness::start("limits-failed", Script::default());
+    let codex = section("codex", "Codex", Some(64.));
+    ui.fake().refuse_limit(codex.id.clone());
+    ui.fake()
+        .answer_limits(vec![codex, section("claude", "Claude Code", Some(24.))]);
+    ui.click("open-limits");
+    wait_for_readings(&mut ui);
+    let failed = ui.label("source-limits-local-0").expect("a failure");
+    assert!(failed.contains("Refresh failed"), "{failed}");
+    for (row, left) in [("limits-local-0-0", 64), ("limits-local-1-0", 24)] {
+        assert_eq!(ui.label(row), Some(format!("Weekly: {left}% left")));
+    }
 }
 
 /// What was read hours ago, or before its window reset, doesn't pass for

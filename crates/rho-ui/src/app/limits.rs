@@ -230,10 +230,13 @@ impl RhoApp {
         Rc::ptr_eq(binding, &reading.binding).then_some(&mut reading.state)
     }
 
-    // None while any machine is busy, even one outside the current filter.
+    // None while a machine of the current filter is busy.
     fn refresh_targets(&self, visit: &Limits, cx: &App) -> Option<Vec<u64>> {
         let mut targets = Vec::new();
         for machine in self.machines.read(cx).iter() {
+            if !visit.includes(&machine.id) {
+                continue;
+            }
             let Some(reading) = visit.readings.get(&machine.id) else {
                 continue;
             };
@@ -243,7 +246,7 @@ impl RhoApp {
             if sources.iter().any(|s| s.refresh.is_some()) {
                 return None;
             }
-            if visit.includes(&machine.id) && self.current_binding(&reading.binding, cx) {
+            if self.current_binding(&reading.binding, cx) {
                 targets.extend(
                     sources
                         .iter()
@@ -296,7 +299,13 @@ impl Source {
                     Ok(None) => {
                         sources.remove(index);
                     }
-                    Err(error) => *state = State::Failed(error),
+                    // One provider's trouble says nothing of the others.
+                    Err(LimitsError::Unavailable) => {
+                        sources[index] = Source::new(row.unavailable());
+                    }
+                    Err(error @ (LimitsError::Unsupported | LimitsError::Denied)) => {
+                        *state = State::Failed(error);
+                    }
                 }
                 cx.notify();
             });

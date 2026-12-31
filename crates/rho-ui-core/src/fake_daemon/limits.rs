@@ -1,12 +1,15 @@
 //! Scripted answers, captured at request time so a test can hold an old reading.
 
-use rho_protocol::{ErrorCode, LimitsReadParams, LimitsReadResponse, LimitsSection, RpcError};
+use rho_protocol::{
+    ErrorCode, LimitsReadParams, LimitsReadResponse, LimitsSection, LimitsSectionId, RpcError,
+};
 
 use super::FakeDaemon;
 
 #[derive(Debug, Default)]
 pub(super) struct Limits {
-    pub(super) reads: Vec<LimitsReadParams>,
+    pub(super) refused: Option<LimitsSectionId>,
+    reads: Vec<LimitsReadParams>,
     pub(super) answer: Option<Vec<LimitsSection>>,
 }
 
@@ -15,6 +18,11 @@ impl FakeDaemon {
     /// predates limits; an empty list removes access to all sections.
     pub fn answer_limits(&self, sections: Vec<LimitsSection>) {
         self.service.lock().limits.answer = Some(sections);
+    }
+
+    /// Fails each refresh of the section `id`.
+    pub fn refuse_limit(&self, id: LimitsSectionId) {
+        self.service.lock().limits.refused = Some(id);
     }
 
     /// All limits requests so far, including held ones.
@@ -30,6 +38,9 @@ impl Limits {
     ) -> Result<LimitsReadResponse, RpcError> {
         let refresh = params.refresh.clone();
         self.reads.push(params);
+        if refresh.is_some() && refresh == self.refused {
+            return Err(RpcError::new(ErrorCode::InternalError, "refused"));
+        }
         self.answer
             .clone()
             .map(|mut sections| {
