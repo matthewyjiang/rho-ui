@@ -301,13 +301,17 @@ impl Open {
 
     pub(crate) fn edit(self, text: &str) {
         self.attachments.missing.set(false);
+        self.save_edit(text);
+        self.draft.set(text.to_owned());
+    }
+
+    fn save_edit(self, text: &str) {
         self.file_send.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
             self.retry.set(None);
         }
         self.save(text);
-        self.draft.set(text.to_owned());
     }
 
     fn save(self, text: &str) {
@@ -318,6 +322,7 @@ impl Open {
         }
         let target = crate::saved::BoxId::Session { machine, session };
         let kept = self.sending.with(Option::is_some);
+        let attached = self.attachments.missing.get() || !self.attachments.is_empty();
         let saved = if let Some(send) = self.retry.get()
             && let Some(later) = send.receipt(kept, text)
         {
@@ -326,9 +331,9 @@ impl Open {
             } else {
                 None
             };
-            target.sending(&send, later, !self.attachments.is_empty(), reply)
+            target.sending(&send, later, attached, reply)
         } else {
-            target.save(text, !self.attachments.is_empty(), self.reply.get())
+            target.save(text, attached, self.reply.get())
         };
         if saved.is_err() {
             self.error.set("Couldn’t save draft".into());
@@ -359,11 +364,11 @@ impl Open {
     }
 
     pub(crate) fn edit_reply(self, reply: Option<Reply>) -> bool {
-        if !self.writable() || self.editor_locked() {
+        if !self.writable() || self.editor_locked() || self.delivery_unconfirmed() {
             return false;
         }
         self.reply.set(reply);
-        self.edit(&self.draft.get_untracked());
+        self.save_edit(&self.draft.get_untracked());
         true
     }
 
@@ -374,6 +379,20 @@ impl Open {
                     .retry
                     .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
     }
+
+    fn delivery_unconfirmed(self) -> bool {
+        if !self.untouched.get() {
+            return false;
+        }
+        let (machine, session) = self.target.get();
+        if (crate::saved::BoxId::Session { machine, session }).unconfirmed() {
+            self.error
+                .set("Delivery unconfirmed. Edit the draft to send again.".into());
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
             return;
@@ -386,16 +405,7 @@ impl Open {
         let client = self.client.get();
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
-        if !stop
-            && self.untouched.get()
-            && (crate::saved::BoxId::Session {
-                machine: m.clone(),
-                session: id.clone(),
-            })
-            .unconfirmed()
-        {
-            self.error
-                .set("Delivery unconfirmed. Edit the draft to send again.".into());
+        if !stop && self.delivery_unconfirmed() {
             return;
         }
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
@@ -642,6 +652,7 @@ impl Open {
                         self.sending.set(None);
                         self.retry.set(None);
                         self.reply.set(None);
+                        self.attachments.missing.set(false);
                         self.save("");
                         self.draft.set(String::new());
                         "Session deleted".into()

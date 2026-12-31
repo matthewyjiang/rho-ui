@@ -78,6 +78,13 @@ fn reading_after_a_restart_is_private_to_the_pairing_and_tolerates_damage() {
     assert!(restart().text(&BoxId::New).is_empty());
 }
 
+fn reply(id: &str) -> Reply {
+    serde_json::from_value(serde_json::json!({
+        "machine": "desk", "session": "atlas",
+        "about": {"message": {"kind": "tool_call", "id": id}, "author": "bot", "text": id, "act": {"kind": "reply"}}
+    })).unwrap()
+}
+
 fn target() -> BoxId {
     BoxId::Session {
         machine: "desk".into(),
@@ -384,12 +391,6 @@ fn restart_and_receipt_keep_the_right_quote() {
     let path = dir.path().join("drafts");
     let restart = || Store::open(path.clone());
     fs::write(&path, br#"[{"target":"New","text":"earlier"}]"#).unwrap();
-    let reply = |id: &str| -> Reply {
-        serde_json::from_value(serde_json::json!({
-            "machine": "desk", "session": "atlas",
-            "about": {"message": {"kind": "tool_call", "id": id}, "author": "bot", "text": id, "act": {"kind": "reply"}}
-        })).unwrap()
-    };
     let mut send = sent("sent", &PromptKey::new());
     send.reply = Some(reply("original"));
     let later = reply("later");
@@ -420,4 +421,50 @@ fn restart_and_receipt_keep_the_right_quote() {
         restart().restore(&target()),
         ("sent".into(), true, send.reply)
     );
+}
+
+#[test]
+fn cancelling_a_restored_quote_keeps_the_missing_attachment_warning() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use std::sync::Arc;
+
+    #[component]
+    fn RestoredReply() -> impl IntoElement {
+        let desk = rho_mobile_core::FakeMachine::picture_chat();
+        let client = Arc::new(Client::new());
+        client.connect(&desk.machine("desk".into())).unwrap();
+        let open = crate::session::Open::new(
+            signal_with(client.clone(), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("drafts");
+        Store::open(file.clone())
+            .write(&target(), "Caption", true, Some(reply("Map")), None)
+            .unwrap();
+        let (text, missing, reply) = Store::open(file).restore(&target());
+        open.draft.set(text);
+        open.attachments.missing.set(missing);
+        open.reply.set(reply);
+        spawn(async move {
+            let _desk = desk;
+            open.attach().await;
+            loop {
+                open.apply(client.next_event().await);
+            }
+        });
+        view().child(when(
+            move || open.writable(),
+            move || crate::composer::extras(open),
+        ))
+    }
+    let mut app = Headless::start(EngineConfig::new(Root::of::<RestoredReply>())).unwrap();
+    let warning = "text:Attachments weren’t restored.";
+    app.wait_for(warning)?;
+    app.press("label:Cancel reply")?;
+    app.wait_for_gone("label:Cancel reply", std::time::Duration::from_secs(5))?;
+    assert!(app.screen().matches(warning)?);
+    Ok(())
 }
