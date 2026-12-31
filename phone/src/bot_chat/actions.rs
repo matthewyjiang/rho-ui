@@ -503,12 +503,16 @@ impl Menu {
                         .text_color(quiet),
                 )
             }));
-        modal().on_cancel(move || self.close()).child(
-            view()
-                .flex_1()
-                .child(view().absolute().size_full().on_press(move || self.close()))
-                .child(panel.child(scroll().max_h(height - px(16.)).child(rows))),
-        )
+        modal()
+            // The panel fades in where it stays.
+            .animation(ModalAnimation::None)
+            .on_cancel(move || self.close())
+            .child(
+                view()
+                    .flex_1()
+                    .child(view().absolute().size_full().on_press(move || self.close()))
+                    .child(panel.child(scroll().max_h(height - px(16.)).child(rows))),
+            )
     }
 
     fn sheet(self, title: &'static str, content: impl IntoElement) -> impl IntoElement {

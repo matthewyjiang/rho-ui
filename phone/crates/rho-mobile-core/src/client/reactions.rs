@@ -80,14 +80,14 @@ impl Sending {
 
 impl LinkState {
     fn actions(&self, session: &str, entry: u32) -> Option<(usize, Actions<'_>)> {
-        let open = self.sessions.get(session)?;
+        let (transcript, session) = self.read(session)?;
         let chat = if self.daemon.as_ref()?.info().prompt_about() {
-            open.transcript.chat_kind()?
+            transcript.chat_kind()?
         } else {
             Chat::Unsupported
         };
-        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
-        let entries = open.transcript.entries(&open.session);
+        let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
+        let entries = transcript.entries(session);
         Some((ix, Actions::new(entries.get(ix)?, chat)?))
     }
 
@@ -137,10 +137,10 @@ impl Client {
     pub fn chat_quote(&self, machine: &str, session: &str, entry: u32) -> Option<PromptAbout> {
         let link = self.inner.machine(machine).ok()?;
         let state = link.state();
-        let open = state.sessions.get(session)?;
-        open.transcript.chat_kind()?;
-        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
-        let Entry::User(message) = open.transcript.entries(&open.session).get(ix)? else {
+        let (transcript, session) = state.read(session)?;
+        transcript.chat_kind()?;
+        let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
+        let Entry::User(message) = transcript.entries(session).get(ix)? else {
             return None;
         };
         rho_ui_core::chat::quote(message.about()).cloned()
@@ -184,7 +184,7 @@ impl Client {
                 message: "Can't react to this message".into(),
             };
             let (ix, actions) = state.actions(session, entry).ok_or_else(unavailable)?;
-            let open = &state.sessions[session];
+            let open = state.sessions.get(session).ok_or_else(unavailable)?;
             let marks = open
                 .transcript
                 .reactions

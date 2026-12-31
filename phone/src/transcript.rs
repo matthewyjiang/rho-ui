@@ -173,8 +173,6 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
         .flex_1()
         .child(messages(open, handle, false, fetch))
         .child(open.surfaces.waiting(open, handle))
-        .child(events::activity(open))
-        .child(crate::bot_chat::activity(open))
         .child(crate::panel(
             open.details,
             "Details",
@@ -616,6 +614,22 @@ fn messages(
         };
         Some(view().items_center().pb(GROUP).child(status))
     }))
+    // Below the last message, not below the list: a turn that starts or ends
+    // then leaves the list its height, and what is on screen in its place.
+    .footer(view().children((!details).then(|| {
+        open.menu
+            .fade(view())
+            .pl(|| safe_area().left + px(16.))
+            .pr(|| safe_area().right + px(16.))
+            .items_center()
+            .child(
+                view()
+                    .w_full()
+                    .max_w(CONTENT_WIDTH)
+                    .child(events::activity(open))
+                    .child(crate::bot_chat::activity(open)),
+            )
+    })))
     .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.height))
     .on_content_size_change(move |size: &Size<Points>| content.set(Some((count(), size.height))))
     // Loading at the start also tells NSH to anchor the reader on a prepend.

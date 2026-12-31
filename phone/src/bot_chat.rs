@@ -21,8 +21,35 @@ fn header(open: Open) -> Option<BotHeader> {
         .with(|t| t.as_ref()?.bot_chat.as_ref()?.header.clone())
 }
 
+/// The header of a bot's private chat as its row in the list has it.
+pub(crate) fn listed_header(row: &rho_mobile_core::ListRow) -> Option<BotHeader> {
+    let Some(rho_mobile_core::ListBotKind::Chat { face, look, .. }) = &row.bot else {
+        return None;
+    };
+    Some(BotHeader {
+        name: row.plain_title.clone(),
+        face: *face,
+        look: look.clone(),
+        channel: None,
+        url: None,
+    })
+}
+
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
-    let info = computed(move || session.and_then(header));
+    let live = use_context::<crate::live::Live>();
+    let info = computed(move || {
+        let open = session?;
+        // The row a chat was opened from can be a stand-in with another id.
+        // One opened from a notification has only its id, and can come before
+        // the list.
+        header(open).or_else(|| open.bot.get()).or_else(|| {
+            let (machine, id) = open.target.get();
+            live?.sessions.with(|list| {
+                let row = (list.rows.iter()).find(|r| r.machine == machine && r.id == id)?;
+                listed_header(row)
+            })
+        })
+    });
     let known = computed(move || info.with(Option::is_some));
     view().flex_1().child(dynamic(move || {
         if !known.get() {
@@ -169,14 +196,8 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
             view()
                 .pb(px(6.))
                 .pt(px(8.))
-                .pl(move || {
-                    safe_area().left
-                        + if what == Activity::Working {
-                            px(12. - 32. / 6.)
-                        } else {
-                            px(16.)
-                        }
-                })
+                // The mascot's picture has room around it to move in.
+                .when(what == Activity::Working, |v| v.ml(px(-4. - 32. / 6.)))
                 .justify_center()
                 .child(indicator(what, move || portrait.get(), shown)),
         )
@@ -980,6 +1001,30 @@ mod tests {
         app.press("label:Pine")?;
         app.wait_for("id:chat-details")?;
         app.wait_for("id:composer")
+    }
+
+    /// A private chat nobody opened yet has only a stand-in in the list, with
+    /// another id than the session that opens.
+    #[test]
+    fn the_header_names_a_bot_before_its_first_chat_loads() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::two_bots();
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Pine")?;
+        desk.hold(rho_mobile_core::Answers::Attaches);
+        app.press("label:Pine")?;
+        app.wait_until(
+            "the chat asked for",
+            std::time::Duration::from_secs(5),
+            |_| desk.waiting(rho_mobile_core::Answers::Attaches),
+        )?;
+        app.wait_until("its face", std::time::Duration::from_secs(5), |screen| {
+            screen.layout_nodes().iter().any(|node| {
+                node.kind == nsh_core::ViewKind::Image && node.bounds.size.width == px(28.)
+            })
+        })?;
+        assert!(!app.screen().matches("id:chat-details")?, "it loaded");
+        desk.release(rho_mobile_core::Answers::Attaches);
+        app.wait_for("id:chat-details")
     }
 
     #[test]

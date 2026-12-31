@@ -654,7 +654,8 @@ fn project_badge(
         project_tile(
             home,
             &name,
-            art.get().map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)),
+            art.get()
+                .map(|(w, h, rgba)| ImageSrc::from(crate::images::still(w, h, &rgba))),
         )
     })
 }

@@ -123,8 +123,6 @@ fn working(turn: RunningTurn) -> AnyElement {
     let timer = set_interval(Duration::from_secs(1), move || time.set(elapsed()));
     cleanup(move || timer.cancel());
     view()
-        .pl(|| safe_area().left + px(16.))
-        .pr(|| safe_area().right + px(16.))
         .min_h(px(44.))
         .flex_row()
         .items_center()

@@ -122,13 +122,12 @@ mod tests {
     #[derive(Clone, PartialEq, Props)]
     struct Launch {
         removed: bool,
+        /// The machine's bot has the chat `atlas`, which doesn't load.
+        bot: bool,
     }
 
-    fn launch(removed: bool) -> Headless {
-        Headless::start(EngineConfig::new(Root::new::<Phone>(move || Launch {
-            removed,
-        })))
-        .unwrap()
+    fn launch(props: Launch) -> Headless {
+        Headless::start(EngineConfig::new(Root::new::<Phone>(move || props.clone()))).unwrap()
     }
 
     fn press(sealed: &SealedPush) -> Option<SealedPush> {
@@ -154,7 +153,7 @@ mod tests {
         let content =
             SurfacePushContent::new(SessionId::new("atlas"), "Release", "Deploy a service");
         let form = seal_surface_push(&public, &content).expect("seal form");
-        if !props.removed {
+        if !props.removed && !props.bot {
             assert!(send.try_send(press(&form)).is_ok());
             let _ = send.force_send(press(&sealed));
         }
@@ -163,8 +162,15 @@ mod tests {
         let other = StaticSecret::from(key_for_other_pairing);
         let other = URL_SAFE_NO_PAD.encode(PublicKey::from(&other).as_bytes());
         let wrong = seal_push(&other, &request).expect("seal for another pairing");
-        let server = FakeMachine::start();
-        server.save_session("atlas", "Release");
+        let server = if props.bot {
+            let server = FakeMachine::picture_chat();
+            server.hold(rho_mobile_core::Answers::Attaches);
+            server
+        } else {
+            let server = FakeMachine::start();
+            server.save_session("atlas", "Release");
+            server
+        };
         server.save_session("survey", "Survey");
         let m = server.machine(if props.removed { "another" } else { "desk" }.into());
         stored(server);
@@ -212,7 +218,7 @@ mod tests {
 
     #[test]
     fn cold_request_then_warm_form_and_unreadable_tap() -> Result<(), String> {
-        let mut app = launch(false);
+        let mut app = launch(Launch::default());
         app.wait_for("id:composer")?;
         app.wait_for("text:Survey")?;
         app.press("label:Back")?;
@@ -243,9 +249,30 @@ mod tests {
         app.wait_for("label:Survey")
     }
 
+    /// A notification names only the session, and the list has its bot.
+    #[test]
+    fn a_tap_opens_a_bot_chat_with_its_face_before_it_loads() -> Result<(), String> {
+        let mut app = launch(Launch {
+            bot: true,
+            ..Launch::default()
+        });
+        app.wait_for("label:Atlas")?;
+        app.press("label:form")?;
+        app.wait_until("its face", std::time::Duration::from_secs(5), |screen| {
+            screen.layout_nodes().iter().any(|node| {
+                node.kind == nsh_core::ViewKind::Image && node.bounds.size.width == px(28.)
+            })
+        })?;
+        assert!(!app.screen().matches("id:chat-details")?, "it loaded");
+        Ok(())
+    }
+
     #[test]
     fn a_removed_machines_tap_returns_home_even_if_its_key_still_opens() -> Result<(), String> {
-        let mut app = launch(true);
+        let mut app = launch(Launch {
+            removed: true,
+            ..Launch::default()
+        });
         app.wait_for("label:Release")?;
         app.press("label:Release")?;
         app.wait_for("id:composer")?;

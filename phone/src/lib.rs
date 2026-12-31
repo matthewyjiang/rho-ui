@@ -138,6 +138,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     }
                     if old.client.get().machine_pairing(&old.target.get().0) == pairing {
                         old.close().await;
+                        sessions.with(|map: &mut HashMap<_, session::Open>| {
+                            map.values()
+                                .for_each(|open| open.forget_unless_remembered());
+                        });
                     }
                     if leaving {
                         closing.set(false);
@@ -174,9 +178,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         id: String,
         title: String,
         bot: Option<rho_mobile_core::ListBotKind>,
+        header: Option<rho_mobile_core::BotHeader>,
     }
     let pending = signal(None::<Rc<Visit>>);
-    let visit = move |machine: String, id, title, bot| {
+    let visit = move |machine: String, id, title, bot, header| {
         dismiss_keyboard();
         pending.set(
             live.client
@@ -189,6 +194,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     id,
                     title,
                     bot,
+                    header,
                 })
                 .map(Rc::new),
         );
@@ -244,6 +250,9 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                             session::Open::new(live.client, machine.clone(), id.clone())
                         })
                 });
+                if request.header.is_some() {
+                    open.bot.set(request.header.clone());
+                }
                 if request.from.is_some() {
                     children.update(|stack| stack.push((title, open)));
                 } else {
@@ -255,13 +264,15 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     });
     let open = move |row: rho_mobile_core::ListRow| {
         if !row.heard_only && page.get().is_none() {
-            visit(row.machine, row.id, row.title, row.bot);
+            let header = bot_chat::listed_header(&row);
+            visit(row.machine, row.id, row.title, row.bot, header);
         }
     };
     let browser = agents::Browser::new(
         move |row| {
             if !row.heard_only {
-                visit(row.machine, row.id, row.title, row.bot);
+                let header = bot_chat::listed_header(&row);
+                visit(row.machine, row.id, row.title, row.bot, header);
             }
         },
         move || pending.set(None),
@@ -350,7 +361,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         dismiss_keyboard();
         leave();
         if let Some(d) = destination {
-            visit(d.machine, d.session, d.title, None);
+            visit(d.machine, d.session, d.title, None, None);
         } else {
             filter.set(None);
             query.set(String::new());
@@ -536,12 +547,11 @@ struct TerminalPage(Signal<bool>);
 fn terminal_button(open: session::Open) -> impl IntoElement {
     let live = use_context::<live::Live>().unwrap();
     let TerminalPage(showing) = use_context::<TerminalPage>().unwrap();
-    // The session says its folder once it is open.
-    let opened = computed(move || open.timeline.with(Option::is_some));
     when(
         move || {
             live.machines().get();
-            opened.get();
+            // The session says its folder once it is open.
+            open.replay.get();
             let client = live.client.get();
             let (machine, id) = open.target.get();
             client.can_open_terminal(&machine, &id) || !client.terminals(&machine, &id).is_empty()

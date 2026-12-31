@@ -71,10 +71,8 @@ impl Client {
     /// says once it is open, else as the list has it. A bot's private chat
     /// can be missing from the list the machine sends.
     pub fn terminal_folder(&self, machine: &str, session: &str) -> Option<String> {
-        let open = self.inner.machine(machine).ok().and_then(|link| {
-            let mut state = link.state();
-            state.open(session).ok()?.workspace.clone()
-        });
+        let open = (self.inner.machine(machine).ok())
+            .and_then(|link| link.state().workspace(session).cloned());
         let folder = match open {
             Some(folder) => folder,
             None => lock(&self.inner.machines)
