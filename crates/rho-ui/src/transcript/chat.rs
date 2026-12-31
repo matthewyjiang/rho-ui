@@ -514,10 +514,13 @@ impl Transcript {
                     .into_any_element(),
             }
         } else {
+            // An emoji is as big as the images, and its font may make it
+            // wider than its size (`Segoe UI Emoji` by a third): only text
+            // too long for the badge is cut.
             div()
-                .text_size(REACTION)
+                .text_size(rems(REACTION.0 / 1.25))
                 .line_height(REACTION)
-                .max_w(REACTION)
+                .max_w(rems(1.5))
                 .truncate()
                 .child(shown)
                 .into_any_element()
