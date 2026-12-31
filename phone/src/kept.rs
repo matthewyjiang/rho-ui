@@ -304,3 +304,35 @@ fn a_chat_opened_again_shows_at_once() -> Result<(), String> {
     rows.assert_kept(&app, "the machine's answer");
     Ok(())
 }
+
+/// Someone at the end of a chat stays there as the Working line comes and
+/// goes, and the list keeps its height, so nothing else moves.
+#[test]
+fn the_end_stays_in_view_as_a_turn_starts_and_ends() -> Result<(), String> {
+    let desk = FakeMachine::start();
+    desk.save_session("maps", "Maps");
+    desk.deliver("maps", &"A line of the first map.\n\n".repeat(40));
+    let mut app = crate::tests::phone(&desk, None);
+    app.wait_for("label:Maps")?;
+    app.press("label:Maps")?;
+    app.wait_for("text:A line of the first map.")?;
+    app.wait(SETTLED)?;
+    let bounds = |app: &Headless, name: &str| app.screen().layout(name).unwrap().unwrap().bounds;
+    let list = bounds(&app, "id:transcript");
+    // Whether `last` is the lowest thing in the list, right above its end.
+    let at_end = |app: &Headless, last: &str| {
+        assert_eq!(bounds(app, "id:transcript"), list, "the list moved");
+        let below = list.bottom() - bounds(app, last).bottom();
+        assert!(below >= px(0.) && below < px(24.), "{last}: {below:?}");
+    };
+    desk.begin("maps", "Compare them");
+    app.wait_for("text:Working")?;
+    app.wait(SETTLED)?;
+    at_end(&app, "text:Working");
+    desk.end("maps", "Both agree.");
+    app.wait_for_gone("text:Working", LIMIT)?;
+    app.wait_for("text:Both agree.")?;
+    app.wait(SETTLED)?;
+    at_end(&app, "text:Both agree.");
+    Ok(())
+}

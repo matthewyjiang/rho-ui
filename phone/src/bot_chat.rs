@@ -189,14 +189,8 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
             view()
                 .pb(px(6.))
                 .pt(px(8.))
-                .pl(move || {
-                    safe_area().left
-                        + if what == Activity::Working {
-                            px(12. - 32. / 6.)
-                        } else {
-                            px(16.)
-                        }
-                })
+                // The mascot's picture has room around it to move in.
+                .when(what == Activity::Working, |v| v.ml(px(-4. - 32. / 6.)))
                 .justify_center()
                 .child(indicator(what, move || portrait.get(), shown)),
         )
