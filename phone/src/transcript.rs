@@ -465,6 +465,14 @@ fn messages(
                 let in_chat = || {
                     !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
                 };
+                let has_hold = matches!(
+                    &item,
+                    Item::Chat(
+                        BotChatRow::Person { .. }
+                            | BotChatRow::Post { .. }
+                            | BotChatRow::Discord { .. }
+                    )
+                ) || (matches!(&item, Item::Waiting(_)) && in_chat());
                 let body = match item {
                     Item::Row(
                         TimelineRow::Wake {
@@ -540,6 +548,7 @@ fn messages(
                 };
                 Some(
                     view()
+                        .when(!has_hold, |v| open.menu.fade(v))
                         .w_full()
                         .max_w(CONTENT_WIDTH)
                         .pt(move || space.get())
@@ -656,7 +665,8 @@ fn jump(
     show_arrow: Signal<bool>,
 ) -> impl IntoElement {
     let state = computed(move || open.arrivals.with(|a| a.jump));
-    view()
+    open.menu
+        .fade(view())
         .absolute()
         .bottom(move || {
             if state.get() == Jump::Away && !open.writable() {

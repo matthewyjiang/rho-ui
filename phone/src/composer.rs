@@ -138,7 +138,12 @@ pub(crate) fn compose(
                 || !attachments.is_empty()
                 || attachments.loading())
     };
-    let locked = move || busy().1 || (busy().0 && !attachments.is_empty());
+    let locked = move || {
+        open.map_or_else(
+            || busy().1 || (busy().0 && !attachments.is_empty()),
+            Open::editor_locked,
+        )
+    };
     let adding = move || busy().0 || locked() || attachments.loading();
     let sent = signal(None::<time::Instant>);
     let empty = move || attachments.is_empty() && draft.with(|text| text.trim().is_empty());
@@ -448,11 +453,9 @@ fn notices(
 
 pub(super) fn extras(open: Open) -> impl IntoElement {
     let attachments = open.attachments;
-    let locked =
-        move || open.awaiting_attachments() || (open.busy.get() && !attachments.is_empty());
+    let locked = move || open.editor_locked();
     let top = move || if compact(open) { px(4.) } else { px(12.) };
-    open.menu
-        .fade(view())
+    view()
         .pl(|| safe_area().left + px(12.))
         .pr(|| safe_area().right + px(12.))
         .pt(top)

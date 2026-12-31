@@ -354,6 +354,19 @@ impl Open {
             self.draft.set(restored);
         }
     }
+    pub(crate) fn editor_locked(self) -> bool {
+        self.awaiting_attachments() || (self.busy.get() && !self.attachments.is_empty())
+    }
+
+    pub(crate) fn edit_reply(self, reply: Option<Reply>) -> bool {
+        if !self.writable() || self.editor_locked() {
+            return false;
+        }
+        self.reply.set(reply);
+        self.edit(&self.draft.get_untracked());
+        true
+    }
+
     pub(crate) fn awaiting_attachments(self) -> bool {
         self.attachments.uncertain()
             || self.sending.with(Option::is_some)

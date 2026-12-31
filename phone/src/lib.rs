@@ -564,7 +564,6 @@ fn conversation(
     back: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     provide_context(composer::EditorHeight(signal(px(24.))));
-    provide_context(open.menu);
     let writable = computed(move || open.writable());
     let list = element_ref();
     view()
@@ -870,6 +869,46 @@ mod tests {
             other: other.clone(),
         }))
     }
+    #[test]
+    fn a_quoted_photo_is_cleared_only_after_its_receipt() -> Result<(), String> {
+        let desk = FakeMachine::picture_chat();
+        desk.hold_prompts();
+        desk.post("atlas", "Clouds today");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Clouds today")?;
+        app.long_press("text:Clouds today")?;
+        app.wait_for("text:Reply")?;
+        app.press("text:Reply")?;
+        app.wait_for("label:Cancel reply")?;
+        app.type_text("id:composer", "Check this map")?;
+        let mut paste = PasteEvent::default();
+        paste.files.push(PastedFile::new(
+            "map.png",
+            "image/png",
+            include_bytes!("../crates/rho-mobile-core/src/testing/plot.png").to_vec(),
+        ));
+        app.paste("id:composer", &paste)?;
+        app.wait_for("label:Remove attachment 1")?;
+        app.press("id:send")?;
+        app.wait_until("photo reached Rho", Duration::from_secs(5), |_| {
+            desk.prompt_waiting()
+        })?;
+        assert!(
+            app.screen()
+                .accessibility(Some("label:Cancel reply"))?
+                .unwrap()
+                .disabled
+        );
+        desk.release(rho_mobile_core::Answers::Prompts);
+        app.wait_for("label:Atlas Clouds today")?;
+        app.wait_for_gone("label:Remove attachment 1", Duration::from_secs(5))?;
+        assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+        assert_eq!(desk.prompts("atlas"), 1);
+        Ok(())
+    }
+
     #[test]
     fn an_approval_and_reply_share_the_space_above_send() -> Result<(), String> {
         let desk = FakeMachine::picture_chat();

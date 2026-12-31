@@ -51,18 +51,18 @@ struct Message {
     current: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Command {
     Reply,
     Copy,
     Select,
     Id,
     More,
-    Emoji(&'static str),
+    Emoji(String),
 }
 
 impl Command {
-    fn label(self) -> &'static str {
+    fn label(&self) -> &'static str {
         match self {
             Self::Reply => "Reply",
             Self::Copy => "Copy text",
@@ -97,10 +97,16 @@ impl Message {
         let mut commands = Vec::new();
         let actions = self.actions();
         if actions.as_ref().is_some_and(|a| a.react) {
-            commands.extend(QUICK.map(Command::Emoji));
+            commands.extend(QUICK.map(|emoji| Command::Emoji(emoji.to_owned())));
+            if let Some(emoji) = self.current.as_deref().filter(|e| !QUICK.contains(e)) {
+                commands.push(Command::Emoji(emoji.to_owned()));
+            }
             commands.push(Command::More);
         }
-        if actions.as_ref().is_some_and(|a| a.reply.is_some()) {
+        if actions.as_ref().is_some_and(|a| a.reply.is_some())
+            && self.open.writable()
+            && !self.open.editor_locked()
+        {
             commands.push(Command::Reply);
         }
         if !self.text.is_empty() {
@@ -117,9 +123,9 @@ impl Message {
         menu.close();
         match command {
             Command::Reply => {
-                if let Some(reply) = self.actions().and_then(|a| a.reply) {
-                    self.open.reply.set(Some(reply));
-                    self.open.edit(&self.open.draft.get_untracked());
+                if let Some(reply) = self.actions().and_then(|a| a.reply)
+                    && self.open.edit_reply(Some(reply))
+                {
                     menu.editor.focus();
                 }
             }
@@ -131,7 +137,7 @@ impl Message {
             Command::Copy => drop(set_clipboard_text(self.text.clone())),
             Command::Select => menu.current.set(Some(Dialog::Select(Rc::clone(self)))),
             Command::More => menu.current.set(Some(Dialog::Picker(Rc::clone(self)))),
-            Command::Emoji(emoji) => self.react(emoji.into()),
+            Command::Emoji(emoji) => self.react(emoji),
         }
     }
 
@@ -224,15 +230,18 @@ impl Hold {
             .accessibility_actions(
                 commands
                     .iter()
-                    .map(|c| AccessibilityActionDef {
-                        name: c.label().into(),
-                        label: Some(c.label().into()),
+                    .map(|c| {
+                        let label = c.label();
+                        AccessibilityActionDef {
+                            name: label.into(),
+                            label: Some(label.into()),
+                        }
                     })
                     .collect::<Vec<_>>(),
             )
             .on_accessibility_action(move |name: &str| {
                 if let Some(command) = commands.iter().find(|c| c.label() == name) {
-                    message.apply(*command);
+                    message.apply(command.clone());
                 }
             })
     }
@@ -259,7 +268,7 @@ impl Menu {
             })
     }
 
-    fn opacity(self) -> f32 {
+    pub(crate) fn opacity(self) -> f32 {
         if self
             .current
             .with(|d| matches!(d, Some(Dialog::Choices(..))))
@@ -272,10 +281,12 @@ impl Menu {
 
     pub(crate) fn shift(self) -> Points {
         self.current.with(|d| match d {
-            Some(Dialog::Choices(m, bottom)) => {
-                (window().height - safe_area().bottom - menu_height(m) - *bottom - px(8.))
-                    .min(px(0.))
-            }
+            Some(Dialog::Choices(m, bottom)) => (window().height
+                - safe_area().bottom
+                - menu_height(m, &m.commands())
+                - *bottom
+                - px(8.))
+            .min(px(0.)),
             _ => px(0.),
         })
     }
@@ -315,7 +326,7 @@ impl Menu {
                         .placeholder("Search emoji")
                         .search_accessibility_label("Search emoji")
                         .search_style(|s| {
-                            s.h(px(44.))
+                            s.h(|| px(44.).max(px(22.) * font_scale()))
                                 .px_3()
                                 .text_size(px(16.))
                                 .text_color(ink)
@@ -323,7 +334,7 @@ impl Menu {
                                 .rounded(px(12.))
                         })
                         .group_style(|s| {
-                            s.h(px(36.))
+                            s.h(|| px(36.).max(px(20.) * font_scale()))
                                 .justify_center()
                                 .text_size(px(14.))
                                 .text_color(quiet)
@@ -359,12 +370,24 @@ impl Menu {
     }
 
     fn popup(self, message: Rc<Message>, bottom: Points) -> impl IntoElement {
-        let current = message.current.clone();
         let commands = message.commands();
         let reacts = matches!(commands.first(), Some(Command::Emoji(_)));
-        let extra = current.as_deref().filter(|e| !QUICK.contains(e));
-        let width = if extra.is_some() { 324. } else { 280. };
-        let height = menu_height(&message);
+        let emoji = commands
+            .iter()
+            .filter_map(|c| {
+                if let Command::Emoji(value) = c {
+                    Some(value.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let width = if emoji.len() > QUICK.len() {
+            324.
+        } else {
+            280.
+        };
+        let height = menu_height(&message, &commands);
         let mine = message.mine;
         let panel = view()
             .absolute()
@@ -392,9 +415,8 @@ impl Menu {
                     .flex_row()
                     .mb(px(4.))
                     .children(
-                        QUICK
+                        emoji
                             .into_iter()
-                            .chain(extra)
                             .map(|emoji| emoji_button(Rc::clone(&message), emoji)),
                     )
                     .child(more(Rc::clone(&message)))
@@ -408,12 +430,13 @@ impl Menu {
                     Command::More | Command::Emoji(_) => return None,
                 };
                 let target = Rc::clone(&message);
+                let label = command.label();
                 Some(
                     button()
                         .min_h(px(44.))
                         .flex_row()
                         .items_center()
-                        .on_press(move || target.apply(command))
+                        .on_press(move || target.apply(command.clone()))
                         .child(
                             view()
                                 .w(px(44.))
@@ -421,7 +444,7 @@ impl Menu {
                                 .child(icon(glyph, 18., quiet)),
                         )
                         .child(
-                            text(command.label())
+                            text(label)
                                 .flex_1()
                                 .text_size(px(16.))
                                 .line_height(px(22.))
@@ -460,7 +483,8 @@ impl Menu {
                 design::sheet_body()
                     .rounded_t(px(20.))
                     .bg(|| theme().background)
-                    .px_4()
+                    .pl(|| safe_area().left + px(16.))
+                    .pr(|| safe_area().right + px(16.))
                     .pt(px(8.))
                     .pb(|| safe_area().bottom + px(8.))
                     .h(|| window().height * 0.75)
@@ -493,8 +517,7 @@ impl Menu {
     }
 }
 
-fn menu_height(message: &Message) -> Points {
-    let commands = message.commands();
+fn menu_height(message: &Message, commands: &[Command]) -> Points {
     let line = px(22.) * font_scale();
     let mut height = px(16.);
     for command in commands {

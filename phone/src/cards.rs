@@ -38,6 +38,7 @@ pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
     });
     scroll()
         .test_id("conversation-controls")
+        .opacity(move || open.menu.opacity())
         .element_ref(&stack.scroll)
         .keyboard_taps(KeyboardTaps::Handled)
         .min_h(px(0.))
@@ -128,10 +129,6 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
             let card = view()
                 .key(format!("{generation}:{id}"))
                 .test_id("request")
-                .when_some(
-                    use_context::<crate::bot_chat::actions::Menu>(),
-                    |v, menu| menu.fade(v),
-                )
                 .bind_motion(&slide)
                 .pointer_events(move || {
                     if leaving.get() {

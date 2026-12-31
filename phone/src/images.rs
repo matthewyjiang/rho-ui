@@ -106,9 +106,13 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     };
     let owner = Owner::current();
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
+    let mark = use_context::<crate::bot_chat::PictureMark>();
+    let first = std::cell::Cell::new(mark);
     doc.render_image(
         move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
+            let mark = first.take();
             let frame = view()
+                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
                 .w(px(290.))
                 .max_w_full()
                 .items_center()
@@ -125,19 +129,21 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 } else {
                     item.alt.clone()
                 };
-                return dynamic(move || {
-                    if fallback.get() {
-                        return text(alt.clone()).text_color(quiet).into_element();
-                    }
-                    image(src.clone())
-                        .w(px(290.))
-                        .max_w_full()
-                        .h(px(174.))
-                        .object_fit(ResizeMode::Contain)
-                        .on_error(move |_: &str| fallback.set(true))
-                        .into_element()
-                })
-                .into_element();
+                return frame
+                    .child(dynamic(move || {
+                        if fallback.get() {
+                            return text(alt.clone()).text_color(quiet).into_element();
+                        }
+                        image(src.clone())
+                            .w(px(290.))
+                            .max_w_full()
+                            .h(px(174.))
+                            .object_fit(ResizeMode::Contain)
+                            .on_error(move |_: &str| fallback.set(true))
+                            .into_element()
+                    }))
+                    .children(mark.map(crate::bot_chat::PictureMark::draw))
+                    .into_element();
             }
             let caption = if item.alt.is_empty() {
                 "Image".to_owned()
@@ -164,7 +170,6 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 })
             });
             frame
-                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
                 .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
@@ -188,6 +193,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         )
                         .into_element(),
                 }))
+                .children(mark.map(crate::bot_chat::PictureMark::draw))
                 .into_element()
         },
     )
@@ -315,6 +321,8 @@ fn pixels(
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
+    let mark =
+        use_context::<crate::bot_chat::PictureMark>().filter(|_| tile.is_some_and(|(i, _)| i == 1));
     let full = tile.is_none();
     let owner = Owner::current();
     let load = move || {
@@ -389,22 +397,27 @@ fn pixels(
                     dismiss_keyboard();
                     gallery.shown.set(Some(show.clone()));
                 });
-            let tile = if count == 1 || aspect < 1.0 {
-                tile.h_full()
+            let frame = if count == 1 || aspect < 1.0 {
+                view()
+                    .h_full()
                     .min_w(px(44.))
                     .min_h(px(44.))
                     .max_w_full()
                     .aspect_ratio(aspect)
             } else {
-                tile.size_full()
+                view().size_full()
             };
-            tile.child(
-                view()
-                    .size_full()
-                    .when_some(hold, |b, h| b.on_long_press(move || h.show()))
-                    .child(image(src).size_full()),
-            )
-            .into_element()
+            frame
+                .child(
+                    tile.size_full().child(
+                        view()
+                            .size_full()
+                            .when_some(hold, |b, h| b.on_long_press(move || h.show()))
+                            .child(image(src).size_full()),
+                    ),
+                )
+                .children(mark.map(crate::bot_chat::PictureMark::draw))
+                .into_element()
         }
     })
 }

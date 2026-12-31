@@ -274,6 +274,9 @@ pub(crate) fn draw(
                 .client
                 .get_untracked()
                 .chat_quote(&machine, &session, entry);
+            if picture && let Some(mark) = &reaction {
+                provide_context(PictureMark(hold, true, stored(mark.clone())));
+            }
             let (above, body) = quotes::sent(open, hold, text, quote);
             let parts = view()
                 .items_end()
@@ -302,6 +305,9 @@ pub(crate) fn draw(
             };
             let hold = Hold::new(open, Some(entry), false, copy, at, reaction.as_ref());
             provide_context(hold);
+            if picture && let Some(mark) = &reaction {
+                provide_context(PictureMark(hold, false, stored(mark.clone())));
+            }
             let content = view()
                 .gap(PART)
                 .children((!mentions.is_empty()).then(|| {
@@ -455,6 +461,44 @@ pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> An
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PictureMark(Hold, bool, Stored<BotReaction>);
+impl PictureMark {
+    pub(crate) fn draw(self) -> View {
+        self.2
+            .with(|mark| reaction_mark(self.0, self.1, mark, true).top(px(-14.)))
+    }
+}
+
+fn reaction_mark(hold: Hold, mine: bool, mark: &BotReaction, ring: bool) -> View {
+    let fill = if mark.mine {
+        chat_fill
+    } else {
+        crate::design::bot_fill
+    };
+    view()
+        .absolute()
+        .top(px(0.))
+        .when(mine, |v| v.left(px(-15.)))
+        .when(!mine, |v| v.right(px(-15.)))
+        .size(px(30.))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .bg(fill)
+        .when(ring, |v| {
+            v.border(px(2.)).border_color(|| theme().background)
+        })
+        .opacity(if mark.taken { 1. } else { 0.5 })
+        .on_long_press(move || hold.show())
+        .child(
+            text(mark.shown.clone())
+                .label(mark.label.clone())
+                .text_size(|| px(17.) / font_scale())
+                .line_height(px(22.)),
+        )
+}
+
 fn bubble(
     hold: Hold,
     mine: bool,
@@ -478,35 +522,11 @@ fn bubble(
         })
         .when(reaction.is_some(), |v| v.pt(px(14.)))
         .child(content)
-        .children(reaction.map(|mark| {
-            let ring = picture || (channel && !mine);
-            let fill = if mark.mine {
-                chat_fill
-            } else {
-                crate::design::bot_fill
-            };
-            view()
-                .absolute()
-                .top(px(0.))
-                .when(mine, |v| v.left(px(-15.)))
-                .when(!mine, |v| v.right(px(-15.)))
-                .size(px(30.))
-                .rounded_full()
-                .items_center()
-                .justify_center()
-                .bg(fill)
-                .when(ring, |v| {
-                    v.border(px(2.)).border_color(|| theme().background)
-                })
-                .opacity(if mark.taken { 1. } else { 0.5 })
-                .on_long_press(move || hold.show())
-                .child(
-                    text(mark.shown.clone())
-                        .label(mark.label.clone())
-                        .text_size(|| px(17.) / font_scale())
-                        .line_height(px(22.)),
-                )
-        }));
+        .children(
+            reaction
+                .filter(|_| !picture)
+                .map(|mark| reaction_mark(hold, mine, mark, channel && !mine)),
+        );
     view()
         .when(mine, |v| v.items_end())
         .when(!mine, |v| v.items_start())

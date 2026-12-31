@@ -76,9 +76,9 @@ pub(crate) fn draft(open: Open) -> impl IntoElement {
                         .justify_center()
                         .focusable(false)
                         .accessibility_label("Cancel reply")
+                        .disabled(move || open.editor_locked())
                         .on_press(move || {
-                            open.reply.set(None);
-                            open.edit(&open.draft.get_untracked());
+                            open.edit_reply(None);
                         })
                         .child(icon(Icon::Failed, 18., quiet)),
                 ),
