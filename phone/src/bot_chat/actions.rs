@@ -15,6 +15,15 @@ use crate::{
 
 pub(crate) const MENU_MS: f32 = 200.;
 
+/// A held bubble presses in until the menu opens. NSH reports a finger in a
+/// scroll view after 130 ms and a long press after 500, UIKit's own time. So
+/// this starts 200 ms after touch, past a tap or a flick. Its last 150 ms
+/// would fall after the long press, so that the bubble is still going in when
+/// the menu lets it go, not resting.
+const PRESS_DELAY_MS: f32 = 70.;
+const PRESS_MS: f32 = 450.;
+const PRESS_SCALE: f32 = 0.96;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Menu {
     current: Signal<Option<Dialog>>,
@@ -39,7 +48,11 @@ impl Dialog {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Hold(Stored<Rc<Message>>);
+pub(crate) struct Hold {
+    message: Stored<Rc<Message>>,
+    /// A finger is down and the menu hasn't opened for it.
+    pressed: Signal<bool>,
+}
 
 struct Message {
     open: Open,
@@ -180,7 +193,10 @@ impl Hold {
             anchor: element_ref(),
             current: mark.filter(|m| m.mine).map(|m| m.shown.clone()),
         });
-        let held = Self(stored(Rc::clone(&message)));
+        let held = Self {
+            message: stored(Rc::clone(&message)),
+            pressed: signal(false),
+        };
         cleanup(move || {
             if open.menu.current.with_untracked(|current| {
                 current
@@ -194,7 +210,8 @@ impl Hold {
     }
 
     pub(crate) fn show(self) {
-        self.0.with(|message| {
+        self.pressed.set(false);
+        self.message.with(|message| {
             dismiss_keyboard();
             haptic(Haptic::Impact(HapticImpact::Light));
             message
@@ -205,8 +222,15 @@ impl Hold {
         });
     }
 
+    /// A finger went down on the bubble, or left it. A part of it that takes
+    /// taps reports its own: the bubble doesn't hear those.
+    pub(crate) fn press(self, down: bool) {
+        self.pressed.set(down);
+    }
+
     pub(super) fn bind(self, frame: View) -> View {
-        let message = self.0.with(|m| Rc::clone(m));
+        let pressed = self.pressed;
+        let message = self.message.with(|m| Rc::clone(m));
         if let Some(entry) = message.entry
             && let Some(search) = use_context::<super::navigation::Search>()
         {
@@ -217,6 +241,8 @@ impl Hold {
         let target = Rc::clone(&message);
         frame
             .element_ref(&message.anchor)
+            .on_press_down(move || self.press(true))
+            .on_press_up(move || self.press(false))
             .on_long_press(move || self.show())
             .opacity(move || {
                 menu.current.with(|d| match d {
@@ -224,8 +250,13 @@ impl Hold {
                     _ => 1.0_f32,
                 })
             })
+            .when(message.mine, Styled::origin_right)
+            .when(!message.mine, Styled::origin_left)
             .when(!reduce_motion(), |v| {
-                v.transition_opacity().duration(MENU_MS)
+                v.scale(move || if pressed.get() { PRESS_SCALE } else { 1. })
+                    .transition()
+                    .delay(move || if pressed.get() { PRESS_DELAY_MS } else { 0. })
+                    .duration(move || if pressed.get() { PRESS_MS } else { MENU_MS })
             })
             .accessibility_actions(
                 commands

@@ -883,8 +883,8 @@ pub(crate) fn allowed_link(href: &str) -> Option<String> {
     }
 }
 
-fn open_link(event: &nsh_base::TextViewLinkPressEvent) {
-    if let Some(url) = allowed_link(&event.url) {
+pub(crate) fn open_link(url: &str) {
+    if let Some(url) = allowed_link(url) {
         drop(open_url(url));
     }
 }
@@ -914,7 +914,7 @@ fn filled_markdown(markdown: String, fill: fn() -> AdaptiveColor) -> nsh_base::T
 
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
     filled_markdown(markdown, design::chat_fill)
-        .on_link_press(open_link)
+        .on_link_press(|e: &nsh_base::TextViewLinkPressEvent| open_link(&e.url))
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
             ..Default::default()
@@ -937,7 +937,7 @@ pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
 fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
     use nsh_core::element::{Style, StyleRefinement};
 
-    view.on_link_press(open_link)
+    view.on_link_press(|e: &nsh_base::TextViewLinkPressEvent| open_link(&e.url))
         .selectable(use_context::<crate::bot_chat::actions::Hold>().is_none())
         // Keep Copy outside the scrolling code, only in replies that offer it.
         .styles(nsh_base::TextViewStyles {

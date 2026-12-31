@@ -108,11 +108,34 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
     let mark = use_context::<crate::bot_chat::PictureMark>();
     let first = std::cell::Cell::new(mark);
+    let show = move |src: &str| {
+        let Some(loaded) = previews.with(|map| map.get(src).copied()) else {
+            return;
+        };
+        match loaded.get_untracked() {
+            Some(Err(ImageError::Unread { .. })) => loaded.set(None),
+            Some(Ok(_)) => {
+                dismiss_keyboard();
+                gallery.shown.set(Some(picture(src)));
+            }
+            None | Some(Err(ImageError::Refused { .. })) => (),
+        }
+    };
     doc.render_image(
         move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
             let mark = first.take();
             let frame = view()
-                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
+                .when_some(hold, |v, hold| {
+                    // TextView would take the tap, and with it the press.
+                    let (src, link) = (item.src.clone(), context.link.clone());
+                    v.on_press_down(move || hold.press(true))
+                        .on_press_up(move || hold.press(false))
+                        .on_long_press(move || hold.show())
+                        .on_press(move || match &link {
+                            Some(link) => crate::transcript::open_link(&link.url),
+                            None => show(&src),
+                        })
+                })
                 .w(px(290.))
                 .max_w_full()
                 .items_center()
@@ -211,20 +234,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 .into_element()
         },
     )
-    .on_image_press(move |item: &Image| {
-        // TextView owns the hit target and routes linked images to on_link_press.
-        let Some(loaded) = previews.with(|map| map.get(&item.src).copied()) else {
-            return;
-        };
-        match loaded.get_untracked() {
-            Some(Err(ImageError::Unread { .. })) => loaded.set(None),
-            Some(Ok(_)) => {
-                dismiss_keyboard();
-                gallery.shown.set(Some(picture(&item.src)));
-            }
-            None | Some(Err(ImageError::Refused { .. })) => (),
-        }
-    })
+    .on_image_press(move |item: &Image| show(&item.src))
 }
 
 pub(crate) fn showing() -> impl Fn() -> bool + Copy {
@@ -410,6 +420,10 @@ fn pixels(
                 .on_press(move || {
                     dismiss_keyboard();
                     gallery.shown.set(Some(show.clone()));
+                })
+                .when_some(hold, |tile, hold| {
+                    tile.on_press_down(move || hold.press(true))
+                        .on_press_up(move || hold.press(false))
                 });
             let frame = if count == 1 || aspect < 1.0 {
                 view()
