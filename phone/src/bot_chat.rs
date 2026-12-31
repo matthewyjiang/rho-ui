@@ -464,6 +464,28 @@ pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> An
 #[derive(Clone, Copy)]
 pub(crate) struct PictureMark(Hold, bool, Stored<BotReaction>);
 impl PictureMark {
+    pub(crate) fn contained(self, frame: View, aspect: impl Fn() -> Option<f32> + 'static) -> View {
+        let bounds = signal(size(px(0.), px(0.)));
+        let inset = computed(move || {
+            let Some(ratio) = aspect() else {
+                return point(px(0.), px(0.));
+            };
+            let Size { width, height } = bounds.get();
+            point(
+                (width - height * ratio).max(px(0.)) * 0.5,
+                (height - width / ratio).max(px(0.)) * 0.5,
+            )
+        });
+        frame
+            .on_layout(move |b: &Bounds<Points>| bounds.set(b.size))
+            .child(
+                self.draw()
+                    .top(move || inset.get().y - px(15.))
+                    .when(self.1, |v| v.left(move || inset.get().x - px(15.)))
+                    .when(!self.1, |v| v.right(move || inset.get().x - px(15.))),
+            )
+    }
+
     pub(crate) fn draw(self) -> View {
         self.2
             .with(|mark| reaction_mark(self.0, self.1, mark, true).top(px(-14.)))

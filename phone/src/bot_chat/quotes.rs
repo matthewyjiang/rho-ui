@@ -80,7 +80,7 @@ pub(crate) fn draft(open: Open) -> impl IntoElement {
                         .on_press(move || {
                             open.edit_reply(None);
                         })
-                        .child(icon(Icon::Failed, 18., quiet)),
+                        .child(image(asset!("icons/x.svg")).size(px(18.)).tint_color(quiet)),
                 ),
         )
     })

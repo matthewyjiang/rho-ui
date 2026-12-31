@@ -124,25 +124,35 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 || src.starts_with("data:image/")
             {
                 let fallback = signal(false);
+                let aspect = mark.map(|_| signal(None));
                 let alt = if item.alt.is_empty() {
                     "Image".to_owned()
                 } else {
                     item.alt.clone()
                 };
+                let frame = frame.child(dynamic(move || {
+                    if fallback.get() {
+                        return text(alt.clone()).text_color(quiet).into_element();
+                    }
+                    image(src.clone())
+                        .w(px(290.))
+                        .max_w_full()
+                        .h(px(174.))
+                        .object_fit(ResizeMode::Contain)
+                        .when_some(aspect, |image, ratio| {
+                            image.on_load(move |s: &Size<DevicePixels>| {
+                                if s.width.0 > 0 && s.height.0 > 0 {
+                                    ratio.set(Some(s.width.0 as f32 / s.height.0 as f32));
+                                }
+                            })
+                        })
+                        .on_error(move |_: &str| fallback.set(true))
+                        .into_element()
+                }));
                 return frame
-                    .child(dynamic(move || {
-                        if fallback.get() {
-                            return text(alt.clone()).text_color(quiet).into_element();
-                        }
-                        image(src.clone())
-                            .w(px(290.))
-                            .max_w_full()
-                            .h(px(174.))
-                            .object_fit(ResizeMode::Contain)
-                            .on_error(move |_: &str| fallback.set(true))
-                            .into_element()
-                    }))
-                    .children(mark.map(crate::bot_chat::PictureMark::draw))
+                    .when_some(mark.zip(aspect), |v, (mark, ratio)| {
+                        mark.contained(v, move || ratio.get())
+                    })
                     .into_element();
             }
             let caption = if item.alt.is_empty() {
@@ -193,7 +203,11 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         )
                         .into_element(),
                 }))
-                .children(mark.map(crate::bot_chat::PictureMark::draw))
+                .when_some(mark, |v, mark| {
+                    mark.contained(v, move || {
+                        loaded.with(|p| Some(p.as_ref()?.as_ref().ok()?.1))
+                    })
+                })
                 .into_element()
         },
     )

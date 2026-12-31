@@ -243,6 +243,13 @@ pub(crate) fn compose(
                     let inset = (editor_min() - height.get()).max(px(24.));
                     (editor_height.get() - line).max(px(0.)).min(inset) * 0.5
                 })
+                .style_when(
+                    move || {
+                        open.is_some_and(|o| o.reply.with(Option::is_some))
+                            && attachments.is_empty()
+                    },
+                    |s| s.pt(px(0.)),
+                )
                 .text_size(BODY)
                 .text_color(ink),
         )
@@ -413,7 +420,12 @@ pub(crate) fn compose(
             view()
                 .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
                 .element_ref(&composer_card)
-                .rounded(px(24.))
+                .rounded_bl(px(24.))
+                .rounded_br(px(24.))
+                .style_when(
+                    move || open.reply.with(Option::is_none) && attachments.is_empty(),
+                    |s| s.rounded_tl(px(24.)).rounded_tr(px(24.)),
+                )
                 .bg(chat_fill)
                 .child(row),
         )
@@ -467,7 +479,8 @@ pub(super) fn extras(open: Open) -> impl IntoElement {
         ))
         .child(
             view()
-                .rounded(px(24.))
+                .rounded_tl(px(24.))
+                .rounded_tr(px(24.))
                 .bg(chat_fill)
                 .child(crate::bot_chat::quotes::draft(open))
                 .child(attachments.strip(locked)),
