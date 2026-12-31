@@ -110,7 +110,8 @@ pub(crate) fn main_button(
 ) -> nsh_base::ButtonElement {
     let mut action = nsh_base::button()
         .accessibility_label(label.clone())
-        .min_h(|| px(48.).max(px(22.) * font_scale() + px(26.)))
+        .min_h(px(48.))
+        .py(px(13.))
         .justify_center()
         .items_center()
         .rounded(px(14.))
@@ -125,7 +126,6 @@ pub(crate) fn main_button(
         title = title.flex_shrink_1().text_center();
         action = action
             .px(px(16.))
-            .py(px(13.))
             .flex_row()
             .gap(SIBLING)
             .child(image(src).size(px(20.)).tint_color(on_primary));

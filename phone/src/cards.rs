@@ -432,7 +432,7 @@ fn approval_controls(
         let deny = inline == Some(index);
         let default = index == primary && !deny;
         let action = if default {
-            main_button(choice.label, None).min_h(px(48.))
+            main_button(choice.label, None).py(px(0.))
         } else {
             let mut action = button()
                 .accessibility_label(choice.label.clone())
