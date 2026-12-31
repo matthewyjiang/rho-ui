@@ -245,7 +245,8 @@ pub(crate) fn compose(
                 })
                 .style_when(
                     move || {
-                        open.is_some_and(|o| o.reply.with(Option::is_some))
+                        expanded()
+                            && open.is_some_and(|o| o.reply.with(Option::is_some))
                             && attachments.is_empty()
                     },
                     |s| s.pt(px(0.)),
