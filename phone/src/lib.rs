@@ -564,30 +564,16 @@ fn conversation(
     back: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     provide_context(composer::EditorHeight(signal(px(24.))));
+    provide_context(open.menu);
     let list = element_ref();
     let queued = move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
     view()
         .flex_1()
         .pb_keyboard()
         .pt(|| safe_area().top)
-        .child(
-            view()
-                .opacity(move || open.menu.opacity())
-                .when(!reduce_motion(), |v| {
-                    v.transition_opacity().duration(bot_chat::actions::MENU_MS)
-                })
-                .child(header(title, back, Some(open))),
-        )
+        .child(header(title, back, Some(open)))
         .child(transcript::transcript(open, list))
-        .child(
-            view()
-                .min_h(px(0.))
-                .opacity(move || open.menu.opacity())
-                .when(!reduce_motion(), |v| {
-                    v.transition_opacity().duration(bot_chat::actions::MENU_MS)
-                })
-                .child(cards::cards(open)),
-        )
+        .child(cards::cards(open))
         .child(when(
             move || queued().is_some(),
             move || {
@@ -608,14 +594,7 @@ fn conversation(
         ))
         .child(when(
             move || open.writable(),
-            move || {
-                view()
-                    .opacity(move || open.menu.opacity())
-                    .when(!reduce_motion(), |v| {
-                        v.transition_opacity().duration(bot_chat::actions::MENU_MS)
-                    })
-                    .child(composer::composer(open, list, owner))
-            },
+            move || composer::composer(open, list, owner),
         ))
 }
 
@@ -639,7 +618,8 @@ fn header(
 ) -> impl IntoElement {
     let chat = session.is_some();
     let row = if let Some(open) = session {
-        view()
+        open.menu
+            .fade(view())
             .flex_row()
             .items_center()
             .bg(|| theme().background)

@@ -2,7 +2,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rho_ui_core::{
-    chat::{Actions, Chat, Marks, PromptAbout, Reaction},
+    chat::{Actions, Chat, Marks, PromptAbout, Reaction, SearchLocation},
     DaemonError, Entry, Prompted, Session, SessionId,
 };
 use tokio::sync::oneshot;
@@ -103,6 +103,36 @@ impl LinkState {
 }
 
 impl Client {
+    /// The displayed row for a quoted message on the pages loaded so far.
+    pub fn chat_original(
+        &self,
+        machine: &str,
+        session: &str,
+        rows: &[crate::BotChatRow],
+        target: &SearchLocation,
+    ) -> Option<(u32, u32)> {
+        use crate::BotChatRow;
+        let link = self.inner.machine(machine).ok()?;
+        let state = link.state();
+        let open = state.sessions.get(session)?;
+        let entries = open.transcript.entries(&open.session);
+        rows.iter().enumerate().find_map(|(index, row)| {
+            let entry = match row {
+                BotChatRow::Post { entry, .. } | BotChatRow::Person { entry, .. } => *entry,
+                _ => return None,
+            };
+            let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
+            match (target, entries.get(ix)?) {
+                (SearchLocation::Message { id }, Entry::User(user)) if id.as_str() == user.id() => {
+                }
+                (SearchLocation::ToolCall { id }, Entry::Tool(tool))
+                    if id.as_str() == tool.id() => {}
+                _ => return None,
+            }
+            Some((u32::try_from(index).ok()?, entry))
+        })
+    }
+
     /// Read a sent reply's quote without loading the original page.
     pub fn chat_quote(&self, machine: &str, session: &str, entry: u32) -> Option<PromptAbout> {
         let link = self.inner.machine(machine).ok()?;

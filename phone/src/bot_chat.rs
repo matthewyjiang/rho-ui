@@ -1,4 +1,6 @@
 pub(crate) mod actions;
+pub(crate) mod navigation;
+pub(crate) mod quotes;
 use crate::{
     bubble::{Reveal, Reveals, chat_frame},
     design::{BODY, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, quiet},
@@ -267,14 +269,19 @@ pub(crate) fn draw(
             let picture = !images.is_empty();
             let hold = Hold::new(open, Some(entry), true, text.clone(), at, reaction.as_ref());
             provide_context(hold);
+            let (machine, session) = open.target.get_untracked();
+            let quote = open
+                .client
+                .get_untracked()
+                .chat_quote(&machine, &session, entry);
+            let (above, body) = quotes::sent(open, hold, text, quote);
             let parts = view()
                 .items_end()
                 .gap(PART)
+                .children(above)
                 .children(picture.then(|| crate::images::chat_tiles(images)))
                 .children((!files.is_empty()).then(|| files_row(files)))
-                .children(
-                    (!text.is_empty()).then(|| chat_frame(true).child(transcript::personal(text))),
-                );
+                .children(body);
             bubble(hold, true, parts, reaction.as_ref(), picture, false)
         }
         BotChatRow::Post {

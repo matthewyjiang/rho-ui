@@ -201,6 +201,11 @@ impl Hold {
 
     pub(super) fn bind(self, frame: View) -> View {
         let message = self.0.with(|m| Rc::clone(m));
+        if let Some(entry) = message.entry
+            && let Some(search) = use_context::<super::navigation::Search>()
+        {
+            search.mounted(entry, message.anchor);
+        }
         let commands = message.commands();
         let menu = message.open.menu;
         let target = Rc::clone(&message);
@@ -246,7 +251,15 @@ impl Menu {
         self.current.set(None);
     }
 
-    pub(crate) fn opacity(self) -> f32 {
+    pub(crate) fn fade(self, frame: View) -> View {
+        frame
+            .opacity(move || self.opacity())
+            .when(!reduce_motion(), |v| {
+                v.transition_opacity().duration(MENU_MS)
+            })
+    }
+
+    fn opacity(self) -> f32 {
         if self
             .current
             .with(|d| matches!(d, Some(Dialog::Choices(..))))
@@ -409,6 +422,7 @@ impl Menu {
                         )
                         .child(
                             text(command.label())
+                                .flex_1()
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .text_color(ink),

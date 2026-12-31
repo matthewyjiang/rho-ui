@@ -228,6 +228,7 @@ fn messages(
     let reveals = signal(std::collections::HashSet::new());
     let viewport = signal(px(0.));
     provide_context(video::Viewport(viewport));
+    let search = crate::bot_chat::navigation::Search::new(open, handle, viewport, details);
     let near_top = signal(None);
     let content = signal(None);
     // Resizing or appending can move the end without changing the scroll offset.
@@ -548,6 +549,7 @@ fn messages(
         })
     })
     .element_ref(&handle)
+    .on_scroll_drag_start(move |_: &Point<Points>| search.cancel())
     .translate_y(move || open.menu.shift())
     .when(!reduce_motion(), |v| {
         v.transition_transform()

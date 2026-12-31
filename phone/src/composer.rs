@@ -33,6 +33,7 @@ fn available(open: Open) -> Points {
     window().height
         - keyboard_height()
         - safe_area().top
+        - crate::bot_chat::quotes::height(open)
         - if open.attachments.is_empty() {
             px(0.)
         } else {
@@ -426,6 +427,7 @@ pub(crate) fn compose(
         view()
             .rounded(px(24.))
             .bg(chat_fill)
+            .children(open.map(crate::bot_chat::quotes::draft))
             .child(attachments.strip(locked)),
     );
     let top = move || if short() { px(4.) } else { px(12.) };
@@ -439,6 +441,7 @@ pub(crate) fn compose(
         }
     };
     view()
+        .when_some(open, |v, open| open.menu.fade(v))
         .pl(|| safe_area().left + px(12.))
         .pr(|| safe_area().right + px(12.))
         .pt(top)

@@ -93,6 +93,10 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
             let card = view()
                 .key(format!("{generation}:{id}"))
                 .test_id("request")
+                .when_some(
+                    use_context::<crate::bot_chat::actions::Menu>(),
+                    |v, menu| menu.fade(v),
+                )
                 .bind_motion(&slide)
                 .pointer_events(move || {
                     if leaving.get() {
