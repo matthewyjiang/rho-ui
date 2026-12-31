@@ -151,6 +151,11 @@ pub(crate) fn removed() -> AdaptiveColor {
 /// The icons rho-ui draws, Lucide's, from the same files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Icon {
+    Reply,
+    Copy,
+    Cursor,
+    Hash,
+    Plus,
     Folder,
     Branch,
     Laptop,
@@ -178,6 +183,11 @@ pub(crate) enum Icon {
 impl Icon {
     fn asset(self) -> ImageAsset {
         match self {
+            Self::Reply => asset!("icons/reply.svg"),
+            Self::Copy => asset!("icons/copy.svg"),
+            Self::Cursor => asset!("icons/text-cursor.svg"),
+            Self::Hash => asset!("icons/hash.svg"),
+            Self::Plus => asset!("icons/plus.svg"),
             Self::Folder => asset!("icons/folder.svg"),
             Self::Branch => asset!("icons/git-branch.svg"),
             Self::Laptop => asset!("rows/laptop.svg"),
@@ -225,4 +235,19 @@ pub(crate) fn sheet_body() -> View {
         let border = nsh_base::theme().border;
         AdaptiveColor::new(border.light, border.dark.blend(ink().dark.opacity(0.10)))
     })
+}
+
+pub(crate) fn picked_emoji() -> AdaptiveColor {
+    token("picked-emoji")
+}
+
+pub(crate) fn menu_shadow() -> nsh_core::BoxShadow {
+    nsh_core::BoxShadow {
+        offset_x: px(0.),
+        offset_y: px(12.),
+        blur: px(36.),
+        spread: px(0.),
+        inset: false,
+        color: color(token("menu-shadow")).into(),
+    }
 }

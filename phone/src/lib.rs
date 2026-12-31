@@ -570,9 +570,24 @@ fn conversation(
         .flex_1()
         .pb_keyboard()
         .pt(|| safe_area().top)
-        .child(header(title, back, Some(open)))
+        .child(
+            view()
+                .opacity(move || open.menu.opacity())
+                .when(!reduce_motion(), |v| {
+                    v.transition_opacity().duration(bot_chat::actions::MENU_MS)
+                })
+                .child(header(title, back, Some(open))),
+        )
         .child(transcript::transcript(open, list))
-        .child(cards::cards(open))
+        .child(
+            view()
+                .min_h(px(0.))
+                .opacity(move || open.menu.opacity())
+                .when(!reduce_motion(), |v| {
+                    v.transition_opacity().duration(bot_chat::actions::MENU_MS)
+                })
+                .child(cards::cards(open)),
+        )
         .child(when(
             move || queued().is_some(),
             move || {
@@ -593,7 +608,14 @@ fn conversation(
         ))
         .child(when(
             move || open.writable(),
-            move || composer::composer(open, list, owner),
+            move || {
+                view()
+                    .opacity(move || open.menu.opacity())
+                    .when(!reduce_motion(), |v| {
+                        v.transition_opacity().duration(bot_chat::actions::MENU_MS)
+                    })
+                    .child(composer::composer(open, list, owner))
+            },
         ))
 }
 

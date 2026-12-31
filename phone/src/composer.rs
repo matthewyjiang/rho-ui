@@ -53,7 +53,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         Some(open),
         (open.draft, open.attachments, open.error),
         open.settings,
-        element_ref(),
+        open.menu.editor,
         move || (open.busy.get(), open.awaiting_attachments()),
         || (),
         move |choice| open.choose(choice),

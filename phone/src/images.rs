@@ -98,6 +98,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
         return doc;
     };
     gallery.open.pictures.generation.get();
+    let hold = use_context::<crate::bot_chat::actions::Hold>();
     let entry = use_context::<Entry>().and_then(|e| e.0);
     let picture = move |src: &str| ImageRef::File {
         entry: entry.unwrap_or_default(),
@@ -163,6 +164,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 })
             });
             frame
+                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
                 .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
@@ -309,6 +311,7 @@ fn pixels(
     tile: Option<(usize, usize)>,
     radius: Points,
 ) -> impl IntoElement {
+    let hold = use_context::<crate::bot_chat::actions::Hold>();
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
@@ -395,7 +398,13 @@ fn pixels(
             } else {
                 tile.size_full()
             };
-            tile.child(image(src).size_full()).into_element()
+            tile.child(
+                view()
+                    .size_full()
+                    .when_some(hold, |b, h| b.on_long_press(move || h.show()))
+                    .child(image(src).size_full()),
+            )
+            .into_element()
         }
     })
 }

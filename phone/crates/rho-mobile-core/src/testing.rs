@@ -657,3 +657,21 @@ impl FakeMachine {
         &self.daemon
     }
 }
+
+impl FakeMachine {
+    /// A private bot whose posts can include a session picture.
+    pub fn picture_chat() -> Self {
+        let machine = Self::start_with_bot();
+        machine.save_pictures_session("atlas", "Chart");
+        machine.daemon.edit_bot(|b| {
+            *b = Some(rho_ui_core::Bot::new(
+                "Atlas",
+                rho_ui_core::BotFace::Sprout,
+                None,
+                None,
+            ));
+        });
+        machine.daemon.set_bot_chat("atlas");
+        machine
+    }
+}
