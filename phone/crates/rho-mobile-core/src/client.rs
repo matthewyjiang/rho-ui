@@ -194,6 +194,48 @@ const _: () = {
     assert_send_sync::<WriteLease>();
 };
 
+impl Client {
+    /// The bytes of `image` when an entry of the session holds it, at once:
+    /// what [`Self::image`] gives for one, for the app to know its size
+    /// before it shows. `None` for one that has to be read first.
+    #[must_use]
+    pub fn held_image(
+        &self,
+        machine: &str,
+        session: &str,
+        image: &ImageRef,
+    ) -> Option<Result<Vec<u8>, ImageError>> {
+        match *image {
+            ImageRef::Held {
+                entry,
+                index,
+                bytes,
+                hash,
+            } => Some(self.held(machine, session, entry, index, (bytes, hash))),
+            _ => None,
+        }
+    }
+
+    fn held(
+        &self,
+        machine: &str,
+        session: &str,
+        entry: u32,
+        index: u32,
+        content: (u64, u64),
+    ) -> Result<Vec<u8>, ImageError> {
+        let link = self.inner.machine(machine)?;
+        let mut state = link.state();
+        let open = state.open(session)?;
+        image::held(
+            open.transcript.entries(&open.session),
+            open.transcript.entry_index(entry).unwrap_or(u32::MAX),
+            index,
+            content,
+        )
+    }
+}
+
 #[uniffi::export]
 impl Client {
     /// A client connected to nothing yet.
@@ -1216,17 +1258,7 @@ impl Client {
                 index,
                 bytes,
                 hash,
-            } => {
-                let mut state = link.state();
-                let open = state.open(session)?;
-                return image::held(
-                    open.transcript.entries(&open.session),
-                    open.transcript.entry_index(entry).unwrap_or(u32::MAX),
-                    index,
-                    bytes,
-                    hash,
-                );
-            }
+            } => return self.held(machine, session, entry, index, (bytes, hash)),
             ImageRef::Surface { surface, hash } => {
                 return link.state().open(session)?.surfaces.picture(&surface, hash);
             }

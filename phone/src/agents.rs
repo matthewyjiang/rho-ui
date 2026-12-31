@@ -42,13 +42,13 @@ fn tree() -> impl IntoElement {
         .tint_color(|| theme().primary)
 }
 
+/// What a row says of its agents: how they are, and the only one that asks.
 pub fn activity(
     live: Live,
     row: &ListRow,
     activity: Option<InboxActivity>,
-    now: Signal<std::time::SystemTime>,
-) -> Option<nsh_base::ButtonElement> {
-    let (a, request) = if let Some(a) = activity {
+) -> Option<(InboxActivity, Option<ListRow>)> {
+    let (mut a, request) = if let Some(a) = activity {
         let request = a
             .only_request
             .and_then(|i| live.sessions.with(|s| s.rows.get(i as usize).cloned()));
@@ -81,7 +81,16 @@ pub fn activity(
             request,
         )
     };
-    let request = request.filter(|row| !row.heard_only);
+    // An index into the list that was read, which moves as others do.
+    a.only_request = None;
+    Some((a, request.filter(|row| !row.heard_only)))
+}
+
+pub fn badge(
+    row: &ListRow,
+    (a, request): (InboxActivity, Option<ListRow>),
+    now: Signal<std::time::SystemTime>,
+) -> nsh_base::ButtonElement {
     let browser = use_context::<Browser>().unwrap();
     let key = (row.machine.clone(), row.id.clone());
     let (label, word) = if a.waiting == 1 {
@@ -150,7 +159,7 @@ pub fn activity(
                 rows::StatusPlace::Agents,
             ));
     }
-    Some(badge)
+    badge
 }
 
 fn header_activity(agents: &AgentsListing) -> (usize, usize) {

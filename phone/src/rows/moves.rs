@@ -1,5 +1,5 @@
 //! The held row may move or be recycled while its sheet is open.
-use super::{Live, session_mark};
+use super::{Current, Live, session_mark};
 use crate::design::{BODY, GROUP, PART, SIBLING, SMALL, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme, toast};
 use nsh_core::{AccessibilityActionDef, prelude::*};
@@ -58,14 +58,13 @@ impl Actions {
         }
     }
 
-    pub(super) fn row(self, record: &ListRow) -> View {
+    pub(super) fn row(self, key: Key, movable: bool, current: Current) -> View {
         let row = view().role(AccessibilityRole::Button).focusable(true);
-        if record.moves.is_empty() || record.heard_only {
+        if !movable {
             return row;
         }
-        let key = (record.machine.clone(), record.id.clone());
         let held = key.clone();
-        let steps = record.moves.clone();
+        let steps = move || current.read(|row| row.moves.clone());
         row.on_long_press(move || {
             if !self.saving.get_untracked() {
                 dismiss_keyboard();
@@ -73,20 +72,20 @@ impl Actions {
                 self.held.set(Some(held.clone()));
             }
         })
-        .accessibility_actions(
-            steps
-                .iter()
-                .map(|&step| {
+        .accessibility_actions(move || {
+            steps()
+                .into_iter()
+                .map(|step| {
                     let name = words(step).1;
                     AccessibilityActionDef {
                         name: name.into(),
                         label: Some(name.into()),
                     }
                 })
-                .collect::<Vec<_>>(),
-        )
+                .collect::<Vec<_>>()
+        })
         .on_accessibility_action(move |name: &str| {
-            if let Some(&step) = steps.iter().find(|&&s| words(s).1 == name) {
+            if let Some(step) = steps().into_iter().find(|&s| words(s).1 == name) {
                 self.apply(key.clone(), step, None);
             }
         })

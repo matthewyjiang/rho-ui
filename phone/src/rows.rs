@@ -20,6 +20,54 @@ enum Line {
     More(u32, ListToggle),
 }
 
+/// What a home row is built of. The rest of its record is read where it
+/// shows, so that news of a session draws no row anew, its project's icon with
+/// it.
+#[derive(Clone, PartialEq)]
+enum Shown {
+    Line(Line),
+    Session {
+        /// The record without what a turn changes.
+        fixed: Box<ListRow>,
+        compact: bool,
+        movable: bool,
+        agents: bool,
+    },
+}
+
+impl Shown {
+    fn session(row: &ListRow, compact: bool, agents: bool) -> Self {
+        Self::Session {
+            movable: !row.moves.is_empty() && !row.heard_only,
+            compact,
+            agents,
+            fixed: Box::new(ListRow {
+                title: String::new(),
+                plain_title: String::new(),
+                status: None,
+                wakes: None,
+                finished: false,
+                updated: 0,
+                moves: Vec::new(),
+                ..row.clone()
+            }),
+        }
+    }
+}
+
+/// The record a row shows now.
+#[derive(Clone, Copy)]
+struct Current(Memo<Option<ListRow>>);
+
+impl Current {
+    fn read<T: Default>(self, read: impl Fn(&ListRow) -> T) -> T {
+        self.0
+            .with(|row| row.as_ref().map(read).unwrap_or_default())
+    }
+}
+
+type Agents = Memo<Option<(rho_mobile_core::InboxActivity, Option<ListRow>)>>;
+
 pub fn rows(
     query: Signal<String>,
     filter: Signal<Option<Filter>>,
@@ -153,6 +201,35 @@ pub fn rows(
                         .map(|(row, _)| (row.machine.clone(), row.id.clone()))
                 })
             });
+            let line =
+                computed(move || lines.with(|l| l.get(at.index()).map(|(_, line)| line.clone())));
+            let current = Current(computed(move || {
+                line.with(|line| match line {
+                    Some(Line::Session(i, ..)) => {
+                        live.sessions.with(|s| s.rows.get(*i as usize).cloned())
+                    }
+                    _ => None,
+                })
+            }));
+            let agents = computed(move || {
+                let Some(Line::Session(_, _, activity)) = line.get() else {
+                    return None;
+                };
+                if activity.is_none() && !matches!(filter.get(), Some(Filter::Project(_))) {
+                    return None;
+                }
+                live.sessions.with(|_| ());
+                crate::agents::activity(live, &current.0.get()?, activity)
+            });
+            let shown = computed(move || match line.get()? {
+                Line::Session(_, compact, _) => {
+                    let agents = agents.with(Option::is_some);
+                    current
+                        .0
+                        .with(|row| Some(Shown::session(row.as_ref()?, compact, agents)))
+                }
+                line => Some(Shown::Line(line)),
+            });
             dynamic(move || {
                 if identity.get().is_some() {
                     let stacked = font_scale() > 1.3;
@@ -169,24 +246,24 @@ pub fn rows(
                             if activity.is_some()
                                 || matches!(filter.get(), Some(Filter::Project(_)))
                             {
-                                crate::agents::activity(live, &row, activity, now)
-                                    .map(|badge| if stacked { badge.pl_4() } else { badge })
+                                let agents = crate::agents::activity(live, &row, activity)?;
+                                let badge = crate::agents::badge(&row, agents, now);
+                                Some(if stacked { badge.pl_4() } else { badge })
                             } else {
                                 None
                             }
                         }));
                 }
-                let line = lines.with(|l| l.get(at.index()).map(|(_, line)| line.clone()));
                 let client = live.client.get();
                 let mut cell = view();
-                match line {
-                    Some(Line::Heading(name, count, closed, toggle)) => {
+                match shown.get() {
+                    Some(Shown::Line(Line::Heading(name, count, closed, toggle))) => {
                         cell = cell.child(heading(name, count, closed, move || match &toggle {
                             Some(toggle) => client.toggle(toggle),
                             None => folded.update(|f| *f = !*f),
                         }))
                     }
-                    Some(Line::More(count, toggle)) => {
+                    Some(Shown::Line(Line::More(count, toggle))) => {
                         cell = cell.child(
                             button()
                                 .min_h(scale(px(44.)))
@@ -200,27 +277,24 @@ pub fn rows(
                                 ),
                         )
                     }
-                    Some(Line::Session(i, compact, activity)) => {
-                        if let Some(row) = live.sessions.with(|s| s.rows.get(i as usize).cloned()) {
-                            let label = live
-                                .machines()
-                                .with(|m| {
-                                    m.iter()
-                                        .find(|m| m.saved.id == row.machine)
-                                        .map(|m| m.saved.label.clone())
-                                })
-                                .unwrap_or_else(|| row.machine.clone());
-                            let badge = if activity.is_some()
-                                || matches!(filter.get(), Some(Filter::Project(_)))
-                            {
-                                crate::agents::activity(live, &row, activity, now)
-                            } else {
-                                None
-                            };
-                            cell = session(row, label, compact, open, now, actions, badge);
-                        }
+                    Some(Shown::Session {
+                        fixed,
+                        compact,
+                        movable,
+                        agents: has_agents,
+                    }) => {
+                        let row = actions.row(
+                            (fixed.machine.clone(), fixed.id.clone()),
+                            movable,
+                            current,
+                        );
+                        let look = Look {
+                            compact,
+                            agents: has_agents.then_some(agents),
+                        };
+                        cell = session(row, live, *fixed, look, current, open, now);
                     }
-                    None => (),
+                    Some(Shown::Line(Line::Session(..))) | None => (),
                 }
                 cell
             })
@@ -342,23 +416,29 @@ fn bot(
         ))
 }
 
-fn session(
-    record: ListRow,
-    label: String,
+struct Look {
     compact: bool,
+    agents: Option<Agents>,
+}
+
+fn session(
+    row: View,
+    live: Live,
+    fixed: ListRow,
+    Look { compact, agents }: Look,
+    current: Current,
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
-    actions: moves::Actions,
-    badge: Option<nsh_base::ButtonElement>,
 ) -> View {
     let stacked = font_scale() > 1.3;
-    let has_agents = badge.is_some();
-    let title = record.title.clone();
-    let target = record.clone();
-    let row = actions
-        .row(&record)
-        .label(title.clone())
-        .on_press(move || open(target.clone()))
+    let title = move || current.read(|row| row.title.clone());
+    let row = row
+        .label(title)
+        .on_press(move || {
+            if let Some(row) = current.0.get_untracked() {
+                open(row)
+            }
+        })
         .px(px(16.0));
     let title = text(title)
         .text_size(BODY)
@@ -366,16 +446,20 @@ fn session(
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .truncate();
-    let mark = row_mark(actions.live, &record, true);
+    let mark = row_mark(live, &fixed, true);
+    let state = move || {
+        let (status, updated) = current.read(|row| (row.status.clone(), row.updated));
+        home_status(status.as_ref(), updated, now)
+    };
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
-            let Some(wakes) = record.wakes else {
-                return home_status(record.status.as_ref(), record.updated, now).into_element();
+            let Some(wakes) = current.read(|row| row.wakes) else {
+                return state().into_element();
             };
             let seconds = wakes - unix(now.get().max(mounted));
             if seconds <= 0 {
-                return home_status(record.status.as_ref(), record.updated, now).into_element();
+                return state().into_element();
             }
             view()
                 .flex_row()
@@ -411,13 +495,31 @@ fn session(
                 .child(trailing)
         };
     }
-    let request = record
-        .status
-        .as_ref()
-        .filter(|mark| has_agents && matches!(mark.kind, MarkKind::NeedsYou | MarkKind::Asking));
-    let machine = asset!("rows/laptop.svg");
-    let project = !record.project_names.is_empty();
-    let badge_width = (has_agents && !stacked).then(|| signal(px(0.)));
+    let asks = agents.map(|_| {
+        dynamic(move || {
+            current
+                .read(|row| row.status.clone())
+                .filter(|mark| matches!(mark.kind, MarkKind::NeedsYou | MarkKind::Asking))
+                .map(|mark| {
+                    image(asset!("rows/info.svg"))
+                        .size(scale(SMALL))
+                        .tint_color(WARNING)
+                        .label(mark.word)
+                })
+        })
+    });
+    let id = fixed.machine;
+    let machine = move || {
+        live.machines()
+            .with(|m| {
+                m.iter()
+                    .find(|m| m.saved.id == id)
+                    .map(|m| m.saved.label.clone())
+            })
+            .unwrap_or_else(|| id.clone())
+    };
+    let project = !fixed.project_names.is_empty();
+    let badge_width = (agents.is_some() && !stacked).then(|| signal(px(0.)));
     let mut row = row
         .min_h(px(60.))
         .py(px(8.))
@@ -429,17 +531,12 @@ fn session(
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
-                .children(record.pinned.then(|| {
+                .children(fixed.pinned.then(|| {
                     image(asset!("rows/pin.svg"))
                         .size(scale(SMALL))
                         .tint_color(|| theme().primary)
                 }))
-                .children(request.map(|mark| {
-                    image(asset!("rows/info.svg"))
-                        .size(scale(SMALL))
-                        .tint_color(WARNING)
-                        .label(mark.word.clone())
-                }))
+                .children(asks)
                 .child(title.flex_1()),
         )
         .child(
@@ -450,7 +547,7 @@ fn session(
                 .pr(move || badge_width.map_or(px(0.), |width| width.get()))
                 .children(mark)
                 .children(project.then(|| {
-                    text(record.project_names)
+                    text(fixed.project_names)
                         .max_w(relative(1. / 3.))
                         .text_size(SMALL)
                         .line_height(px(20.))
@@ -465,13 +562,13 @@ fn session(
                         .gap(PART)
                         .pl(if project { px(3.) } else { px(0.) })
                         .child(
-                            image(machine)
+                            image(asset!("rows/laptop.svg"))
                                 .flex_shrink_0()
                                 .size(scale(SMALL))
                                 .tint_color(quiet),
                         )
                         .child(
-                            text(label)
+                            text(machine)
                                 .flex_1()
                                 .text_size(SMALL)
                                 .line_height(px(20.))
@@ -479,14 +576,17 @@ fn session(
                                 .truncate(),
                         ),
                 )
-                .children(
-                    (!stacked && !has_agents)
-                        .then(|| home_status(record.status.as_ref(), record.updated, now)),
-                ),
+                .children((!stacked && agents.is_none()).then(|| dynamic(state))),
         );
-    if let Some(badge) = badge {
+    if let Some(agents) = agents {
+        let badge = move || {
+            let row = current.0.get()?;
+            Some(crate::agents::badge(&row, agents.get()?, now))
+        };
         let Some(width) = badge_width else {
-            return view().child(row).child(badge.pl_4());
+            return view()
+                .child(row)
+                .child(dynamic(move || badge().map(|badge| badge.pl_4())));
         };
         // Only metadata gives up space. The transparent top of the target can span the title.
         let target = view()
@@ -495,11 +595,13 @@ fn session(
             .top(px(0.))
             .bottom(px(0.))
             .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
-            .child(badge.flex_1().pt(px(22.) * font_scale() + px(2.)));
+            .child(dynamic(move || {
+                badge().map(|badge| badge.flex_1().pt(px(22.) * font_scale() + px(2.)))
+            }));
         return view().child(row).child(target);
     }
     if stacked {
-        row = row.child(home_status(record.status.as_ref(), record.updated, now));
+        row = row.child(dynamic(state));
     }
     row
 }

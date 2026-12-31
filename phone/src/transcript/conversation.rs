@@ -75,7 +75,15 @@ impl Panel {
             .unwrap_or_else(|| "another session".into())
     }
 
-    fn button(self, label: String, contacts: Vec<MessageContact>, failed: bool) -> AnyElement {
+    /// Sessions change far more often than their titles: the text follows
+    /// them, not the row.
+    fn button(
+        self,
+        label: impl Fn() -> String + 'static,
+        contacts: Vec<MessageContact>,
+        failed: bool,
+    ) -> AnyElement {
+        let label = computed(label);
         let color = if failed {
             design::removed as fn() -> AdaptiveColor
         } else {
@@ -88,7 +96,7 @@ impl Panel {
             .items_center()
             .justify_center()
             .gap(PART)
-            .accessibility_label(label.clone())
+            .accessibility_label(move || Some(SharedString::from(label.get())))
             .active(|s| s.opacity(0.65))
             .on_press(move || {
                 dismiss_keyboard();
@@ -99,7 +107,7 @@ impl Panel {
                 }));
             })
             .child(
-                text(label)
+                text(move || label.get())
                     .text_size(SMALL)
                     .text_color(color)
                     .number_of_lines(2),
@@ -114,8 +122,11 @@ impl Panel {
         }
         let mut rows = view();
         for (verb, contacts) in [("Messaged", line.to), ("Message from", line.from)] {
-            let label = match contacts.as_slice() {
-                [] => continue,
+            if contacts.is_empty() {
+                continue;
+            }
+            let named = contacts.clone();
+            let label = move || match named.as_slice() {
                 [one] => format!("{verb} {}", self.title(one)),
                 many => format!("{verb} · {} sessions", many.len()),
             };
@@ -125,12 +136,15 @@ impl Panel {
     }
 
     pub(super) fn delivery(self, contact: MessageContact, status: ToolState) -> AnyElement {
-        let name = self.title(&contact);
-        let label = match status {
-            ToolState::Pending | ToolState::Running => format!("Sending to {name}"),
-            ToolState::Cancelled => format!("Cancelled · {name}"),
-            ToolState::Failed => format!("{name} · not delivered"),
-            ToolState::Done => format!("Messaged {name}"),
+        let named = contact.clone();
+        let label = move || {
+            let name = self.title(&named);
+            match status {
+                ToolState::Pending | ToolState::Running => format!("Sending to {name}"),
+                ToolState::Cancelled => format!("Cancelled · {name}"),
+                ToolState::Failed => format!("{name} · not delivered"),
+                ToolState::Done => format!("Messaged {name}"),
+            }
         };
         self.button(label, vec![contact], status == ToolState::Failed)
     }
@@ -226,12 +240,12 @@ impl Panel {
                     .estimated_item_size(px(80.));
                     (format!("{source} ↔ {name}"), rows.into_element())
                 } else {
-                    let rows = scroll().flex_1().children(
-                        selection
-                            .contacts
-                            .into_iter()
-                            .map(|who| self.button(self.title(&who), vec![who], false)),
-                    );
+                    let rows = scroll()
+                        .flex_1()
+                        .children(selection.contacts.into_iter().map(|who| {
+                            let named = who.clone();
+                            self.button(move || self.title(&named), vec![who], false)
+                        }));
                     ("Sessions".into(), rows.into_element())
                 };
                 Some(

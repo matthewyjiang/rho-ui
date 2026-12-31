@@ -5,7 +5,7 @@ use nsh_base::{EmojiPickerEvent, SheetEvent, button, emoji_picker, sheet, theme}
 use nsh_core::{
     AccessibilityActionDef, AccessibilityState, Haptic, HapticImpact, element::modal, prelude::*,
 };
-use rho_mobile_core::{BotReaction, MessageActions};
+use rho_mobile_core::MessageActions;
 use rho_ui_core::chat::QUICK;
 
 use crate::{
@@ -61,7 +61,7 @@ struct Message {
     mine: bool,
     time: Option<SystemTime>,
     text: String,
-    current: Option<String>,
+    mark: Option<super::Mark>,
 }
 
 #[derive(Clone)]
@@ -106,13 +106,22 @@ impl Message {
             .message_actions(&machine, &session, self.entry?)
     }
 
+    /// The reaction this person gave it.
+    fn current(&self) -> Option<String> {
+        self.mark?.with(|mark| {
+            mark.as_ref()
+                .filter(|mark| mark.mine)
+                .map(|mark| mark.shown.clone())
+        })
+    }
+
     fn commands(&self) -> Vec<Command> {
         let mut commands = Vec::new();
         let actions = self.actions();
         if actions.as_ref().is_some_and(|a| a.react) {
             commands.extend(QUICK.map(|emoji| Command::Emoji(emoji.to_owned())));
-            if let Some(emoji) = self.current.as_deref().filter(|e| !QUICK.contains(e)) {
-                commands.push(Command::Emoji(emoji.to_owned()));
+            if let Some(emoji) = self.current().filter(|e| !QUICK.contains(&e.as_str())) {
+                commands.push(Command::Emoji(emoji));
             }
             commands.push(Command::More);
         }
@@ -182,7 +191,7 @@ impl Hold {
         mine: bool,
         text: String,
         time: Option<SystemTime>,
-        mark: Option<&BotReaction>,
+        mark: Option<super::Mark>,
     ) -> Self {
         let message = Rc::new(Message {
             open,
@@ -191,7 +200,7 @@ impl Hold {
             text,
             time,
             anchor: element_ref(),
-            current: mark.filter(|m| m.mine).map(|m| m.shown.clone()),
+            mark,
         });
         let held = Self {
             message: stored(Rc::clone(&message)),
@@ -236,9 +245,9 @@ impl Hold {
         {
             search.mounted(entry, message.anchor);
         }
-        let commands = message.commands();
         let menu = message.open.menu;
         let target = Rc::clone(&message);
+        let offered = Rc::clone(&message);
         frame
             .element_ref(&message.anchor)
             .on_press_down(move || self.press(true))
@@ -258,8 +267,11 @@ impl Hold {
                     .delay(move || if pressed.get() { PRESS_DELAY_MS } else { 0. })
                     .duration(move || if pressed.get() { PRESS_MS } else { MENU_MS })
             })
-            .accessibility_actions(
-                commands
+            // What a message offers follows the whole chat. Only this prop
+            // does: read any wider, each event would draw every bubble anew.
+            .accessibility_actions(move || {
+                offered
+                    .commands()
                     .iter()
                     .map(|c| {
                         let label = c.label();
@@ -268,11 +280,11 @@ impl Hold {
                             label: Some(label.into()),
                         }
                     })
-                    .collect::<Vec<_>>(),
-            )
+                    .collect::<Vec<_>>()
+            })
             .on_accessibility_action(move |name: &str| {
-                if let Some(command) = commands.iter().find(|c| c.label() == name) {
-                    message.apply(command.clone());
+                if let Some(command) = message.commands().into_iter().find(|c| c.label() == name) {
+                    message.apply(command);
                 }
             })
     }
@@ -578,7 +590,7 @@ fn more(message: Rc<Message>) -> impl IntoElement {
 }
 
 fn emoji_button(message: Rc<Message>, emoji: &str) -> impl IntoElement {
-    let selected = message.current.as_deref() == Some(emoji);
+    let selected = message.current().as_deref() == Some(emoji);
     let value = emoji.to_owned();
     button()
         .size(px(44.))

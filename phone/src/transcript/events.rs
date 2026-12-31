@@ -353,11 +353,13 @@ pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
                 tokens_text(before),
                 tokens_text(after)
             ));
-            if open.messaging.get() != rho_mobile_core::Messaging::Direct
-                || !open
-                    .timeline
-                    .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
-            {
+            let direct = computed(move || {
+                open.messaging.get() == rho_mobile_core::Messaging::Direct
+                    && open
+                        .timeline
+                        .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
+            });
+            if !direct.get() {
                 return seam;
             }
             let (machine, id) = open.target.get();

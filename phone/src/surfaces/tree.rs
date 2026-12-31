@@ -24,23 +24,25 @@ pub(super) fn draw(
 ) -> AnyElement {
     let child = |node| draw(open, node, press.clone(), busy);
     match node {
-        SurfaceNode::Text { text, caption } => crate::transcript::markdown_view(text)
-            .options(MarkdownOptions {
-                images: false,
-                html: false,
-                ..Default::default()
-            })
-            .on_link_press(move |event: &TextViewLinkPressEvent| {
-                if let Some(url) = crate::transcript::allowed_link(&event.url) {
-                    press(Activation::Link(url));
-                }
-            })
-            .selectable(true)
-            .gap(SIBLING)
-            .text_size(if caption { SMALL } else { BODY })
-            .line_height(if caption { SMALL_LINE } else { BODY_LINE })
-            .text_color(move || if caption { quiet() } else { ink() })
-            .into_element(),
+        SurfaceNode::Text { text, caption } => {
+            crate::transcript::markdown_view(crate::transcript::still(text))
+                .options(MarkdownOptions {
+                    images: false,
+                    html: false,
+                    ..Default::default()
+                })
+                .on_link_press(move |event: &TextViewLinkPressEvent| {
+                    if let Some(url) = crate::transcript::allowed_link(&event.url) {
+                        press(Activation::Link(url));
+                    }
+                })
+                .selectable(true)
+                .gap(SIBLING)
+                .text_size(if caption { SMALL } else { BODY })
+                .line_height(if caption { SMALL_LINE } else { BODY_LINE })
+                .text_color(move || if caption { quiet() } else { ink() })
+                .into_element()
+        }
         SurfaceNode::Icon { name } => {
             let which = glyph(name.as_deref());
             icon(which, 18.0, move || {

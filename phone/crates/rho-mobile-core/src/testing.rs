@@ -10,7 +10,7 @@ use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{
         Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, MeshMethods, Pose, Recording,
-        Script, SessionLists, Started, LEAD_CARDS,
+        Script, SessionLists, Started, StreamPart, LEAD_CARDS,
     },
     AwayReason, LinkState, Origin, SessionId, VouchSetting,
 };
@@ -480,6 +480,59 @@ impl FakeMachine {
             &[Delivered::Post("", text, Ok(()))],
             "",
         );
+    }
+
+    /// Has the bot react with `emoji` to the last message of an idle session.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::post`].
+    pub fn react(&self, session: &str, emoji: &str) {
+        self.daemon.deliver_messages(
+            &SessionId::from(session),
+            &[Delivered::React(emoji, Ok(()))],
+            "",
+        );
+    }
+
+    /// Starts a turn in idle session `session` with the prompt `text`, for
+    /// [`Self::stream`] to answer.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::post`].
+    pub fn begin(&self, session: &str, text: &str) {
+        self.daemon
+            .start_messages(&SessionId::from(session), &[Delivered::Prompt(text)]);
+    }
+
+    /// Adds `piece` to the reply of the turn [`Self::begin`] started.
+    ///
+    /// # Panics
+    ///
+    /// If no turn runs in `session`.
+    pub fn stream(&self, session: &str, piece: &str) {
+        self.daemon
+            .stream(&SessionId::from(session), StreamPart::Reply(piece));
+    }
+
+    /// Ends the turn [`Self::begin`] started, whose whole reply was `reply`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::stream`].
+    pub fn end(&self, session: &str, reply: &str) {
+        self.daemon
+            .stream(&SessionId::from(session), StreamPart::Done(reply));
+    }
+
+    /// Has the followers of `session` read its whole timeline again.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `session`.
+    pub fn fall_behind(&self, session: &str) {
+        self.daemon.fall_behind(&SessionId::from(session));
     }
 
     /// Simulate a daemon that predates reactions and replies.

@@ -1,6 +1,7 @@
-//! A mounted cell owns its thumbnail. Only the open viewer keeps a large image.
+//! A mounted cell owns its thumbnail, and a small cache keeps the last ones for
+//! the next cell. Only the open viewer keeps a large image.
 
-use std::{io::Cursor, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, io::Cursor};
 
 use ::image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use nsh_base::{button, theme};
@@ -9,8 +10,8 @@ use nsh_core::{
     element::{ImageSrc, modal},
     prelude::*,
 };
-use rho_mobile_core::{Client, ImageError, ImageRef, WorkStep};
-use tokio::sync::Semaphore;
+use rho_mobile_core::{ImageError, ImageRef, WorkStep};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
     design::{SIBLING, SMALL, quiet},
@@ -27,28 +28,154 @@ struct Gallery {
 #[derive(Clone, Copy)]
 pub(crate) struct Entry(pub Option<u32>);
 
-type Thumbnail = (ImageSrc, f32);
-type Thumbnails = std::collections::VecDeque<(ImageRef, Thumbnail)>;
+/// The longest side a thumbnail is scaled to.
+const THUMBNAIL: u32 = 640;
+
+/// A picture as a message shows it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Thumbnail {
+    src: ImageSrc,
+    /// The full picture's width over its height.
+    aspect: f32,
+    bytes: usize,
+}
+
+impl Thumbnail {
+    pub(crate) fn new(picture: &DynamicImage) -> Self {
+        let aspect = picture.width() as f32 / picture.height() as f32;
+        let small = if picture.width().max(picture.height()) > THUMBNAIL {
+            picture.thumbnail(THUMBNAIL, THUMBNAIL).into_rgba8()
+        } else {
+            picture.to_rgba8()
+        };
+        let (width, height) = small.dimensions();
+        let pixels = small.into_raw();
+        Self {
+            aspect,
+            bytes: pixels.len(),
+            src: ImageSrc::rgba(width, height, pixels),
+        }
+    }
+}
+
+/// A picture in the composer, under the name its sent message will give it.
+#[derive(Clone)]
+pub(crate) struct Attached {
+    thumbnail: Thumbnail,
+    content: (u64, u64),
+}
+
+impl Attached {
+    pub(crate) fn new(picture: &DynamicImage, encoded: &[u8]) -> Self {
+        Self {
+            thumbnail: Thumbnail::new(picture),
+            content: ImageRef::content(encoded),
+        }
+    }
+
+    pub(crate) fn src(&self) -> ImageSrc {
+        self.thumbnail.src.clone()
+    }
+
+    /// Lets the message that will hold this picture show it without loading it.
+    pub(crate) fn keep(&self) {
+        CACHE.with_borrow_mut(|cache| {
+            cache.insert(Key::held(self.content), self.thumbnail.clone());
+        });
+    }
+}
+
+/// A held picture is known by its bytes, so the one just sent is the one its
+/// saved message shows. A file is what it was when its message named it.
+#[derive(PartialEq)]
+struct Key(Option<(String, String)>, ImageRef);
+
+impl Key {
+    fn held((bytes, hash): (u64, u64)) -> Self {
+        Self(
+            None,
+            ImageRef::Held {
+                entry: 0,
+                index: 0,
+                bytes,
+                hash,
+            },
+        )
+    }
+
+    fn new(open: Open, source: &ImageRef) -> Self {
+        match source {
+            ImageRef::Held { bytes, hash, .. } => Self::held((*bytes, *hash)),
+            other => Self(Some(open.target.get_untracked()), other.clone()),
+        }
+    }
+}
+
+/// The last thumbnails shown, newest first, of every session.
+#[derive(Default)]
+struct Cache(VecDeque<(Key, Thumbnail)>);
+
+impl Cache {
+    /// Two screens of four square tiles, the largest a thumbnail gets:
+    /// 12.5 MiB. A phone screenshot is under half of one.
+    const BYTES: usize = 8 * 4 * (THUMBNAIL * THUMBNAIL) as usize;
+
+    fn get(&mut self, key: &Key) -> Option<Thumbnail> {
+        let at = self.0.iter().position(|(other, _)| other == key)?;
+        let found = self.0.remove(at)?;
+        self.0.push_front(found);
+        Some(self.0[0].1.clone())
+    }
+
+    fn insert(&mut self, key: Key, thumbnail: Thumbnail) {
+        self.0.retain(|(other, _)| *other != key);
+        self.0.push_front((key, thumbnail));
+        let mut total = 0;
+        self.0.retain(|(_, thumbnail)| {
+            total += thumbnail.bytes;
+            total <= Self::BYTES
+        });
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::default();
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Pictures {
-    generation: Signal<u64>,
-    cache: Stored<Thumbnails>,
+    /// The last cut of the transcript: a number of its own, and the first
+    /// entry whose files may read differently now.
+    cut: Signal<(u64, u32)>,
 }
 
 impl Pictures {
     pub(crate) fn new() -> Self {
         Self {
-            generation: signal(0),
-            cache: stored(Default::default()),
+            cut: signal((0, u32::MAX)),
         }
     }
 
-    pub(crate) fn truncate(self, from: u32) {
-        self.cache.with(|cache| {
-            cache.retain(|(key, _)| matches!(key, ImageRef::File {entry,..} if *entry < from))
+    pub(crate) fn truncate(self, target: &(String, String), from: u32) {
+        CACHE.with_borrow_mut(|cache| {
+            cache.0.retain(|(Key(session, source), _)| {
+                session.as_ref() != Some(target)
+                    || matches!(source, ImageRef::File { entry, .. } if *entry < from)
+            });
         });
-        self.generation.update(|n| *n += 1);
+        self.cut.update(|cut| *cut = (cut.0 + 1, from));
+    }
+
+    /// Changes when a cut takes in `entry`, and for no other.
+    fn revision(self, entry: u32) -> Memo<u64> {
+        let seen = std::cell::Cell::new(self.cut.get_untracked().0);
+        computed(move || {
+            let (cut, from) = self.cut.get();
+            if entry >= from {
+                seen.set(cut);
+            }
+            seen.get()
+        })
     }
 }
 
@@ -57,16 +184,12 @@ type Preview = Signal<Option<Result<Thumbnail, ImageError>>>;
 fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
     let loaded = signal(None);
     effect(move || {
-        let generation = gallery.open.pictures.generation.get_untracked();
         if loaded.get().is_some() {
             return;
         }
-        let cached = gallery.open.pictures.cache.with(|cache| {
-            cache
-                .iter()
-                .find(|(key, _)| cacheable && key == &source)
-                .map(|(_, image)| image.clone())
-        });
+        let cached = cacheable
+            .then(|| CACHE.with_borrow_mut(|cache| cache.get(&Key::new(gallery.open, &source))))
+            .flatten();
         if let Some(value) = cached {
             loaded.set(Some(Ok(value)));
             return;
@@ -75,16 +198,15 @@ fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
         let client = gallery.open.client.get_untracked();
         let source = source.clone();
         spawn(async move {
-            let result = fetch(client, machine, session, source.clone(), false).await;
-            if generation != gallery.open.pictures.generation.get_untracked() {
-                return;
+            let key = Key::new(gallery.open, &source);
+            let result = async {
+                let permit = FETCH.acquire().await.expect("never closed");
+                let bytes = client.image(&machine, &session, source).await?;
+                decode(permit, bytes, thumbnail).await
             }
+            .await;
             if cacheable && let Ok(value) = &result {
-                gallery.open.pictures.cache.with(|cache| {
-                    // Two screens at four tiles per screen. At 640² RGBA this retains at most 12.5 MiB.
-                    cache.push_front((source, value.clone()));
-                    cache.truncate(8);
-                });
+                CACHE.with_borrow_mut(|cache| cache.insert(key, value.clone()));
             }
             loaded.set(Some(result));
         });
@@ -97,9 +219,13 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     let Some(gallery) = use_context::<Gallery>() else {
         return doc;
     };
-    gallery.open.pictures.generation.get();
     let hold = use_context::<crate::bot_chat::actions::Hold>();
     let entry = use_context::<Entry>().and_then(|e| e.0);
+    gallery
+        .open
+        .pictures
+        .revision(entry.unwrap_or_default())
+        .get();
     let picture = move |src: &str| ImageRef::File {
         entry: entry.unwrap_or_default(),
         src: src.into(),
@@ -191,7 +317,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             // Sample follow mode when the picture arrives, never resize on scroll.
             let height = computed(move || {
                 loaded.with(|result| match result {
-                    Some(Ok((_, aspect)))
+                    Some(Ok(Thumbnail { aspect, .. }))
                         if *aspect < 1.
                             && !gallery.open.details.get_untracked()
                             && gallery.open.arrivals.with_untracked(|a| a.following()) =>
@@ -214,7 +340,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
-                    Some(Ok((src, _))) => image(src)
+                    Some(Ok(Thumbnail { src, .. })) => image(src)
                         .test_id("markdown-picture")
                         .size_full()
                         .object_fit(ResizeMode::Contain)
@@ -236,7 +362,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 }))
                 .when_some(mark, |v, mark| {
                     mark.contained(v, move || {
-                        loaded.with(|p| Some(p.as_ref()?.as_ref().ok()?.1))
+                        loaded.with(|p| Some(p.as_ref()?.as_ref().ok()?.aspect))
                     })
                 })
                 .into_element()
@@ -343,6 +469,24 @@ fn tile_group(images: Vec<ImageRef>, mine: bool, radius: Points) -> impl IntoEle
     (if mine { outer.justify_end() } else { outer }).child(group)
 }
 
+/// What a tile shows. A picture the session holds has its shape before its
+/// pixels, so that its message has its size from the start.
+#[derive(Clone, PartialEq)]
+enum Tile {
+    Loading { aspect: Option<f32> },
+    Shown { src: ImageSrc, aspect: f32 },
+    Failed(ImageError),
+}
+
+impl From<Result<Thumbnail, ImageError>> for Tile {
+    fn from(result: Result<Thumbnail, ImageError>) -> Self {
+        match result {
+            Ok(Thumbnail { src, aspect, .. }) => Self::Shown { src, aspect },
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
 fn pixels(
     gallery: Gallery,
     picture: ImageRef,
@@ -351,27 +495,70 @@ fn pixels(
 ) -> impl IntoElement {
     let hold = use_context::<crate::bot_chat::actions::Hold>();
     let client = use_context::<Live>().unwrap().client;
-    let loaded = signal(None);
+    let shown = signal(Tile::Loading { aspect: None });
     let source = picture.clone();
     let mark =
         use_context::<crate::bot_chat::PictureMark>().filter(|_| tile.is_some_and(|(i, _)| i == 1));
     let full = tile.is_none();
     let owner = Owner::current();
     let load = move || {
-        loaded.set(None);
+        let key = Key::new(gallery.open, &source);
+        if !full && let Some(kept) = CACHE.with_borrow_mut(|cache| cache.get(&key)) {
+            shown.set(Ok(kept).into());
+            return;
+        }
         let source = source.clone();
         let (machine, session) = gallery.open.target.get_untracked();
         let client = client.get_untracked();
+        let held = client.held_image(&machine, &session, &source);
+        shown.set(Tile::Loading {
+            aspect: held.as_ref().and_then(|bytes| aspect(bytes.as_ref().ok()?)),
+        });
         // The Retry button goes away as soon as loading starts. The
         // request belongs to the tile, not to the button that started it.
         owner.run(|| {
             spawn(async move {
-                let result = fetch(client, machine, session, source, full).await;
-                loaded.set(Some(result));
+                let result = async {
+                    // Let another tile load while one source is slow. Recycled
+                    // cells drop their wait; a decode already started holds
+                    // its permit until done.
+                    let permit = FETCH.acquire().await.expect("never closed");
+                    let bytes = match held {
+                        Some(bytes) => bytes?,
+                        None => client.image(&machine, &session, source).await?,
+                    };
+                    if full {
+                        return decode(permit, bytes, |picture| {
+                            let picture = picture.into_rgba8();
+                            let (width, height) = picture.dimensions();
+                            Tile::Shown {
+                                src: ImageSrc::rgba(width, height, picture.into_raw()),
+                                aspect: width as f32 / height as f32,
+                            }
+                        })
+                        .await;
+                    }
+                    let kept = decode(permit, bytes, thumbnail).await?;
+                    CACHE.with_borrow_mut(|cache| cache.insert(key, kept.clone()));
+                    Ok(Ok(kept).into())
+                }
+                .await;
+                shown.set(result.unwrap_or_else(Tile::Failed));
             });
         });
     };
     load();
+    let single = tile.is_some_and(|(_, count)| count == 1);
+    // A lone picture, or a tall one, keeps its shape. Others fill their tile.
+    let frame = move |aspect: Option<f32>| match aspect {
+        Some(aspect) if single || aspect < 1.0 => view()
+            .h_full()
+            .min_w(px(44.))
+            .min_h(px(44.))
+            .max_w_full()
+            .aspect_ratio(aspect),
+        _ => view().size_full(),
+    };
     let placeholder = move || {
         view()
             .size_full()
@@ -380,19 +567,24 @@ fn pixels(
             .items_center()
             .justify_center()
     };
-    dynamic(move || match loaded.get() {
-        None => placeholder()
-            .child(
+    dynamic(move || match shown.get() {
+        Tile::Loading { aspect } => {
+            let circle = placeholder().child(
                 image(asset!("rows/circle-dashed.svg"))
                     .size(px(22.))
                     .tint_color(quiet),
-            )
-            .into_element(),
-        Some(Err(ImageError::Refused { message })) => placeholder()
+            );
+            if full {
+                circle.into_element()
+            } else {
+                frame(aspect).child(circle).into_element()
+            }
+        }
+        Tile::Failed(ImageError::Refused { message }) => placeholder()
             .p(SIBLING)
             .child(text(message).text_size(SMALL).text_color(quiet))
             .into_element(),
-        Some(Err(ImageError::Unread { .. })) => button()
+        Tile::Failed(ImageError::Unread { .. }) => button()
             .size_full()
             .on_press(load.clone())
             .child(
@@ -407,7 +599,7 @@ fn pixels(
                     .child(text("Retry").text_size(SMALL).text_color(quiet)),
             )
             .into_element(),
-        Some(Ok((src, _))) if full => scroll()
+        Tile::Shown { src, .. } if full => scroll()
             .flex_1()
             .zoom_range(1., 12.)
             .center_content(true)
@@ -418,8 +610,8 @@ fn pixels(
                     .object_fit(ResizeMode::Contain),
             )
             .into_element(),
-        Some(Ok((src, aspect))) => {
-            let (position, count) = tile.unwrap();
+        Tile::Shown { src, aspect } => {
+            let position = tile.unwrap().0;
             let show = picture.clone();
             let tile = button()
                 .rounded(radius)
@@ -433,17 +625,7 @@ fn pixels(
                     tile.on_press_down(move || hold.press(true))
                         .on_press_up(move || hold.press(false))
                 });
-            let frame = if count == 1 || aspect < 1.0 {
-                view()
-                    .h_full()
-                    .min_w(px(44.))
-                    .min_h(px(44.))
-                    .max_w_full()
-                    .aspect_ratio(aspect)
-            } else {
-                view().size_full()
-            };
-            frame
+            frame(Some(aspect))
                 .child(
                     tile.size_full().child(
                         view()
@@ -458,31 +640,47 @@ fn pixels(
     })
 }
 
-async fn fetch(
-    client: Arc<Client>,
-    machine: String,
-    session: String,
-    source: ImageRef,
-    full: bool,
-) -> Result<Thumbnail, ImageError> {
-    // Let another tile load while one source is slow. Recycled cells drop
-    // their wait; a decode already started holds its permit until done.
-    static FETCH: Semaphore = Semaphore::const_new(2);
+static FETCH: Semaphore = Semaphore::const_new(2);
+
+/// Decodes `bytes` off the UI thread, one picture at a time, and makes of it
+/// what `keep` does there. `fetch` is the turn that read them.
+async fn decode<T: Send + 'static>(
+    fetch: SemaphorePermit<'static>,
+    bytes: Vec<u8>,
+    keep: impl FnOnce(DynamicImage) -> T + Send + 'static,
+) -> Result<T, ImageError> {
     static DECODE: Semaphore = Semaphore::const_new(1);
-    let fetch = FETCH.acquire().await.expect("never closed");
-    let bytes = client.image(&machine, &session, source).await?;
     let decode = DECODE.acquire().await.expect("never closed");
-    let rgba = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permits = (fetch, decode);
-        decode_image(bytes, full)
+        decode_image(bytes).map(keep)
     })
     .await
-    .map_err(|_| unreadable())??;
-    let aspect = rgba.width() as f32 / rgba.height() as f32;
-    Ok((
-        ImageSrc::rgba(rgba.width(), rgba.height(), rgba.into_raw()),
-        aspect,
-    ))
+    .map_err(|_| unreadable())?
+}
+
+fn thumbnail(picture: DynamicImage) -> Thumbnail {
+    Thumbnail::new(&picture)
+}
+
+/// The shape of the picture `bytes` encode, from its header alone.
+fn aspect(bytes: &[u8]) -> Option<f32> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    use ::image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let turned = matches!(
+        decoder.orientation().ok()?,
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
+    );
+    let (width, height) = if turned {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    (width > 0 && height > 0).then(|| width as f32 / height as f32)
 }
 
 fn unreadable() -> ImageError {
@@ -491,7 +689,7 @@ fn unreadable() -> ImageError {
     }
 }
 
-fn decode_image(bytes: Vec<u8>, full: bool) -> Result<::image::RgbaImage, ImageError> {
+fn decode_image(bytes: Vec<u8>) -> Result<DynamicImage, ImageError> {
     // Match Rho's image-preview allocation budget. The decoder alone
     // doesn't account for the buffer we hand to the renderer.
     const LIMIT: u64 = 80 << 20;
@@ -512,9 +710,28 @@ fn decode_image(bytes: Vec<u8>, full: bool) -> Result<::image::RgbaImage, ImageE
     }
     let orientation = decoder.orientation().map_err(|_| unreadable())?;
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(|_| unreadable())?;
-    if !full && w.max(h) > 640 {
-        decoded = decoded.thumbnail(640, 640);
-    }
     decoded.apply_orientation(orientation);
-    Ok(decoded.into_rgba8())
+    Ok(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many small pictures and few large ones take the same memory at most,
+    /// and those shown last stay.
+    #[test]
+    fn the_cache_is_bounded_by_bytes() {
+        let keep = |cache: &mut Cache, count: u64, side: u32| {
+            let picture = Thumbnail::new(&DynamicImage::new_rgba8(side, side));
+            for n in 0..count {
+                cache.insert(Key::held((n, 0)), picture.clone());
+                cache.get(&Key::held((0, 0)));
+            }
+            assert!(cache.get(&Key::held((0, 0))).is_some(), "shown last");
+            cache.0.len()
+        };
+        assert_eq!(keep(&mut Cache::default(), 20, 4000), 8);
+        assert_eq!(keep(&mut Cache::default(), 20, THUMBNAIL / 2), 20);
+    }
 }

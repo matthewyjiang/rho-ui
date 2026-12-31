@@ -109,7 +109,7 @@ impl Arrivals {
     }
 }
 
-fn message(row: &TimelineRow) -> Option<(u32, bool)> {
+pub(crate) fn message(row: &TimelineRow) -> Option<(u32, bool)> {
     match row {
         TimelineRow::User {
             entry,
@@ -369,7 +369,8 @@ fn messages(
                             .collect();
                         return Some(Item::Cards(cards));
                     }
-                    return Some(Item::Row(row.clone(), took(t, index)));
+                    let took = matches!(row, TimelineRow::Work(_)).then(|| took(t, index));
+                    return Some(Item::Row(row.clone(), took.flatten()));
                 }
                 match &t.state {
                     TurnState::Failed { message } => Some(Item::Failed(message.clone())),
@@ -410,16 +411,40 @@ fn messages(
                 _ => None,
             })
         });
-        // A surface already tracks its call and revision. Rebuilding its cell
-        // on replay would remove the Answer button under a finger.
-        let replay = computed(move || {
+        // A row is drawn anew only for another message. The text of a reply
+        // that grows, and the reaction on a message, follow it into the row.
+        let words = computed(move || {
             item.with(|item| match item {
-                Some(Item::Row(TimelineRow::Surface { .. }, _)) => None,
-                _ => Some(open.replay.get()),
+                Some(Item::Row(TimelineRow::Agent { text, .. }, _)) => text.clone(),
+                _ => String::new(),
             })
         });
+        let shape = computed(move || {
+            item.with(|item| match item {
+                Some(Item::Row(TimelineRow::Agent { entry, .. }, _)) => {
+                    let text = String::new();
+                    Some(Item::Row(
+                        TimelineRow::Agent {
+                            entry: *entry,
+                            text,
+                        },
+                        None,
+                    ))
+                }
+                Some(Item::Chat(row)) => Some(Item::Chat(crate::bot_chat::unmarked(row))),
+                item => item.clone(),
+            })
+        });
+        let mark = computed(move || {
+            item.with(|item| match item {
+                Some(Item::Chat(row)) => crate::bot_chat::mark(row),
+                _ => None,
+            })
+        });
+        let in_chat = computed(move || {
+            !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
+        });
         dynamic(move || {
-            replay.get();
             let mut entrance = None;
             if let Some((entry, sent)) = identity.get() {
                 open.arrivals.update(|a| {
@@ -447,7 +472,7 @@ fn messages(
                 cell = cell.bind_motion(&motion().entering(spec));
             }
             cell.child(dynamic(move || {
-                let item = item.get()?;
+                let item = shape.get()?;
                 let entry = match &item {
                     Item::Row(
                         TimelineRow::Agent { entry, .. }
@@ -462,9 +487,6 @@ fn messages(
                     _ => None,
                 };
                 provide_context(crate::images::Entry(entry));
-                let in_chat = || {
-                    !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
-                };
                 let has_hold = matches!(
                     &item,
                     Item::Chat(
@@ -472,7 +494,7 @@ fn messages(
                             | BotChatRow::Post { .. }
                             | BotChatRow::Discord { .. }
                     )
-                ) || (matches!(&item, Item::Waiting(_)) && in_chat());
+                ) || (matches!(&item, Item::Waiting(_)) && in_chat.get());
                 let body = match item {
                     Item::Row(
                         TimelineRow::Wake {
@@ -491,7 +513,7 @@ fn messages(
                                     .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),
                             );
                         }
-                        crate::bot_chat::draw(row, open, showing, steps, reveals)?
+                        crate::bot_chat::draw(row, mark, open, showing, steps, reveals)?
                     }
                     Item::Exchange(line, Some(news)) => view()
                         .children(conversation.lines(line))
@@ -521,10 +543,11 @@ fn messages(
                     Item::Cards(cards) => events::cards(open, cards, reports),
                     Item::Returns(reports) => events::returned(reports),
                     Item::Loading => crate::bot_chat::line(Icon::Think, "Loading…".into()),
+                    Item::Row(TimelineRow::Agent { .. }, _) => video::reply(words, markdown_view),
                     Item::Row(row, took) => draw(row, took, open, showing, steps),
                     Item::Failed(message) => {
                         let label = format!("Failed · {message}");
-                        if in_chat() {
+                        if in_chat.get() {
                             crate::bot_chat::line(Icon::Failed, label)
                         } else {
                             line(Icon::Failed, label).into_element()
@@ -535,13 +558,13 @@ fn messages(
                             .text_size(BODY)
                             .line_height(px(22.))
                             .text_color(quiet);
-                        if in_chat() {
+                        if in_chat.get() {
                             crate::bot_chat::waiting(open, message, content)
                         } else {
                             bubble_shell(content).into_element()
                         }
                     }
-                    Item::Stopped if in_chat() => {
+                    Item::Stopped if in_chat.get() => {
                         crate::bot_chat::line(Icon::Stopped, "Stopped".into())
                     }
                     Item::Stopped => line(Icon::Stopped, "Stopped".into()).into_element(),
@@ -800,8 +823,9 @@ pub(crate) fn draw(
             delivered,
             ..
         } => {
-            let target = use_context::<crate::live::Live>()
-                .and_then(|live| {
+            let live = use_context::<crate::live::Live>();
+            let target = computed(move || {
+                live.and_then(|live| {
                     let id = to.as_ref()?;
                     let (machine, _) = open.target.get();
                     live.sessions.with(|list| {
@@ -811,7 +835,9 @@ pub(crate) fn draw(
                             .map(|row| row.plain_title.clone())
                     })
                 })
-                .unwrap_or_else(|| "another session".into());
+                .unwrap_or_else(|| "another session".into())
+            })
+            .get();
             let (glyph, label) = if delivered {
                 (Icon::Send, format!("Messaged {target}"))
             } else {
@@ -823,7 +849,7 @@ pub(crate) fn draw(
                 .child(reply(text))
                 .into_element()
         }
-        TimelineRow::Agent { text, .. } => video::reply(text, markdown_view),
+        TimelineRow::Agent { text, .. } => video::reply(still(text), markdown_view),
         TimelineRow::Work(work) => work_run(work, took, showing, steps).into_element(),
         TimelineRow::Notice { lines, detail, .. } => events::news(lines, detail),
         TimelineRow::Compaction { before, after, .. } => {
@@ -889,16 +915,24 @@ pub(crate) fn open_link(url: &str) {
     }
 }
 
-pub(crate) fn markdown_view(markdown: String) -> nsh_base::TextViewElement {
+pub(crate) fn markdown_view(markdown: Memo<String>) -> nsh_base::TextViewElement {
     crate::images::markdown(text_view())
-        .markdown(markdown)
+        .markdown(move || Some(SharedString::from(markdown.get())))
         .classes(nsh_base::TextViewClasses {
             link: Some("text-link underline decoration-link".into()),
             ..Default::default()
         })
 }
 
-fn filled_markdown(markdown: String, fill: fn() -> AdaptiveColor) -> nsh_base::TextViewElement {
+/// Text that won't change while it shows.
+pub(crate) fn still(text: String) -> Memo<String> {
+    computed(move || text.clone())
+}
+
+fn filled_markdown(
+    markdown: Memo<String>,
+    fill: fn() -> AdaptiveColor,
+) -> nsh_base::TextViewElement {
     markdown_view(markdown).classes(move || nsh_base::TextViewClasses {
         link: Some(
             if design::link_on(fill()) == ink() {
@@ -913,7 +947,7 @@ fn filled_markdown(markdown: String, fill: fn() -> AdaptiveColor) -> nsh_base::T
 }
 
 pub(crate) fn personal(markdown: String) -> impl IntoElement {
-    filled_markdown(markdown, design::chat_fill)
+    filled_markdown(still(markdown), design::chat_fill)
         .on_link_press(|e: &nsh_base::TextViewLinkPressEvent| open_link(&e.url))
         .options(nsh_base::MarkdownOptions {
             preserve_line_breaks: true,
@@ -927,11 +961,13 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn reply(markdown: String) -> impl IntoElement {
-    answer(markdown_view(markdown))
+    answer(markdown_view(still(markdown)))
 }
 
 pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
-    video::reply(markdown, |text| filled_markdown(text, design::bot_fill))
+    video::reply(still(markdown), |text| {
+        filled_markdown(text, design::bot_fill)
+    })
 }
 
 fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
