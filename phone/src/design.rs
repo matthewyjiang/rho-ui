@@ -124,6 +124,8 @@ pub(crate) fn main_button(
     if let Some(src) = glyph {
         title = title.flex_shrink_1().text_center();
         action = action
+            .px(px(16.))
+            .py(px(13.))
             .flex_row()
             .gap(SIBLING)
             .child(image(src).size(px(20.)).tint_color(on_primary));

@@ -593,35 +593,43 @@ fn project_tile(home: bool, name: &str, art: Option<ImageSrc>) -> impl IntoEleme
             letters
         })
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum StatusPlace {
+    Standard,
+    Home,
+    BesideTitleInfo,
+}
+
 pub(crate) fn status(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement {
-    state(mark, updated, now, false)
+    state(mark, updated, now, StatusPlace::Standard)
 }
 
-pub(crate) fn home_status(
+fn home_status(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement + use<> {
-    state(mark, updated, now, true)
+    state(mark, updated, now, StatusPlace::Home)
 }
 
-fn state(
+pub(crate) fn state(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
-    home: bool,
+    place: StatusPlace,
 ) -> impl IntoElement + use<> {
     if let Some(mark) = mark.filter(|mark| mark.kind != MarkKind::Idle) {
-        return mark_view(mark.kind, mark.word.clone(), home).into_element();
+        return mark_view(mark.kind, mark.word.clone(), place).into_element();
     }
     let time = text(move || age(updated, now.get()))
         .text_size(SMALL)
         .text_color(quiet);
-    if home {
+    if place != StatusPlace::Standard {
         time.line_height(px(20.))
     } else {
         time
@@ -630,11 +638,12 @@ fn state(
 }
 
 pub(crate) fn status_mark(kind: MarkKind, label: String) -> impl IntoElement {
-    mark_view(kind, label, false)
+    mark_view(kind, label, StatusPlace::Standard)
 }
 
-fn mark_view(kind: MarkKind, label: String, home: bool) -> impl IntoElement {
+fn mark_view(kind: MarkKind, label: String, place: StatusPlace) -> impl IntoElement {
     use MarkKind::*;
+    let home = place != StatusPlace::Standard;
     let (glyph, color) = match kind {
         Working | CiRunning => (Some(asset!("rows/circle-dashed.svg")), quiet()),
         Waiting | Queued => (Some(asset!("rows/hourglass.svg")), quiet()),
@@ -650,6 +659,7 @@ fn mark_view(kind: MarkKind, label: String, home: bool) -> impl IntoElement {
         Watching | CiUnknown | Draft | Open => (Some(asset!("rows/info.svg")), quiet()),
         Idle => (None, quiet()),
     };
+    let glyph = glyph.filter(|_| !(place == StatusPlace::BesideTitleInfo && kind == NeedsYou));
     let label = text(label).text_size(SMALL).text_color(color);
     view()
         .flex_row()

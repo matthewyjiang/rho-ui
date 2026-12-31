@@ -127,7 +127,12 @@ pub fn activity(
             },
         ));
     } else {
-        badge = badge.child(rows::home_status(row.status.as_ref(), row.updated, now));
+        let place = if matches!(row.bot, Some(rho_mobile_core::ListBotKind::Chat { .. })) {
+            rows::StatusPlace::Home
+        } else {
+            rows::StatusPlace::BesideTitleInfo
+        };
+        badge = badge.child(rows::state(row.status.as_ref(), row.updated, now, place));
     }
     Some(badge)
 }
