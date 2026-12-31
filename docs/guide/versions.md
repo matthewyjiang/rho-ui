@@ -29,7 +29,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.39 | [Your answers](./replies) paired with their questions. [Steers](./steering) kept until the agent reads them. |
 | 3.40 | [Bots](./bots): their own look, also as the Discord picture, and reactions and replies in your private chat. [Files](./attachments#files-on-another-machine) sent to another machine keep their names. |
 | 3.41 | [Auto](./child-session-settings) for sessions on Claude Code. |
-| 3.42 | A subagent's approvals in the session that started it. |
+| 3.42 | A subagent's approvals in the session that started it. [Steering](./steering) Antigravity. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 
