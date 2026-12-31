@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use rho_ui_core::chat::{is_reaction, AboutAuthor, Marks};
 use rho_ui_core::{CutShort, Entry, Row, Session, Timeline, ToolStatus};
 
 use crate::{
@@ -60,6 +61,7 @@ pub(crate) enum Update {
 
 /// What a chat projection reads.
 pub(crate) struct View<'a> {
+    pub marks: Marks,
     pub timeline: &'a Timeline,
     pub entries: &'a [Entry],
     pub base: usize,
@@ -126,9 +128,10 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
     let entry = entries.get(ix)?;
     let id = index(view.base + ix);
     match entry {
+        Entry::User(message) if is_reaction(message.about()) => None,
         Entry::User(message) if message.asked().is_some() => {
             let asked = message.asked()?;
-            let reaction = reaction_to(ix, view.timeline, entries);
+            let reaction = view.mark(ix);
             Some(BotChatRow::Discord {
                 entry: id,
                 messages: asked
@@ -151,7 +154,7 @@ fn message(ix: usize, at: usize, source: &[Row], view: &View<'_>) -> Option<BotC
             text: message.text().to_owned(),
             images: image::attached(view.base + ix, message),
             files: image::file_names(message),
-            reaction: reaction_to(ix, view.timeline, entries),
+            reaction: view.mark(ix),
         }),
         Entry::Surface(_) | Entry::Handoff(_) => Some(BotChatRow::Detail {
             row: TimelineRow::of(&source[at], &source[..at], entries, view.base, view.names),
@@ -200,6 +203,7 @@ fn sent_post(ix: usize, view: &View<'_>) -> Option<BotChatRow> {
             .chain(post.mentions.iter().map(|name| format!("@{name}")))
             .collect::<Vec<_>>()
             .join(" "),
+        reaction: view.mark(ix),
         arrived: view.arrived.contains(tool.id()),
     })
 }
@@ -291,23 +295,22 @@ fn asked_here(view: &View<'_>, joined: &std::ops::Range<usize>) -> bool {
         })
 }
 
-fn reaction_to(ix: usize, timeline: &Timeline, entries: &[Entry]) -> Option<BotReaction> {
-    if !matches!(entries.get(ix), Some(Entry::User(_))) {
-        return None;
+impl View<'_> {
+    fn mark(&self, ix: usize) -> Option<BotReaction> {
+        let mark = self.marks.get(ix)?;
+        let mine = mark.author == AboutAuthor::Person;
+        let words = if mine {
+            "You reacted with"
+        } else {
+            "Reacted with"
+        };
+        Some(BotReaction {
+            mine,
+            taken: mark.taken,
+            shown: mark.emoji.chars().take(REACTION).collect(),
+            label: format!("{words} {}", mark.emoji),
+        })
     }
-    let turn = timeline.turn_of(timeline.row_of(ix)?)?;
-    let joined = timeline.joined(turn, entries);
-    if joined.start != turn {
-        return None;
-    }
-    let emoji = entries
-        .get(timeline.entries_of(joined))?
-        .iter()
-        .find_map(reaction)?;
-    Some(BotReaction {
-        shown: emoji.chars().take(REACTION).collect(),
-        label: format!("Reacted with {emoji}"),
-    })
 }
 
 fn sent(entry: &Entry) -> Option<&rho_ui_core::Post> {

@@ -59,7 +59,11 @@ fn refused(error: &RemoteSendError) -> UploadError {
     UploadError::Refused(error.to_string())
 }
 
-fn read_parts(text: &str, parts: Vec<UploadPart>) -> Result<Prompt, UploadError> {
+fn read_parts(
+    text: &str,
+    parts: Vec<UploadPart>,
+    reply: Option<rho_ui_core::chat::PromptAbout>,
+) -> Result<Prompt, UploadError> {
     let mut attachments = Vec::with_capacity(parts.len());
     for part in parts {
         attachments.push(match part {
@@ -73,8 +77,12 @@ fn read_parts(text: &str, parts: Vec<UploadPart>) -> Result<Prompt, UploadError>
             }
         });
     }
-    outgoing::checked_prompt(text, attachments)
-        .map_err(|error| UploadError::Refused(error.to_string()))
+    let prompt = outgoing::checked_prompt(text, attachments)
+        .map_err(|error| UploadError::Refused(error.to_string()))?;
+    Ok(match reply {
+        Some(about) => prompt.with_about(about),
+        None => prompt,
+    })
 }
 
 impl Client {
@@ -100,6 +108,7 @@ impl Client {
         machine: &str,
         session: &str,
         text: &str,
+        reply: Option<&crate::Reply>,
         parts: Vec<UploadPart>,
         turn: Option<RunningTurn>,
         cancel: impl Future<Output = ()>,
@@ -118,7 +127,12 @@ impl Client {
         let settings = self
             .session_settings(machine, session)
             .ok_or_else(changed)?;
+        if let Some(reply) = reply {
+            self.check_reply(machine, session, reply)
+                .map_err(|e| UploadError::Refused(e.to_string()))?;
+        }
         let action = match &turn {
+            _ if reply.is_some() => UploadAction::Prompt(During::Steer),
             None => UploadAction::Prompt(During::Wait),
             Some(_) if daemon.info().keeps_steers() && !settings.waiting => {
                 UploadAction::Prompt(During::Steer)
@@ -161,10 +175,11 @@ impl Client {
         check()?;
         tokio::pin!(cancel);
         let text = text.to_owned();
+        let about = reply.map(|r| r.about().clone());
         let prompt = tokio::select! {
             biased;
             () = &mut cancel => return Err(UploadError::Cancelled),
-            read = self.inner.handle.spawn_blocking(move || read_parts(&text, parts)) => {
+            read = self.inner.handle.spawn_blocking(move || read_parts(&text, parts, about)) => {
                 read.map_err(|_| refused(&RemoteSendError::Refused))??
             }
         };

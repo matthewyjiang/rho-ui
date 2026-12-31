@@ -2341,6 +2341,7 @@ fn an_uploaded_prompt_shows_the_picked_name() {
                 "devbox",
                 "s1",
                 "report",
+                None,
                 vec![part],
                 None,
                 std::future::pending(),
@@ -2414,14 +2415,14 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 "devbox",
                 "s1",
                 "wait",
+                None,
                 paths
-                    .iter()
-                    .cloned()
+                    .each_ref()
                     .map(|path| UploadPart::File {
-                        path,
+                        path: path.clone(),
                         name: "coast-guide.pdf".into(),
                     })
-                    .collect(),
+                    .into(),
                 Some(turn),
                 std::future::pending(),
                 |_| {},
@@ -2489,6 +2490,7 @@ fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
                 "devbox",
                 "s1",
                 "look",
+                None,
                 vec![UploadPart::File {
                     path: file.to_path_buf(),
                     name: "notes.bin".into(),
@@ -2707,7 +2709,7 @@ fn reopening_recovers_a_steer_removed_before_disconnect() {
             assert_eq!(timeline.composing.waiting, Vec::<String>::new());
             until_fact("stop returns", || stopping.is_finished()).await;
             assert_eq!(
-                stopping.join().unwrap().expect("stop"),
+                stopping.join().unwrap().expect("stop").text,
                 expected,
                 "desktop={desktop:?} back={back}"
             );

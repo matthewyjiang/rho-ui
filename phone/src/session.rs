@@ -1,14 +1,15 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
     Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging,
-    OutgoingAttachment, PromptKey, RunningTurn, SessionTimeline, SessionWriter, TimelinePage,
-    TurnState,
+    OutgoingAttachment, PromptKey, Reply, RunningTurn, SessionTimeline, SessionWriter,
+    TimelinePage, TurnState,
 };
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Submission {
     pub text: String,
+    pub reply: Option<Reply>,
     pub attachments: Vec<Arc<OutgoingAttachment>>,
     pub key: PromptKey,
     turn: Option<RunningTurn>,
@@ -22,6 +23,7 @@ impl Submission {
     ) -> Self {
         Self {
             text,
+            reply: None,
             attachments,
             key: PromptKey::new(),
             turn,
@@ -57,10 +59,16 @@ fn submission(
     attachments: Vec<Arc<OutgoingAttachment>>,
     turn: Option<RunningTurn>,
     retry: Option<Arc<Submission>>,
+    reply: Option<Reply>,
 ) -> Arc<Submission> {
     retry
-        .filter(|last| last.matches(&text, &attachments))
-        .unwrap_or_else(|| Arc::new(Submission::new(text, attachments, turn)))
+        .filter(|last| last.matches(&text, &attachments) && last.reply == reply)
+        .unwrap_or_else(|| {
+            Arc::new(Submission {
+                reply,
+                ..Submission::new(text, attachments, turn)
+            })
+        })
 }
 
 // A queue listing contains a single-line preview. As on desktop it can
@@ -96,6 +104,8 @@ pub(crate) enum History {
 pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
     pub draft: Signal<String>,
+    pub reply: Signal<Option<Reply>>,
+    pub(crate) menu: crate::bot_chat::actions::Menu,
     pub attachments: crate::attachments::Attachments,
     pub messaging: Signal<Messaging>,
     pub settings: Signal<Option<rho_mobile_core::SessionSettings>>,
@@ -128,8 +138,10 @@ impl PartialEq for Open {
 }
 
 impl Open {
+    const QUOTE_HELD: &str = "Delivery unconfirmed. Edit the draft before changing the quote.";
+
     pub fn new(client: Signal<Arc<Client>>, machine: String, id: String) -> Self {
-        let (text, missing) = crate::saved::BoxId::Session {
+        let (text, missing, reply) = crate::saved::BoxId::Session {
             machine: machine.clone(),
             session: id.clone(),
         }
@@ -142,6 +154,8 @@ impl Open {
             target: signal((machine, id)),
             timeline: signal(None),
             draft: signal(text),
+            reply: signal(reply),
+            menu: crate::bot_chat::actions::Menu::new(),
             attachments: crate::attachments::Attachments::new(),
             messaging: signal(Messaging::Unknown),
             settings: signal(None),
@@ -277,27 +291,37 @@ impl Open {
             .then(|| send.text.clone())
     }
 
+    fn clear_quote_warning(self) {
+        if self.error.with_untracked(|error| error == Self::QUOTE_HELD) {
+            self.error.set(String::new());
+        }
+    }
+
     pub(crate) fn confirmed_after_restart(self, text: String) {
         if self.untouched.get() {
+            self.clear_quote_warning();
             let (machine, session) = self.target.get();
-            self.attachments.missing.set(
-                crate::saved::BoxId::Session { machine, session }
-                    .restore()
-                    .1,
-            );
+            let (_, missing, reply) = crate::saved::BoxId::Session { machine, session }.restore();
+            self.attachments.missing.set(missing);
+            self.reply.set(reply);
             self.draft.set(text);
         }
     }
 
     pub(crate) fn edit(self, text: &str) {
         self.attachments.missing.set(false);
+        self.save_edit(text);
+        self.draft.set(text.to_owned());
+    }
+
+    fn save_edit(self, text: &str) {
+        self.clear_quote_warning();
         self.file_send.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
             self.retry.set(None);
         }
         self.save(text);
-        self.draft.set(text.to_owned());
     }
 
     fn save(self, text: &str) {
@@ -308,12 +332,18 @@ impl Open {
         }
         let target = crate::saved::BoxId::Session { machine, session };
         let kept = self.sending.with(Option::is_some);
+        let attached = self.attachments.missing.get() || !self.attachments.is_empty();
         let saved = if let Some(send) = self.retry.get()
             && let Some(later) = send.receipt(kept, text)
         {
-            target.sending(&send, later, !self.attachments.is_empty())
+            let reply = if kept && send.attachments.is_empty() {
+                self.reply.get()
+            } else {
+                None
+            };
+            target.sending(&send, later, attached, reply)
         } else {
-            target.save(text, !self.attachments.is_empty())
+            target.save(text, attached, self.reply.get())
         };
         if saved.is_err() {
             self.error.set("Couldn’t save draft".into());
@@ -321,19 +351,41 @@ impl Open {
     }
     fn received(self, send: &Submission) {
         if !self.attachments.loading()
+            && send.reply == self.reply.get()
             && send.matches(&self.draft.get(), &self.attachments.snapshot())
         {
             self.draft.set(String::new());
+            self.reply.set(None);
             self.attachments.clear();
         }
     }
 
-    fn give_back(self, text: String) {
+    fn give_back(self, text: String, reply: Option<Reply>) {
+        if reply.is_some() {
+            self.reply.set(reply);
+        }
         if !text.is_empty() {
             let restored = joined(text, &self.draft.get());
             self.draft.set(restored);
         }
     }
+    pub(crate) fn editor_locked(self) -> bool {
+        self.awaiting_attachments() || (self.busy.get() && !self.attachments.is_empty())
+    }
+
+    pub(crate) fn edit_reply(self, reply: Option<Reply>) -> bool {
+        if !self.writable() || self.editor_locked() {
+            return false;
+        }
+        if self.delivery_unconfirmed() {
+            self.error.set(Self::QUOTE_HELD.into());
+            return false;
+        }
+        self.reply.set(reply);
+        self.save_edit(&self.draft.get_untracked());
+        true
+    }
+
     pub(crate) fn awaiting_attachments(self) -> bool {
         self.attachments.uncertain()
             || self.sending.with(Option::is_some)
@@ -341,6 +393,15 @@ impl Open {
                     .retry
                     .with(|retry| retry.as_ref().is_some_and(|s| !s.attachments.is_empty()))
     }
+
+    fn delivery_unconfirmed(self) -> bool {
+        if !self.untouched.get() {
+            return false;
+        }
+        let (machine, session) = self.target.get();
+        crate::saved::BoxId::Session { machine, session }.unconfirmed()
+    }
+
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
             return;
@@ -353,14 +414,7 @@ impl Open {
         let client = self.client.get();
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
-        if !stop
-            && self.untouched.get()
-            && (crate::saved::BoxId::Session {
-                machine: m.clone(),
-                session: id.clone(),
-            })
-            .unconfirmed()
-        {
+        if !stop && self.delivery_unconfirmed() {
             self.error
                 .set("Delivery unconfirmed. Edit the draft to send again.".into());
             return;
@@ -374,15 +428,15 @@ impl Open {
         if stop {
             spawn(async move {
                 match client.stop(&m, &id, turn).await {
-                    Ok(restored) if !restored.is_empty() => {
-                        self.give_back(restored);
+                    Ok(restored) if !restored.text.is_empty() || restored.reply.is_some() => {
+                        self.give_back(restored.text, restored.reply.map(Arc::unwrap_or_clone));
                         if self.untouched.get() && self.attachments.missing.get() {
                             if client.machine_pairing(&m) == self.pairing
                                 && (crate::saved::BoxId::Session {
                                     machine: m,
                                     session: id,
                                 })
-                                .return_held(&self.draft.get())
+                                .return_held(&self.draft.get(), self.reply.get())
                                 .is_err()
                             {
                                 self.untouched.set(false);
@@ -399,6 +453,7 @@ impl Open {
             });
             return;
         }
+        let reply = self.reply.get();
         if self.attachments.has_files() {
             if !self.attachments.supported(&client, &m) {
                 self.busy.set(false);
@@ -406,7 +461,10 @@ impl Open {
             }
             // A receipt lookup belongs to the original send, not today's editor contents.
             if !self.attachments.uncertain() {
-                let send = Arc::new(Submission::new(text.clone(), vec![], None));
+                let send = Arc::new(Submission {
+                    reply: reply.clone(),
+                    ..Submission::new(text.clone(), vec![], None)
+                });
                 if self.client.get().machine_pairing(&m) != self.pairing
                     || (crate::saved::BoxId::Session {
                         machine: m.clone(),
@@ -422,15 +480,24 @@ impl Open {
                 self.file_send.set(Some(send));
             }
             spawn(async move {
-                let accepted = self.attachments.upload(&client, &m, &id, &text, turn).await;
+                let accepted = self
+                    .attachments
+                    .upload(&client, &m, &id, &text, reply.as_ref(), turn)
+                    .await;
                 self.finish_upload(accepted);
                 self.busy.set(false);
             });
             return;
         }
-        let send = submission(text, self.attachments.snapshot(), turn, self.retry.get());
+        let send = submission(
+            text,
+            self.attachments.snapshot(),
+            turn,
+            self.retry.get(),
+            reply,
+        );
         self.retry.set(Some(send.clone()));
-        let kept = send.turn.is_some() && client.keeps_steers(&m, &id);
+        let kept = send.turn.is_some() && (send.reply.is_some() || client.keeps_steers(&m, &id));
         if kept {
             let before = self.timeline.with(|t| {
                 t.as_ref()
@@ -439,13 +506,18 @@ impl Open {
             self.sending.set(Some(before));
             // Only text-only steers move into an optimistic queue bubble.
             if send.attachments.is_empty() {
+                self.reply.set(None);
                 self.draft.set(String::new());
             }
         }
         self.save(&self.draft.get());
         spawn(async move {
             let attachments = send.payload();
-            let result = if let Some(turn) = &send.turn {
+            let result = if let Some(reply) = &send.reply {
+                client
+                    .reply(&m, &id, &send.text, attachments, &send.key, reply)
+                    .await
+            } else if let Some(turn) = &send.turn {
                 client
                     .steer(
                         &m,
@@ -474,7 +546,8 @@ impl Open {
                 if receipt.settle(&send, true).is_err() {
                     self.error.set("Couldn’t clear draft".into());
                 }
-                if self.draft.get() == send.text {
+                if self.draft.get() == send.text && self.reply.get() == send.reply {
+                    self.reply.set(None);
                     self.draft.set(String::new());
                 }
             }
@@ -513,7 +586,7 @@ impl Open {
                     self.retry.set(None);
                 }
                 if kept && send.attachments.is_empty() {
-                    self.give_back(send.text.clone());
+                    self.give_back(send.text.clone(), send.reply.clone());
                 }
                 self.save(&self.draft.get());
                 self.failed(error);
@@ -549,7 +622,7 @@ impl Open {
                     if known && !send.attachments.is_empty() {
                         self.received(&send);
                     } else if !known && send.attachments.is_empty() {
-                        self.give_back(send.text.clone());
+                        self.give_back(send.text.clone(), send.reply.clone());
                     }
                     self.save(&self.draft.get());
                 }
@@ -589,6 +662,8 @@ impl Open {
                     DetachReason::Deleted => {
                         self.sending.set(None);
                         self.retry.set(None);
+                        self.reply.set(None);
+                        self.attachments.missing.set(false);
                         self.save("");
                         self.draft.set(String::new());
                         "Session deleted".into()
@@ -700,6 +775,7 @@ mod tests {
             None,
         ))));
         view()
+            .child(crate::composer::extras(open))
             .child(crate::composer::composer(
                 open,
                 element_ref(),
@@ -746,9 +822,10 @@ mod tests {
                 mime_type: "image/png".into(),
             })]
         };
-        let first = submission("wait".into(), image(1), Some(turn), None);
-        let retry =
-            |text: &str, byte| submission(text.into(), image(byte), None, Some(first.clone()));
+        let first = submission("wait".into(), image(1), Some(turn), None, None);
+        let retry = |text: &str, byte| {
+            submission(text.into(), image(byte), None, Some(first.clone()), None)
+        };
         let same = retry("wait", 1);
         assert_eq!(same.key, first.key);
         assert_eq!(same.turn, first.turn);
@@ -807,6 +884,7 @@ mod tests {
         view()
             .child(text(move || open.draft.get()))
             .child(text(move || open.error.get()))
+            .child(crate::composer::extras(open))
             .child(crate::composer::composer(
                 open,
                 element_ref(),

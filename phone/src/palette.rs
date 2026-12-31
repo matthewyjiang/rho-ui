@@ -64,6 +64,12 @@ impl Paint {
         };
         colors["chat-fill"] = self.colors[person].clone();
         colors["bot-fill"] = self.colors[bot].clone();
+        let selected = match self.name.as_str() {
+            "Ayu Light" | "Everforest Light" | "Flexoki Light" | "Flexoki Dark"
+            | "Solarized Light" | "Spaceduck" | "Tokyo Night" => "background",
+            _ => "input",
+        };
+        colors["picked-emoji"] = self.colors[selected].clone();
         colors
     }
 }
@@ -94,7 +100,11 @@ impl Choice {
     }
 
     fn tokens(&self) -> Tokens {
-        let css = json!({"cssVars":{"light":self.paint(false).chat_colors(),"dark":self.paint(true).chat_colors(),"theme":{"radius":"6px"}}});
+        let mut light = self.paint(false).chat_colors();
+        let mut dark = self.paint(true).chat_colors();
+        light["menu-shadow"] = json!("#1a1d2b33");
+        dark["menu-shadow"] = json!("#00000080");
+        let css = json!({"cssVars":{"light":light,"dark":dark,"theme":{"radius":"6px"}}});
         nsh_base::tokens_of(Some(&css.to_string())).expect("bundled phone tokens")
     }
 

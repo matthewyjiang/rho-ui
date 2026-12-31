@@ -4,14 +4,12 @@ use std::time::SystemTime;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{GROUP, SIBLING, SMALL, XSMALL, bot_fill, chat_fill, ink, quiet};
+use crate::design::{GROUP, SIBLING, SMALL, XSMALL, bot_fill, chat_fill, quiet};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Side {
     Mine,
     Theirs,
-    ChatPerson,
-    ChatBot,
 }
 
 pub(crate) fn chat_frame(mine: bool) -> View {
@@ -48,56 +46,23 @@ pub(crate) fn message(
     content: impl IntoElement,
     copy: String,
     at: Option<SystemTime>,
-    reaction: Option<String>,
 ) -> impl IntoElement {
     let tapped = move || reveals.with(|open| open.contains(&key));
-    let mine = matches!(side, Side::Mine | Side::ChatPerson);
-    let (width, frame) = match side {
-        Side::ChatPerson | Side::ChatBot => (0.86, chat_frame(mine)),
-        Side::Mine | Side::Theirs => (
-            0.9,
-            view()
-                .px(GROUP)
-                .py(SIBLING)
-                .rounded(px(15.))
-                .when(mine, |v| v.bg(|| theme().muted))
-                .when(!mine, |v| v.border_1().border_color(|| theme().border)),
-        ),
-    };
-    let clip = use_context::<crate::transcript::video::Bubble>();
+    let mine = matches!(side, Side::Mine);
+    let frame = view()
+        .px(GROUP)
+        .py(SIBLING)
+        .rounded(px(15.))
+        .when(mine, |v| v.bg(|| theme().muted))
+        .when(!mine, |v| v.border_1().border_color(|| theme().border));
     let copy = stored(copy);
     view()
         .when(mine, |v| v.items_end())
         .when(!mine, |v| v.items_start())
         .child(
             view()
-                .max_w(relative(width))
-                .when(side == Side::ChatBot, |v| {
-                    v.min_w(move || {
-                        relative(if clip.is_some_and(|c| c.0.get()) {
-                            width
-                        } else {
-                            0.
-                        })
-                    })
-                })
-                .when(reaction.is_some(), |v| v.pb(px(13.)))
-                .child(frame.on_press(move || key.toggle(reveals)).child(content))
-                .children(reaction.map(|emoji| {
-                    view()
-                        .absolute()
-                        .bottom(px(0.))
-                        .when(mine, |v| v.left(SIBLING))
-                        .when(!mine, |v| v.right(SIBLING))
-                        .rounded(px(14.))
-                        .bg(|| theme().muted)
-                        .border_1()
-                        .border_color(|| theme().background)
-                        .px(SIBLING)
-                        .h(px(26.))
-                        .justify_center()
-                        .child(text(emoji).text_size(SMALL).text_color(ink))
-                })),
+                .max_w(relative(0.9))
+                .child(frame.on_press(move || key.toggle(reveals)).child(content)),
         )
         .child(when(tapped, move || {
             view()

@@ -43,7 +43,7 @@ pub(crate) struct Draft {
 
 impl Draft {
     pub fn new(live: Live) -> Self {
-        let (text, missing) = crate::saved::BoxId::New.restore();
+        let (text, missing, _) = crate::saved::BoxId::New.restore();
         let draft = Self {
             live,
             text: signal(text),
@@ -60,7 +60,7 @@ impl Draft {
         };
         draft.attachments.on_change(missing, move || {
             if crate::saved::BoxId::New
-                .save(&draft.text.get(), !draft.attachments.is_empty())
+                .save(&draft.text.get(), !draft.attachments.is_empty(), None)
                 .is_err()
             {
                 draft.error.set("Couldn’t save draft".into());
@@ -347,7 +347,7 @@ impl Draft {
             if self.attachments.has_files() {
                 let sent = self
                     .attachments
-                    .upload(&client, machine, &opened.session, &send.text, None)
+                    .upload(&client, machine, &opened.session, &send.text, None, None)
                     .await;
                 if !self.attachments.uncertain() || sent {
                     match receipt.settle(send, sent) {

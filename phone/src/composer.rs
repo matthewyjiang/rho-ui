@@ -33,6 +33,7 @@ fn available(open: Open) -> Points {
     window().height
         - keyboard_height()
         - safe_area().top
+        - crate::bot_chat::quotes::height(open)
         - if open.attachments.is_empty() {
             px(0.)
         } else {
@@ -53,7 +54,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         Some(open),
         (open.draft, open.attachments, open.error),
         open.settings,
-        element_ref(),
+        open.menu.editor,
         move || (open.busy.get(), open.awaiting_attachments()),
         || (),
         move |choice| open.choose(choice),
@@ -137,7 +138,12 @@ pub(crate) fn compose(
                 || !attachments.is_empty()
                 || attachments.loading())
     };
-    let locked = move || busy().1 || (busy().0 && !attachments.is_empty());
+    let locked = move || {
+        open.map_or_else(
+            || busy().1 || (busy().0 && !attachments.is_empty()),
+            Open::editor_locked,
+        )
+    };
     let adding = move || busy().0 || locked() || attachments.loading();
     let sent = signal(None::<time::Instant>);
     let empty = move || attachments.is_empty() && draft.with(|text| text.trim().is_empty());
@@ -218,7 +224,7 @@ pub(crate) fn compose(
                     }
                     attachments.missing.set(false);
                     if crate::saved::BoxId::New
-                        .save(text, !attachments.is_empty())
+                        .save(text, !attachments.is_empty(), None)
                         .is_err()
                     {
                         error.set("Couldn’t save draft".into());
@@ -237,6 +243,14 @@ pub(crate) fn compose(
                     let inset = (editor_min() - height.get()).max(px(24.));
                     (editor_height.get() - line).max(px(0.)).min(inset) * 0.5
                 })
+                .style_when(
+                    move || {
+                        expanded()
+                            && open.is_some_and(|o| o.reply.with(Option::is_some))
+                            && attachments.is_empty()
+                    },
+                    |s| s.pt(px(0.)),
+                )
                 .text_size(BODY)
                 .text_color(ink),
         )
@@ -363,7 +377,68 @@ pub(crate) fn compose(
                 .bottom(px(2.))
                 .child(attachments.add(adding)),
         );
-    let notices = view()
+    let Some(open) = open else {
+        return view()
+            .px_4()
+            .pt(SIBLING)
+            .pb(|| {
+                SIBLING
+                    + if keyboard_height() > px(0.) {
+                        px(0.)
+                    } else {
+                        safe_area().bottom
+                    }
+            })
+            .child(notices(settings, attachments, move || busy().0, edit))
+            .child(
+                view()
+                    .element_ref(&composer_card)
+                    .p(px(4.))
+                    .rounded(px(20.))
+                    .border_1()
+                    .border_color(|| theme().input)
+                    .bg(|| theme().secondary)
+                    .child(attachments.strip(locked))
+                    .child(row),
+            );
+    };
+    let bottom = move || {
+        if short() {
+            px(4.)
+        } else if keyboard_height() > px(0.) {
+            px(10.)
+        } else {
+            safe_area().bottom
+        }
+    };
+    open.menu
+        .fade(view())
+        .pl(|| safe_area().left + px(12.))
+        .pr(|| safe_area().right + px(12.))
+        .pb(bottom)
+        .flex_shrink_0()
+        .child(
+            view()
+                .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+                .element_ref(&composer_card)
+                .rounded_bl(px(24.))
+                .rounded_br(px(24.))
+                .style_when(
+                    move || open.reply.with(Option::is_none) && attachments.is_empty(),
+                    |s| s.rounded_tl(px(24.)).rounded_tr(px(24.)),
+                )
+                .bg(chat_fill)
+                .child(row),
+        )
+}
+
+fn notices(
+    settings: Signal<Option<rho_mobile_core::SessionSettings>>,
+    attachments: crate::attachments::Attachments,
+    busy: impl Fn() -> bool + Copy + 'static,
+    edit: impl Fn() + Copy + 'static,
+) -> View {
+    view()
         .child(dynamic(move || {
             let status = settings.with(|s| {
                 let s = s.as_ref()?;
@@ -377,7 +452,7 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
-        .child(attachments.unknown(move || busy().0, edit))
+        .child(attachments.unknown(busy, edit))
         .child(dynamic(move || {
             attachments.missing.get().then(|| {
                 text("Attachments weren’t restored.")
@@ -386,65 +461,29 @@ pub(crate) fn compose(
                     .pb(SIBLING)
             })
         }))
-        .child(attachments.warning());
-    if !chat {
-        return view()
-            .px_4()
-            .pt(SIBLING)
-            .pb(|| {
-                SIBLING
-                    + if keyboard_height() > px(0.) {
-                        px(0.)
-                    } else {
-                        safe_area().bottom
-                    }
-            })
-            .child(notices)
-            .child(
-                view()
-                    .element_ref(&composer_card)
-                    .p(px(4.))
-                    .rounded(px(20.))
-                    .border_1()
-                    .border_color(|| theme().input)
-                    .bg(|| theme().secondary)
-                    .child(attachments.strip(locked))
-                    .child(row),
-            );
-    }
-    let card_height = signal(px(0.));
-    let card = view()
-        .on_layout(move |bounds: &Bounds<Points>| {
-            width.set(bounds.size.width);
-            card_height.set(bounds.size.height);
-        })
-        .element_ref(&composer_card)
-        .rounded(px(24.))
-        .bg(chat_fill)
-        .child(row);
-    let extras = scroll().flex_shrink_1().child(notices).child(
-        view()
-            .rounded(px(24.))
-            .bg(chat_fill)
-            .child(attachments.strip(locked)),
-    );
-    let top = move || if short() { px(4.) } else { px(12.) };
-    let bottom = move || {
-        if short() {
-            px(4.)
-        } else if keyboard_height() > px(0.) {
-            px(10.)
-        } else {
-            safe_area().bottom
-        }
-    };
+        .child(attachments.warning())
+}
+
+pub(super) fn extras(open: Open) -> impl IntoElement {
+    let attachments = open.attachments;
+    let locked = move || open.editor_locked();
+    let top = move || if compact(open) { px(4.) } else { px(12.) };
     view()
         .pl(|| safe_area().left + px(12.))
         .pr(|| safe_area().right + px(12.))
         .pt(top)
-        .pb(bottom)
-        .min_h(move || top() + card_height.get() + bottom())
-        .flex_shrink_1()
-        .child(extras)
-        .child(card.flex_shrink_0())
+        .child(notices(
+            open.settings,
+            attachments,
+            move || open.busy.get(),
+            || (),
+        ))
+        .child(
+            view()
+                .rounded_tl(px(24.))
+                .rounded_tr(px(24.))
+                .bg(chat_fill)
+                .child(crate::bot_chat::quotes::draft(open))
+                .child(attachments.strip(locked)),
+        )
 }

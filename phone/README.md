@@ -16,7 +16,7 @@ With Rho 3.39 or later, the phone reconnects to its shells automatically. After 
 
 A shell expires after seven days disconnected. Restarting Rho or revoking the pairing ends it sooner. With older versions of Rho, losing the connection ends the shell. Its last screen stays visible and New shell starts another.
 
-In a bot chat, tap a message to copy it or see when it was sent. Choose **Show details** from the chat menu to see the bot’s notes and steps. In a channel, the menu also opens Discord. You can answer input cards there, but the message box and its settings are only for ordinary sessions and private chats.
+In a bot chat, press and hold a message to copy or select text, copy its ID or see when it was sent. In a private chat with a supported version of Rho, you can also reply to either person’s message or react to a bot message. Tap the quote in a sent reply to go back to the original. Choose **Show details** from the chat menu to see the bot’s notes and steps. In a channel, the menu also opens Discord. You can answer input cards there, but the message box and its settings are only for ordinary sessions and private chats.
 
 Other platforms start unpaired. From this directory on Linux with GTK 4 development libraries:
 

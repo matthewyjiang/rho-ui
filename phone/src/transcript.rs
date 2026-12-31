@@ -188,6 +188,7 @@ pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl
             }),
         ))
         .child(viewer)
+        .child(open.menu.layer())
 }
 
 fn messages(
@@ -227,6 +228,7 @@ fn messages(
     let reveals = signal(std::collections::HashSet::new());
     let viewport = signal(px(0.));
     provide_context(video::Viewport(viewport));
+    let search = crate::bot_chat::navigation::Search::new(open, handle, viewport, details);
     let near_top = signal(None);
     let content = signal(None);
     // Resizing or appending can move the end without changing the scroll offset.
@@ -463,6 +465,14 @@ fn messages(
                 let in_chat = || {
                     !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
                 };
+                let has_hold = matches!(
+                    &item,
+                    Item::Chat(
+                        BotChatRow::Person { .. }
+                            | BotChatRow::Post { .. }
+                            | BotChatRow::Discord { .. }
+                    )
+                ) || (matches!(&item, Item::Waiting(_)) && in_chat());
                 let body = match item {
                     Item::Row(
                         TimelineRow::Wake {
@@ -521,19 +531,12 @@ fn messages(
                         }
                     }
                     Item::Waiting(message) => {
-                        let content = text(message)
+                        let content = text(message.clone())
                             .text_size(BODY)
                             .line_height(px(22.))
                             .text_color(quiet);
                         if in_chat() {
-                            view()
-                                .items_end()
-                                .child(
-                                    crate::bubble::chat_frame(true)
-                                        .max_w(relative(0.86))
-                                        .child(content),
-                                )
-                                .into_element()
+                            crate::bot_chat::waiting(open, message, content)
                         } else {
                             bubble_shell(content).into_element()
                         }
@@ -545,6 +548,7 @@ fn messages(
                 };
                 Some(
                     view()
+                        .when(!has_hold, |v| open.menu.fade(v))
                         .w_full()
                         .max_w(CONTENT_WIDTH)
                         .pt(move || space.get())
@@ -554,6 +558,12 @@ fn messages(
         })
     })
     .element_ref(&handle)
+    .on_scroll_drag_start(move |_: &Point<Points>| search.cancel())
+    .translate_y(move || open.menu.shift())
+    .when(!reduce_motion(), |v| {
+        v.transition_transform()
+            .duration(crate::bot_chat::actions::MENU_MS)
+    })
     .keys(move || {
         let start =
             if !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some())) {
@@ -633,6 +643,7 @@ fn messages(
         }));
     view()
         .flex_1()
+        .overflow_hidden()
         .child(rows)
         .children(main.then(|| jump(open, handle, show_arrow)))
         .child(crate::panel(showing, "Work", details))
@@ -654,7 +665,8 @@ fn jump(
     show_arrow: Signal<bool>,
 ) -> impl IntoElement {
     let state = computed(move || open.arrivals.with(|a| a.jump));
-    view()
+    open.menu
+        .fade(view())
         .absolute()
         .bottom(move || {
             if state.get() == Jump::Away && !open.writable() {
@@ -907,7 +919,7 @@ pub(crate) fn personal(markdown: String) -> impl IntoElement {
             preserve_line_breaks: true,
             ..Default::default()
         })
-        .selectable(true)
+        .selectable(use_context::<crate::bot_chat::actions::Hold>().is_none())
         .text_size(BODY)
         .gap(px(10.))
         .line_height(px(22.))
@@ -926,7 +938,7 @@ fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
     use nsh_core::element::{Style, StyleRefinement};
 
     view.on_link_press(open_link)
-        .selectable(true)
+        .selectable(use_context::<crate::bot_chat::actions::Hold>().is_none())
         // Keep Copy outside the scrolling code, only in replies that offer it.
         .styles(nsh_base::TextViewStyles {
             code_block: Some(Style::from(StyleRefinement::default().pr(px(44.))).into()),
@@ -1323,6 +1335,7 @@ mod tests {
             text: text.into(),
         };
         let post = |entry, text: &str, arrived| BotChatRow::Post {
+            reaction: None,
             at: None,
             entry,
             text: text.into(),

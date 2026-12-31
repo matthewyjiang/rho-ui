@@ -9,6 +9,7 @@
 pub(crate) mod conversation;
 mod events;
 pub(crate) mod icons;
+pub(crate) mod reactions;
 pub(crate) mod settings;
 pub(crate) mod terminal;
 pub(crate) mod upload;
@@ -710,11 +711,69 @@ impl Client {
         attachments: Vec<OutgoingAttachment>,
         key: &PromptKey,
     ) -> Result<(), ClientError> {
+        self.send_prompt(machine, session, prompt_for(text, attachments)?, key)
+            .await
+    }
+
+    /// Send a reply as a prompt, including while a model switch waits.
+    ///
+    /// # Errors
+    /// As for [`Self::prompt`], or if the target is not this private chat.
+    pub async fn reply(
+        &self,
+        machine: &str,
+        session: &str,
+        text: &str,
+        attachments: Vec<OutgoingAttachment>,
+        key: &PromptKey,
+        reply: &crate::Reply,
+    ) -> Result<(), ClientError> {
+        self.check_reply(machine, session, reply)?;
+        let prompt = prompt_for(text, attachments)?.with_about(reply.about().clone());
+        self.send_prompt(machine, session, prompt, key).await
+    }
+}
+
+impl Client {
+    fn check_reply(
+        &self,
+        machine: &str,
+        session: &str,
+        reply: &crate::Reply,
+    ) -> Result<(), ClientError> {
         let link = self.inner.machine(machine)?;
-        let with_attachments = !attachments.is_empty();
+        let mut state = link.state();
+        if !reply.belongs_to(machine, session)
+            || state.open(session)?.transcript.chat_kind() != Some(rho_ui_core::chat::Chat::Private)
+        {
+            return Err(ClientError::Unsupported {
+                message: "Reply belongs to another chat".into(),
+            });
+        }
+        if !state
+            .daemon
+            .as_ref()
+            .ok_or(ClientError::Closed)?
+            .info()
+            .prompt_about()
+        {
+            return Err(ClientError::Unsupported {
+                message: "Update Rho to reply.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn send_prompt(
+        &self,
+        machine: &str,
+        session: &str,
+        prompt: rho_ui_core::Prompt,
+        key: &PromptKey,
+    ) -> Result<(), ClientError> {
+        let link = self.inner.machine(machine)?;
+        let with_attachments = !prompt.attachments().is_empty();
         let id = SessionId::from(session);
-        let prompt = prompt_for(text, attachments)?;
-        let key = key.0.clone();
         let followed = link.state().writable(session)?;
         let sent_after = link
             .state()
@@ -724,17 +783,32 @@ impl Client {
         let _joined = link.join(&self.inner, session, followed)?;
         let turn = link
             .send_with_retry(machine, session, followed, |daemon| {
-                let (id, prompt, key) = (id.clone(), prompt.clone(), key.clone());
+                let (id, prompt) = (id.clone(), prompt.clone());
                 async move {
                     if with_attachments {
                         if let Some(message) = self.attachments_refused(machine, session) {
                             return Ok(SendOutcome::Refused(ClientError::Unsupported { message }));
                         }
                     }
-                    daemon
-                        .prompt(&id, &prompt, &key)
-                        .await
-                        .map(SendOutcome::Sent)
+                    if prompt.about().is_some() {
+                        if key.1.set(true).is_err() {
+                            return Ok(match daemon.prompt_known(&id, &key.0).await? {
+                                Some(receipt) => SendOutcome::Sent(receipt),
+                                None => SendOutcome::Refused(ClientError::Busy {
+                                    message: "Message no longer queued".into(),
+                                }),
+                            });
+                        }
+                        daemon
+                            .prompt_during(&id, &prompt, &key.0, During::Steer)
+                            .await
+                            .map(SendOutcome::Sent)
+                    } else {
+                        daemon
+                            .prompt(&id, &prompt, &key.0)
+                            .await
+                            .map(SendOutcome::Sent)
+                    }
                 }
             })
             .await?;
@@ -753,7 +827,10 @@ impl Client {
         link.relist.notify_one();
         Ok(())
     }
+}
 
+#[uniffi::export]
+impl Client {
     /// Whether Rho still knows a kept message after losing its reply.
     ///
     /// # Errors
@@ -882,7 +959,7 @@ impl Client {
         machine: &str,
         session: &str,
         shown: Option<crate::RunningTurn>,
-    ) -> Result<String, ClientError> {
+    ) -> Result<crate::StoppedDraft, ClientError> {
         let link = self.inner.machine(machine)?;
         let mut changes = link.changes.subscribe();
         let (daemon, write) = link.daemon_for_write(machine)?;
@@ -891,7 +968,7 @@ impl Client {
             Some(turn) => turn,
             None => match self.timeline(machine, session)?.state {
                 crate::TurnState::Running { turn } | crate::TurnState::NeedsYou { turn } => turn,
-                _ => return Ok(String::new()),
+                _ => return Ok(crate::StoppedDraft::default()),
             },
         };
         let turn = shown.key.as_ref().map(|key| &key.0);
@@ -900,11 +977,11 @@ impl Client {
         let Some(turn) =
             turn.filter(|_| daemon.info().keeps_steers() && followed != SendSession::Loose)
         else {
-            return Ok(String::new());
+            return Ok(crate::StoppedDraft::default());
         };
         // Cancellation answers before the turn ends. A later turn may
         // already have started, in which case this stop held nothing.
-        let turns: Vec<_> = loop {
+        let waiting: Vec<_> = loop {
             {
                 let mut state = link.state();
                 if state.writable(session)? != followed || state.daemon.is_none() {
@@ -912,31 +989,31 @@ impl Client {
                 }
                 let current = &state.open(session)?.session;
                 if current.running_turn().or(current.ended_turn()) != Some(turn) {
-                    return Ok(String::new());
+                    return Ok(crate::StoppedDraft::default());
                 }
                 let queue = current.queue();
                 if current.ended_turn() == Some(turn) && (queue.held || queue.messages.is_empty()) {
                     break queue
-                        .messages
-                        .iter()
-                        .filter(|m| m.steer && m.from.is_none() && m.attachments == 0)
-                        .map(|m| m.turn.clone())
+                        .take_back_stopped()
+                        .filter(|m| m.steer && m.attachments == 0)
+                        .cloned()
                         .collect();
                 }
             }
             changes.changed().await.map_err(|_| ClientError::Closed)?;
         };
         let mut draft = rho_ui_core::Prompt::default();
-        for turn in turns {
+        for item in waiting {
+            let turn = &item.turn;
             // The queue only lists a one-line excerpt. Leave anything the
             // composer can't represent with the session.
-            let Ok(message) = daemon.read_queued(&id, &turn).await else {
+            let Ok(message) = daemon.read_waiting(&id, &item).await else {
                 continue;
             };
             if !message.attachments().is_empty() {
                 continue;
             }
-            match daemon.remove_queued(&id, &turn).await {
+            match daemon.remove_queued(&id, turn).await {
                 Ok(rho_ui_core::Unqueued::Removed) => draft.append(message),
                 Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
                     // Back ends the follow, not the draft. Wait for a fresh replay.
@@ -944,7 +1021,7 @@ impl Client {
                     drop(daemon);
                     drop(write);
                     if link
-                        .restore_after_reconnect(session, &turn, generation, &mut changes)
+                        .restore_after_reconnect(session, turn, generation, &mut changes)
                         .await
                     {
                         draft.append(message);
@@ -954,7 +1031,12 @@ impl Client {
                 _ => (),
             }
         }
-        Ok(draft.into_parts().0)
+        let reply = rho_ui_core::chat::quote(draft.about())
+            .map(|about| Arc::new(crate::Reply::new(machine, session, about.clone())));
+        Ok(crate::StoppedDraft {
+            text: draft.into_parts().0,
+            reply,
+        })
     }
 
     /// Answers request `input` of attached `session` with `reply`. A
@@ -3799,7 +3881,7 @@ impl Open {
         });
         let continuable = self.continues;
         let queue = session.queue();
-        let own = || queue.messages.iter().filter(|m| m.from.is_none());
+        let own = || queue.messages.iter().filter(|m| m.editable());
         Composing {
             waiting: own().filter(|m| m.steer).map(|m| m.text.clone()).collect(),
             queued: own().find(|m| !m.steer).map(|next| {

@@ -132,6 +132,8 @@ pub enum BotChatRow {
         text: String,
         /// Who it @s, as the model named them.
         mentions: String,
+        /// The person’s reaction to this post.
+        reaction: Option<BotReaction>,
         /// Whether this delivery just arrived, so it may rise in once.
         arrived: bool,
     },
@@ -152,9 +154,13 @@ pub enum BotChatRow {
     },
 }
 
-/// The bot's reaction on a message.
+/// A mark on a chat message.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BotReaction {
+    /// The person reacted, rather than the bot.
+    pub mine: bool,
+    /// Rho has taken the reaction.
+    pub taken: bool,
     /// As much of the emoji as the bubble shows: twelve characters.
     pub shown: String,
     /// "Reacted with …", with the emoji whole.

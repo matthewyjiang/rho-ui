@@ -1,9 +1,13 @@
+pub(crate) mod actions;
+pub(crate) mod navigation;
+pub(crate) mod quotes;
 use crate::{
-    bubble::{Reveal, Reveals, Side, message},
+    bubble::{Reveal, Reveals, chat_frame},
     design::{BODY, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, quiet},
     session::Open,
     transcript::{self, bot_reply},
 };
+use actions::Hold;
 use nsh_base::{MenuButtonItem, avatar, button, menu_button, theme};
 use nsh_core::{element::ImageSrc, platform::Lifecycle, prelude::*};
 use rho_mobile_core::{
@@ -262,57 +266,48 @@ pub(crate) fn draw(
             files,
             reaction,
         } => {
-            let has_images = !images.is_empty();
-            let mut parts = view().gap(PART);
-            if has_images {
-                parts = parts.child(crate::images::chat_tiles(images));
+            let picture = !images.is_empty();
+            let hold = Hold::new(open, Some(entry), true, text.clone(), at, reaction.as_ref());
+            provide_context(hold);
+            let (machine, session) = open.target.get_untracked();
+            let quote = open
+                .client
+                .get_untracked()
+                .chat_quote(&machine, &session, entry);
+            if picture && let Some(mark) = &reaction {
+                provide_context(PictureMark(hold, true, stored(mark.clone())));
             }
-            if !files.is_empty() {
-                parts = parts.child(files_row(files));
-            }
-            if !has_images && !text.is_empty() {
-                parts = parts.child(message(
-                    reveals,
-                    Reveal::Copy(entry, 0),
-                    Side::ChatPerson,
-                    transcript::personal(text.clone()),
-                    text,
-                    at,
-                    reaction.map(|r| r.shown),
-                ));
-            } else {
-                if !text.is_empty() {
-                    parts = parts.child(
-                        view().items_end().child(
-                            crate::bubble::chat_frame(true)
-                                .max_w(relative(0.86))
-                                .child(transcript::personal(text)),
-                        ),
-                    );
-                }
-                parts = parts.children(reaction.map(|r| {
-                    view().items_end().child(
-                        nsh_core::prelude::text(r.shown)
-                            .label(r.label)
-                            .text_size(SMALL)
-                            .text_color(ink),
-                    )
-                }));
-            }
-            parts.into_element()
+            let (above, body) = quotes::sent(open, hold, text, quote);
+            let parts = view()
+                .items_end()
+                .gap(PART)
+                .children(above)
+                .children(picture.then(|| crate::images::chat_tiles(images)))
+                .children((!files.is_empty()).then(|| files_row(files)))
+                .children(body);
+            bubble(hold, true, parts, reaction.as_ref(), picture, false)
         }
         BotChatRow::Post {
             entry,
             at,
             text,
             mentions,
+            reaction,
             ..
         } => {
-            let copy = if mentions.is_empty() {
+            let (picture, only_picture) = message_images(&text);
+            let copy = if only_picture && mentions.is_empty() {
+                String::new()
+            } else if mentions.is_empty() {
                 text.clone()
             } else {
                 format!("{mentions}\n{text}")
             };
+            let hold = Hold::new(open, Some(entry), false, copy, at, reaction.as_ref());
+            provide_context(hold);
+            if picture && let Some(mark) = &reaction {
+                provide_context(PictureMark(hold, false, stored(mark.clone())));
+            }
             let content = view()
                 .gap(PART)
                 .children((!mentions.is_empty()).then(|| {
@@ -322,16 +317,14 @@ pub(crate) fn draw(
                         .line_height(px(20.))
                 }))
                 .child(bot_reply(text));
-            message(
-                reveals,
-                Reveal::Copy(entry, 0),
-                Side::ChatBot,
-                content,
-                copy,
-                at,
-                None,
+            bubble(
+                hold,
+                false,
+                chat_frame(false).child(content),
+                reaction.as_ref(),
+                picture,
+                false,
             )
-            .into_element()
         }
         BotChatRow::Detail {
             row: TimelineRow::Surface { surface, call, .. },
@@ -396,12 +389,7 @@ pub(crate) fn draw(
                     view()
                         .gap(px(14.))
                         .children(messages.iter().enumerate().skip(skip).map(|(i, m)| {
-                            discord(
-                                reveals,
-                                Reveal::Copy(entry, i),
-                                m,
-                                reaction.as_ref().filter(|_| i + 1 == n),
-                            )
+                            discord(open, entry, m, reaction.as_ref().filter(|_| i + 1 == n))
                         }))
                 }))
                 .children(approval.map(|label| line(Icon::Mark, label)))
@@ -433,28 +421,160 @@ pub(crate) fn line(glyph: Icon, label: String) -> AnyElement {
         .into_element()
 }
 
+fn message_images(text: &str) -> (bool, bool) {
+    use nsh_base::text_view::mdast::Node;
+    fn image(node: &Node) -> bool {
+        match node {
+            Node::Image(_) | Node::ImageReference(_) => true,
+            Node::Link(_) | Node::LinkReference(_) | Node::Paragraph(_) => node
+                .children()
+                .is_some_and(|children| !children.is_empty() && children.iter().all(image)),
+            _ => false,
+        }
+    }
+    if !text.contains("![") {
+        return (false, false);
+    }
+    let Some(Node::Root(root)) = rho_ui_core::chat::parse_markdown(text) else {
+        return (false, false);
+    };
+    let first = root
+        .children
+        .first()
+        .and_then(Node::children)
+        .and_then(|line| line.first());
+    (
+        first.is_some_and(image),
+        !root.children.is_empty() && root.children.iter().all(image),
+    )
+}
+
+pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> AnyElement {
+    let hold = Hold::new(open, None, true, text, None, None);
+    bubble(
+        hold,
+        true,
+        chat_frame(true).child(content),
+        None,
+        false,
+        false,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PictureMark(Hold, bool, Stored<BotReaction>);
+impl PictureMark {
+    pub(crate) fn contained(self, frame: View, aspect: impl Fn() -> Option<f32> + 'static) -> View {
+        let bounds = signal(size(px(0.), px(0.)));
+        let inset = computed(move || {
+            let Some(ratio) = aspect() else {
+                return point(px(0.), px(0.));
+            };
+            let Size { width, height } = bounds.get();
+            point(
+                (width - height * ratio).max(px(0.)) * 0.5,
+                (height - width / ratio).max(px(0.)) * 0.5,
+            )
+        });
+        frame
+            .on_layout(move |b: &Bounds<Points>| bounds.set(b.size))
+            .child(
+                self.draw()
+                    .top(move || inset.get().y - px(15.))
+                    .when(self.1, |v| v.left(move || inset.get().x - px(15.)))
+                    .when(!self.1, |v| v.right(move || inset.get().x - px(15.))),
+            )
+    }
+
+    pub(crate) fn draw(self) -> View {
+        self.2
+            .with(|mark| reaction_mark(self.0, self.1, mark, true).top(px(-14.)))
+    }
+}
+
+fn reaction_mark(hold: Hold, mine: bool, mark: &BotReaction, ring: bool) -> View {
+    let fill = if mark.mine {
+        chat_fill
+    } else {
+        crate::design::bot_fill
+    };
+    view()
+        .absolute()
+        .top(px(0.))
+        .when(mine, |v| v.left(px(-15.)))
+        .when(!mine, |v| v.right(px(-15.)))
+        .size(px(30.))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .bg(fill)
+        .when(ring, |v| {
+            v.border(px(2.)).border_color(|| theme().background)
+        })
+        .opacity(if mark.taken { 1. } else { 0.5 })
+        .on_long_press(move || hold.show())
+        .child(
+            text(mark.shown.clone())
+                .label(mark.label.clone())
+                .text_size(|| px(17.) / font_scale())
+                .line_height(px(22.)),
+        )
+}
+
+fn bubble(
+    hold: Hold,
+    mine: bool,
+    content: impl IntoElement,
+    reaction: Option<&BotReaction>,
+    picture: bool,
+    channel: bool,
+) -> AnyElement {
+    let width = 0.86;
+    let clip = use_context::<crate::transcript::video::Bubble>();
+    let frame = view()
+        .max_w(relative(width))
+        .when(!mine, |v| {
+            v.min_w(move || {
+                relative(if clip.is_some_and(|c| c.0.get()) {
+                    width
+                } else {
+                    0.
+                })
+            })
+        })
+        .when(reaction.is_some(), |v| v.pt(px(14.)))
+        .child(content)
+        .children(
+            reaction
+                .filter(|_| !picture)
+                .map(|mark| reaction_mark(hold, mine, mark, channel && !mine)),
+        );
+    view()
+        .when(mine, |v| v.items_end())
+        .when(!mine, |v| v.items_start())
+        .child(hold.bind(frame))
+        .into_element()
+}
+
 fn discord(
-    reveals: Reveals,
-    key: Reveal,
+    open: Open,
+    entry: u32,
     m: &DiscordChatLine,
     reaction: Option<&BotReaction>,
 ) -> AnyElement {
-    let side = if m.owner {
-        Side::ChatPerson
-    } else {
-        Side::ChatBot
-    };
-    let bubble = message(
-        reveals,
-        key,
-        side,
-        text(m.text.clone())
-            .text_size(BODY)
-            .line_height(px(22.))
-            .text_color(ink),
-        m.text.clone(),
-        None,
-        reaction.map(|r| r.shown.clone()),
+    let hold = Hold::new(open, Some(entry), m.owner, m.text.clone(), None, reaction);
+    let bubble = bubble(
+        hold,
+        m.owner,
+        chat_frame(m.owner).child(
+            text(m.text.clone())
+                .text_size(BODY)
+                .line_height(px(22.))
+                .text_color(ink),
+        ),
+        reaction,
+        false,
+        true,
     );
     if m.owner {
         return bubble.into_element();
@@ -626,6 +746,7 @@ mod tests {
                 header: None,
                 rows: vec![
                     BotChatRow::Post {
+                        reaction: None,
                         at: None,
                         entry: 1,
                         text: "Clear skies".into(),
@@ -633,6 +754,7 @@ mod tests {
                         arrived: false,
                     },
                     BotChatRow::Post {
+                        reaction: None,
                         at: None,
                         entry: 3,
                         text: "[Forecast](https://example.org/weather)".into(),
@@ -709,6 +831,27 @@ mod tests {
         app.wait_for("text:Stopped")?;
         app.wait_for("text:Failed · Connection closed")?;
         Ok(())
+    }
+
+    #[test]
+    fn reactions_in_a_private_chat() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::picture_chat();
+        desk.post("atlas", "Map ready");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Map ready")?;
+        app.long_press("text:Map ready")?;
+        app.wait_for("label:More emoji")?;
+        app.press("label:thumbs up")?;
+        app.wait_for("label:You reacted with 👍")?;
+        app.long_press("text:Map ready")?;
+        app.wait_for("label:thumbs up")?;
+        app.press("label:thumbs up")?;
+        app.wait_for_gone(
+            "label:You reacted with 👍",
+            std::time::Duration::from_secs(5),
+        )
     }
 
     #[test]
@@ -811,48 +954,41 @@ mod tests {
     }
 
     #[test]
-    fn tapping_a_post_reveals_copy_without_hiding_the_post() -> Result<(), String> {
+    fn holding_a_post_offers_copy_and_select_text() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
         app.wait_for("text:Clear skies")?;
-        assert!(!app.screen().matches("text:Copy")?);
-        app.press("text:Clear skies")?;
-        app.wait_for("text:Copy")?;
-        assert!(app.screen().matches("text:Clear skies")?);
-        app.press("text:Copy")?;
+        app.long_press("text:Clear skies")?;
+        app.wait_for("text:Copy text")?;
+        assert!(app.screen().matches("text:Select text")?);
+        app.press("text:Copy text")?;
         app.wait_until("clipboard", std::time::Duration::from_secs(5), |screen| {
             screen.clipboard() == Some("Clear skies")
         })
     }
 
     #[test]
-    fn links_and_selection_do_not_toggle_copy() -> Result<(), String> {
+    fn links_still_open_without_a_menu() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
         app.wait_for("text:Forecast")?;
-        app.drag(
-            "text:Clear skies",
-            point(px(-32.), px(0.)),
-            nsh_testing::DragOptions::default().hold(std::time::Duration::from_secs(1)),
-        )?;
-        assert!(!app.screen().matches("text:Copy")?);
         app.press("text:Forecast >> nth=1")?;
-        assert!(!app.screen().matches("text:Copy")?);
+        assert!(!app.screen().matches("text:Copy text")?);
         app.press("text:Launch >> nth=1")?;
         assert_eq!(app.screen().opened_urls(), ["https://example.org/weather"]);
         Ok(())
     }
 
     #[test]
-    fn approval_keeps_earlier_messages_and_copy_open() -> Result<(), String> {
+    fn approval_keeps_earlier_messages_available_for_copy() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Chat>())).unwrap();
         app.wait_for("text:1 earlier message")?;
         app.press("text:1 earlier message")?;
         app.wait_for("text:Sunrise")?;
-        app.press("text:Sunset")?;
-        app.wait_for("text:Copy")?;
         app.press("text:Approve")?;
         app.wait_for("text:Approved")?;
         assert!(app.screen().matches("text:Sunrise")?);
-        app.press("text:Copy")?;
+        app.long_press("text:Sunset")?;
+        app.wait_for("text:Copy text")?;
+        app.press("text:Copy text")?;
         assert_eq!(app.screen().clipboard(), Some("Sunset"));
         Ok(())
     }

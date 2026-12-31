@@ -98,6 +98,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
         return doc;
     };
     gallery.open.pictures.generation.get();
+    let hold = use_context::<crate::bot_chat::actions::Hold>();
     let entry = use_context::<Entry>().and_then(|e| e.0);
     let picture = move |src: &str| ImageRef::File {
         entry: entry.unwrap_or_default(),
@@ -105,9 +106,13 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     };
     let owner = Owner::current();
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
+    let mark = use_context::<crate::bot_chat::PictureMark>();
+    let first = std::cell::Cell::new(mark);
     doc.render_image(
         move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
+            let mark = first.take();
             let frame = view()
+                .when_some(hold, |v, h| v.on_long_press(move || h.show()))
                 .w(px(290.))
                 .max_w_full()
                 .items_center()
@@ -119,12 +124,13 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 || src.starts_with("data:image/")
             {
                 let fallback = signal(false);
+                let aspect = mark.map(|_| signal(None));
                 let alt = if item.alt.is_empty() {
                     "Image".to_owned()
                 } else {
                     item.alt.clone()
                 };
-                return dynamic(move || {
+                let frame = frame.child(dynamic(move || {
                     if fallback.get() {
                         return text(alt.clone()).text_color(quiet).into_element();
                     }
@@ -133,10 +139,21 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         .max_w_full()
                         .h(px(174.))
                         .object_fit(ResizeMode::Contain)
+                        .when_some(aspect, |image, ratio| {
+                            image.on_load(move |s: &Size<DevicePixels>| {
+                                if s.width.0 > 0 && s.height.0 > 0 {
+                                    ratio.set(Some(s.width.0 as f32 / s.height.0 as f32));
+                                }
+                            })
+                        })
                         .on_error(move |_: &str| fallback.set(true))
                         .into_element()
-                })
-                .into_element();
+                }));
+                return frame
+                    .when_some(mark.zip(aspect), |v, (mark, ratio)| {
+                        mark.contained(v, move || ratio.get())
+                    })
+                    .into_element();
             }
             let caption = if item.alt.is_empty() {
                 "Image".to_owned()
@@ -186,6 +203,11 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         )
                         .into_element(),
                 }))
+                .when_some(mark, |v, mark| {
+                    mark.contained(v, move || {
+                        loaded.with(|p| Some(p.as_ref()?.as_ref().ok()?.1))
+                    })
+                })
                 .into_element()
         },
     )
@@ -309,9 +331,12 @@ fn pixels(
     tile: Option<(usize, usize)>,
     radius: Points,
 ) -> impl IntoElement {
+    let hold = use_context::<crate::bot_chat::actions::Hold>();
     let client = use_context::<Live>().unwrap().client;
     let loaded = signal(None);
     let source = picture.clone();
+    let mark =
+        use_context::<crate::bot_chat::PictureMark>().filter(|_| tile.is_some_and(|(i, _)| i == 1));
     let full = tile.is_none();
     let owner = Owner::current();
     let load = move || {
@@ -386,16 +411,27 @@ fn pixels(
                     dismiss_keyboard();
                     gallery.shown.set(Some(show.clone()));
                 });
-            let tile = if count == 1 || aspect < 1.0 {
-                tile.h_full()
+            let frame = if count == 1 || aspect < 1.0 {
+                view()
+                    .h_full()
                     .min_w(px(44.))
                     .min_h(px(44.))
                     .max_w_full()
                     .aspect_ratio(aspect)
             } else {
-                tile.size_full()
+                view().size_full()
             };
-            tile.child(image(src).size_full()).into_element()
+            frame
+                .child(
+                    tile.size_full().child(
+                        view()
+                            .size_full()
+                            .when_some(hold, |b, h| b.on_long_press(move || h.show()))
+                            .child(image(src).size_full()),
+                    ),
+                )
+                .children(mark.map(crate::bot_chat::PictureMark::draw))
+                .into_element()
         }
     })
 }

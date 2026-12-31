@@ -313,6 +313,7 @@ fn Resend() -> impl IntoElement {
         open.attachments.transfer.set(super::upload::State::Editing);
     });
     view()
+        .child(crate::composer::extras(open))
         .child(crate::composer::composer(
             open,
             element_ref(),

@@ -316,7 +316,6 @@ fn bubble_row(
                     body,
                     part.text,
                     part.at,
-                    None,
                 ))),
         ),
         our => row
@@ -327,7 +326,6 @@ fn bubble_row(
                 body,
                 part.text,
                 part.at,
-                None,
             ))
             .children(match our {
                 Speaker::Attempt(status) => Some(
