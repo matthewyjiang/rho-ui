@@ -56,6 +56,18 @@ pub enum ImageRef {
     },
 }
 
+impl ImageRef {
+    /// `bytes` and `hash` of the [`Self::Held`] picture `encoded` is, for the
+    /// app to know a picture it sends once a message holds it.
+    #[must_use]
+    pub fn content(encoded: &[u8]) -> (u64, u64) {
+        (
+            u64::try_from(encoded.len()).unwrap_or(u64::MAX),
+            digest(encoded),
+        )
+    }
+}
+
 /// Why [`crate::Client::image`] has no image to give. Its `Display`, in
 /// rho-ui's words, is Swift's `description`, which the app shows in the
 /// image's place.
@@ -113,7 +125,7 @@ pub(crate) fn returned(entry: usize, tool: &ToolCall) -> Vec<ImageRef> {
 }
 
 /// The bytes of image `index` of `entry`, of `entries`, if it is still the
-/// one of `bytes` bytes and `hash`.
+/// one of `content` ([`ImageRef::content`]).
 ///
 /// # Errors
 ///
@@ -122,8 +134,7 @@ pub(crate) fn held(
     entries: &[Entry],
     entry: u32,
     index: u32,
-    bytes: u64,
-    hash: u64,
+    content: (u64, u64),
 ) -> Result<Vec<u8>, ImageError> {
     let nth = usize::try_from(index).unwrap_or(usize::MAX);
     let image = match usize::try_from(entry).ok().and_then(|at| entries.get(at)) {
@@ -132,7 +143,7 @@ pub(crate) fn held(
         _ => None,
     };
     image
-        .filter(|image| size(image) == bytes && digest(image.bytes()) == hash)
+        .filter(|image| ImageRef::content(image.bytes()) == content)
         .map(|image| image.bytes().to_vec())
         .ok_or_else(|| ImageError::unread("It's no longer in the session."))
 }
@@ -199,17 +210,16 @@ fn returned_images(tool: &ToolCall) -> impl Iterator<Item = &Image> {
 fn refs<'a>(entry: usize, images: impl Iterator<Item = &'a Image>) -> Vec<ImageRef> {
     images
         .enumerate()
-        .map(|(n, image)| ImageRef::Held {
-            entry: index(entry),
-            index: index(n),
-            bytes: size(image),
-            hash: digest(image.bytes()),
+        .map(|(n, image)| {
+            let (bytes, hash) = ImageRef::content(image.bytes());
+            ImageRef::Held {
+                entry: index(entry),
+                index: index(n),
+                bytes,
+                hash,
+            }
         })
         .collect()
-}
-
-fn size(image: &Image) -> u64 {
-    u64::try_from(image.bytes().len()).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn digest(bytes: &[u8]) -> u64 {

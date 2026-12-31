@@ -19,7 +19,7 @@ impl Preview {
         let name = if about.author == AboutAuthor::Person {
             "You".into()
         } else {
-            super::header(open).map_or_else(|| "Bot".into(), |h| h.name)
+            computed(move || super::header(open).map_or_else(|| "Bot".into(), |h| h.name)).get()
         };
         Self {
             name,

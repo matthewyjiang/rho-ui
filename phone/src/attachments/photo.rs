@@ -12,6 +12,7 @@ use nsh_core::{
 };
 use rho_mobile_core::{OutgoingAttachment, attachment_limits};
 
+use crate::images::Attached;
 use rho_ui_core::scaling;
 pub(super) use rho_ui_core::scaling::TEXTURE as MAX_SIDE;
 const DECODED_LIMIT: u64 = 80 << 20;
@@ -73,7 +74,7 @@ pub(super) fn library(
 }
 
 /// Only freshly encoded pixels leave the phone, never the original file or its metadata.
-pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::RgbaImage), String> {
+pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, Attached), String> {
     let limit = attachment_limits().image_bytes;
     check_size(bytes, limit)?;
     let format = image::guess_format(bytes).map_err(|_| UNREADABLE)?;
@@ -132,7 +133,7 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(OutgoingAttachment, image::Rgba
     };
     encoded.map_err(|_| "can’t encode picture")?;
     check_size(&bytes, limit)?;
-    let preview = pixels.thumbnail(128, 128).into_rgba8();
+    let preview = Attached::new(&pixels, &bytes);
     Ok((
         OutgoingAttachment::Image {
             bytes,

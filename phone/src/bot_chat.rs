@@ -249,8 +249,40 @@ fn files_row(files: Vec<String>) -> impl IntoElement {
         }))
 }
 
+/// The reaction a message has now.
+pub(crate) type Mark = Memo<Option<BotReaction>>;
+
+pub(crate) fn mark(row: &BotChatRow) -> Option<BotReaction> {
+    match row {
+        BotChatRow::Person { reaction, .. }
+        | BotChatRow::Post { reaction, .. }
+        | BotChatRow::Discord { reaction, .. } => reaction.clone(),
+        BotChatRow::Detail { .. } | BotChatRow::Ending { .. } => None,
+    }
+}
+
+/// `row` without what changes while its message stays: its [`mark`], and
+/// whether it just arrived.
+pub(crate) fn unmarked(row: &BotChatRow) -> BotChatRow {
+    let mut row = row.clone();
+    match &mut row {
+        BotChatRow::Person { reaction, .. } | BotChatRow::Discord { reaction, .. } => {
+            *reaction = None;
+        }
+        BotChatRow::Post {
+            reaction, arrived, ..
+        } => {
+            *reaction = None;
+            *arrived = false;
+        }
+        BotChatRow::Detail { .. } | BotChatRow::Ending { .. } => {}
+    }
+    row
+}
+
 pub(crate) fn draw(
     row: BotChatRow,
+    mark: Mark,
     open: Open,
     showing: Signal<bool>,
     steps: Signal<Vec<WorkStep>>,
@@ -264,18 +296,18 @@ pub(crate) fn draw(
             text,
             images,
             files,
-            reaction,
+            ..
         } => {
             let picture = !images.is_empty();
-            let hold = Hold::new(open, Some(entry), true, text.clone(), at, reaction.as_ref());
+            let hold = Hold::new(open, Some(entry), true, text.clone(), at, Some(mark));
             provide_context(hold);
             let (machine, session) = open.target.get_untracked();
             let quote = open
                 .client
                 .get_untracked()
                 .chat_quote(&machine, &session, entry);
-            if picture && let Some(mark) = &reaction {
-                provide_context(PictureMark(hold, true, stored(mark.clone())));
+            if picture {
+                provide_context(PictureMark(hold, true, mark));
             }
             let (above, body) = quotes::sent(open, hold, text, quote);
             let parts = view()
@@ -285,14 +317,13 @@ pub(crate) fn draw(
                 .children(picture.then(|| crate::images::chat_tiles(images)))
                 .children((!files.is_empty()).then(|| files_row(files)))
                 .children(body);
-            bubble(hold, true, parts, reaction.as_ref(), picture, false)
+            bubble(hold, true, parts, Some(mark), picture, false)
         }
         BotChatRow::Post {
             entry,
             at,
             text,
             mentions,
-            reaction,
             ..
         } => {
             let (picture, only_picture) = message_images(&text);
@@ -303,10 +334,10 @@ pub(crate) fn draw(
             } else {
                 format!("{mentions}\n{text}")
             };
-            let hold = Hold::new(open, Some(entry), false, copy, at, reaction.as_ref());
+            let hold = Hold::new(open, Some(entry), false, copy, at, Some(mark));
             provide_context(hold);
-            if picture && let Some(mark) = &reaction {
-                provide_context(PictureMark(hold, false, stored(mark.clone())));
+            if picture {
+                provide_context(PictureMark(hold, false, mark));
             }
             let content = view()
                 .gap(PART)
@@ -321,7 +352,7 @@ pub(crate) fn draw(
                 hold,
                 false,
                 chat_frame(false).child(content),
-                reaction.as_ref(),
+                Some(mark),
                 picture,
                 false,
             )
@@ -339,8 +370,8 @@ pub(crate) fn draw(
             folded,
             older_left_out,
             approval,
-            reaction,
             entry,
+            ..
         } => {
             let key = Reveal::Earlier(entry);
             let expanded = computed(move || reveals.with(|open| open.contains(&key)));
@@ -386,11 +417,13 @@ pub(crate) fn draw(
                 ))
                 .child(dynamic(move || {
                     let skip = if expanded.get() { 0 } else { folded as usize };
-                    view()
-                        .gap(px(14.))
-                        .children(messages.iter().enumerate().skip(skip).map(|(i, m)| {
-                            discord(open, entry, m, reaction.as_ref().filter(|_| i + 1 == n))
-                        }))
+                    view().gap(px(14.)).children(
+                        messages
+                            .iter()
+                            .enumerate()
+                            .skip(skip)
+                            .map(|(i, m)| discord(open, entry, m, (i + 1 == n).then_some(mark))),
+                    )
                 }))
                 .children(approval.map(|label| line(Icon::Mark, label)))
                 .into_element()
@@ -462,7 +495,7 @@ pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> An
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PictureMark(Hold, bool, Stored<BotReaction>);
+pub(crate) struct PictureMark(Hold, bool, Mark);
 impl PictureMark {
     pub(crate) fn contained(self, frame: View, aspect: impl Fn() -> Option<f32> + 'static) -> View {
         let bounds = signal(size(px(0.), px(0.)));
@@ -478,17 +511,22 @@ impl PictureMark {
         });
         frame
             .on_layout(move |b: &Bounds<Points>| bounds.set(b.size))
-            .child(
-                self.draw()
-                    .top(move || inset.get().y - px(15.))
+            .child(self.place(move |v| {
+                v.top(move || inset.get().y - px(15.))
                     .when(self.1, |v| v.left(move || inset.get().x - px(15.)))
-                    .when(!self.1, |v| v.right(move || inset.get().x - px(15.))),
-            )
+                    .when(!self.1, |v| v.right(move || inset.get().x - px(15.)))
+            }))
     }
 
-    pub(crate) fn draw(self) -> View {
-        self.2
-            .with(|mark| reaction_mark(self.0, self.1, mark, true).top(px(-14.)))
+    pub(crate) fn draw(self) -> AnyElement {
+        self.place(|v| v.top(px(-14.)))
+    }
+
+    fn place(self, at: impl Fn(View) -> View + 'static) -> AnyElement {
+        dynamic(move || {
+            self.2
+                .with(|mark| Some(at(reaction_mark(self.0, self.1, mark.as_ref()?, true))))
+        })
     }
 }
 
@@ -525,7 +563,7 @@ fn bubble(
     hold: Hold,
     mine: bool,
     content: impl IntoElement,
-    reaction: Option<&BotReaction>,
+    mark: Option<Mark>,
     picture: bool,
     channel: bool,
 ) -> AnyElement {
@@ -542,13 +580,15 @@ fn bubble(
                 })
             })
         })
-        .when(reaction.is_some(), |v| v.pt(px(14.)))
+        .when_some(mark, |v, mark| {
+            v.pt(move || px(if mark.with(Option::is_some) { 14. } else { 0. }))
+        })
         .child(content)
-        .children(
-            reaction
-                .filter(|_| !picture)
-                .map(|mark| reaction_mark(hold, mine, mark, channel && !mine)),
-        );
+        .children(mark.filter(|_| !picture).map(|mark| {
+            dynamic(move || {
+                mark.with(|mark| Some(reaction_mark(hold, mine, mark.as_ref()?, channel && !mine)))
+            })
+        }));
     view()
         .when(mine, |v| v.items_end())
         .when(!mine, |v| v.items_start())
@@ -556,13 +596,8 @@ fn bubble(
         .into_element()
 }
 
-fn discord(
-    open: Open,
-    entry: u32,
-    m: &DiscordChatLine,
-    reaction: Option<&BotReaction>,
-) -> AnyElement {
-    let hold = Hold::new(open, Some(entry), m.owner, m.text.clone(), None, reaction);
+fn discord(open: Open, entry: u32, m: &DiscordChatLine, mark: Option<Mark>) -> AnyElement {
+    let hold = Hold::new(open, Some(entry), m.owner, m.text.clone(), None, mark);
     let bubble = bubble(
         hold,
         m.owner,
@@ -572,7 +607,7 @@ fn discord(
                 .line_height(px(22.))
                 .text_color(ink),
         ),
-        reaction,
+        mark,
         false,
         true,
     );

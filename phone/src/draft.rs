@@ -190,6 +190,7 @@ impl Draft {
             self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());
+            self.attachments.keep_pictures();
             let send = self.pending.get().map_or_else(
                 || {
                     Arc::new(Submission::new(

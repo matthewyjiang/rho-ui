@@ -1,6 +1,6 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging,
+    BotChatRow, Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging,
     OutgoingAttachment, PromptKey, Reply, RunningTurn, SessionTimeline, SessionWriter,
     TimelinePage, TurnState,
 };
@@ -188,8 +188,8 @@ impl Open {
         }
     }
     pub(crate) async fn close(self) {
-        self.pictures.truncate(0);
         let (m, id) = self.target.get();
+        self.pictures.truncate(&(m.clone(), id.clone()), 0);
         self.client.get().end_follow(&m, &id).await;
         self.settings.set(None);
         self.messaging.set(Messaging::Unknown);
@@ -454,6 +454,7 @@ impl Open {
             return;
         }
         let reply = self.reply.get();
+        self.attachments.keep_pictures();
         if self.attachments.has_files() {
             if !self.attachments.supported(&client, &m) {
                 self.busy.set(false);
@@ -644,12 +645,14 @@ impl Open {
                 self.detached.set(false);
                 self.history.set(History::Ready);
                 self.error.set(String::new());
-                self.first.set(0);
-                self.chat_first.set(0);
+                let same = self.timeline.with(|old| Same::of(old.as_ref(), &timeline));
+                self.first.update(|first| *first = same.first(*first));
+                self.chat_first
+                    .update(|first| *first = same.chat_first(*first));
                 self.arrivals.update(|a| a.truncate(0));
                 // The daemon can reuse input IDs after a restart.
                 self.replay.update(|n| *n += 1);
-                self.pictures.truncate(0);
+                self.pictures.truncate(&self.target.get(), same.entries);
                 self.inputs.set(timeline.inputs.clone());
                 self.timeline.set(Some(timeline));
                 self.check_delivery();
@@ -681,7 +684,7 @@ impl Open {
                 match event {
                     TimelineChanged { change, .. } => {
                         if let Some(from) = change.truncated_entry {
-                            self.pictures.truncate(from);
+                            self.pictures.truncate(&self.target.get(), from);
                         }
                         let direct = self.messaging.get_untracked() == Messaging::Direct;
                         self.arrivals.update(|a| a.changed(t, &change, direct));
@@ -711,6 +714,73 @@ impl Open {
             }),
         });
     }
+}
+
+/// What a timeline read again has in common with the one it replaces, so that
+/// the rows of both keep their place, and what they show.
+struct Same {
+    /// How many rows further on the first one is than it was, if any is both.
+    rows: Option<i64>,
+    chat: Option<i64>,
+    /// The first entry that may have changed.
+    entries: u32,
+}
+
+impl Same {
+    fn of(old: Option<&SessionTimeline>, new: &SessionTimeline) -> Self {
+        let Some(old) = old else {
+            return Self {
+                rows: None,
+                chat: None,
+                entries: 0,
+            };
+        };
+        let chat = |t: &SessionTimeline| t.bot_chat.as_ref().map_or(vec![], |c| c.rows.clone());
+        let (old_chat, new_chat) = (chat(old), chat(new));
+        let (rows, last) = shared(&old.rows, &new.rows, |row| {
+            crate::transcript::message(row).map(|(entry, _)| entry)
+        });
+        let (chat, last_chat) = shared(&old_chat, &new_chat, |row| match row {
+            BotChatRow::Person { entry, .. } | BotChatRow::Post { entry, .. } => Some(*entry),
+            _ => None,
+        });
+        Self {
+            rows,
+            chat,
+            entries: last.max(last_chat).map_or(0, |entry| entry + 1),
+        }
+    }
+
+    fn first(&self, before: i64) -> i64 {
+        self.rows.map_or(0, |shift| before + shift)
+    }
+
+    fn chat_first(&self, before: i64) -> i64 {
+        self.chat.map_or(0, |shift| before + shift)
+    }
+}
+
+/// Where `new` starts in `old`, and the last entry of the rows they share
+/// from there on.
+fn shared<T: PartialEq>(
+    old: &[T],
+    new: &[T],
+    entry: impl Fn(&T) -> Option<u32>,
+) -> (Option<i64>, Option<u32>) {
+    let Some((at, was)) = new
+        .iter()
+        .enumerate()
+        .find_map(|(at, row)| Some((at, old.iter().position(|other| other == row)?)))
+    else {
+        return (None, None);
+    };
+    let last = new[at..]
+        .iter()
+        .zip(&old[was..])
+        .take_while(|(new, old)| new == old)
+        .filter_map(|(row, _)| entry(row))
+        .last();
+    (Some(was as i64 - at as i64), last)
 }
 
 fn prepend(t: &mut SessionTimeline, page: TimelinePage) {

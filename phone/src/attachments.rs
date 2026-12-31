@@ -1,6 +1,6 @@
 use crate::design::{BODY, SIBLING, SMALL, ink, quiet};
+use crate::images::Attached;
 use nsh_base::{button, menu, menu_item, theme};
-use nsh_core::element::ImageSrc;
 use nsh_core::{
     picker::{PickedFile, PickedStatus},
     prelude::*,
@@ -18,7 +18,7 @@ pub(crate) mod upload;
 enum Item {
     Inline {
         attachment: Arc<OutgoingAttachment>,
-        preview: Option<ImageSrc>,
+        preview: Option<Attached>,
         selected_bytes: u64,
     },
     File(PickedFile),
@@ -130,11 +130,7 @@ fn prepare(source: Source, file: &PickedFile) -> Result<Item, String> {
     Ok(Item::Inline {
         attachment: Arc::new(attachment),
         selected_bytes,
-        preview: Some(ImageSrc::rgba(
-            preview.width(),
-            preview.height(),
-            preview.into_raw(),
-        )),
+        preview: Some(preview),
     })
 }
 
@@ -182,6 +178,20 @@ impl Attachments {
     pub fn snapshot(self) -> Vec<Arc<OutgoingAttachment>> {
         self.items
             .with(|items| items.iter().filter_map(Item::inline).cloned().collect())
+    }
+    /// The messages about to hold these pictures show them as they are here.
+    pub(crate) fn keep_pictures(self) {
+        self.items.with(|items| {
+            for item in items {
+                if let Item::Inline {
+                    preview: Some(picture),
+                    ..
+                } = item
+                {
+                    picture.keep();
+                }
+            }
+        });
     }
     pub fn clear(self) {
         self.missing.set(false);
@@ -433,8 +443,9 @@ impl Attachments {
                             items.iter().enumerate().map(|(i, item)| {
                                 let preview = match item {
                                     Item::Inline {
-                                        preview: Some(src), ..
-                                    } => image(src.clone())
+                                        preview: Some(picture),
+                                        ..
+                                    } => image(picture.src())
                                         .size(px(56.))
                                         .rounded(px(10.))
                                         .into_element(),

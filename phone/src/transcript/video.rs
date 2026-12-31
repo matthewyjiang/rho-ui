@@ -37,15 +37,21 @@ pub(super) fn install(open: Open) {
     provide_context(Player { open, active });
 }
 
-pub(super) fn reply(markdown: String, view: fn(String) -> TextViewElement) -> AnyElement {
+/// A reply that may still grow: its text view stays, with the blocks that
+/// didn't change.
+pub(super) fn reply(
+    markdown: Memo<String>,
+    view: fn(Memo<String>) -> TextViewElement,
+) -> AnyElement {
     // NSH reparses from the start for plugins. Leave ordinary streams incremental.
-    if markdown.contains("```video") && use_context::<Player>().is_some() {
-        return dynamic(move || {
+    let plays = use_context::<Player>().is_some();
+    let clip = computed(move || plays && markdown.with(|text| text.contains("```video")));
+    dynamic(move || {
+        if clip.get() {
             provide_context(MarkdownPlugins::new().with(Fence));
-            super::answer(view(markdown.clone()))
-        });
-    }
-    super::answer(view(markdown)).into_element()
+        }
+        super::answer(view(markdown))
+    })
 }
 
 struct Fence;
@@ -228,12 +234,9 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
                                             .tint_color(ink),
                                     ),
                             )
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(super::answer(super::markdown_view(raw.clone()))),
-                            ),
+                            .child(view().flex_1().min_w(px(0.)).child(super::answer(
+                                super::markdown_view(super::still(raw.clone())),
+                            ))),
                     )
                     .child(text(reason).text_color(quiet))
             }

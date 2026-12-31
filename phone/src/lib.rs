@@ -9,6 +9,8 @@ mod composer;
 mod design;
 mod draft;
 mod images;
+#[cfg(test)]
+mod kept;
 mod surfaces;
 
 mod live;
