@@ -760,8 +760,8 @@ impl Same {
     }
 }
 
-/// Where `new` starts in `old`, and the last entry of the rows they share
-/// from there on.
+/// Where `new` starts in `old`, and the last entry before which nothing
+/// changed: none if `new` opens with a row that `old` didn't have.
 fn shared<T: PartialEq>(
     old: &[T],
     new: &[T],
@@ -774,12 +774,15 @@ fn shared<T: PartialEq>(
     else {
         return (None, None);
     };
-    let last = new[at..]
-        .iter()
-        .zip(&old[was..])
-        .take_while(|(new, old)| new == old)
-        .filter_map(|(row, _)| entry(row))
-        .last();
+    let last = if at == 0 {
+        new.iter()
+            .zip(&old[was..])
+            .take_while(|(new, old)| new == old)
+            .filter_map(|(row, _)| entry(row))
+            .last()
+    } else {
+        None
+    };
     (Some(was as i64 - at as i64), last)
 }
 
@@ -807,6 +810,31 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
+
+    /// Rows keep their place by any row both timelines have, but pictures only
+    /// before the first change: a rewritten reply can name the same file.
+    #[test]
+    fn a_timeline_read_again_shares_what_comes_before_its_first_change() {
+        let shared = |old: &[(u32, &str)], new: &[(u32, &str)]| {
+            super::shared(old, new, |(entry, _)| Some(*entry))
+        };
+        let old = [(0, "a"), (1, "b"), (2, "c")];
+        assert_eq!(shared(&old, &old), (Some(0), Some(2)));
+        assert_eq!(
+            shared(&old, &old[1..]),
+            (Some(1), Some(2)),
+            "cut at the top"
+        );
+        assert_eq!(
+            shared(&old, &[(0, "a"), (1, "new"), (2, "c")]),
+            (Some(0), Some(0))
+        );
+        assert_eq!(
+            shared(&old, &[(0, "new"), (1, "b"), (2, "c")]),
+            (Some(0), None)
+        );
+        assert_eq!(shared(&old, &[(0, "new")]), (None, None));
+    }
 
     /// Clearing and retyping makes a new draft, even if the text is identical.
     #[test]
