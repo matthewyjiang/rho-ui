@@ -17,11 +17,11 @@ impl Client {
     /// update replaced it; None leaves notices outside news alone.
     pub fn current_news(&self, machine: &str, session: &str, entry: u32) -> Option<Vec<usize>> {
         let link = self.inner.machine(machine).ok()?;
-        let mut state = link.state();
-        let open = state.open(session).ok()?;
-        let timeline = open.transcript.ordinary()?;
-        let entries = open.transcript.entries(&open.session);
-        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
+        let state = link.state();
+        let (transcript, session) = state.read(session)?;
+        let timeline = transcript.ordinary()?;
+        let entries = transcript.entries(session);
+        let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
         let row = timeline.row_of(ix)?;
         let grouping = told::Grouping {
             timeline,
@@ -48,11 +48,11 @@ impl Client {
     /// A bot shares a seam with its chat, never the model's summary.
     pub fn handoff_summary(&self, machine: &str, session: &str, entry: u32) -> Option<String> {
         let link = self.inner.machine(machine).ok()?;
-        let mut state = link.state();
-        let open = state.open(session).ok()?;
-        open.transcript.ordinary()?;
-        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
-        let Entry::Handoff(handoff) = open.transcript.entries(&open.session).get(ix)? else {
+        let state = link.state();
+        let (transcript, session) = state.read(session)?;
+        transcript.ordinary()?;
+        let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
+        let Entry::Handoff(handoff) = transcript.entries(session).get(ix)? else {
             return None;
         };
         handoff.moves.summary.clone()
@@ -61,16 +61,16 @@ impl Client {
     /// Count files and calls once across the separate runs in a finished turn.
     pub fn work_summary(&self, machine: &str, session: &str, entry: u32) -> Option<Summary> {
         let link = self.inner.machine(machine).ok()?;
-        let mut state = link.state();
-        let open = state.open(session).ok()?;
-        let timeline = open.transcript.ordinary()?;
-        let ix = usize::try_from(open.transcript.entry_index(entry)?).ok()?;
+        let state = link.state();
+        let (transcript, session) = state.read(session)?;
+        let timeline = transcript.ordinary()?;
+        let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
         let turn = timeline.turn_of(timeline.row_of(ix)?)?;
         let work = timeline.working(turn)?;
         let Row::Work(last) = timeline.rows().get(work.end.checked_sub(1)?)? else {
             return None;
         };
-        let entries = open.transcript.entries(&open.session);
+        let entries = transcript.entries(session);
         Some(summary(entries.get(ix..last.end)?))
     }
 }

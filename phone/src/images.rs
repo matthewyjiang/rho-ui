@@ -19,6 +19,24 @@ use crate::{
     session::Open,
 };
 
+/// A small picture that never changes, as a source the system can cache: each
+/// raw buffer is an image of its own to it, and every new view of one is empty
+/// until it was decoded again.
+pub(crate) fn still(width: u32, height: u32, rgba: &[u8]) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut png = Vec::new();
+    ::image::write_buffer_with_format(
+        &mut Cursor::new(&mut png),
+        rgba,
+        width,
+        height,
+        ::image::ExtendedColorType::Rgba8,
+        ::image::ImageFormat::Png,
+    )
+    .expect("a PNG holds any RGBA picture");
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
+}
+
 #[derive(Clone, Copy)]
 struct Gallery {
     open: Open,
@@ -192,6 +210,9 @@ fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
             .flatten();
         if let Some(value) = cached {
             loaded.set(Some(Ok(value)));
+            return;
+        }
+        if gallery.open.left() {
             return;
         }
         let (machine, session) = gallery.open.target.get_untracked();
@@ -501,6 +522,7 @@ fn pixels(
         use_context::<crate::bot_chat::PictureMark>().filter(|_| tile.is_some_and(|(i, _)| i == 1));
     let full = tile.is_none();
     let owner = Owner::current();
+    let waits = signal(false);
     let load = move || {
         let key = Key::new(gallery.open, &source);
         if !full && let Some(kept) = CACHE.with_borrow_mut(|cache| cache.get(&key)) {
@@ -514,6 +536,11 @@ fn pixels(
         shown.set(Tile::Loading {
             aspect: held.as_ref().and_then(|bytes| aspect(bytes.as_ref().ok()?)),
         });
+        // The machine sends it once the session is followed again.
+        if held.is_none() && gallery.open.left() {
+            waits.set(true);
+            return;
+        }
         // The Retry button goes away as soon as loading starts. The
         // request belongs to the tile, not to the button that started it.
         owner.run(|| {
@@ -548,6 +575,15 @@ fn pixels(
         });
     };
     load();
+    effect({
+        let load = load.clone();
+        move || {
+            if waits.get() && !gallery.open.left() {
+                waits.set(false);
+                untracked(&load);
+            }
+        }
+    });
     let single = tile.is_some_and(|(_, count)| count == 1);
     // A lone picture, or a tall one, keeps its shape. Others fill their tile.
     let frame = move |aspect: Option<f32>| match aspect {

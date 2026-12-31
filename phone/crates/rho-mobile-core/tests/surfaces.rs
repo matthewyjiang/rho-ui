@@ -471,8 +471,8 @@ fn leaving_keeps_drafts_until_the_machine_is_removed() {
                 .detach("devbox", phone.session)
                 .await
                 .expect("detach");
-            phone.surfaces.clear();
             if remove {
+                phone.surfaces.clear();
                 phone.client.remove("devbox");
                 phone
                     .client
@@ -489,7 +489,7 @@ fn leaving_keeps_drafts_until_the_machine_is_removed() {
                 .attach("devbox", phone.session)
                 .await
                 .expect("reattach");
-            phone.replayed(Resume::Reset).await;
+            (phone.replayed(if remove { Resume::Reset } else { Resume::Tail })).await;
             let root = phone.root(FORM_SURFACE);
             assert_eq!(field(root, "name").value, if remove { "" } else { "api" });
             assert_eq!(field(root, "timeout").value == "3x", !remove);

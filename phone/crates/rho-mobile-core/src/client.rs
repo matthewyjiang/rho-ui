@@ -15,7 +15,7 @@ pub(crate) mod terminal;
 pub(crate) mod upload;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
     future::Future,
     path::PathBuf,
@@ -195,6 +195,15 @@ const _: () = {
 };
 
 impl Client {
+    /// Whether what `session` showed last can still be read: it is followed,
+    /// or was left lately.
+    #[must_use]
+    pub fn remembers(&self, machine: &str, session: &str) -> bool {
+        self.inner
+            .machine(machine)
+            .is_ok_and(|link| link.state().read(session).is_some())
+    }
+
     /// The bytes of `image` when an entry of the session holds it, at once:
     /// what [`Self::image`] gives for one, for the app to know its size
     /// before it shows. `None` for one that has to be read first.
@@ -225,11 +234,16 @@ impl Client {
         content: (u64, u64),
     ) -> Result<Vec<u8>, ImageError> {
         let link = self.inner.machine(machine)?;
-        let mut state = link.state();
-        let open = state.open(session)?;
+        let state = link.state();
+        let (transcript, session) =
+            state
+                .read(session)
+                .ok_or_else(|| ClientError::NotAttached {
+                    session: session.to_owned(),
+                })?;
         image::held(
-            open.transcript.entries(&open.session),
-            open.transcript.entry_index(entry).unwrap_or(u32::MAX),
+            transcript.entries(session),
+            transcript.entry_index(entry).unwrap_or(u32::MAX),
             index,
             content,
         )
@@ -578,11 +592,11 @@ impl Client {
             machines.emit_list();
             (daemon, how)
         };
-        let Some((daemon, attachment)) = daemon else {
+        let Some((daemon, attachment, cursor)) = daemon else {
             return Ok(());
         };
         match link
-            .attach(&self.inner, &daemon, attachment, session, None, how)
+            .attach(&self.inner, &daemon, attachment, session, cursor, how)
             .await
         {
             Ok(()) | Err(ClientError::Closed) => Ok(()),
@@ -2323,6 +2337,8 @@ struct LinkState {
     daemon: Option<Daemon>,
     icons: Arc<icons::Icons>,
     sessions: BTreeMap<String, Open>,
+    /// The sessions the app left last, latest first: at most [`Left::KEPT`].
+    left: VecDeque<(String, Left)>,
     /// Only while not followed. An open session owns its drafts across reconnects.
     drafts: HashMap<String, Drafts>,
     next_follow: u64,
@@ -2359,6 +2375,7 @@ impl LinkState {
             daemon: None,
             icons: Arc::default(),
             sessions: BTreeMap::new(),
+            left: VecDeque::new(),
             drafts: HashMap::new(),
             next_follow: 0,
             listed: Arc::default(),
@@ -2399,13 +2416,14 @@ impl LinkState {
     /// says, and returns the connection open now, if one is. One already
     /// followed stays as it is: its attach, or its next connection's,
     /// follows it. Not on a machine removed meanwhile, which tells the app
-    /// nothing more.
+    /// nothing more. One left a while ago goes on from where its events left
+    /// off.
     fn follow(
         &mut self,
         machine: &str,
         session: &str,
         role: Role,
-    ) -> Result<Option<(Daemon, Attachment)>, ClientError> {
+    ) -> Result<Option<(Daemon, Attachment, Option<Cursor>)>, ClientError> {
         if self.gone {
             return Err(ClientError::UnknownMachine {
                 machine: machine.to_owned(),
@@ -2416,9 +2434,18 @@ impl LinkState {
         }
         self.next_follow += 1;
         let mut open = Open::new(session, role, self.next_follow, Arc::clone(&self.listed));
-        if let Some(drafts) = self.drafts.remove(session) {
+        let drafts = self.drafts.remove(session);
+        if let Some(at) = self.left.iter().position(|(id, _)| id == session) {
+            let (_, left) = self.left.remove(at).expect("just found");
+            open.session = left.session;
+            open.transcript = left.transcript;
+            open.surfaces = left.surfaces;
+            open.workspace = left.workspace;
+            open.cursor = open.session.reattach();
+        } else if let Some(drafts) = drafts {
             open.surfaces.restore(drafts);
         }
+        let cursor = open.cursor.clone();
         self.sessions.insert(session.to_owned(), open);
         Ok(self.daemon.clone().map(|daemon| {
             (
@@ -2427,8 +2454,27 @@ impl LinkState {
                     generation: self.generation,
                     serial: self.next_follow,
                 },
+                cursor,
             )
         }))
+    }
+
+    /// The folder `session` works in, once it was attached.
+    fn workspace(&self, session: &str) -> Option<&PathBuf> {
+        if let Some(open) = self.sessions.get(session) {
+            return open.workspace.as_ref();
+        }
+        let (_, left) = self.left.iter().find(|(id, _)| id == session)?;
+        left.workspace.as_ref()
+    }
+
+    /// What `session` says, followed now or left lately.
+    fn read(&self, session: &str) -> Option<(&Transcript, &Session)> {
+        if let Some(open) = self.sessions.get(session) {
+            return Some((&open.transcript, &open.session));
+        }
+        let (_, left) = self.left.iter().find(|(id, _)| id == session)?;
+        Some((&left.transcript, &left.session))
     }
 
     /// Open `session`, with where its events go, which may be sent only
@@ -2944,6 +2990,11 @@ impl MachineLink {
                 session: session.to_owned(),
                 reason,
             });
+        } else if expected.is_none() && open.shown_composing.is_some() {
+            state
+                .left
+                .push_front((session.to_owned(), Left::from(open)));
+            state.left.truncate(Left::KEPT);
         }
         drop(state);
         self.touch();
@@ -2973,6 +3024,7 @@ impl MachineLink {
         state.gone = true;
         state.icons.clear();
         state.sessions.clear();
+        state.left.clear();
         state.drafts.clear();
         drop(state);
         self.touch();
@@ -3772,6 +3824,35 @@ fn note_composing(events: &Events, machine: &str, session: &str, open: &mut Open
         session: session.to_owned(),
         composing,
     });
+}
+
+/// A session the app no longer follows, for when it comes back: its timeline
+/// can show at once, and the daemon then sends only what came since.
+struct Left {
+    session: Session,
+    transcript: Transcript,
+    surfaces: Surfaces,
+    workspace: Option<PathBuf>,
+}
+
+impl Left {
+    /// A replay opens a session with 64 KiB of its history. Reading back adds
+    /// to that, and so do the pictures its messages hold.
+    const KEPT: usize = 8;
+}
+
+impl From<Open> for Left {
+    fn from(open: Open) -> Self {
+        let mut transcript = open.transcript;
+        // Their senders wait for an answer that this follow won't hear.
+        transcript.reactions = reactions::Sending::default();
+        Self {
+            session: open.session,
+            transcript,
+            surfaces: open.surfaces,
+            workspace: open.workspace,
+        }
+    }
 }
 
 /// A session the app follows.

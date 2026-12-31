@@ -270,3 +270,37 @@ fn a_loading_picture_has_its_final_size() -> Result<(), String> {
     assert_eq!(*loading.lock().unwrap(), [shown]);
     Ok(())
 }
+
+/// Coming back to a chat shows it as it was, before the machine answers, and
+/// goes on from there.
+#[test]
+fn a_chat_opened_again_shows_at_once() -> Result<(), String> {
+    let desk = FakeMachine::picture_chat();
+    desk.post("atlas", "![Map](plot.png)");
+    desk.post("atlas", "Map ready");
+    let mut app = crate::tests::phone(&desk, None);
+    app.wait_for("label:Atlas")?;
+    app.press("label:Atlas")?;
+    app.wait_for("text:Map ready")?;
+    app.wait_for("id:markdown-picture")?;
+    app.press("label:Back")?;
+    crate::tests::wait_for_followers(&mut app, &desk, "atlas", 0);
+    app.wait(SETTLED)?;
+    desk.post("atlas", "Second map");
+
+    desk.hold(rho_mobile_core::Answers::Attaches);
+    app.press("label:Atlas")?;
+    app.wait_until("the chat asked for again", LIMIT, |_| {
+        desk.waiting(rho_mobile_core::Answers::Attaches)
+    })?;
+    app.wait_for("text:Map ready")?;
+    assert!(app.screen().matches("id:markdown-picture")?);
+    assert!(app.screen().matches("id:composer")?);
+    assert!(!app.screen().shows("Couldn't load older messages"));
+    app.wait(SETTLED)?;
+    let rows = Rows::of(&mut app, &["id:markdown-picture", "text:Map ready"]);
+    desk.release(rho_mobile_core::Answers::Attaches);
+    app.wait_for("text:Second map")?;
+    rows.assert_kept(&app, "the machine's answer");
+    Ok(())
+}

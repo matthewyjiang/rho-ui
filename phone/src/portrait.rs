@@ -14,7 +14,7 @@ use tokio::{sync::oneshot, task::spawn_blocking};
 const SIDE: u32 = 96;
 const TICK: Duration = Duration::from_millis(40);
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Portrait {
     face: BotFace,
     look: Option<Look>,
@@ -35,24 +35,22 @@ impl Portrait {
     async fn rest(self, layers: Layers, side: u32, working: bool) {
         let Some(look) = self.look else {
             let face = self.face;
-            if let Ok(frame) = layers
-                .paint(move || {
-                    if working {
-                        MascotAnimator::new().frame(face, 0., false, side, true)
-                    } else {
-                        bot_face_still(face, side)
-                    }
-                })
+            if working {
+                let paint = move || MascotAnimator::new().frame(face, 0., false, side, true);
+                if let Ok(frame) = layers.paint(paint).await {
+                    layers.show(source(frame)).await;
+                }
+            } else if let Some(src) = layers.kept((self, Pose::Still(side))) {
+                layers.show(src).await;
+            } else if let Ok(src) = layers
+                .paint(move || encoded(&bot_face_still(face, side)))
                 .await
             {
-                layers.show(source(frame)).await;
+                layers.keep((self, Pose::Still(side)), src).await;
             }
             return;
         };
-        if let Some(src) = layers
-            .cache
-            .with(|images| images.get(&(look, side)).cloned())
-        {
+        if let Some(src) = layers.kept((self, Pose::Still(side))) {
             layers.show(src).await;
             return;
         }
@@ -62,16 +60,21 @@ impl Portrait {
                 ..look
             };
             if let Some(src) = render(layers, flat, side).await {
-                layers.show(src).await;
+                layers.show(src.into()).await;
             }
         }
         if let Some(src) = render(layers, look, side).await {
-            layers
-                .cache
-                .with(|images| images.insert((look, side), src.clone()));
-            layers.show(src).await;
+            layers.keep((self, Pose::Still(side)), src).await;
         }
     }
+}
+
+/// A picture of a portrait that never changes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Pose {
+    Still(u32),
+    /// Where the Working line's motion starts.
+    Start,
 }
 
 fn custom(look: &rho_mobile_core::BotLook) -> Option<Look> {
@@ -89,7 +92,7 @@ fn custom(look: &rho_mobile_core::BotLook) -> Option<Look> {
     })
 }
 
-type Cache = Stored<HashMap<(Look, u32), ImageSrc>>;
+type Cache = Stored<HashMap<(Portrait, Pose), ImageSrc>>;
 
 pub(crate) fn install(sessions: Signal<rho_mobile_core::SessionListing>) {
     let cache: Cache = stored(HashMap::new());
@@ -109,13 +112,17 @@ pub(crate) fn install(sessions: Signal<rho_mobile_core::SessionListing>) {
                 })
                 .collect()
         });
-        cache.with(|images| images.retain(|(look, _), _| active.contains(look)));
+        cache.with(|images| {
+            // There are only a few faces, but any number of looks.
+            images
+                .retain(|(portrait, _), _| portrait.look.is_none_or(|look| active.contains(&look)));
+        });
     });
 }
 
 pub(crate) fn still(side: u32, portrait: impl Fn() -> Portrait + 'static) -> impl IntoElement {
     let portrait = computed(portrait);
-    let layers = Layers::new();
+    let layers = Layers::new((portrait.get_untracked(), Pose::Still(side)));
     effect(move || {
         let task = spawn(portrait.get().rest(layers, side, false));
         cleanup(move || task.cancel());
@@ -123,12 +130,16 @@ pub(crate) fn still(side: u32, portrait: impl Fn() -> Portrait + 'static) -> imp
     layers.view()
 }
 
-async fn render(layers: Layers, look: Look, side: u32) -> Option<ImageSrc> {
-    let frame = layers
-        .paint(move || rho_ui_mascot::still(&look, side))
-        .await
-        .ok()?;
-    Some(ImageSrc::rgba(frame.width, frame.height, frame.rgba))
+async fn render(layers: Layers, look: Look, side: u32) -> Option<String> {
+    let paint = move || {
+        let frame = rho_ui_mascot::still(&look, side);
+        crate::images::still(frame.width, frame.height, &frame.rgba)
+    };
+    layers.paint(paint).await.ok()
+}
+
+fn encoded(frame: &MascotFrame) -> String {
+    crate::images::still(frame.width, frame.height, &frame.rgba)
 }
 
 fn source(frame: MascotFrame) -> ImageSrc {
@@ -141,7 +152,7 @@ pub(crate) fn working(
 ) -> impl IntoElement {
     let started = Instant::now();
     let saver = power::saver();
-    let layers = Layers::new();
+    let layers = Layers::new((untracked(portrait), Pose::Start));
     effect(move || {
         let portrait = portrait();
         if !shown() {
@@ -174,9 +185,23 @@ pub(crate) fn working(
 }
 
 async fn animate(layers: Layers, portrait: Portrait, started: Instant) {
-    let Ok(mut draw) = layers.paint(move || painter(portrait)).await else {
+    let start = (portrait, Pose::Start);
+    let fresh = layers.kept(start).is_none();
+    let Ok((mut draw, first)) = layers
+        .paint(move || {
+            let mut draw = painter(portrait);
+            let first = fresh.then(|| encoded(&draw(Duration::ZERO)));
+            (draw, first)
+        })
+        .await
+    else {
         return;
     };
+    if let Some(first) = first {
+        layers
+            .cache
+            .with(|images| images.insert(start, first.into()));
+    }
     loop {
         let next = Instant::now() + TICK;
         let Ok((renderer, frame)) = layers
@@ -226,14 +251,27 @@ struct Layers {
 }
 
 impl Layers {
-    fn new() -> Self {
+    /// Shows `first` from the start if it was painted before.
+    fn new(first: (Portrait, Pose)) -> Self {
+        let cache = use_context::<Cache>().unwrap_or_else(|| stored(HashMap::new()));
+        let first = cache.with(|images| images.get(&first).cloned());
         Self {
-            cache: use_context::<Cache>().unwrap_or_else(|| stored(HashMap::new())),
+            cache,
             worker: stored(Arc::default()),
-            front: signal(0),
-            frames: signal(Vec::new()),
+            front: signal(u64::from(first.is_some())),
+            frames: signal(first.map(|src| (1, src)).into_iter().collect()),
             completion: stored(None),
         }
+    }
+
+    fn kept(self, key: (Portrait, Pose)) -> Option<ImageSrc> {
+        self.cache.with(|images| images.get(&key).cloned())
+    }
+
+    async fn keep(self, key: (Portrait, Pose), picture: String) {
+        let src = ImageSrc::from(picture);
+        self.cache.with(|images| images.insert(key, src.clone()));
+        self.show(src).await;
     }
 
     // Cancelling the waiting task cannot interrupt a CPU draw. Keep its permit
@@ -251,6 +289,10 @@ impl Layers {
     }
 
     async fn show(self, src: ImageSrc) {
+        let shown = |frames: &Vec<(u64, ImageSrc)>| matches!(frames.as_slice(), [(id, last)] if *last == src && *id == self.front.get_untracked());
+        if self.frames.with_untracked(shown) {
+            return;
+        }
         let (send, receive) = oneshot::channel();
         self.completion.with(|slot| *slot = Some(send));
         let id = self
@@ -416,5 +458,49 @@ mod tests {
         app.wait_until("full still", Duration::from_secs(5), |_| {
             visible() == [false, false, false, true]
         })
+    }
+
+    /// A face painted before is there from its view's first frame, not one
+    /// paint later: the header's and home's come and go with their screens.
+    #[test]
+    fn a_face_painted_before_shows_at_once() -> Result<(), String> {
+        #[component]
+        fn Faces() -> impl IntoElement {
+            let cache: Cache = stored(HashMap::new());
+            provide_context(cache);
+            let shown = signal(true);
+            view()
+                .child(when(
+                    move || shown.get(),
+                    || still(96, || Portrait::new(BotFace::Cat, None)),
+                ))
+                .child(text("Toggle").on_press(move || shown.update(|v| *v = !*v)))
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Faces>())).unwrap();
+        app.wait_for("text:Toggle")?;
+        let faces = |app: &Headless| {
+            (app.screen().layout_nodes().iter())
+                .filter(|node| node.kind == nsh_core::ViewKind::Image)
+                .count()
+        };
+        app.wait_until("painted", Duration::from_secs(5), |s| {
+            (s.layout_nodes().iter()).any(|node| node.kind == nsh_core::ViewKind::Image)
+        })?;
+        app.press("text:Toggle")?;
+        assert_eq!(faces(&app), 0);
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&batches);
+        app.observe(move |_, batch| {
+            let (mut created, mut hidden) = (false, false);
+            for item in &batch.items {
+                created |= matches!(item, MountItem::Create { kind, .. } if *kind == nsh_core::ViewKind::Image);
+                hidden |= matches!(item, MountItem::ViewStyle { style, .. } if style.opacity == 0.);
+            }
+            seen.lock().unwrap().push((created, hidden));
+        });
+        app.press("text:Toggle")?;
+        assert_eq!(batches.lock().unwrap().first(), Some(&(true, false)));
+        assert_eq!(faces(&app), 1, "nothing painted it again");
+        Ok(())
     }
 }

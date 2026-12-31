@@ -3084,6 +3084,51 @@ fn letting_a_session_go_cancels_its_resend() {
     });
 }
 
+/// A session the app left goes on from where it was once the app is back: the
+/// daemon sends only what came since. Until then the app can still read what it
+/// shows. Only the latest ones are kept.
+#[test]
+fn a_session_left_lately_resumes_with_tail() {
+    let machine = Machine1::start(Script {
+        replay_turns: 1,
+        ..Script::default()
+    });
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        connected(&client).await;
+        client.attach("devbox", "old").await.expect("old attaches");
+        let (_, before) = replaced(&client, "old").await;
+        client.detach("devbox", "old").await.expect("old detaches");
+        assert!(client.remembers("devbox", "old"));
+
+        machine.fake.deliver(&SessionId::from("old"), "While away");
+        client.attach("devbox", "old").await.expect("old attaches");
+        let (resume, after) = replaced(&client, "old").await;
+        assert_eq!(resume, Resume::Tail);
+        assert_eq!(
+            machine.fake.tails("old"),
+            1,
+            "the daemon sent only the tail"
+        );
+        assert!(after.rows.len() > before.rows.len());
+        assert_eq!(after.rows[..before.rows.len()], before.rows);
+
+        client.detach("devbox", "old").await.expect("old detaches");
+        for n in 0..8 {
+            assert!(client.remembers("devbox", "old"), "{n} left after it");
+            let id = format!("later-{n}");
+            machine.fake.save_session(&id, Path::new("/tmp"), "Later");
+            client.attach("devbox", &id).await.expect("it attaches");
+            replaced(&client, &id).await;
+            client.detach("devbox", &id).await.expect("it detaches");
+        }
+        assert!(!client.remembers("devbox", "old"));
+    });
+}
+
 /// A WebSocket that goes dark stalls on the heartbeat: the client cuts it,
 /// dials again, and attaches the open session from its cursor, so the
 /// daemon sends only what it missed (`Tail`): its rows stand, and grow as

@@ -22,7 +22,27 @@ fn header(open: Open) -> Option<BotHeader> {
 }
 
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
-    let info = computed(move || session.and_then(header));
+    let live = use_context::<crate::live::Live>();
+    // The list knows a private chat's bot before the chat opened.
+    let info = computed(move || {
+        let open = session?;
+        header(open).or_else(|| {
+            let (machine, id) = open.target.get();
+            live?.sessions.with(|list| {
+                let row = (list.rows.iter()).find(|r| r.machine == machine && r.id == id)?;
+                let Some(rho_mobile_core::ListBotKind::Chat { face, look, .. }) = &row.bot else {
+                    return None;
+                };
+                Some(BotHeader {
+                    name: row.plain_title.clone(),
+                    face: *face,
+                    look: look.clone(),
+                    channel: None,
+                    url: None,
+                })
+            })
+        })
+    });
     let known = computed(move || info.with(Option::is_some));
     view().flex_1().child(dynamic(move || {
         if !known.get() {

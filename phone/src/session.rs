@@ -96,6 +96,9 @@ pub(crate) fn joined(mut first: String, later: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum History {
     Ready,
+    /// The timeline is the one shown when the session was left. Its pages
+    /// can be asked for once it was read again.
+    Left,
     Requested(u64),
     Failed,
 }
@@ -178,6 +181,10 @@ impl Open {
             .on_change(missing, move || open.edit(&open.draft.get()));
         open
     }
+    /// What it shows is from before it was left ([`History::Left`]).
+    pub(crate) fn left(self) -> bool {
+        self.history.get() == History::Left
+    }
     pub(crate) fn matches(self, machine: &str, id: &str) -> bool {
         self.target.with(|(m, i)| m == machine && i == id)
     }
@@ -189,14 +196,29 @@ impl Open {
     }
     pub(crate) async fn close(self) {
         let (m, id) = self.target.get();
-        self.pictures.truncate(&(m.clone(), id.clone()), 0);
         self.client.get().end_follow(&m, &id).await;
+        batch(|| {
+            self.history.set(History::Left);
+            self.arrivals.set(Default::default());
+            // An answer from here could reach another question with its number.
+            self.inputs.set(Vec::new());
+        });
+    }
+
+    /// Drops what the session showed last if the client no longer has the rest
+    /// of it, such as its pictures and quotes.
+    pub(crate) fn forget_unless_remembered(self) {
+        let (m, id) = self.target.get_untracked();
+        if self.client.get_untracked().remembers(&m, &id)
+            || self.timeline.with_untracked(Option::is_none)
+        {
+            return;
+        }
         self.settings.set(None);
         self.messaging.set(Messaging::Unknown);
         self.timeline.set(None);
         self.history.set(History::Ready);
-        self.arrivals.set(Default::default());
-        self.inputs.set(Vec::new());
+        self.pictures.truncate(&(m, id), 0);
     }
     pub(crate) fn earlier(self) {
         if self.detached.get() || self.history.get() != History::Ready {
