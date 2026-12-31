@@ -252,14 +252,12 @@ fn a_partial_series_is_drawn() {
     ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
     tab(&mut ui, "monitor", 1);
     capture(&mut ui, "$89.20", "cost");
-    let drawn = |ui: &mut Harness, label: &str| {
-        ui.act(|w, _| assert_eq!(w.find_all_by_label(label).len(), 1, "{label}"));
-    };
-    let cost = "Estimated API cost of Anthropic, OpenAI, Google, Ollama";
-    drawn(&mut ui, cost);
+    let drawn = "Estimated API cost of Anthropic, OpenAI, Google, Ollama";
+    assert_eq!(ui.label("usage-chart").as_deref(), Some(drawn));
     choose(&mut ui, "usage-metric", 1);
     capture(&mut ui, "39.0M", "tokens");
-    drawn(&mut ui, "Tokens of Anthropic, OpenAI, Google, Ollama");
+    let drawn = "Tokens of Anthropic, OpenAI, Google, Ollama";
+    assert_eq!(ui.label("usage-chart").as_deref(), Some(drawn));
     choose(&mut ui, "usage-metric", 0);
     ui.click("usage-provider");
     click_menu_item(&mut ui, "Ollama");

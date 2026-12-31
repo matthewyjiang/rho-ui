@@ -4,7 +4,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
-    div, rems, App, Div, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Styled as _,
+    div, rems, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _,
 };
 use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
@@ -151,7 +152,7 @@ fn legend(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
         }))
 }
 
-fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> Div {
+fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> AnyElement {
     let n = grid.edges().len() - 1;
     let labels = grid.edges()[..n]
         .iter()
@@ -171,7 +172,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         .map(|p| p.amount(metric).known)
         .max();
     let Some(peak) = peak else {
-        return div();
+        return div().into_any_element();
     };
     // Ticks a cent or a token apart at least, also when all was free.
     let least = match metric {
@@ -195,7 +196,6 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         .x(move |&i: &usize| labels[i].clone())
         .x_tick_count(n.min(if width < 32. { 4 } else { 7 }))
         .appear(false)
-        .accessibility_label(format!("{what} of {}", drawn.join(", ")))
         .y_domain(0., step * 4.)
         .y_padding(0., 0.)
         .y_axis(true)
@@ -217,6 +217,9 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             .name(row.provider.label);
     }
     div()
+        .id("usage-chart")
+        .test_support()
+        .aria_label(format!("{what} of {}", drawn.join(", ")))
         .w_full()
         .h(rems(if width < 35. {
             10.5
@@ -226,6 +229,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             18.
         }))
         .child(chart)
+        .into_any_element()
 }
 
 pub(super) fn summary(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> Div {
