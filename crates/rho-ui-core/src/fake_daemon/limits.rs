@@ -8,8 +8,8 @@ use super::FakeDaemon;
 
 #[derive(Debug, Default)]
 pub(super) struct Limits {
-    pub(super) refused: Option<LimitsSectionId>,
-    reads: Vec<LimitsReadParams>,
+    refused: Option<LimitsSectionId>,
+    pub(super) reads: Vec<LimitsReadParams>,
     pub(super) answer: Option<Vec<LimitsSection>>,
 }
 
