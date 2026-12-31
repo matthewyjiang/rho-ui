@@ -95,9 +95,7 @@ pub fn activity(
     } else if a.working > 0 {
         (format!("{} working", a.working), Some("Working"))
     } else {
-        let summary = if a.done > 0 {
-            format!("{} done", a.done)
-        } else if a.total > 0 {
+        let summary = if a.total > 0 {
             format!("{}/{} merged", a.merged, a.total)
         } else {
             "Agents".into()

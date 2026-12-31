@@ -323,8 +323,6 @@ pub struct InboxActivity {
     pub failing: u32,
     /// Working streams of a lead, or working agents of another session.
     pub working: u32,
-    /// Agents with an unseen result.
-    pub done: u32,
     /// Merged linked pull requests.
     pub merged: u32,
     /// Distinct pull requests linked across active workstreams.
@@ -625,7 +623,6 @@ fn line(
                 working: count(summary.working),
                 merged: count(summary.merged),
                 total: count(summary.total),
-                ..InboxActivity::default()
             };
             (
                 format!("lead-{}", key(ix)),

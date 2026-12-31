@@ -344,7 +344,7 @@ fn clear(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rho_mobile_core::FakeMachine;
+    use rho_mobile_core::{Answers, FakeMachine};
     const CLIP: &[u8] = include_bytes!("../../../crates/rho-ui-media/tests/bars.mp4");
 
     #[test]
@@ -433,6 +433,39 @@ mod tests {
         app.press("label:Back")?;
         app.wait_for("label:Clips")?;
         assert_eq!(clips.read_dir().unwrap().count(), 0);
+        Ok(())
+    }
+
+    /// A read cancelled by hand must not stop the clip played after it.
+    #[test]
+    fn a_cancelled_read_leaves_the_next_clip_playing() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_pictures_session("atlas", "Clips");
+        desk.deliver_message(
+            "atlas",
+            rho_mobile_core::Origin::Other,
+            "Clips?",
+            "```video\nmissing.mp4\n```\n\n```video\nclip.mp4\n```",
+        );
+        let root = std::path::PathBuf::from(desk.cwd("atlas").unwrap());
+        fs::write(root.join("clip.mp4"), CLIP).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = crate::tests::phone_config(&desk, None);
+        config.cache.location = nsh_engine::CacheLocation::Dir(cache.path().into());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("label:Clips")?;
+        app.press("label:Clips")?;
+        app.wait_for("label:Play missing.mp4")?;
+        desk.hold(Answers::FileReads);
+        app.press("label:Play missing.mp4")?;
+        crate::tests::wait_for_request(&mut app, &desk, Answers::FileReads);
+        app.press("label:Cancel missing.mp4")?;
+        app.wait_for("label:Play missing.mp4")?;
+        app.press("label:Play clip.mp4")?;
+        app.wait_for("label:Cancel clip.mp4")?;
+        desk.release(Answers::FileReads);
+        app.wait_for("label:Close clip.mp4")?;
+        assert!(!app.screen().matches("text:Video not found.")?);
         Ok(())
     }
 

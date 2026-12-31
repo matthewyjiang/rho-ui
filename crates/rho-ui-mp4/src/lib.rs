@@ -100,9 +100,21 @@ fn check_text_tags(mut tags: &[u8]) -> Option<()> {
         }
         seen[index] = true;
         let [data] = children(item, [b"data"], &[])?;
-        // UTF-8 type, default locale, then literal text rather than nested boxes.
-        let value = data.strip_prefix(&[0, 0, 0, 1, 0, 0, 0, 0])?;
-        if std::str::from_utf8(value).ok()?.contains('\0') {
+        let (kind, value) = data.split_first_chunk()?;
+        // Any locale, then literal text rather than nested boxes.
+        let value = value.get(4..)?;
+        let text = match u32::from_be_bytes(*kind) {
+            1 => !std::str::from_utf8(value).ok()?.contains('\0'),
+            2 => {
+                let (units, []) = value.as_chunks() else {
+                    return None;
+                };
+                char::decode_utf16(units.iter().map(|&unit| u16::from_be_bytes(unit)))
+                    .all(|c| c.is_ok_and(|c| c != '\0'))
+            }
+            _ => false,
+        };
+        if !text {
             return None;
         }
     }

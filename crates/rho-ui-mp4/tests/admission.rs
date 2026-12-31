@@ -149,17 +149,45 @@ fn requires_one_chunk_offset_table_per_track() {
 }
 
 #[test]
-fn accepts_text_titles_but_not_binary_or_nested_metadata() {
-    let mut clip = BARS.to_vec();
+fn accepts_text_metadata_but_not_binary_or_nested_boxes() {
     let tag = at(BARS, b"\xa9too");
-    clip[tag..tag + 4].copy_from_slice(b"\xa9nam");
-    assert!(accepts(&clip));
     let data = tag + 8;
-    clip[data + 7] = 13; // JPEG
-    assert!(!accepts(&clip));
-    clip[data + 7] = 1;
-    clip[data + 12] = 0xff;
-    assert!(!accepts(&clip));
-    clip[data + 12..data + 25].copy_from_slice(b"\0\0\0\rdatahello");
-    assert!(!accepts(&clip));
+    let room = usize::try_from(u32::from_be_bytes(
+        BARS[data - 4..data].try_into().expect("four-byte box size"),
+    ))
+    .expect("short tag")
+        - 16;
+    let tagged = |kind: u8, locale: u32, value: &[u8]| {
+        let mut clip = BARS.to_vec();
+        clip[tag..tag + 4].copy_from_slice(b"\xa9nam");
+        clip[data + 7] = kind;
+        clip[data + 8..data + 12].copy_from_slice(&locale.to_be_bytes());
+        clip.splice(data + 12..data + 12 + room, value.iter().copied());
+        for name in [b"moov", b"udta", b"meta", b"ilst", b"\xa9nam", b"data"] {
+            let end = at(BARS, if name == b"\xa9nam" { b"\xa9too" } else { name });
+            let field = &mut clip[end - 4..end];
+            let size = u32::from_be_bytes(field[..].try_into().expect("four-byte box size"));
+            let size = usize::try_from(size).expect("small box") - room + value.len();
+            field.copy_from_slice(&u32::try_from(size).expect("small box").to_be_bytes());
+        }
+        accepts(&clip)
+    };
+    let wide = "Rotor \u{1f680}"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    for (kind, locale, value, ok) in [
+        (1, 0, &b"Rotor"[..], true),
+        (1, 0x409, b"Rotor", true),
+        (2, 0, &wide, true),
+        (2, 0x409, &wide, true),
+        (13, 0, b"JPEG", false),
+        (1, 0, b"\xff", false),
+        (1, 0, b"\0\0\0\x0cdata1234", false),
+        (2, 0, b"\0\0\0\x0cdata1234", false),
+        (2, 0, b"\0ab", false),
+        (2, 0, b"\xd8\0", false),
+    ] {
+        assert_eq!(tagged(kind, locale, value), ok, "{kind} {locale} {value:?}");
+    }
 }
