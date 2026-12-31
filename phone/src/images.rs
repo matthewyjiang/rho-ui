@@ -124,11 +124,21 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
     doc.render_image(
         move |InContext(item, context): &InContext<Image, TextViewImageContext>| {
             let mark = first.take();
+            let alt = if item.alt.is_empty() {
+                "Image".to_owned()
+            } else {
+                item.alt.clone()
+            };
             let frame = view()
                 .when_some(hold, |v, hold| {
-                    // TextView would take the tap, and with it the press.
+                    // TextView would take the tap, and with it the press. It
+                    // still names and focuses a linked picture, no other.
                     let (src, link) = (item.src.clone(), context.link.clone());
-                    v.on_press_down(move || hold.press(true))
+                    v.focusable(link.is_none())
+                        .when(link.is_none(), |v| {
+                            v.role(AccessibilityRole::ImageButton).label(alt.clone())
+                        })
+                        .on_press_down(move || hold.press(true))
                         .on_press_up(move || hold.press(false))
                         .on_long_press(move || hold.show())
                         .on_press(move || match &link {
@@ -148,11 +158,6 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             {
                 let fallback = signal(false);
                 let aspect = mark.map(|_| signal(None));
-                let alt = if item.alt.is_empty() {
-                    "Image".to_owned()
-                } else {
-                    item.alt.clone()
-                };
                 let frame = frame.child(dynamic(move || {
                     if fallback.get() {
                         return text(alt.clone()).text_color(quiet).into_element();
@@ -178,11 +183,6 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     })
                     .into_element();
             }
-            let caption = if item.alt.is_empty() {
-                "Image".to_owned()
-            } else {
-                item.alt.clone()
-            };
             let loaded = previews.with(|map| {
                 *map.entry(src.clone()).or_insert_with(|| {
                     owner.run(|| preview(gallery, picture(&src), entry.is_some()))
@@ -213,7 +213,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                         .into_element(),
                     Some(Err(error)) => view()
                         .items_center()
-                        .child(text(caption.clone()).text_size(SMALL))
+                        .child(text(alt.clone()).text_size(SMALL))
                         .child(
                             text(match error {
                                 ImageError::Unread { message } if unlinked => {

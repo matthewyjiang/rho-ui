@@ -898,8 +898,8 @@ mod tests {
         app.wait_for("label:Atlas Map ready")?;
         app.wait_for("id:markdown-picture")?;
         for (part, held, menu) in [
-            ("id:markdown-picture", 300, false),
-            ("id:markdown-picture", 600, true),
+            ("label:Map", 300, false),
+            ("label:Map", 600, true),
             ("text:Map ready >> nth=0", 600, true),
             ("label:Atlas Map ready", 600, true),
         ] {
