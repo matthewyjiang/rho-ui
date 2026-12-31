@@ -1,7 +1,7 @@
 use crate::{
     composer::DOUBLE_TAP,
     design::{
-        BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, chat_fill, ink, on_primary, quiet,
+        BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, chat_fill, ink, main_button, quiet,
     },
     session::Open,
 };
@@ -431,38 +431,35 @@ fn approval_controls(
             .is_some_and(|f| f.enter.as_ref().is_none_or(|id| id == &choice.id));
         let deny = inline == Some(index);
         let default = index == primary && !deny;
-        let mut action = button()
-            .accessibility_label(choice.label.clone())
-            .disabled(move || sending.get())
-            .on_press(move || {
-                send(InputReply::Choice {
-                    id: choice.id.clone(),
-                    text: if carries { value.get() } else { String::new() },
-                })
+        let action = if default {
+            main_button(choice.label, None).min_h(px(48.))
+        } else {
+            let mut action = button()
+                .accessibility_label(choice.label.clone())
+                .min_h(px(44.))
+                .justify_center()
+                .items_center()
+                .rounded(px(14.))
+                .active(|s| s.opacity(0.65));
+            if deny {
+                action = action.min_h(px(48.)).px(px(16.)).flex_shrink(1.);
+            }
+            action.child(
+                text(choice.label)
+                    .text_size(BODY)
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink),
+            )
+        }
+        .disabled(move || sending.get())
+        .on_press(move || {
+            send(InputReply::Choice {
+                id: choice.id.clone(),
+                text: if carries { value.get() } else { String::new() },
             })
-            .min_h(if default || deny { px(48.) } else { px(44.) })
-            .justify_center()
-            .items_center()
-            .rounded(px(14.))
-            .active(|s| s.opacity(0.65))
-            .opacity(move || if sending.get() { 0.5 } else { 1.0_f32 });
-        if default {
-            action = action.bg(|| theme().primary);
-        }
-        if deny {
-            action = action.px(px(16.)).flex_shrink(1.);
-        }
-        let action = action.child(
-            text(choice.label)
-                .text_size(BODY)
-                .line_height(px(22.))
-                .font_weight(if default {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(move || if default { on_primary() } else { ink() }),
-        );
+        })
+        .opacity(move || if sending.get() { 0.5 } else { 1.0_f32 });
         controls = if deny && let Some(row) = reason.take() {
             controls.child(row.child(action))
         } else {

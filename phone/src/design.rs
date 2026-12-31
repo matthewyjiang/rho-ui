@@ -104,6 +104,33 @@ pub(crate) fn on_primary() -> AdaptiveColor {
     best
 }
 
+pub(crate) fn main_button(
+    label: String,
+    glyph: Option<nsh_core::element::ImageSrc>,
+) -> nsh_base::ButtonElement {
+    let mut action = nsh_base::button()
+        .accessibility_label(label.clone())
+        .min_h(|| px(48.).max(px(22.) * font_scale() + px(26.)))
+        .justify_center()
+        .items_center()
+        .rounded(px(14.))
+        .active(|s| s.opacity(0.65))
+        .bg(|| nsh_base::theme().primary);
+    let mut title = text(label)
+        .text_size(BODY)
+        .line_height(px(22.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(on_primary);
+    if let Some(src) = glyph {
+        title = title.flex_shrink_1().text_center();
+        action = action
+            .flex_row()
+            .gap(SIBLING)
+            .child(image(src).size(px(20.)).tint_color(on_primary));
+    }
+    action.child(title)
+}
+
 /// A thought's icon.
 pub(crate) fn thought() -> AdaptiveColor {
     token("thought")
