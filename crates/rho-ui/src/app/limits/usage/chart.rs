@@ -4,7 +4,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
-    div, rems, App, Div, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Styled as _,
+    div, rems, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, Styled as _,
 };
 use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
@@ -151,7 +152,7 @@ fn legend(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
         }))
 }
 
-fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> Div {
+fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> AnyElement {
     let n = grid.edges().len() - 1;
     let labels = grid.edges()[..n]
         .iter()
@@ -163,16 +164,22 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             }
         })
         .collect::<Vec<_>>();
-    let series = s.rows.iter().filter(|r| r.sum.complete(metric));
+    // A partial series is drawn as far as it is known: its amounts say so.
+    let series = (s.rows.iter()).filter(|r| r.sum.amount(metric).missing < r.sum.requests);
     let peak = series
         .clone()
         .flat_map(|r| r.points)
         .map(|p| p.amount(metric).known)
         .max();
     let Some(peak) = peak else {
-        return div();
+        return div().into_any_element();
     };
-    let max = display(peak.max(1));
+    // Ticks a cent or a token apart at least, also when all was free.
+    let least = match metric {
+        Metric::Cost => 40_000,
+        Metric::Tokens => 4,
+    };
+    let max = display(peak.max(least));
     let scale = 10f64.powf(max.log10().floor());
     let step = [0.25, 0.5, 1., 2., 2.5]
         .into_iter()
@@ -180,25 +187,20 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         .find(|&x| x * 4. >= max)
         .unwrap_or(scale * 2.5)
         .ceil();
+    let drawn = series.clone().map(|r| r.provider.label).collect::<Vec<_>>();
+    let what = match metric {
+        Metric::Cost => "Estimated API cost",
+        Metric::Tokens => "Tokens",
+    };
     let mut chart = AreaChart::new(0..n)
         .x(move |&i: &usize| labels[i].clone())
         .x_tick_count(n.min(if width < 32. { 4 } else { 7 }))
         .appear(false)
-        .accessibility_label(match metric {
-            Metric::Cost => "Estimated API cost by provider",
-            Metric::Tokens => "Tokens by provider",
-        })
         .y_domain(0., step * 4.)
         .y_padding(0., 0.)
         .y_axis(true)
         .y_tick_count(5)
-        .y_tick_format(move |n| {
-            if metric == Metric::Cost && step < 10_000. {
-                format!("${:.6}", n / 1e6)
-            } else {
-                compact(n, metric)
-            }
-        })
+        .y_tick_format(move |n| compact(n, metric))
         .tooltip_value(move |_, _, n| compact(n, metric).into());
     for row in series {
         let color = color(row.provider.id, cx);
@@ -215,6 +217,10 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             .name(row.provider.label);
     }
     div()
+        .id("usage-chart")
+        .role(Role::Image)
+        .test_support()
+        .aria_label(format!("{what} of {}", drawn.join(", ")))
         .w_full()
         .h(rems(if width < 35. {
             10.5
@@ -224,6 +230,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             18.
         }))
         .child(chart)
+        .into_any_element()
 }
 
 pub(super) fn summary(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) -> Div {

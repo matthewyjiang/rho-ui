@@ -100,10 +100,10 @@ fn provider_limits_only_remove_on_an_empty_reply() {
             vec![other.clone(), one],
             vec![other],
         ] {
-            fake.answer_limits(answer);
+            fake.answer_refresh(answer);
             assert_eq!(row.refresh().await.unwrap_err(), LimitsError::Unavailable);
         }
-        fake.answer_limits(vec![]);
+        fake.answer_refresh(vec![]);
         assert!(row.refresh().await.expect("removed").is_none());
     });
 }

@@ -11,7 +11,7 @@ use rho_protocol::{
 use super::{Daemon, DaemonError};
 
 /// Failure of the request itself, not a provider update failure. Discard
-/// previous readings: the connection or its access may have changed.
+/// previous readings on all but [`Self::Unavailable`]: the access changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LimitsError {
     /// The daemon predates limits.
@@ -96,6 +96,18 @@ impl ProviderLimit {
         self.section.failure
     }
 
+    /// This source after a refresh that brought no answer: its last reading,
+    /// marked as failed.
+    #[must_use]
+    pub fn unavailable(&self) -> Self {
+        let mut section = self.section.clone();
+        section.failure = Some(LimitsFailure::Unavailable);
+        Self {
+            daemon: self.daemon.clone(),
+            section,
+        }
+    }
+
     /// Whether these rows name the same section on the same connection.
     pub fn same_source(&self, other: &Self) -> bool {
         self.daemon.is_same_connection(&other.daemon) && self.section.id == other.section.id
@@ -106,8 +118,8 @@ impl ProviderLimit {
         self.section.refreshable
     }
 
-    /// Only on explicit user action: the daemon may contact a provider or
-    /// run its installed CLI. Replace just this row, removing it on `None`.
+    /// Only for someone looking at limits: the daemon may contact a provider
+    /// or run its installed CLI. Replace just this row, removing it on `None`.
     ///
     /// # Errors
     /// Fails if refreshing is unavailable or the answer doesn't match.

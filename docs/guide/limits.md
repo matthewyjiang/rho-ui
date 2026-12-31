@@ -4,7 +4,7 @@ title: Usage limits
 
 **Limits** uses each connected machine’s saved credentials, not the current model or project. The list can differ from `/limits` in a terminal where environment variables override those credentials.
 
-Only **Refresh** asks providers for new readings. It includes every refreshable source on the selected machines, even in collapsed groups. Filter to one machine first to refresh only that machine. Changing the filter won’t redirect a refresh already underway. Rho may contact the provider, run its installed command or renew a sign-in token. Some sources only report observations and can’t be refreshed.
+Opening the page shows the last readings, then asks every provider for new ones. **Refresh** asks again, for every source on the selected machines. Rho may contact the provider, run its installed command or renew a sign-in token. Some sources only report observations and can’t be refreshed.
 
 Percentages are what’s **left** in each window. Times use your local clock. A reading says how old it is once it’s an hour old, or if a refresh failed. A partial reading can omit windows or accounts. An unknown amount isn’t zero, and a rate limit on refreshing doesn’t mean you’ve used up your allowance.
 
@@ -20,8 +20,8 @@ A paired device can see only the [anonymous monitor readings](./providers#clipro
 
 **Usage** counts recorded requests rather than remaining allowance. A directly connected desktop that can start and prompt agents can read that machine’s history, including over SSH or a paired connection. It doesn’t follow links to other machines. The same Rho home counts once even if you connect twice. Separate copies of a home with different identities can overlap.
 
-The last hour shown is the last **completed** one, and **24h** uses your local clock. Longer ranges count UTC days, midnight to midnight, so the last date can be partial. Machines with different boundaries stay out of the sum. Leaving Usage drops its readings. Reopen it for a new snapshot.
+The last hour shown is the last **completed** one, and **24h** uses your local clock. Longer ranges count UTC days, midnight to midnight, so the last date can be partial. Machines with different boundaries stay out of the sum. Reopen Usage for a new snapshot.
 
 Retries, helpers and requests from deleted sessions can count. External runtimes may not record requests. A session that used two providers counts under both, but once in the combined session count. **Other** includes private and custom providers.
 
-Cost combines reported amounts and estimates at each machine’s current cached rates. A borrowed rate comes from another route for the same model. These amounts can change and aren’t subscription charges or an invoice. Incomplete series don’t get a curve. A plus sign marks a partial subtotal. Missing counts aren’t zeros. Uncached input excludes cache reads and writes. The recorded total can include tokens without a breakdown.
+Cost combines reported amounts and estimates at each machine’s current cached rates. A borrowed rate comes from another route for the same model. These amounts can change and aren’t subscription charges or an invoice. A plus sign marks a partial subtotal, whose curve shows only what is known. Missing counts aren’t zeros. Uncached input excludes cache reads and writes. The recorded total can include tokens without a breakdown.

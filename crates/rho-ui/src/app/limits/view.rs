@@ -436,7 +436,11 @@ impl Member<'_> {
     fn header(&self, says: Says, cx: &App) -> Option<Div> {
         let mut status = status(&self.source.row, says);
         if self.source.refresh.is_some() {
-            status.insert(0, "Refreshing…".to_owned());
+            if self.source.row.sample().is_none() {
+                status = vec!["Checking…".to_owned()];
+            } else if !self.is_plain || !status.is_empty() {
+                status.insert(0, "Refreshing…".to_owned());
+            }
         }
         if self.is_plain && status.is_empty() {
             return None;
