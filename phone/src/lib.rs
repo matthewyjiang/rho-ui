@@ -903,8 +903,10 @@ mod tests {
         );
         desk.release(rho_mobile_core::Answers::Prompts);
         app.wait_for("label:Atlas Clouds today")?;
-        app.wait_for_gone("label:Remove attachment 1", Duration::from_secs(5))?;
-        assert_eq!(app.screen().input_text("id:composer")?, Some(""));
+        app.wait_until("photo and caption cleared", Duration::from_secs(5), |s| {
+            s.matches("label:Remove attachment 1") == Ok(false)
+                && s.input_text("id:composer") == Ok(Some(""))
+        })?;
         assert_eq!(desk.prompts("atlas"), 1);
         Ok(())
     }
