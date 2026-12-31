@@ -143,10 +143,17 @@ must_use_candidate = "allow"
 module_inception = "allow"               # a leaf module named after its main item is fine
 enum_glob_use = "allow"                  # use Enum::* inside a function that matches on it
 
+# Line tables, enough for a backtrace to name its file and line, but not for a
+# debugger to show variables. After a one-line edit, `cargo build -p rho-ui`
+# took 34 s and 5.3 GB against 45 s and 6.5 GB with full debug info (Linux).
+# For a debugger, set CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 # GPUI does its layout and painting in dependency code, which is about 13x
 # slower unoptimized (measured with the `frame_times` probe in rho-ui's UI
-# tests). Optimize dependencies in dev builds; our own crates stay
-# debuggable and quick to rebuild.
+# tests). Optimize dependencies in dev builds; our own crates stay quick to
+# rebuild.
 #
 # Optimized code steps badly in a debugger anyway, so dependencies keep only
 # line tables, enough for backtraces. On a cold `cargo test --no-run`, line
