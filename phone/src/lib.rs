@@ -565,15 +565,27 @@ fn conversation(
 ) -> impl IntoElement {
     provide_context(composer::EditorHeight(signal(px(24.))));
     provide_context(open.menu);
+    let writable = computed(move || open.writable());
     let list = element_ref();
-    let queued = move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
     view()
         .flex_1()
         .pb_keyboard()
         .pt(|| safe_area().top)
         .child(header(title, back, Some(open)))
         .child(transcript::transcript(open, list))
-        .child(cards::cards(open))
+        .child(cards::stack(
+            open,
+            page_notices(open).child(when(move || writable.get(), move || composer::extras(open))),
+        ))
+        .child(when(
+            move || writable.get(),
+            move || composer::composer(open, list, owner),
+        ))
+}
+
+fn page_notices(open: session::Open) -> View {
+    let queued = move || open.timeline.with(|t| t.as_ref()?.composing.queued.clone());
+    view()
         .child(when(
             move || queued().is_some(),
             move || {
@@ -591,10 +603,6 @@ fn conversation(
                     .text_color(|| theme().destructive)
                     .px_4()
             },
-        ))
-        .child(when(
-            move || open.writable(),
-            move || composer::composer(open, list, owner),
         ))
 }
 
@@ -862,6 +870,67 @@ mod tests {
             other: other.clone(),
         }))
     }
+    #[test]
+    fn an_approval_and_reply_share_the_space_above_send() -> Result<(), String> {
+        let desk = FakeMachine::picture_chat();
+        desk.post("atlas", "Clouds today");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Clouds today")?;
+        app.long_press("text:Clouds today")?;
+        app.wait_for("text:Reply")?;
+        app.press("text:Reply")?;
+        app.wait_for("label:Cancel reply")?;
+        let mut paste = PasteEvent::default();
+        paste.files.push(PastedFile::new(
+            "map.png",
+            "image/png",
+            include_bytes!("../crates/rho-mobile-core/src/testing/plot.png").to_vec(),
+        ));
+        paste
+            .files
+            .push(PastedFile::new("broken.png", "image/png", vec![0]));
+        app.paste("id:composer", &paste)?;
+        app.wait_for("label:Remove attachment 1")?;
+        app.wait_for("text:broken.png")?;
+        desk.ask_approval("atlas");
+        app.wait_for("id:request")?;
+        app.type_text("id:answer-field", "Later")?;
+        app.set_viewport(size(px(844.), px(390.)))?;
+        app.set_environment("landscape keyboard", |e| {
+            e.safe_area.left = px(59.);
+            e.safe_area.right = px(59.);
+            e.safe_area.bottom = px(21.);
+            e.keyboard_height = px(216.);
+            e.font_scale = 53. / 17.;
+        })?;
+        let area = "id:conversation-controls";
+        let bounds =
+            |app: &Headless, name: &str| app.screen().layout(name).unwrap().unwrap().bounds;
+        let visible = |app: &Headless, name: &str| {
+            let target = bounds(app, name);
+            let viewport = bounds(app, area);
+            assert!(
+                target.top() >= viewport.top() && target.bottom() <= viewport.bottom(),
+                "{name}: {target:?} in {viewport:?}"
+            );
+            assert!(viewport.bottom() <= bounds(app, "id:composer").top());
+            assert!(bounds(app, "id:send").bottom() <= px(390. - 216.));
+        };
+        visible(&app, "id:answer-field");
+        visible(&app, "label:Deny");
+        for target in ["label:Cancel reply", "label:Remove attachment 1"] {
+            let distance = bounds(&app, target).top() - bounds(&app, area).top();
+            app.scroll(area, distance)?;
+            visible(&app, target);
+            app.press(target)?;
+            assert!(!app.screen().matches(target)?);
+        }
+        assert_eq!(app.screen().input_text("id:answer-field")?, Some("Later"));
+        Ok(())
+    }
+
     #[test]
     fn send_stays_above_the_landscape_keyboard() -> Result<(), String> {
         let desk = FakeMachine::start();

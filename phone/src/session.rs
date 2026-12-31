@@ -740,6 +740,7 @@ mod tests {
             None,
         ))));
         view()
+            .child(crate::composer::extras(open))
             .child(crate::composer::composer(
                 open,
                 element_ref(),
@@ -848,6 +849,7 @@ mod tests {
         view()
             .child(text(move || open.draft.get()))
             .child(text(move || open.error.get()))
+            .child(crate::composer::extras(open))
             .child(crate::composer::composer(
                 open,
                 element_ref(),

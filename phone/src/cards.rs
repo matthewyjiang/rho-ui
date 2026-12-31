@@ -12,6 +12,41 @@ use rho_mobile_core::{
     TextBox,
 };
 
+#[derive(Clone, Copy)]
+struct Stack {
+    scroll: ElementRef,
+    viewport: Signal<Points>,
+    extras: Signal<Points>,
+    open: Open,
+}
+
+/// The input stays below this viewport, even when the approval and the quote
+/// cannot each fit a single control in separate scroll views.
+pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
+    let stack = Stack {
+        scroll: element_ref(),
+        viewport: signal(px(0.)),
+        extras: signal(px(0.)),
+        open,
+    };
+    provide_context(stack);
+    let current = computed(move || open.inputs.with(|q| q.first().map(|p| p.id)));
+    effect(move || {
+        if current.get().is_some() {
+            stack.scroll.scroll_to_offset(px(0.), false);
+        }
+    });
+    scroll()
+        .test_id("conversation-controls")
+        .element_ref(&stack.scroll)
+        .keyboard_taps(KeyboardTaps::Handled)
+        .min_h(px(0.))
+        .flex_shrink_1()
+        .on_layout(move |b: &Bounds<Points>| stack.viewport.set(b.size.height))
+        .child(cards(open))
+        .child(extras.on_layout(move |b: &Bounds<Points>| stack.extras.set(b.size.height)))
+}
+
 pub(crate) fn cards(open: Open) -> impl IntoElement {
     requests(
         open.inputs,
@@ -287,24 +322,86 @@ fn approval_scroll(
         start: px(0.),
         end: BODY * font_scale(),
     };
-    let outer = element_ref();
+    let stack = use_context::<Stack>();
+    let outer = stack.map_or_else(element_ref, |s| s.scroll);
     let details = element_ref();
     let viewport = signal(px(0.));
     let content = signal(px(0.));
     let actions = signal(px(0.));
     let fixed = move || actions.get() + PAD * 3.;
     let minimum = move || fixed() + question.get().min(px(44.) * font_scale());
-    let pinned = computed(move || viewport.get() >= minimum());
+    let room = computed(move || {
+        stack.map_or_else(
+            || viewport.get(),
+            |s| {
+                s.viewport.get()
+                    - s.extras.get()
+                    - GROUP
+                    - if s.open.writable() {
+                        px(0.)
+                    } else {
+                        safe_area().bottom + GROUP
+                    }
+            },
+        )
+    });
+    let pinned = computed(move || room.get() >= minimum());
     // Keep the editor mounted when the keyboard takes the last two lines.
     effect(move || {
-        let height = viewport.get();
+        let height = stack.map_or_else(|| viewport.get(), |s| s.viewport.get());
         if problem.get().is_some() && !focused.get() {
             outer.scroll_to_offset(px(0.), false);
             details.scroll_to_offset(px(0.), false);
         } else if height > px(0.) && !pinned.get() && focused.get() {
-            outer.scroll_to_offset(content.get() + PAD + field_top.get(), false);
+            let top = if stack.is_some() { GROUP } else { px(0.) };
+            outer.scroll_to_offset(top + content.get() + PAD + field_top.get(), false);
         }
     });
+    let height = move || {
+        let cap = (window().height - keyboard_height()) * 0.65;
+        (content.get() + fixed()).min(cap.max(minimum()))
+    };
+    let panel = view()
+        .px(PAD)
+        .py(move || if pinned.get() { PAD } else { px(0.) })
+        .gap(PAD)
+        .child(
+            scroll()
+                .element_ref(&details)
+                .fading_edge_length(more)
+                .scrollable(move || pinned.get())
+                .max_h(move || {
+                    if pinned.get() {
+                        viewport.get() - fixed()
+                    } else {
+                        content.get()
+                    }
+                })
+                .child(
+                    view()
+                        .gap(PART)
+                        .on_layout(move |b: &Bounds<Points>| content.set(b.size.height))
+                        .child(dynamic(move || {
+                            problem.get().map(|why| {
+                                text(why)
+                                    .text_color(|| theme().destructive)
+                                    .text_size(SMALL)
+                            })
+                        }))
+                        .child(body),
+                ),
+        )
+        .child(controls.on_layout(move |b: &Bounds<Points>| actions.set(b.size.height)));
+    if stack.is_some() {
+        return panel
+            .min_h(minimum)
+            .style_when(
+                move || pinned.get(),
+                |s| s.h(move || height().min(room.get())),
+            )
+            .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
+            .into_element();
+    }
     scroll()
         .element_ref(&outer)
         .fading_edge_length(move || {
@@ -317,44 +414,10 @@ fn approval_scroll(
         .keyboard_taps(KeyboardTaps::Handled)
         .min_h(px(0.))
         .flex_shrink(1.)
-        .h(move || {
-            let cap = (window().height - keyboard_height()) * 0.65;
-            (content.get() + fixed()).min(cap.max(minimum()))
-        })
+        .h(height)
         .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
-        .child(
-            view()
-                .px(PAD)
-                .py(move || if pinned.get() { PAD } else { px(0.) })
-                .gap(PAD)
-                .child(
-                    scroll()
-                        .element_ref(&details)
-                        .fading_edge_length(more)
-                        .scrollable(move || pinned.get())
-                        .max_h(move || {
-                            if pinned.get() {
-                                viewport.get() - fixed()
-                            } else {
-                                content.get()
-                            }
-                        })
-                        .child(
-                            view()
-                                .gap(PART)
-                                .on_layout(move |b: &Bounds<Points>| content.set(b.size.height))
-                                .child(dynamic(move || {
-                                    problem.get().map(|why| {
-                                        text(why)
-                                            .text_color(|| theme().destructive)
-                                            .text_size(SMALL)
-                                    })
-                                }))
-                                .child(body),
-                        ),
-                )
-                .child(controls.on_layout(move |b: &Bounds<Points>| actions.set(b.size.height))),
-        )
+        .child(panel)
+        .into_element()
 }
 
 fn approval_controls(
