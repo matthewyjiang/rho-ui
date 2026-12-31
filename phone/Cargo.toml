@@ -8,6 +8,7 @@ publish = false
 members = ["ios", "crates/rho-mobile-core"]
 
 [dependencies]
+rho-ui-mp4 = { path = "../crates/rho-ui-mp4" }
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -2,6 +2,7 @@
 //! person's bubbles, runs of work that fold, and replies as Markdown.
 
 mod events;
+pub(crate) mod video;
 
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
@@ -163,6 +164,7 @@ fn chat_footer(t: &SessionTimeline, chat: &rho_mobile_core::BotChat) -> Option<I
 
 pub(crate) fn transcript(open: crate::session::Open, handle: ElementRef) -> impl IntoElement {
     provide_context(markdown_parts());
+    video::install(open);
     let viewer = crate::images::viewer(open);
     // A request from Details must outlive the panel: both lists use the same page.
     let owner = Owner::current();
@@ -224,6 +226,7 @@ fn messages(
     let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
     let viewport = signal(px(0.));
+    provide_context(video::Viewport(viewport));
     let near_top = signal(None);
     let content = signal(None);
     // Resizing or appending can move the end without changing the scroll offset.
@@ -472,6 +475,7 @@ fn messages(
                     }
                     Item::Chat(row) => {
                         if matches!(row, BotChatRow::Person { .. } | BotChatRow::Post { .. }) {
+                            provide_context(video::Bubble(signal(false)));
                             provide_context(
                                 markdown_parts()
                                     .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),
@@ -807,7 +811,7 @@ pub(crate) fn draw(
                 .child(reply(text))
                 .into_element()
         }
-        TimelineRow::Agent { text, .. } => reply(text).into_element(),
+        TimelineRow::Agent { text, .. } => video::reply(text, markdown_view),
         TimelineRow::Work(work) => work_run(work, took, showing, steps).into_element(),
         TimelineRow::Notice { lines, detail, .. } => events::news(lines, detail),
         TimelineRow::Compaction { before, after, .. } => {
@@ -915,7 +919,7 @@ pub(crate) fn reply(markdown: String) -> impl IntoElement {
 }
 
 pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
-    answer(filled_markdown(markdown, design::bot_fill))
+    video::reply(markdown, |text| filled_markdown(text, design::bot_fill))
 }
 
 fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
@@ -1137,6 +1141,16 @@ fn fact(fact: &ToolFact) -> Option<AnyElement> {
     }
 }
 
+fn code_fill() -> AdaptiveColor {
+    let page = color(theme().background);
+    let fill = theme().secondary;
+    if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
+        design::chat_fill()
+    } else {
+        fill
+    }
+}
+
 /// How Markdown's parts look, after rho-ui's `message_style`.
 fn markdown_parts() -> TextViewParts {
     TextViewParts::new()
@@ -1149,17 +1163,7 @@ fn markdown_parts() -> TextViewParts {
         })
         .part(TextViewPart::Code, |s| s.text_size(SMALL).text_color(ink()))
         .part(TextViewPart::CodeBlock, |s| {
-            s.bg(|| {
-                let page = color(theme().background);
-                let fill = theme().secondary;
-                if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
-                    design::chat_fill()
-                } else {
-                    fill
-                }
-            })
-            .border(px(0.))
-            .rounded(px(12.))
+            s.bg(code_fill).border(px(0.)).rounded(px(12.))
         })
         .part(TextViewPart::CodeBlockHeader, |s| {
             s.top(px(10.)).right(px(10.))

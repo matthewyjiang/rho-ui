@@ -40,15 +40,7 @@ fn tail(bytes: &[u8], skip: usize) -> Result<&[u8]> {
 
 fn next_box<'a>(cancel: &AtomicBool, bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
     checkpoint(cancel)?;
-    // Size 1 stands for a 64-bit one after the name, as Android writes.
-    let (size, header) = match word(bytes, 0)? {
-        1 => (long(bytes, 8)?, 16),
-        size => (size, 8),
-    };
-    let (atom, rest) = bytes.split_at_checked(size).ok_or(Invalid)?;
-    *bytes = rest;
-    let body = atom.get(header..).ok_or(Invalid)?;
-    let name = &atom[4..8];
+    let (name, body) = rho_ui_mp4::next_box(bytes).ok_or(Invalid)?;
     if matches!(name, b"moof" | b"mvex") {
         return Err(Refusal::Fragmented.into());
     }
@@ -142,7 +134,7 @@ impl<'a> Track<'a> {
         let description = child(cancel, table, b"stsd")?;
         // One URL entry, self-contained flag set, no location payload.
         if word(refs, 4)? != 1
-            || child(cancel, tail(refs, 8)?, b"url ")? != 1_u32.to_be_bytes()
+            || !rho_ui_mp4::self_contained(child(cancel, tail(refs, 8)?, b"url ")?)
             || word(header, 0)? != 0
             || word(description, 4)? != 1
             || description.get(22..24) != Some(&[0, 1])

@@ -1,6 +1,6 @@
 [workspace]
 exclude = ["vendor/bot-mascot-cpu", "phone", "vendor/bot-mascot-core", "vendor/bot-mascot-render"]
-members = ["crates/rho-ui-core", "crates/rho-ui", "crates/rho-ui-media", "crates/rho-ui-mascot", "crates/rho-ui-widgets", "xtask"]
+members = ["crates/rho-ui-core", "crates/rho-ui", "crates/rho-ui-media", "crates/rho-ui-mp4", "crates/rho-ui-mascot", "crates/rho-ui-widgets", "xtask"]
 resolver = "2"
 
 [workspace.package]
