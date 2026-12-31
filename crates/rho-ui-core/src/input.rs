@@ -2,7 +2,8 @@
 //! a [`Form`] to answer it with. Built from the daemon's input requests.
 //!
 //! - An approval offers Allow once, Allow for this session, and Deny, with
-//!   a text box for the reason Deny gives the tool. One of the machine's
+//!   a text box for the reason Deny gives the tool. A subagent's lasts only
+//!   for its run, so it offers Allow for this run instead. One of the machine's
 //!   bot ([`Work`]) is allowed once or refused, with no reason.
 //! - A plan approval offers each mode the plan may be carried out in, and
 //!   Keep planning, with a text box for feedback either gives the model.
@@ -641,7 +642,7 @@ impl InputRequest {
                 (
                     title,
                     Some(reason).filter(|reason| !reason.is_empty()),
-                    approval_form(),
+                    approval_form(request.asker),
                 )
             }
             Ask::PlanApproval(ask) => {
@@ -698,8 +699,13 @@ impl InputRequest {
     }
 }
 
-/// The answers to an ordinary approval, with an optional reason to deny.
-fn approval_form() -> Form {
+/// The answers to an ordinary approval `asker` waits on, with an optional
+/// reason to deny.
+fn approval_form(asker: InputAsker) -> Form {
+    let lasting = match asker {
+        InputAsker::Subagent => "Allow for this run",
+        _ => "Allow for this session",
+    };
     let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
     let choices = vec![
         InputChoice::new(
@@ -710,7 +716,7 @@ fn approval_form() -> Form {
         ),
         InputChoice::new(
             "allow-session",
-            "Allow for this session",
+            lasting,
             ChoiceKind::Other,
             Reply::Fixed(InputAnswer::AllowForSession),
         ),
@@ -1107,6 +1113,24 @@ mod tests {
         assert_eq!(enter.answer("  ").0, InputAnswer::Deny { reason: None });
         let allow = choice(&request, "allow-once");
         assert_eq!(allow.answer("ignored").0, InputAnswer::AllowOnce);
+    }
+
+    /// Rho keeps what a person allows a subagent only while its run lasts.
+    #[test]
+    fn a_lasting_allow_says_how_long_it_lasts() {
+        for (asker, label) in [
+            ("turn", "Allow for this session"),
+            ("subagent", "Allow for this run"),
+        ] {
+            let request = request(&json!({"id": 1, "asker": asker, "ask": {
+                "kind": "approval",
+                "source": {"kind": "built_in_tool", "name": "bash"},
+                "operation": {"kind": "run_process", "program": "ls", "args": [], "cwd": "/w"},
+                "reason": "asks"}}));
+            let lasting = choice(&request, "allow-session");
+            assert_eq!(lasting.label(), label);
+            assert_eq!(lasting.answer("").0, InputAnswer::AllowForSession);
+        }
     }
 
     /// What an agent writes at any length is apart from the question, for a
