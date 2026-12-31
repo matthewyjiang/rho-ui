@@ -513,6 +513,15 @@ impl Transcript {
                     .small()
                     .into_any_element(),
             }
+        } else if emoji::is_emoji(&shown) {
+            // As big as the images. Its font may make it wider than its
+            // size (`Segoe UI Emoji` by a third), so it isn't cut to a width.
+            div()
+                .text_size(rems(REACTION.0 / 1.25))
+                .line_height(REACTION)
+                .whitespace_nowrap()
+                .child(shown)
+                .into_any_element()
         } else {
             div()
                 .text_size(REACTION)
