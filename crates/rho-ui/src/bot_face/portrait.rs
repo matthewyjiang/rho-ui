@@ -186,16 +186,16 @@ pub(super) fn source(of: Portrait, size: Rems) -> ImageSource {
 mod previews;
 pub(crate) use previews::Previews;
 
-/// The next tick picks up the completed frame. A slow draw skips a tick,
-/// never queues another job or asks a view that's gone to paint again.
+/// Draw one tick ahead. A late picture keeps its own pose until the next
+/// one is ready. While the dots show, keep the painter in the last job.
 #[derive(Default)]
 pub(super) struct Working {
     of: Option<Still>,
-    at: Option<Duration>,
-    start: Duration,
-    first: Option<Duration>,
+    /// Pose to paint, and when we requested it on the faster fade clock.
+    pending: Option<(Duration, web_time::Instant)>,
     job: Option<gpui_kit::Task<(Moving, Arc<RenderImage>)>>,
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<(Duration, Arc<RenderImage>)>,
+    late: Option<web_time::Instant>,
 }
 impl Working {
     pub(super) fn frame(
@@ -204,55 +204,78 @@ impl Working {
         side: u32,
         time: Duration,
         window: &mut Window,
-        cx: &App,
-    ) -> Option<Arc<RenderImage>> {
+        cx: &mut App,
+    ) -> Option<(Duration, Arc<RenderImage>)> {
         let side = look.material.motion_side(side);
         let key = Still(look, side);
         if self.of != Some(key) {
             self.clear(window);
             self.of = Some(key);
-            self.start = time;
         }
-        if self.at != Some(time) {
-            let moving = match self.job.as_mut() {
-                Some(job) => {
-                    let Some((moving, frame)) = job.now_or_never() else {
-                        return self.frame.clone();
-                    };
-                    self.first.get_or_insert(time);
-                    if let Some(old) = self.frame.replace(frame) {
-                        let _ = window.drop_image(old);
-                    }
-                    Some(moving)
-                }
-                None => None,
+        if self.pending.is_some_and(|(at, _)| at > time) {
+            return self.frame.clone();
+        }
+        let now = super::last_tick(cx);
+        let moving = if let Some(job) = &mut self.job {
+            let Some((moving, frame)) = job.now_or_never() else {
+                return self.frame.clone();
             };
-            self.at = Some(time);
-            let elapsed = time.saturating_sub(self.start);
+            if let Some((at, requested)) = self.pending {
+                // A first picture that missed most of the transition would pop in.
+                if self.frame.is_none()
+                    && now.saturating_duration_since(requested) >= super::FADE / 2
+                {
+                    self.late = Some(now);
+                }
+                if let Some((_, old)) = self.frame.replace((at, frame)) {
+                    let _ = window.drop_image(old);
+                }
+            }
+            Some(moving)
+        } else {
+            None
+        };
+        let at = if self.frame.is_some() {
+            time + super::FACE_TICK
+        } else {
+            time
+        };
+        self.pending = Some((at, now));
+        #[cfg(target_arch = "wasm32")]
+        let executor = cx.background_executor().clone();
+        self.job = Some(cx.background_executor().spawn(async move {
             #[cfg(target_arch = "wasm32")]
-            let executor = cx.background_executor().clone();
-            self.job = Some(cx.background_executor().spawn(async move {
-                #[cfg(target_arch = "wasm32")]
-                let _turn = browser_turn(look.material, side, &executor).await;
-                let mut moving = moving.unwrap_or_else(|| Moving::new(look, side));
-                let frame = image(moving.frame(elapsed));
-                (moving, frame)
-            }));
-        }
+            let _turn = browser_turn(look.material, side, &executor).await;
+            let mut moving = moving.unwrap_or_else(|| Moving::new(look, side));
+            let frame = image(moving.frame(at));
+            (moving, frame)
+        }));
         self.frame.clone()
     }
-    pub(super) fn opacity(&self, time: Duration) -> f32 {
-        self.first.map_or(0., |first| {
-            (time.saturating_sub(first).as_secs_f32() / super::FADE.as_secs_f32()).min(1.)
+    pub(super) fn held(&self, look: Look) -> Option<(Duration, Arc<RenderImage>)> {
+        self.frame
+            .clone()
+            .filter(|_| self.of.is_some_and(|key| key.0 == look))
+    }
+    pub(super) fn opacity(&self, now: web_time::Instant) -> f32 {
+        self.late.map_or(1., |start| {
+            super::fade(now.saturating_duration_since(start))
         })
     }
+    pub(super) fn pause(&mut self, window: &mut Window) {
+        self.pending = None;
+        self.late = None;
+        if let Some((_, old)) = self.frame.take() {
+            let _ = window.drop_image(old);
+        }
+    }
     pub(super) fn clear(&mut self, window: &mut Window) {
-        if let Some(old) = std::mem::take(self).frame {
+        if let Some((_, old)) = std::mem::take(self).frame {
             let _ = window.drop_image(old);
         }
     }
     pub(super) fn release(&mut self, cx: &mut App) {
-        if let Some(old) = std::mem::take(self).frame {
+        if let Some((_, old)) = std::mem::take(self).frame {
             cx.drop_image(old, None);
         }
     }

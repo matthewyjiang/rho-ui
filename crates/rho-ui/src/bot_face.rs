@@ -248,6 +248,11 @@ struct Pose {
     hopped: Duration,
 }
 
+fn fade(since: Duration) -> f32 {
+    let through = (since.as_secs_f32() / FADE.as_secs_f32()).min(1.);
+    through * through * (3. - 2. * through)
+}
+
 impl Mascot {
     pub(crate) fn new(face: impl Into<Portrait>, does: BotDoes, now: Instant) -> Self {
         let face = face.into();
@@ -282,9 +287,7 @@ impl Mascot {
 
     /// How far the last fade is, from `0.` to `1.`.
     fn shown(&self, now: Instant) -> f32 {
-        let since = self.age(now);
-        let through = (since.as_secs_f32() / FADE.as_secs_f32()).min(1.);
-        through * through * (3. - 2. * through)
+        fade(self.age(now))
     }
 
     /// Whether its dots came too lately to go.
@@ -308,7 +311,8 @@ impl Mascot {
         if Motion::of(window, cx) != Motion::Moves {
             return None;
         }
-        let fades = self.age(last_tick(cx)) < FADE;
+        let now = last_tick(cx);
+        let fades = self.age(now) < FADE || self.working.opacity(now) < 1.;
         match self.does {
             _ if fades || self.next != self.does => Some(TICK),
             BotDoes::Types => Some(TICK),
@@ -364,27 +368,33 @@ impl Mascot {
         let pose = self.pose(drawn, motion, now);
         let rests = self.much(BotDoes::Rests, now);
         let margin = size.0 * (real(pose.margin()) / real(pose.side));
-        let moving = match self.face {
-            Portrait::Custom(look) if pose.face > 0. && motion == Motion::Moves => self
-                .working
-                .frame(look, drawn, pose.time.unwrap_or_default(), window, cx),
+        let moving = match (self.face, motion) {
+            (Portrait::Custom(look), Motion::Holds) if pose.face > 0. => self.working.held(look),
+            (Portrait::Custom(look), Motion::Moves)
+                if self.does == BotDoes::Works || pose.face > 0. =>
+            {
+                self.working
+                    .frame(look, drawn, pose.time.unwrap_or_default(), window, cx)
+            }
+            (Portrait::Custom(_), Motion::Moves) if self.does == BotDoes::Types => {
+                self.working.pause(window);
+                None
+            }
             _ => {
                 self.working.clear(window);
                 None
             }
         };
         let custom = self.drawing.is_none();
-        let opacity = if custom {
-            self.working
-                .opacity(pose.time.unwrap_or_default())
-                .min(pose.face)
+        let opacity = if custom && moving.is_none() {
+            0.
         } else {
-            pose.face
+            pose.face.min(self.working.opacity(now))
         };
         let rests = rests + (pose.face - opacity);
         let raster =
             ((!custom && pose.face > 0.) || pose.dots > 0.).then(|| self.paint(pose, window));
-        let bob = match pose.time {
+        let bob = match moving.as_ref().map(|(at, _)| *at).or(pose.time) {
             Some(time) => (1. - (time.as_secs_f32() / 1.2 * TAU).cos()) / 2.,
             None => 0.,
         };
@@ -402,7 +412,7 @@ impl Mascot {
             })
             .children(
                 moving
-                    .map(|frame| (frame, opacity))
+                    .map(|(_, frame)| (frame, opacity))
                     .into_iter()
                     .chain(raster.map(|frame| (frame, 1.)))
                     .map(|(raster, opacity)| {
@@ -637,4 +647,64 @@ fn a_face_is_painted_once_a_tick() {
     let pose = |ticks| mascot.pose(48, Motion::Moves, start + TICK * ticks);
     assert!(pose(20) == pose(21));
     assert!(pose(21) != pose(22));
+}
+
+/// A custom finish used to show the preceding pose, even if the painter
+/// had finished drawing it long before the next tick.
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the test sizes its window")]
+fn custom_flat_keeps_up_with_the_original() {
+    use gpui_kit::{px, size, AppContext as _, Context, HeadlessAppContext, Render};
+    struct Pair([Mascot; 2]);
+    impl Render for Pair {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            div().flex().children(self.0.iter_mut().map(|face| {
+                div()
+                    .size(px(80.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .child(face.element(Rems(3.), window, cx))
+            }))
+        }
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        crate::ui_tests::text_system(),
+        Arc::new(crate::Assets),
+        crate::ui_tests::headless_renderer,
+    );
+    cx.update(gpui_kit::init);
+    let window = cx
+        .open_window(size(px(160.), px(80.)), |_, cx| {
+            let chat = Portrait::Original(BotFace::Chat);
+            let start = last_tick(cx);
+            cx.new(|_| {
+                Pair(
+                    [chat, Portrait::Custom(chat.look())]
+                        .map(|face| Mascot::new(face, BotDoes::Works, start)),
+                )
+            })
+        })
+        .expect("open a window")
+        .into();
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    let mut frames = Vec::new();
+    for tick in 0..8 {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        if tick >= 6 {
+            let shot = cx.capture_screenshot(window).unwrap();
+            for row in shot.rows() {
+                let pixels: Vec<_> = row.collect();
+                let (left, right) = pixels.split_at(pixels.len() / 2);
+                assert!(left == right, "both faces show the same pose");
+            }
+            frames.push(shot);
+        }
+        cx.advance_clock(FACE_TICK);
+    }
+    assert!(frames[0] != frames[1], "the faces are moving");
 }
