@@ -48,7 +48,7 @@ From the repository root, `RHO_UPDATE_PHONE_THEMES=1 cargo test -p rho-ui phone_
 
 On an arm64 phone, open [Releases](https://github.com/matthewyjiang/rho-ui/releases), find the newest `phone-v` release and open `rho-phone-<version>-arm64.apk`. If Android asks, allow your browser to install apps. Open the next APK the same way to update without losing your machines.
 
-For updates with Obtainium, add `https://github.com/matthewyjiang/rho-ui` and set **Filter release titles by regex** to `^phone-v`. Each matching release has one APK. Leave the APK filter empty.
+To get updates with [Obtainium](https://obtainium.imranr.dev), open this link on the phone: [Add Rho to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.matthewyjiang.rho%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmatthewyjiang%2Frho-ui%22%2C%22author%22%3A%22matthewyjiang%22%2C%22name%22%3A%22Rho%22%2C%22additionalSettings%22%3A%22%7B%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5Ephone-v%5C%22%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5B0-9.%5D%2B%24%5C%22%7D%22%7D). It follows only the `phone-v` releases, not Rho UI’s desktop ones.
 
 To refresh the Android icon from the iPhone artwork, run `ffmpeg -i ios/Rho/Resources/AppIcon.icon/Assets/rho.svg -vf 'scale=320:320,pad=432:432:-1:-1:color=black@0' -frames:v 1 assets/rho.png` here.
 
