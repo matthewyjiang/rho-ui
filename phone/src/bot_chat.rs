@@ -921,6 +921,21 @@ mod tests {
         Ok(())
     }
 
+    /// A picture's name would hide the reason it didn't load from VoiceOver.
+    #[test]
+    fn a_failed_picture_is_read_by_its_error() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::picture_chat();
+        desk.post("atlas", "![Map](plot.png)");
+        desk.post("atlas", "![Chart lost](lost.png)");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Atlas")?;
+        app.press("label:Atlas")?;
+        app.wait_for("text:Chart lost")?;
+        app.wait_for("label:Map")?;
+        assert!(!app.screen().matches("label:Chart lost")?);
+        Ok(())
+    }
+
     #[test]
     fn a_private_bot_chat_keeps_the_composer() -> Result<(), String> {
         let desk = rho_mobile_core::FakeMachine::two_bots();

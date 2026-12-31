@@ -135,9 +135,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     // still names and focuses a linked picture, no other.
                     let (src, link) = (item.src.clone(), context.link.clone());
                     v.focusable(link.is_none())
-                        .when(link.is_none(), |v| {
-                            v.role(AccessibilityRole::ImageButton).label(alt.clone())
-                        })
+                        .when(link.is_none(), |v| v.role(AccessibilityRole::ImageButton))
                         .on_press_down(move || hold.press(true))
                         .on_press_up(move || hold.press(false))
                         .on_long_press(move || hold.show())
@@ -151,6 +149,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                 .items_center()
                 .justify_center();
             let unlinked = context.link.is_none();
+            let named = hold.is_some() && unlinked;
             let src = item.src.clone();
             if src.starts_with("https://")
                 || src.starts_with("http://")
@@ -158,6 +157,7 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
             {
                 let fallback = signal(false);
                 let aspect = mark.map(|_| signal(None));
+                let frame = frame.when(named, |v| v.label(alt.clone()));
                 let frame = frame.child(dynamic(move || {
                     if fallback.get() {
                         return text(alt.clone()).text_color(quiet).into_element();
@@ -202,7 +202,15 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
                     _ => px(174.),
                 })
             });
+            let name = alt.clone();
             frame
+                .when(named, |v| {
+                    // VoiceOver reads a failed picture's own text, with the error.
+                    v.optional_label(move || {
+                        let failed = loaded.with(|p| matches!(p, Some(Err(_))));
+                        (!failed).then(|| name.clone().into())
+                    })
+                })
                 .h(move || height.get())
                 .child(dynamic(move || match loaded.get() {
                     None => text("…").text_color(quiet).into_element(),
