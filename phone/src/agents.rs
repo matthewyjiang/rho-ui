@@ -95,10 +95,16 @@ pub fn activity(
     } else if a.working > 0 {
         (format!("{} working", a.working), Some("Working"))
     } else {
-        ("Agents".into(), None)
+        let summary = if a.done > 0 {
+            format!("{} done", a.done)
+        } else if a.total > 0 {
+            format!("{}/{} merged", a.merged, a.total)
+        } else {
+            "Agents".into()
+        };
+        (summary, None)
     };
     let mut badge = button()
-        .accessibility_label(label)
         .min_h(px(44.))
         .min_w(px(44.))
         .pr_4()
@@ -119,20 +125,32 @@ pub fn activity(
                 .tint_color(quiet),
         );
     if let Some(word) = word {
-        badge = badge.child(text(word).text_size(SMALL).line_height(px(20.)).text_color(
-            if a.waiting > 0 {
-                rows::WARNING
-            } else {
-                quiet()
-            },
-        ));
+        badge = badge.accessibility_label(label).child(
+            text(word)
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(if a.waiting > 0 {
+                    rows::WARNING
+                } else {
+                    quiet()
+                }),
+        );
     } else {
-        badge = badge.child(rows::state(
-            row.status.as_ref(),
-            row.updated,
-            now,
-            rows::StatusPlace::Agents,
-        ));
+        let status = rows::visible_mark(row.status.as_ref()).map(|mark| mark.word.clone());
+        let updated = row.updated;
+        badge = badge
+            .accessibility_label(move || {
+                let state = status
+                    .clone()
+                    .unwrap_or_else(|| rows::age(updated, now.get()));
+                Some(SharedString::from(format!("{label}, {state}")))
+            })
+            .child(rows::state(
+                row.status.as_ref(),
+                row.updated,
+                now,
+                rows::StatusPlace::Agents,
+            ));
     }
     Some(badge)
 }

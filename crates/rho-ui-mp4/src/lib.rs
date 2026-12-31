@@ -74,8 +74,7 @@ pub fn admit(mut bytes: &[u8]) -> Option<Video> {
             (b"udta", tags) => {
                 let [meta] = children(tags, [b"meta"], &[])?;
                 let [_, tags] = children(meta.strip_prefix(&[0; 4])?, [b"hdlr", b"ilst"], &[])?;
-                let [encoder] = children(tags, [b"\xa9too"], &[])?;
-                children(encoder, [b"data"], &[])?;
+                check_text_tags(tags)?;
             }
             _ => return None,
         }
@@ -86,6 +85,28 @@ pub fn admit(mut bytes: &[u8]) -> Option<Video> {
     Some(Video {
         aspect: display_aspect(video?),
     })
+}
+
+fn check_text_tags(mut tags: &[u8]) -> Option<()> {
+    const TEXT: [&[u8; 4]; 7] = [
+        b"\xa9too", b"\xa9nam", b"\xa9ART", b"\xa9alb", b"\xa9day", b"\xa9cmt", b"\xa9gen",
+    ];
+    let mut seen = [false; TEXT.len()];
+    while !tags.is_empty() {
+        let (name, item) = next_box(&mut tags)?;
+        let index = TEXT.iter().position(|&kind| kind == name)?;
+        if seen[index] {
+            return None;
+        }
+        seen[index] = true;
+        let [data] = children(item, [b"data"], &[])?;
+        // UTF-8 type, default locale, then literal text rather than nested boxes.
+        let value = data.strip_prefix(&[0, 0, 0, 1, 0, 0, 0, 0])?;
+        if std::str::from_utf8(value).ok()?.contains('\0') {
+            return None;
+        }
+    }
+    seen.contains(&true).then_some(())
 }
 
 enum Track<'a> {
@@ -102,11 +123,14 @@ fn check_track(track: &[u8]) -> Option<Track<'_>> {
     if !self_contained(url) {
         return None;
     }
-    let [descriptions, _, _, _, _] = children(
-        table,
-        [b"stsd", b"stts", b"stsc", b"stsz", b"stco"],
-        &[b"stss", b"ctts", b"sgpd", b"sbgp"],
-    )?;
+    let sample_table = |offsets| {
+        children(
+            table,
+            [b"stsd", b"stts", b"stsc", b"stsz", offsets],
+            &[b"stss", b"ctts", b"sgpd", b"sbgp"],
+        )
+    };
+    let [descriptions, _, _, _, _] = sample_table(b"stco").or_else(|| sample_table(b"co64"))?;
     let mut entries = single_entry(descriptions)?;
     let (codec, entry) = next_box(&mut entries)?;
     if !entries.is_empty() || entry.get(6..8)? != [0, 1] {

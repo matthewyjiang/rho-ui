@@ -10,6 +10,8 @@ Tap the pencil on Home to start a session. Pick a recent project or browse to a 
 
 Tap a picture in a message or a tool result to open it full screen. Pinch to zoom and drag to move around. In a bot chat, tool pictures stay in Details.
 
+Tap Play on a `video` block in a reply to load a relative H.264 MP4 file from the session’s machine (up to 48 MiB and 30 seconds).
+
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
 With Rho 3.39 or later, the phone reconnects to its shells automatically. After restarting the app, opening a terminal resumes the most recent running shell in that folder. Terminals lists shells across folders on that machine. Tap × to end one. The machine can run ten kept shells and keeps the last 2 MiB of each shell’s output. A line in the terminal marks any missing output.

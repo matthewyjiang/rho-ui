@@ -624,13 +624,17 @@ fn home_status(
     state(mark, updated, now, StatusPlace::Home)
 }
 
+pub(crate) fn visible_mark(mark: Option<&Mark>) -> Option<&Mark> {
+    mark.filter(|mark| mark.kind != MarkKind::Idle)
+}
+
 pub(crate) fn state(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
     place: StatusPlace,
 ) -> impl IntoElement + use<> {
-    if let Some(mark) = mark.filter(|mark| mark.kind != MarkKind::Idle) {
+    if let Some(mark) = visible_mark(mark) {
         return mark_view(mark.kind, mark.word.clone(), place).into_element();
     }
     let time = text(move || age(updated, now.get()))

@@ -132,3 +132,34 @@ fn display_shape_follows_the_video_track() {
         assert_eq!(shape(1, upright, w, h), None);
     }
 }
+
+#[test]
+fn requires_one_chunk_offset_table_per_track() {
+    let mut clip = BARS.to_vec();
+    let offsets = at(BARS, b"stco");
+    let optional = at(BARS, b"stss");
+    clip[offsets..offsets + 4].copy_from_slice(b"ctts");
+    assert!(!accepts(&clip));
+    clip[offsets..offsets + 4].copy_from_slice(b"co64");
+    assert!(accepts(&clip));
+    for extra in [b"stco", b"co64"] {
+        clip[optional..optional + 4].copy_from_slice(extra);
+        assert!(!accepts(&clip));
+    }
+}
+
+#[test]
+fn accepts_text_titles_but_not_binary_or_nested_metadata() {
+    let mut clip = BARS.to_vec();
+    let tag = at(BARS, b"\xa9too");
+    clip[tag..tag + 4].copy_from_slice(b"\xa9nam");
+    assert!(accepts(&clip));
+    let data = tag + 8;
+    clip[data + 7] = 13; // JPEG
+    assert!(!accepts(&clip));
+    clip[data + 7] = 1;
+    clip[data + 12] = 0xff;
+    assert!(!accepts(&clip));
+    clip[data + 12..data + 25].copy_from_slice(b"\0\0\0\rdatahello");
+    assert!(!accepts(&clip));
+}

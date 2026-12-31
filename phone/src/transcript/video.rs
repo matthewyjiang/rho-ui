@@ -148,6 +148,7 @@ fn row(name: &str, action: Action, press: impl Fn() + 'static) -> impl IntoEleme
         )
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Failure {
     Retry(&'static str),
     Refused(&'static str),
@@ -156,23 +157,23 @@ enum Failure {
 fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> impl IntoElement {
     let id = Owner::current();
     let active = player.active;
-    let retry = signal(None);
+    let failure = signal(None);
+    let fail = move |error| {
+        failure.set(Some(error));
+        active.set(None);
+    };
+    let source = raw.clone();
     let clip = name.clone();
     when(
         move || active.get() == Some(id),
         move || {
             let state = signal_with(None, SignalEquals::Never);
-            let file = raw.clone();
-            let raw = raw.clone();
+            let file = source.clone();
             let name = clip.clone();
             spawn(async move {
                 match fetch(player.open, file).await {
-                    Err(Failure::Retry(reason)) => {
-                        retry.set(Some(reason));
-                        active.set(None);
-                    }
-                    Err(Failure::Refused(reason)) => state.set(Some(Err(reason))),
-                    Ok(file) => state.set(Some(Ok(file))),
+                    Err(error) => fail(error),
+                    Ok(file) => state.set(Some(file)),
                 }
             });
             dynamic(move || {
@@ -180,14 +181,7 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
                     let close = move || active.set(None);
                     match result {
                         None => row(&name, Action::Cancel, close).into_element(),
-                        Some(Err(reason)) => {
-                            provide_context(MarkdownPlugins::new());
-                            view()
-                                .child(super::answer(super::markdown_view(raw.clone())))
-                                .child(text(*reason).text_color(quiet))
-                                .into_element()
-                        }
-                        Some(Ok(clip)) => view()
+                        Some(clip) => view()
                             .rounded(px(12.))
                             .overflow_hidden()
                             .child(row(&name, Action::Close, close))
@@ -199,7 +193,7 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
                                     .aspect_ratio(clip.aspect)
                                     .max_h(move || height.get())
                                     .on_error(move |_: &str| {
-                                        state.set(Some(Err("Couldn’t play video.")))
+                                        fail(Failure::Refused("Couldn’t play video."))
                                     }),
                             )
                             .into_element(),
@@ -209,12 +203,45 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
         },
     )
     .otherwise(move || {
-        view()
-            .child(row(&name, Action::Play, move || {
-                retry.set(None);
-                active.set(Some(id));
-            }))
-            .children(retry.get().map(|reason| text(reason).text_color(quiet)))
+        let play = move || {
+            failure.set(None);
+            active.set(Some(id));
+        };
+        match failure.get() {
+            Some(Failure::Refused(reason)) => {
+                provide_context(MarkdownPlugins::new());
+                view()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                button()
+                                    .accessibility_label(format!("Play {name}"))
+                                    .size(px(44.))
+                                    .items_center()
+                                    .justify_center()
+                                    .on_press(play)
+                                    .child(
+                                        image(asset!("rows/circle-play.svg"))
+                                            .size(px(20.))
+                                            .tint_color(ink),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(super::answer(super::markdown_view(raw.clone()))),
+                            ),
+                    )
+                    .child(text(reason).text_color(quiet))
+            }
+            Some(Failure::Retry(reason)) => view()
+                .child(row(&name, Action::Play, play))
+                .child(text(reason).text_color(quiet)),
+            None => view().child(row(&name, Action::Play, play)),
+        }
     })
 }
 
@@ -388,10 +415,14 @@ mod tests {
         assert_eq!(fs::read(&playing).unwrap(), CLIP);
         app.press("label:Play other.mp4")?;
         app.wait_for("text:Unsupported video. Use H.264 MP4 up to 30 seconds.")?;
+        app.wait_for("text:other.mp4")?;
         app.wait_for("label:Copy code")?;
         assert!(!playing.exists());
         app.wait_for("label:Play clip.mp4")?;
-        assert!(!app.screen().matches("label:Close")?);
+        fs::write(root.join("other.mp4"), CLIP).unwrap();
+        app.press("label:Play other.mp4")?;
+        app.wait_for("label:Close other.mp4")?;
+        assert!(!app.screen().matches("text:other.mp4")?);
         app.press("label:Play clip.mp4")?;
         app.wait_for("label:Close clip.mp4")?;
         app.press("label:Close clip.mp4")?;
