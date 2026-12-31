@@ -2,7 +2,7 @@
 
 mod moves;
 
-use crate::design::{BODY, Icon, PART, SIBLING, SMALL, added, icon, quiet, removed};
+use crate::design::{BODY, Icon, PART, SIBLING, SMALL, added, icon, ink, quiet, removed};
 use crate::{live::Live, search::Filter};
 use nsh_base::{button, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
@@ -11,7 +11,6 @@ use rho_mobile_core::{
     ListToggle, Mark, MarkKind, SectionHeader,
 };
 
-const TITLE: AdaptiveColor = AdaptiveColor::rgb(0x303341, 0xdbdde5);
 pub(crate) const WARNING: AdaptiveColor = AdaptiveColor::rgb(0xa35a00, 0xffbd68);
 
 #[derive(Clone, PartialEq)]
@@ -26,7 +25,6 @@ pub fn rows(
     filter: Signal<Option<Filter>>,
     open: impl Fn(ListRow) + Copy + 'static,
     controls: Signal<Points>,
-    scrolled: Signal<bool>,
 ) -> impl IntoElement {
     let live = use_context::<Live>().unwrap();
     let folded = signal(false);
@@ -157,16 +155,22 @@ pub fn rows(
             });
             dynamic(move || {
                 if identity.get().is_some() {
-                    return view()
-                        .flex_row()
-                        .items_center()
-                        .child(bot(chat, open))
+                    let stacked = font_scale() > 1.3;
+                    let row = if stacked {
+                        view()
+                    } else {
+                        view().flex_row().items_center()
+                    };
+                    let name = bot(chat, open);
+                    return row
+                        .child(if stacked { name } else { name.flex_1() })
                         .child(dynamic(move || {
                             let (row, activity) = chat.get()?;
                             if activity.is_some()
                                 || matches!(filter.get(), Some(Filter::Project(_)))
                             {
-                                crate::agents::activity(live, &row, activity)
+                                crate::agents::activity(live, &row, activity, now)
+                                    .map(|badge| if stacked { badge.pl_4() } else { badge })
                             } else {
                                 None
                             }
@@ -188,7 +192,12 @@ pub fn rows(
                                 .min_h(scale(px(44.)))
                                 .px_4()
                                 .on_press(move || client.toggle(&toggle))
-                                .child(text(format!("More · {count}")).text_color(quiet)),
+                                .child(
+                                    text(format!("More · {count}"))
+                                        .text_size(SMALL)
+                                        .line_height(px(20.))
+                                        .text_color(quiet),
+                                ),
                         )
                     }
                     Some(Line::Session(i, compact, activity)) => {
@@ -204,17 +213,11 @@ pub fn rows(
                             let badge = if activity.is_some()
                                 || matches!(filter.get(), Some(Filter::Project(_)))
                             {
-                                crate::agents::activity(live, &row, activity)
+                                crate::agents::activity(live, &row, activity, now)
                             } else {
                                 None
                             };
-                            let content =
-                                session(row, label, compact, open, now, actions, badge.is_some());
-                            cell = cell
-                                .flex_row()
-                                .items_center()
-                                .child(content)
-                                .children(badge);
+                            cell = session(row, label, compact, open, now, actions, badge);
                         }
                     }
                     None => (),
@@ -227,10 +230,16 @@ pub fn rows(
     .estimated_item_size(scale(px(60.)))
     .content_padding_bottom(move || keyboard_height() + controls.get() + actions.height.get())
     .flex_1()
-    .test_id("home-list")
-    .on_scroll(move |event: &ScrollEvent| scrolled.set(event.offset.y > Points::ZERO));
+    .content_padding_top(px(4.))
+    .fading_edge_length(|| nsh_core::FadingEdge {
+        start: px(12.),
+        end: px(0.),
+    })
+    .test_id("home-list");
     view()
         .flex_1()
+        .pl(|| safe_area().left)
+        .pr(|| safe_area().right)
         .child(list)
         .child(actions.sheet())
         .child(crate::agents::sheet_for(None))
@@ -251,14 +260,16 @@ fn heading(
     button()
         .accessibility_label(name.clone())
         .on_press(toggle)
-        .min_h(scale(px(44.0)))
+        .min_h(px(44.))
+        .pt(px(14.))
         .px(px(16.0))
         .flex_row()
         .items_center()
-        .gap(scale(PART))
+        .gap(PART)
         .child(
             text(format!("{name} · {count}"))
                 .text_size(SMALL)
+                .line_height(px(20.))
                 .text_color(quiet),
         )
         .child(icon(arrow, 12. * font_scale(), quiet))
@@ -267,7 +278,7 @@ fn heading(
 fn bot(
     chat: Memo<Option<(ListRow, Option<rho_mobile_core::InboxActivity>)>>,
     open: impl Fn(ListRow) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     let name = move || {
         chat.with(|chat| {
             chat.as_ref()
@@ -286,27 +297,29 @@ fn bot(
         )
     };
     button()
-        .flex_1()
         .accessibility_label(move || Some(SharedString::from(name())))
         .on_press(move || {
             if let Some((row, _)) = chat.get_untracked() {
                 open(row)
             }
         })
-        .min_h(scale(px(60.0)))
+        .min_h(px(60.))
         .px(px(16.0))
         .flex_row()
         .items_center()
-        .gap(scale(SIBLING))
+        .gap(px(10.))
         .child(
             view()
-                .size(scale(px(48.0)))
+                .size(px(48.0))
+                .flex_shrink_0()
                 .child(crate::portrait::still(144, face)),
         )
         .child(
             text(name)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(BODY)
-                .text_color(TITLE)
+                .line_height(px(22.))
+                .text_color(ink)
                 .truncate()
                 .flex_1(),
         )
@@ -321,8 +334,8 @@ fn bot(
             },
             || {
                 view()
-                    .size(scale(SIBLING))
-                    .rounded(scale(PART))
+                    .size(SIBLING)
+                    .rounded(PART)
                     .bg(|| theme().ring)
                     .label("Unread")
             },
@@ -336,31 +349,33 @@ fn session(
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
     actions: moves::Actions,
-    has_agents: bool,
-) -> impl IntoElement {
+    badge: Option<nsh_base::ButtonElement>,
+) -> View {
+    let stacked = font_scale() > 1.3;
+    let has_agents = badge.is_some();
     let title = record.title.clone();
     let target = record.clone();
     let row = actions
         .row(&record)
-        .flex_1()
         .label(title.clone())
         .on_press(move || open(target.clone()))
         .px(px(16.0));
     let title = text(title)
         .text_size(BODY)
+        .line_height(px(22.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(TITLE)
+        .text_color(ink)
         .truncate();
-    let mark = session_mark(actions.live, &record);
+    let mark = row_mark(actions.live, &record, true);
     if compact {
         let mounted = std::time::SystemTime::now();
         let trailing = dynamic(move || {
             let Some(wakes) = record.wakes else {
-                return status(record.status.as_ref(), record.updated, now).into_element();
+                return home_status(record.status.as_ref(), record.updated, now).into_element();
             };
             let seconds = wakes - unix(now.get().max(mounted));
             if seconds <= 0 {
-                return status(record.status.as_ref(), record.updated, now).into_element();
+                return home_status(record.status.as_ref(), record.updated, now).into_element();
             }
             view()
                 .flex_row()
@@ -371,35 +386,52 @@ fn session(
                         .size(scale(SMALL))
                         .tint_color(quiet),
                 )
-                .child(text(remaining(seconds)).text_size(SMALL).text_color(quiet))
+                .child(
+                    text(remaining(seconds))
+                        .text_size(SMALL)
+                        .line_height(px(20.))
+                        .text_color(quiet),
+                )
                 .into_element()
         });
-        return row
-            .min_h(scale(px(44.0)))
+        let name = view()
             .flex_row()
             .items_center()
-            .gap(scale(SIBLING))
+            .gap(SIBLING)
             .children(mark.map(|badge| view().opacity(0.4).child(badge)))
-            .child(title.flex_1())
-            .child(trailing);
+            .child(title.flex_1());
+        let row = row.min_h(px(44.));
+        return if stacked {
+            row.child(name).child(trailing)
+        } else {
+            row.flex_row()
+                .items_center()
+                .gap(SIBLING)
+                .child(name.flex_1())
+                .child(trailing)
+        };
     }
     let request = record
         .status
         .as_ref()
         .filter(|mark| has_agents && matches!(mark.kind, MarkKind::NeedsYou | MarkKind::Asking));
     let machine = asset!("rows/laptop.svg");
-    row.min_h(scale(px(60.0)))
+    let project = !record.project_names.is_empty();
+    let badge_width = (has_agents && !stacked).then(|| signal(px(0.)));
+    let mut row = row
+        .min_h(px(60.))
+        .py(px(8.))
         .flex_col()
         .justify_center()
-        .gap(scale(PART))
+        .gap(px(2.))
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap(PART)
+                .gap(px(6.))
                 .children(record.pinned.then(|| {
                     image(asset!("rows/pin.svg"))
-                        .size(scale(BODY))
+                        .size(scale(SMALL))
                         .tint_color(|| theme().primary)
                 }))
                 .children(request.map(|mark| {
@@ -414,12 +446,14 @@ fn session(
             view()
                 .flex_row()
                 .items_center()
-                .gap(scale(SIBLING))
+                .gap(px(7.))
+                .pr(move || badge_width.map_or(px(0.), |width| width.get()))
                 .children(mark)
-                .children((!record.project_names.is_empty()).then(|| {
+                .children(project.then(|| {
                     text(record.project_names)
                         .max_w(relative(1. / 3.))
                         .text_size(SMALL)
+                        .line_height(px(20.))
                         .text_color(quiet)
                         .truncate()
                 }))
@@ -428,7 +462,8 @@ fn session(
                         .flex_1()
                         .flex_row()
                         .items_center()
-                        .gap(scale(PART))
+                        .gap(PART)
+                        .pl(if project { px(3.) } else { px(0.) })
                         .child(
                             image(machine)
                                 .flex_shrink_0()
@@ -439,19 +474,44 @@ fn session(
                             text(label)
                                 .flex_1()
                                 .text_size(SMALL)
+                                .line_height(px(20.))
                                 .text_color(quiet)
                                 .truncate(),
                         ),
                 )
                 .children(
-                    (!has_agents).then(|| status(record.status.as_ref(), record.updated, now)),
+                    (!stacked && !has_agents)
+                        .then(|| home_status(record.status.as_ref(), record.updated, now)),
                 ),
-        )
+        );
+    if let Some(badge) = badge {
+        let Some(width) = badge_width else {
+            return view().child(row).child(badge.pl_4());
+        };
+        // Only metadata gives up space. The transparent top of the target can span the title.
+        let target = view()
+            .absolute()
+            .right(px(0.))
+            .top(px(0.))
+            .bottom(px(0.))
+            .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+            .child(badge.flex_1().pt(px(22.) * font_scale() + px(2.)));
+        return view().child(row).child(target);
+    }
+    if stacked {
+        row = row.child(home_status(record.status.as_ref(), record.updated, now));
+    }
+    row
 }
 
 fn session_mark(live: Live, record: &ListRow) -> Option<impl IntoElement + use<>> {
+    row_mark(live, record, false)
+}
+
+fn row_mark(live: Live, record: &ListRow, home: bool) -> Option<impl IntoElement + use<>> {
     record.projects.first().map(|name| {
-        project_mark(
+        project_badge(
+            home,
             live,
             name,
             record
@@ -463,6 +523,15 @@ fn session_mark(live: Live, record: &ListRow) -> Option<impl IntoElement + use<>
 }
 
 pub(crate) fn project_mark(
+    live: Live,
+    name: &str,
+    project: Option<(&str, &str)>,
+) -> impl IntoElement + use<> {
+    project_badge(false, live, name, project)
+}
+
+fn project_badge(
+    home: bool,
     live: Live,
     name: &str,
     project: Option<(&str, &str)>,
@@ -481,20 +550,21 @@ pub(crate) fn project_mark(
     let name = name.to_owned();
     dynamic(move || {
         project_tile(
+            home,
             &name,
             art.get().map(|(w, h, rgba)| ImageSrc::rgba(w, h, rgba)),
         )
     })
 }
 
-fn project_tile(name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {
+fn project_tile(home: bool, name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {
     let tile = view()
         .size(scale(px(18.0)))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded(scale(PART))
-        .border(px(1.))
+        .border(if home { px(0.) } else { px(1.) })
         .border_color(|| theme().border);
     if let Some(src) = art {
         return tile.child(
@@ -518,36 +588,77 @@ fn project_tile(name: &str, art: Option<ImageSrc>) -> impl IntoElement + use<> {
     });
     let (light, dark) = PALETTE[(hash % 12) as usize];
     let color = AdaptiveColor::rgb(light, dark);
-    tile.bg(color.opacity(0.06))
+    let letters = text(letters)
+        .text_size(px(9.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color);
+    tile.bg(color.opacity(if home { 0.12 } else { 0.06 }))
         .border_color(color.opacity(0.2))
-        .child(
-            text(letters)
-                .text_size(px(9.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color),
-        )
+        .child(if home {
+            letters.line_height(px(12.))
+        } else {
+            letters
+        })
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum StatusPlace {
+    Standard,
+    Home,
+    Agents,
+}
+
 pub(crate) fn status(
     mark: Option<&Mark>,
     updated: i64,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement {
+    state(mark, updated, now, StatusPlace::Standard)
+}
+
+fn home_status(
+    mark: Option<&Mark>,
+    updated: i64,
+    now: Signal<std::time::SystemTime>,
+) -> impl IntoElement + use<> {
+    state(mark, updated, now, StatusPlace::Home)
+}
+
+pub(crate) fn state(
+    mark: Option<&Mark>,
+    updated: i64,
+    now: Signal<std::time::SystemTime>,
+    place: StatusPlace,
+) -> impl IntoElement + use<> {
     if let Some(mark) = mark.filter(|mark| mark.kind != MarkKind::Idle) {
-        return status_mark(mark.kind, mark.word.clone()).into_element();
+        return mark_view(mark.kind, mark.word.clone(), place).into_element();
     }
-    text(move || age(updated, now.get()))
+    let time = text(move || age(updated, now.get()))
         .text_size(SMALL)
-        .text_color(quiet)
-        .into_element()
+        .text_color(quiet);
+    if place != StatusPlace::Standard {
+        time.line_height(px(20.))
+    } else {
+        time
+    }
+    .into_element()
 }
 
 pub(crate) fn status_mark(kind: MarkKind, label: String) -> impl IntoElement {
+    mark_view(kind, label, StatusPlace::Standard)
+}
+
+fn mark_view(kind: MarkKind, label: String, place: StatusPlace) -> impl IntoElement {
     use MarkKind::*;
+    let home = place != StatusPlace::Standard;
     let (glyph, color) = match kind {
         Working | CiRunning => (Some(asset!("rows/circle-dashed.svg")), quiet()),
         Waiting | Queued => (Some(asset!("rows/hourglass.svg")), quiet()),
         NeedsYou | CantRestore => (Some(asset!("rows/info.svg")), WARNING),
-        Asking => (Some(asset!("rows/chat.svg")), theme().primary),
+        Asking => (
+            Some(asset!("rows/chat.svg")),
+            if home { WARNING } else { theme().primary },
+        ),
         Failed | CiFailing | Conflicts => (Some(asset!("icons/circle-x.svg")), removed()),
         Stopped | Closed => (Some(asset!("icons/circle-x.svg")), quiet()),
         Done | CiPassed | Merged | Ready => (Some(asset!("rows/circle-check.svg")), added()),
@@ -555,13 +666,19 @@ pub(crate) fn status_mark(kind: MarkKind, label: String) -> impl IntoElement {
         Watching | CiUnknown | Draft | Open => (Some(asset!("rows/info.svg")), quiet()),
         Idle => (None, quiet()),
     };
+    let glyph = glyph.filter(|_| place != StatusPlace::Agents);
+    let label = text(label).text_size(SMALL).text_color(color);
     view()
         .flex_row()
         .items_center()
-        .gap(scale(PART))
+        .gap(if home { PART } else { scale(PART) })
         .flex_shrink_0()
         .children(glyph.map(|asset| image(asset).size(scale(SMALL)).tint_color(color)))
-        .child(text(label).text_size(SMALL).text_color(color))
+        .child(if home {
+            label.line_height(px(20.))
+        } else {
+            label
+        })
 }
 
 pub(crate) fn minute_clock() -> Signal<std::time::SystemTime> {
@@ -623,33 +740,37 @@ pub(crate) fn failure_reason(failure: &ConnectionFailure) -> &'static str {
 pub fn connections(live: Live) -> impl IntoElement {
     dynamic(move || {
         live.machines().with(|machines| {
-            view().children(machines.iter().filter_map(|machine| {
-                use ConnectionState::*;
-                let name = &machine.saved.label;
-                let label = match &machine.state {
-                    Connected
-                        if live
-                            .unreadable_bots
-                            .with(|ids| ids.contains(&machine.saved.id)) =>
-                    {
-                        return Some(
-                            text(format!("Can't read bots on {name}."))
-                                .px_4()
-                                .text_color(crate::design::ink)
-                                .text_size(BODY)
-                                .into_element(),
-                        );
-                    }
-                    Connected | Suspended => return None,
-                    Connecting => format!("Connecting to {name}"),
-                    Reconnecting | Stalled => format!("Reconnecting to {name}"),
-                    ConnectionState::Failed { failure } => {
-                        let reason = failure_reason(failure);
-                        format!("{name} · {reason}")
-                    }
-                };
-                Some(offline_notice(label, live).into_element())
-            }))
+            view()
+                .pl(|| safe_area().left)
+                .pr(|| safe_area().right)
+                .children(machines.iter().filter_map(|machine| {
+                    use ConnectionState::*;
+                    let name = &machine.saved.label;
+                    let label = match &machine.state {
+                        Connected
+                            if live
+                                .unreadable_bots
+                                .with(|ids| ids.contains(&machine.saved.id)) =>
+                        {
+                            return Some(
+                                text(format!("Can't read bots on {name}."))
+                                    .px_4()
+                                    .text_color(crate::design::ink)
+                                    .text_size(BODY)
+                                    .line_height(px(22.))
+                                    .into_element(),
+                            );
+                        }
+                        Connected | Suspended => return None,
+                        Connecting => format!("Connecting to {name}"),
+                        Reconnecting | Stalled => format!("Reconnecting to {name}"),
+                        ConnectionState::Failed { failure } => {
+                            let reason = failure_reason(failure);
+                            format!("{name} · {reason}")
+                        }
+                    };
+                    Some(offline_notice(label, live).into_element())
+                }))
         })
     })
 }
@@ -667,7 +788,13 @@ fn offline_notice(label: String, live: Live) -> impl IntoElement {
                 .size(scale(px(16.)))
                 .tint_color(quiet),
         )
-        .child(text(label).text_size(SMALL).text_color(quiet).flex_1())
+        .child(
+            text(label)
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(quiet)
+                .flex_1(),
+        )
         .child(
             image(asset!("rows/rotate-cw.svg"))
                 .size(scale(px(18.)))

@@ -46,7 +46,8 @@ pub fn activity(
     live: Live,
     row: &ListRow,
     activity: Option<InboxActivity>,
-) -> Option<impl IntoElement + use<>> {
+    now: Signal<std::time::SystemTime>,
+) -> Option<nsh_base::ButtonElement> {
     let (a, request) = if let Some(a) = activity {
         let request = a
             .only_request
@@ -83,50 +84,57 @@ pub fn activity(
     let request = request.filter(|row| !row.heard_only);
     let browser = use_context::<Browser>().unwrap();
     let key = (row.machine.clone(), row.id.clone());
-    let label = if a.waiting == 1 {
-        "1 needs you".into()
+    let (label, word) = if a.waiting == 1 {
+        ("1 needs you".into(), Some("Needs you"))
     } else if a.waiting > 1 {
-        format!("{} need you", a.waiting)
+        (format!("{} need you", a.waiting), Some("Needs you"))
     } else if a.lost > 0 {
-        format!("{} lost", a.lost)
+        (format!("{} lost", a.lost), Some("Lost"))
     } else if a.failing > 0 {
-        format!("{} failing", a.failing)
+        (format!("{} failing", a.failing), Some("Failing"))
     } else if a.working > 0 {
-        format!("{} working", a.working)
-    } else if a.done > 0 {
-        format!("{} done", a.done)
-    } else if a.total > 0 {
-        format!("{}/{} merged", a.merged, a.total)
+        (format!("{} working", a.working), Some("Working"))
     } else {
-        return None;
+        ("Agents".into(), None)
     };
-    Some(
-        button()
-            .accessibility_label(label.clone())
-            .min_h(px(44.))
-            .pr_4()
-            .flex_row()
-            .items_center()
-            .gap(PART)
-            .on_press(move || {
-                dismiss_keyboard();
-                if let Some(row) = &request {
-                    browser.visit(row.clone())
-                } else {
-                    browser.present(key.clone())
-                }
-            })
-            .child(tree())
-            .child(
-                text(label)
-                    .text_color(if a.waiting > 0 {
-                        rows::WARNING
-                    } else {
-                        quiet()
-                    })
-                    .text_size(SMALL),
-            ),
-    )
+    let mut badge = button()
+        .accessibility_label(label)
+        .min_h(px(44.))
+        .min_w(px(44.))
+        .pr_4()
+        .flex_row()
+        .items_center()
+        .gap(PART)
+        .on_press(move || {
+            dismiss_keyboard();
+            if let Some(row) = &request {
+                browser.visit(row.clone())
+            } else {
+                browser.present(key.clone())
+            }
+        })
+        .child(
+            image(asset!("rows/agents.svg"))
+                .size(SMALL * font_scale())
+                .tint_color(quiet),
+        );
+    if let Some(word) = word {
+        badge = badge.child(text(word).text_size(SMALL).line_height(px(20.)).text_color(
+            if a.waiting > 0 {
+                rows::WARNING
+            } else {
+                quiet()
+            },
+        ));
+    } else {
+        badge = badge.child(rows::state(
+            row.status.as_ref(),
+            row.updated,
+            now,
+            rows::StatusPlace::Agents,
+        ));
+    }
+    Some(badge)
 }
 
 fn header_activity(agents: &AgentsListing) -> (usize, usize) {
@@ -438,6 +446,8 @@ mod tests {
         }
         let mut app = phone(&desk, None);
         app.wait_for("label:2 need you")?;
+        app.wait_for("text:Needs you")?;
+        assert!(!app.screen().matches("text:2 need you")?);
         app.wait_for("label:Pine")?;
         desk.hold(Answers::BotCalls);
         app.press("label:Pine")?;

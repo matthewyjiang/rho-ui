@@ -106,6 +106,8 @@ impl Pair {
     pub fn empty(self) -> impl IntoElement {
         view()
             .flex_1()
+            .pl(|| safe_area().left)
+            .pr(|| safe_area().right)
             .pb(move || safe_area().bottom)
             .child(panel(Step::Ready, true, move || self.show(None)))
     }
@@ -352,9 +354,16 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::eleme
         return body;
     }
     use nsh_core::element::ImageSrc;
-    let (title, glyph) = if empty {
-        ("Pair a machine", ImageSrc::from(asset!("icons/plus.svg")))
-    } else if os() != Os::Ios {
+    if empty {
+        return body.child(
+            design::main_button(
+                "Pair a machine".into(),
+                Some(ImageSrc::from(asset!("icons/plus.svg"))),
+            )
+            .on_press(press),
+        );
+    }
+    let (title, glyph) = if os() != Os::Ios {
         ("Paste code", ImageSrc::from(asset!("icons/clip.svg")))
     } else {
         (

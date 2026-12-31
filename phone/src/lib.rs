@@ -470,7 +470,6 @@ fn home(
     filter: Signal<Option<search::Filter>>,
 ) -> impl IntoElement {
     let controls_height = signal(Points::ZERO);
-    let scrolled = signal(false);
     let live = use_context::<live::Live>().unwrap();
     effect(move || live.client.get().search(&query.get()));
     effect(move || {
@@ -481,41 +480,34 @@ fn home(
     });
     view()
         .flex_1()
-        .bg(design::chrome)
+        .bg(|| theme().background)
         .pt(|| safe_area().top)
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .min_h(px(52.))
-                .border_b_1()
-                .border_color(move || {
-                    if scrolled.get() {
-                        theme().border
-                    } else {
-                        design::chrome()
-                    }
-                })
+                .min_h(composer::header_height)
                 .pl(|| safe_area().left + px(16.))
-                .pr(|| safe_area().right + px(12.))
+                .pr(|| safe_area().right + px(4.))
                 .gap(SIBLING)
                 .child(icon(Icon::Mark, 24., || theme().primary))
                 .child(
                     text("Rho")
                         .flex_1()
                         .text_size(px(22.))
+                        .line_height(px(28.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(ink),
                 )
                 .child(
                     button()
                         .accessibility_label("Settings")
-                        .size(px(48.))
+                        .size(px(44.))
                         .items_center()
                         .justify_center()
                         .active(|s| s.opacity(0.65))
                         .on_press(settings)
-                        .child(icon(Icon::Settings, 22., ink)),
+                        .child(icon(Icon::Settings, 20., design::quiet)),
                 ),
         )
         .child(rows::connections(live))
@@ -527,7 +519,7 @@ fn home(
             .otherwise(move || {
                 view()
                     .flex_1()
-                    .child(rows::rows(query, filter, open, controls_height, scrolled))
+                    .child(rows::rows(query, filter, open, controls_height))
                     .child(search::controls(query, filter, new, controls_height))
             }),
         )

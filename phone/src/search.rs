@@ -3,7 +3,7 @@
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chrome, icon, ink, quiet};
+use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, icon, ink, on_primary, quiet};
 use crate::live::Live;
 #[derive(Clone, PartialEq)]
 pub enum Filter {
@@ -18,7 +18,11 @@ impl Filter {
     }
 }
 
-const HEIGHT: Points = px(54.0);
+const HEIGHT: Points = px(48.0);
+
+fn field_height() -> Points {
+    HEIGHT.max(px(22.) * font_scale() + px(26.))
+}
 
 pub fn controls(
     query: Signal<String>,
@@ -35,84 +39,91 @@ pub fn controls(
         .right(px(0.0))
         .bottom(keyboard_height)
         .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height))
-        .px_4()
-        .pt(px(31.0))
-        .pb(|| {
-            if keyboard_height() > px(0.0) {
-                GROUP
-            } else {
-                safe_area().bottom + px(19.0)
-            }
-        })
-        .bg_linear(deg(180.0))
-        .gradient_from(|| chrome().opacity(0.0))
-        .gradient_via(|| chrome().opacity(0.91))
-        .gradient_to(chrome)
         .child(
-            when(
-                move || searching.get(),
-                move || editor(query, filter, searching, showing),
-            )
-            .otherwise(move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(GROUP)
-                    .child(
-                        card()
-                            .flex_1()
+            view()
+                .h(px(24.))
+                .bg_linear(deg(180.))
+                .gradient_from(|| theme().background.opacity(0.))
+                .gradient_to(|| theme().background),
+        )
+        .child(
+            view()
+                .bg(|| theme().background)
+                .pl(|| safe_area().left + GROUP)
+                .pr(|| safe_area().right + GROUP)
+                .pb(|| {
+                    if keyboard_height() > px(0.) {
+                        px(10.)
+                    } else {
+                        safe_area().bottom
+                    }
+                })
+                .child(
+                    when(
+                        move || searching.get(),
+                        move || editor(query, filter, searching, showing),
+                    )
+                    .otherwise(move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(SIBLING)
+                            .child(
+                                card()
+                                    .flex_1()
+                                    .child(
+                                        button()
+                                            .accessibility_label("Search")
+                                            .flex_1()
+                                            .min_h(field_height)
+                                            .flex_row()
+                                            .items_center()
+                                            .pl(px(14.))
+                                            .gap(GROUP)
+                                            .active(|s| s.opacity(0.7))
+                                            .on_press(move || searching.set(true))
+                                            .child(icon(Icon::Search, 20.0, quiet))
+                                            .child(
+                                                text(move || {
+                                                    SharedString::from(
+                                                        filter
+                                                            .get()
+                                                            .map(Filter::label)
+                                                            .unwrap_or_else(|| "Search".into()),
+                                                    )
+                                                })
+                                                .flex_1()
+                                                .text_size(BODY)
+                                                .line_height(px(22.))
+                                                .truncate()
+                                                .text_color(move || {
+                                                    if filter.get().is_some() {
+                                                        ink()
+                                                    } else {
+                                                        quiet()
+                                                    }
+                                                }),
+                                            ),
+                                    )
+                                    .child(when(
+                                        move || filter.get().is_some(),
+                                        move || clear("Clear filter", move || filter.set(None)),
+                                    )),
+                            )
                             .child(
                                 button()
-                                    .accessibility_label("Search")
-                                    .flex_1()
-                                    .min_h(HEIGHT)
-                                    .flex_row()
+                                    .accessibility_label("New session")
+                                    .size(HEIGHT)
+                                    .rounded(HEIGHT * 0.5)
+                                    .bg(|| theme().primary)
                                     .items_center()
-                                    .pl_4()
-                                    .gap_2()
+                                    .justify_center()
                                     .active(|s| s.opacity(0.7))
-                                    .on_press(move || searching.set(true))
-                                    .child(icon(Icon::Search, 20.0, quiet))
-                                    .child(
-                                        text(move || {
-                                            SharedString::from(
-                                                filter
-                                                    .get()
-                                                    .map(Filter::label)
-                                                    .unwrap_or_else(|| "Search".into()),
-                                            )
-                                        })
-                                        .flex_1()
-                                        .text_size(BODY)
-                                        .text_color(
-                                            move || {
-                                                if filter.get().is_some() {
-                                                    ink()
-                                                } else {
-                                                    quiet()
-                                                }
-                                            },
-                                        ),
-                                    ),
+                                    .on_press(new)
+                                    .child(icon(Icon::Edit, 22., on_primary)),
                             )
-                            .child(when(
-                                move || filter.get().is_some(),
-                                move || clear("Clear filter", move || filter.set(None)),
-                            )),
-                    )
-                    .child(
-                        card().child(
-                            button()
-                                .accessibility_label("New session")
-                                .size(HEIGHT)
-                                .items_center()
-                                .justify_center()
-                                .active(|s| s.opacity(0.7))
-                                .on_press(new)
-                                .child(icon(Icon::Edit, 24.0, || theme().primary)),
-                        ),
-                    )
-            }),
+                    }),
+                ),
         )
         .child(crate::panel(showing, "Filter", choices(filter, showing)))
 }
@@ -121,23 +132,14 @@ fn card() -> View {
     view()
         .flex_row()
         .items_center()
-        .rounded(px(19.0))
-        .shadow_md()
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| {
-            if dark() {
-                theme().muted
-            } else {
-                theme().background
-            }
-        })
+        .rounded(px(24.))
+        .bg(chat_fill)
 }
 
 fn clear(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
     button()
         .accessibility_label(label)
-        .size(px(46.0))
+        .size(px(44.))
         .items_center()
         .justify_center()
         .active(|s| s.opacity(0.7))
@@ -156,14 +158,22 @@ fn editor(
     showing: Signal<bool>,
 ) -> impl IntoElement {
     let field = element_ref();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
+    let line = computed(|| {
+        let font = format!("{}px system-ui", BODY.0 * font_scale());
+        nsh_core::element::text_metrics(&font, "Search").height
+    });
+    let stacked = font_scale() > 1.3;
+    let layout = if stacked {
+        view()
+    } else {
+        view().flex_row().items_center()
+    };
+    let search = card().flex_col();
+    let search = if stacked { search } else { search.flex_1() };
+    layout
+        .gap(SIBLING)
         .child(
-            card()
-                .flex_1()
-                .flex_col()
+            search
                 .child(when(
                     move || filter.get().is_some(),
                     move || {
@@ -171,7 +181,7 @@ fn editor(
                             .w_full()
                             .flex_row()
                             .items_center()
-                            .pl_4()
+                            .pl(px(14.))
                             .child(
                                 text(move || {
                                     SharedString::from(
@@ -180,6 +190,8 @@ fn editor(
                                 })
                                 .flex_1()
                                 .text_size(SMALL)
+                                .line_height(px(20.))
+                                .truncate()
                                 .text_color(ink),
                             )
                             .child(clear("Clear filter", move || filter.set(None)))
@@ -191,8 +203,8 @@ fn editor(
                         .flex_row()
                         .items_center()
                         .pl(px(14.0))
-                        .gap(SIBLING)
-                        .child(icon(Icon::Search, 19.0, quiet))
+                        .gap(GROUP)
+                        .child(icon(Icon::Search, 20.0, quiet))
                         .child(
                             input()
                                 .element_ref(&field)
@@ -207,7 +219,9 @@ fn editor(
                                 .placeholder_color(|| color(quiet()))
                                 .caret_color(|| color(theme().primary))
                                 .flex_1()
-                                .h(|| HEIGHT.max(BODY * font_scale() + GROUP))
+                                .min_w(px(0.))
+                                .h(field_height)
+                                .py(move || (field_height() - line.get()).max(px(0.)) * 0.5)
                                 .text_size(BODY)
                                 .text_color(ink),
                         )
@@ -224,42 +238,48 @@ fn editor(
                 ),
         )
         .child(
-            card().child(
-                button()
-                    .accessibility_label("Filter")
-                    .size(HEIGHT)
-                    .items_center()
-                    .justify_center()
-                    .active(|s| s.opacity(0.7))
-                    .on_press(move || {
-                        field.blur();
-                        showing.set(true);
-                    })
-                    .child(
-                        image(asset!("search/list-filter.svg"))
-                            .size(px(22.0))
-                            .tint_color(|| theme().primary),
-                    ),
-            ),
-        )
-        .child(
-            button()
-                .accessibility_label("Cancel")
-                .min_h(HEIGHT)
-                .min_w(px(44.0))
-                .justify_center()
-                .px(SIBLING)
-                .active(|s| s.opacity(0.7))
-                .on_press(move || {
-                    query.set(String::new());
-                    field.blur();
-                    searching.set(false);
-                })
+            view()
+                .flex_row()
+                .items_center()
+                .gap(SIBLING)
                 .child(
-                    text("Cancel")
-                        .text_size(BODY)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().primary),
+                    button()
+                        .accessibility_label("Filter")
+                        .size(HEIGHT)
+                        .rounded(HEIGHT * 0.5)
+                        .bg(chat_fill)
+                        .items_center()
+                        .justify_center()
+                        .active(|s| s.opacity(0.7))
+                        .on_press(move || {
+                            field.blur();
+                            showing.set(true);
+                        })
+                        .child(
+                            image(asset!("search/list-filter.svg"))
+                                .size(px(20.))
+                                .tint_color(ink),
+                        ),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Cancel")
+                        .min_h(HEIGHT)
+                        .min_w(px(44.0))
+                        .justify_center()
+                        .active(|s| s.opacity(0.7))
+                        .on_press(move || {
+                            query.set(String::new());
+                            field.blur();
+                            searching.set(false);
+                        })
+                        .child(
+                            text("Cancel")
+                                .line_height(px(22.))
+                                .text_size(BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ink),
+                        ),
                 ),
         )
 }
