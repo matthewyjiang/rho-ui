@@ -106,8 +106,8 @@ impl ProviderLimit {
         self.section.refreshable
     }
 
-    /// Only on explicit user action: the daemon may contact a provider or
-    /// run its installed CLI. Replace just this row, removing it on `None`.
+    /// Only for someone looking at limits: the daemon may contact a provider
+    /// or run its installed CLI. Replace just this row, removing it on `None`.
     ///
     /// # Errors
     /// Fails if refreshing is unavailable or the answer doesn't match.

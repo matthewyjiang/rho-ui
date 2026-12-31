@@ -163,7 +163,8 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             }
         })
         .collect::<Vec<_>>();
-    let series = s.rows.iter().filter(|r| r.sum.complete(metric));
+    // A partial series is drawn as far as it is known: its amounts say so.
+    let series = (s.rows.iter()).filter(|r| r.sum.amount(metric).missing < r.sum.requests);
     let peak = series
         .clone()
         .flat_map(|r| r.points)
@@ -172,7 +173,12 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
     let Some(peak) = peak else {
         return div();
     };
-    let max = display(peak.max(1));
+    // Ticks a cent or a token apart at least, also when all was free.
+    let least = match metric {
+        Metric::Cost => 40_000,
+        Metric::Tokens => 4,
+    };
+    let max = display(peak.max(least));
     let scale = 10f64.powf(max.log10().floor());
     let step = [0.25, 0.5, 1., 2., 2.5]
         .into_iter()
@@ -192,13 +198,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         .y_padding(0., 0.)
         .y_axis(true)
         .y_tick_count(5)
-        .y_tick_format(move |n| {
-            if metric == Metric::Cost && step < 10_000. {
-                format!("${:.6}", n / 1e6)
-            } else {
-                compact(n, metric)
-            }
-        })
+        .y_tick_format(move |n| compact(n, metric))
         .tooltip_value(move |_, _, n| compact(n, metric).into());
     for row in series {
         let color = color(row.provider.id, cx);

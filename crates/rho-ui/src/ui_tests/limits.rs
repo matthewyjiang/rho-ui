@@ -63,6 +63,11 @@ fn two_machines() -> (Harness, FakeDaemon, LimitsSection) {
     (ui, remote, codex)
 }
 
+/// Waits for the readings the page asked for as it opened.
+fn wait_for_readings(ui: &mut Harness) {
+    ui.wait_until("new readings", |w, _, _| is_usable(w, "limits-refresh"));
+}
+
 /// Collapsed meters must not collapse the underlying refreshes. A slow
 /// reply can split a match but never change the filter or authorize a sibling.
 #[test]
@@ -91,6 +96,7 @@ fn compare_and_refresh_selection() {
         is_usable(w, "limits-local-0-match")
     });
     assert_eq!(ui.label("limits-workstation-0-0"), None);
+    wait_for_readings(&mut ui);
     ui.shot("all");
     ui.click("limits-local-0-match");
     ui.wait_until("both sources", |w, _, _| {
@@ -108,8 +114,9 @@ fn compare_and_refresh_selection() {
     ui.shot("narrow");
     let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
     let refresh = LimitsReadParams::refresh(LimitsScope::Stored, codex.id.clone());
-    assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
-    assert_eq!(remote.limits_reads(), std::slice::from_ref(&snapshot));
+    let opened = [snapshot, refresh.clone()];
+    assert_eq!(ui.fake().limits_reads(), opened);
+    assert_eq!(remote.limits_reads(), opened);
     ui.fake().answer_limits(vec![codex.clone()]);
     codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(0.2);
     remote.answer_limits(vec![codex.clone()]);
@@ -144,11 +151,8 @@ fn compare_and_refresh_selection() {
         ui.label("limits-local-1-0").as_deref(),
         Some("Weekly: 0% left")
     );
-    assert_eq!(
-        ui.fake().limits_reads(),
-        [snapshot.clone(), refresh.clone()]
-    );
-    assert_eq!(remote.limits_reads(), [snapshot, refresh.clone(), refresh]);
+    assert_eq!(ui.fake().limits_reads()[2..], [refresh.clone()]);
+    assert_eq!(remote.limits_reads()[2..], [refresh.clone(), refresh]);
     remote.answer_limits(Vec::new());
     remote.restart();
     ui.wait_until("machine empty after restart", |w, _, _| {
@@ -247,6 +251,7 @@ fn sign_out_on_the_same_connection() {
         .answer_limits(vec![section("codex", "Codex", Some(80.))]);
     ui.click("open-limits");
     ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    wait_for_readings(&mut ui);
     ui.fake().hold(Answers::Limits);
     ui.click("limits-refresh");
     ui.wait_for_daemon("pending refresh", |f| f.waiting(Answers::Limits) == 1);
@@ -278,6 +283,7 @@ fn late_refresh_after_leaving() {
     ui.fake().answer_limits(vec![row]);
     ui.click("open-limits");
     ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    wait_for_readings(&mut ui);
     ui.fake().hold(Answers::Limits);
     ui.click("limits-refresh");
     ui.wait_for_daemon("refresh sent", |f| f.waiting(Answers::Limits) == 1);
@@ -382,6 +388,7 @@ mod subscriptions {
         ui.wait_until("only local windows", |w, _, _| {
             is_visible(w, "limits-local-0-summary-6") && !is_visible(w, "limits-Studio-0-summary-4")
         });
+        wait_for_readings(&mut ui);
         // All is well with it, so only its numbers show, and that one of
         // them isn't of every account.
         assert_eq!(ui.label("source-limits-local-0"), None);
@@ -413,8 +420,9 @@ mod subscriptions {
         ui.act(|w, cx| w.hover("limits-local-0-summary-0", cx));
         ui.shot("narrow");
         let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
+        let refresh = LimitsReadParams::refresh(LimitsScope::Stored, monitor_id);
         for f in [ui.fake(), &remote] {
-            assert_eq!(f.limits_reads(), std::slice::from_ref(&snapshot));
+            assert_eq!(f.limits_reads(), [snapshot.clone(), refresh.clone()]);
         }
         let mut next = monitor([0, 0], [1, 0]);
         let sample = next.sample.as_mut().expect("sample");
@@ -455,11 +463,8 @@ mod subscriptions {
         ui.shot("partial");
         assert_eq!(
             ui.fake().limits_reads(),
-            [
-                snapshot.clone(),
-                LimitsReadParams::refresh(LimitsScope::Stored, monitor_id)
-            ]
+            [snapshot.clone(), refresh.clone(), refresh.clone()]
         );
-        assert_eq!(remote.limits_reads(), [snapshot]);
+        assert_eq!(remote.limits_reads(), [snapshot, refresh]);
     }
 }

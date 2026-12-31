@@ -124,7 +124,7 @@ pub struct Activity {
 
 impl Activity {
     /// A known subtotal can include incomplete estimates. Inspect [`Self::complete`]
-    /// before comparing it with other providers or charting a series.
+    /// before comparing it with other providers.
     pub fn amount(self, metric: Metric) -> Count {
         match metric {
             Metric::Cost => Count {

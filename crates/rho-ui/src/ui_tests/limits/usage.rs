@@ -157,10 +157,14 @@ fn compare_then_filter() {
     ui.wait_until("back", |w, _, _| is_visible(w, "session-title"));
     assert_eq!(ui.session().id().as_str(), "guide");
     assert_eq!(ui.composer_text(), "Check the changelog before we publish.");
+    let codex = LimitsSectionId::new("codex".into());
     for daemon in [ui.fake(), &remote] {
         assert_eq!(
             daemon.limits_reads(),
-            [LimitsReadParams::snapshot(LimitsScope::Stored)]
+            [
+                LimitsReadParams::snapshot(LimitsScope::Stored),
+                LimitsReadParams::refresh(LimitsScope::Stored, codex.clone()),
+            ]
         );
     }
 }
@@ -216,6 +220,36 @@ fn one_read_per_home_and_range() {
     ui.wait_for_label("usage-total", "$56.60");
     assert!(remote.usage_reads().is_empty(), "no alias fallback");
     ui.act(|w, _| assert!(is_visible(w, "usage-partial")));
+}
+
+/// Requests without a price or a count take nothing else off the chart, and
+/// a provider that cost nothing doesn't set its scale.
+#[test]
+fn a_partial_series_is_drawn() {
+    let (mut ui, _remote) = open("usage-partial", 1);
+    let mut report = week(0);
+    for series in &mut report.providers {
+        for point in &mut series.buckets {
+            point.requests += 3;
+            point.cost.unpriced_requests = 3;
+            point.total.missing_requests = 3;
+        }
+    }
+    let mut free = UsageSeries::empty(UsageProvider::Ollama, 7);
+    free.sessions.distinct = 1;
+    free.buckets[2].requests = 1;
+    free.buckets[2].cost.local_requests = 1;
+    report.providers.push(free);
+    ui.fake().answer_usage(Some(report));
+    ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
+    tab(&mut ui, "monitor", 1);
+    capture(&mut ui, "$89.20", "cost");
+    choose(&mut ui, "usage-metric", 1);
+    capture(&mut ui, "39.0M", "tokens");
+    choose(&mut ui, "usage-metric", 0);
+    ui.click("usage-provider");
+    click_menu_item(&mut ui, "Ollama");
+    capture(&mut ui, "$0.00", "free");
 }
 
 /// Unpriced attempts aren't free, and clock drift or connection loss removes a home.

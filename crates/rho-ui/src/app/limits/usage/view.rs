@@ -351,9 +351,6 @@ fn details(s: &Selection<'_>, metric: Metric, cx: &Context<'_, RhoApp>) -> Div {
     } else if t.tokens.missing > 0 {
         facts.push(counted(t.tokens.missing, "missing total"));
     }
-    if !s.total.complete(metric) {
-        facts.push("Incomplete series omitted from chart".to_owned());
-    }
     v_flex()
         .gap_2()
         .child(

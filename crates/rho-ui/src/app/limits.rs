@@ -180,8 +180,20 @@ impl RhoApp {
                     let Some(state) = this.current_reading(&request, cx) else {
                         return;
                     };
+                    // What was last read shows at once; opening the page asks
+                    // each provider for what is left now.
                     *state = match result {
-                        Ok(rows) => State::Ready(rows.into_iter().map(Source::new).collect()),
+                        Ok(rows) => State::Ready(
+                            rows.into_iter()
+                                .map(|row| {
+                                    let mut source = Source::new(row);
+                                    if source.row.can_refresh() {
+                                        source.start_refresh(&request, cx);
+                                    }
+                                    source
+                                })
+                                .collect(),
+                        ),
                         Err(error) => State::Failed(error),
                     };
                     cx.notify();
