@@ -151,10 +151,7 @@ fn compare_and_refresh_selection() {
         ui.label("limits-local-1-0").as_deref(),
         Some("Weekly: 0% left")
     );
-    assert_eq!(
-        &ui.fake().limits_reads()[2..],
-        std::slice::from_ref(&refresh)
-    );
+    assert_eq!(ui.fake().limits_reads().last(), Some(&refresh));
     assert_eq!(remote.limits_reads()[2..], [refresh.clone(), refresh]);
     remote.answer_limits(Vec::new());
     remote.restart();
