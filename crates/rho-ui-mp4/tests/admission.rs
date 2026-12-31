@@ -1,6 +1,10 @@
 //! File admission only: no player or resolver receives these bytes.
 
-use rho_ui_mp4::accepts;
+use rho_ui_mp4::admit;
+
+fn accepts(bytes: &[u8]) -> bool {
+    admit(bytes).is_some()
+}
 
 const BARS: &[u8] = include_bytes!("../../rho-ui-media/tests/bars.mp4");
 
@@ -78,4 +82,53 @@ fn bounds_the_declared_movie_duration_and_input_bytes() {
     assert!(accepts(&clip));
     clip.extend(b"\0\0\0\x08free");
     assert!(!accepts(&clip));
+}
+
+/// Phone clips can be stored sideways. A bad layout hint must not change admission.
+#[test]
+fn display_shape_follows_the_video_track() {
+    let shape = |version: u8, matrix: [i32; 4], width: i32, height: i32| {
+        let mut bytes = BARS.to_vec();
+        let header = at(&bytes, b"tkhd") + 4;
+        bytes[header] = version;
+        let mut start = header + 40;
+        if version == 1 {
+            for tag in [b"moov", b"trak", b"tkhd"] {
+                let end = at(&bytes, tag);
+                let size = &mut bytes[end - 4..end];
+                let len = u32::from_be_bytes(size[..].try_into().unwrap());
+                size.copy_from_slice(&(len + 12).to_be_bytes());
+            }
+            bytes.splice(start..start, [0; 12]);
+            start += 12;
+        }
+        let [a, b, c, d] = matrix;
+        for (index, value) in [
+            (0, a),
+            (1, b),
+            (3, c),
+            (4, d),
+            (6, height),
+            (7, width),
+            (9, width),
+            (10, height),
+        ] {
+            let at = start + index * 4;
+            bytes[at..at + 4].copy_from_slice(&(value << 16).to_be_bytes());
+        }
+        admit(&bytes).expect("the same local tracks").aspect
+    };
+    let upright = [1, 0, 0, 1];
+    for version in [0, 1] {
+        assert_eq!(shape(version, upright, 1920, 1080), Some(16. / 9.));
+        assert_eq!(shape(version, upright, 1080, 1920), Some(9. / 16.));
+        for rotation in [[0, 1, -1, 0], [0, -1, 1, 0]] {
+            assert_eq!(shape(version, rotation, 1920, 1080), Some(9. / 16.));
+        }
+    }
+    assert_eq!(shape(0, [1, 1, 0, 1], 640, 480), None);
+    assert_eq!(shape(2, upright, 640, 480), None);
+    for (w, h) in [(0, 720), (1280, 0), (16384, 16384), (1, 1920)] {
+        assert_eq!(shape(1, upright, w, h), None);
+    }
 }

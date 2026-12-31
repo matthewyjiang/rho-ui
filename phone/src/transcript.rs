@@ -475,7 +475,7 @@ fn messages(
                     }
                     Item::Chat(row) => {
                         if matches!(row, BotChatRow::Person { .. } | BotChatRow::Post { .. }) {
-                            provide_context(video::Bubble);
+                            provide_context(video::Bubble(signal(false)));
                             provide_context(
                                 markdown_parts()
                                     .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),

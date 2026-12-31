@@ -73,6 +73,9 @@ impl MarkdownPlugin for Fence {
         let raw = node.text.clone();
         let player = use_context::<Player>()?;
         let Viewport(height) = use_context::<Viewport>()?;
+        if let Some(Bubble(wide)) = use_context::<Bubble>() {
+            wide.set(true);
+        }
         Some(dynamic(move || {
             offer(player, height, raw.clone(), name.clone())
         }))
@@ -82,7 +85,7 @@ impl MarkdownPlugin for Fence {
 #[derive(Clone, Copy)]
 pub(super) struct Viewport(pub Signal<Points>);
 #[derive(Clone, Copy)]
-pub(super) struct Bubble;
+pub(crate) struct Bubble(pub Signal<bool>);
 
 enum Action {
     Play,
@@ -104,7 +107,7 @@ fn row(name: &str, action: Action, press: impl Fn() + 'static) -> impl IntoEleme
         .justify_center()
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(12.))
+        .when(!matches!(action, Action::Close), |v| v.rounded(px(12.)))
         .bg(move || {
             if bubble {
                 nsh_base::theme().background
@@ -184,13 +187,16 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
                                 .child(text(*reason).text_color(quiet))
                                 .into_element()
                         }
-                        Some(Ok(file)) => view()
+                        Some(Ok(clip)) => view()
+                            .rounded(px(12.))
+                            .overflow_hidden()
                             .child(row(&name, Action::Close, close))
                             .child(
-                                video(file.path().to_string_lossy().into_owned())
+                                video(clip.file.path().to_string_lossy().into_owned())
                                     .controls(true)
                                     .w_full()
-                                    .aspect_ratio(16. / 9.)
+                                    .min_w(relative(1.))
+                                    .aspect_ratio(clip.aspect)
                                     .max_h(move || height.get())
                                     .on_error(move |_: &str| {
                                         state.set(Some(Err("Couldn’t play video.")))
@@ -212,7 +218,12 @@ fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> i
     })
 }
 
-async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, Failure> {
+struct Clip {
+    file: NamedTempFile,
+    aspect: f32,
+}
+
+async fn fetch(open: Open, raw: String) -> Result<Clip, Failure> {
     let (machine, session) = open.target.get_untracked();
     let client = open.client.get_untracked();
     let limit = u64::try_from(rho_ui_mp4::INPUT_LIMIT).expect("48 MiB fits u64");
@@ -234,8 +245,13 @@ async fn fetch(open: Open, raw: String) -> Result<NamedTempFile, Failure> {
     let (send, receive) = tokio::sync::oneshot::channel();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let result = if rho_ui_mp4::accepts(&bytes) {
-            store(&root, &bytes, || send.is_closed()).map_err(|_| unavailable())
+        let result = if let Some(video) = rho_ui_mp4::admit(&bytes) {
+            store(&root, &bytes, || send.is_closed())
+                .map(|file| Clip {
+                    file,
+                    aspect: video.aspect.unwrap_or(16. / 9.),
+                })
+                .map_err(|_| unavailable())
         } else {
             Err(Failure::Refused(
                 "Unsupported video. Use H.264 MP4 up to 30 seconds.",

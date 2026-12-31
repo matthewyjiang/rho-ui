@@ -26,14 +26,20 @@ pub fn self_contained(entry: &[u8]) -> bool {
     entry == 1_u32.to_be_bytes()
 }
 
+/// Display metadata for an admitted video. It does not decide admission.
+#[derive(Debug)]
+pub struct Video {
+    /// Width divided by height after rotation, if the track header is usable.
+    pub aspect: Option<f32>,
+}
+
 /// Unlike desktop's packet decoder, a phone player sees the entire file.
 /// Check every track, including alternate audio. This checks the container,
 /// not whether the platform can decode the samples.
-pub fn accepts(bytes: &[u8]) -> bool {
-    bytes.len() <= INPUT_LIMIT && movie(bytes).is_some()
-}
-
-fn movie(mut bytes: &[u8]) -> Option<()> {
+pub fn admit(mut bytes: &[u8]) -> Option<Video> {
+    if bytes.len() > INPUT_LIMIT {
+        return None;
+    }
     let (b"ftyp", brands) = next_box(&mut bytes)? else {
         return None;
     };
@@ -45,7 +51,7 @@ fn movie(mut bytes: &[u8]) -> Option<()> {
     }
     let [mut movie, data] = children(bytes, [b"moov", b"mdat"], &[b"free", b"skip"])?;
     let mut header = false;
-    let mut video = false;
+    let mut video = None;
     while !movie.is_empty() {
         match next_box(&mut movie)? {
             (b"mvhd", body) if !header => {
@@ -60,14 +66,11 @@ fn movie(mut bytes: &[u8]) -> Option<()> {
                 }
                 header = true;
             }
-            (b"trak", track) => {
-                if picture(track)? {
-                    if video {
-                        return None;
-                    }
-                    video = true;
-                }
-            }
+            (b"trak", track) => match check_track(track)? {
+                Track::Picture(track_header) if video.is_none() => video = Some(track_header),
+                Track::Picture(_) => return None,
+                Track::Sound => {}
+            },
             (b"udta", tags) => {
                 let [meta] = children(tags, [b"meta"], &[])?;
                 let [_, tags] = children(meta.strip_prefix(&[0; 4])?, [b"hdlr", b"ilst"], &[])?;
@@ -77,11 +80,21 @@ fn movie(mut bytes: &[u8]) -> Option<()> {
             _ => return None,
         }
     }
-    (header && video && !data.is_empty()).then_some(())
+    if !header || data.is_empty() {
+        return None;
+    }
+    Some(Video {
+        aspect: display_aspect(video?),
+    })
 }
 
-fn picture(track: &[u8]) -> Option<bool> {
-    let [_, media] = children(track, [b"tkhd", b"mdia"], &[b"edts"])?;
+enum Track<'a> {
+    Picture(&'a [u8]),
+    Sound,
+}
+
+fn check_track(track: &[u8]) -> Option<Track<'_>> {
+    let [header, media] = children(track, [b"tkhd", b"mdia"], &[b"edts"])?;
     let [_, handler, info] = children(media, [b"mdhd", b"hdlr", b"minf"], &[])?;
     let [directory, table] = children(info, [b"dinf", b"stbl"], &[b"vmhd", b"smhd"])?;
     let [refs] = children(directory, [b"dref"], &[])?;
@@ -102,11 +115,11 @@ fn picture(track: &[u8]) -> Option<bool> {
     match (handler.get(8..12)?, codec) {
         (b"vide", b"avc1") => {
             children(entry.get(78..)?, [b"avcC"], &[b"btrt", b"pasp", b"colr"])?;
-            Some(true)
+            Some(Track::Picture(header))
         }
         (b"soun", b"mp4a") => {
             children(entry.get(28..)?, [b"esds"], &[b"btrt"])?;
-            Some(false)
+            Some(Track::Sound)
         }
         _ => None,
     }
@@ -143,4 +156,40 @@ fn children<'a, const N: usize>(
         *slot = body?;
     }
     Some(result)
+}
+
+// tkhd uses a 3×3 transform followed by 16.16 display dimensions.
+// A translation moves the origin, not the displayed width or height.
+fn display_aspect(header: &[u8]) -> Option<f32> {
+    const ONE: i32 = 1 << 16;
+    const NEG: i32 = -ONE;
+    let start = match header.first()? {
+        0 => 40,
+        1 => 52,
+        _ => return None,
+    };
+    let (words, []) = header.get(start..)?.as_chunks::<4>() else {
+        return None;
+    };
+    let words: [[u8; 4]; 11] = words.try_into().ok()?;
+    let [a, b, perspective_x, c, d, perspective_y, _, _, scale, width, height] =
+        words.map(i32::from_be_bytes);
+    if (perspective_x, perspective_y, scale) != (0, 0, 1 << 30) {
+        return None;
+    }
+    let (width, height) = match (a, b, c, d) {
+        (ONE, 0, 0, ONE) | (NEG, 0, 0, NEG) => (width, height),
+        (0, ONE, NEG, 0) | (0, NEG, ONE, 0) => (height, width),
+        _ => return None,
+    };
+    // Keep layout hints within an 8K frame and four-to-one panorama.
+    let dimension = |value: i32| {
+        if value % ONE != 0 {
+            return None;
+        }
+        let pixels = u16::try_from(value / ONE).ok()?;
+        (1..=8192).contains(&pixels).then_some(f32::from(pixels))
+    };
+    let aspect = dimension(width)? / dimension(height)?;
+    (0.25..=4.).contains(&aspect).then_some(aspect)
 }

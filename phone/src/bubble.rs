@@ -64,6 +64,7 @@ pub(crate) fn message(
                 .when(!mine, |v| v.border_1().border_color(|| theme().border)),
         ),
     };
+    let clip = use_context::<crate::transcript::video::Bubble>();
     let copy = stored(copy);
     view()
         .when(mine, |v| v.items_end())
@@ -71,6 +72,15 @@ pub(crate) fn message(
         .child(
             view()
                 .max_w(relative(width))
+                .when(side == Side::ChatBot, |v| {
+                    v.min_w(move || {
+                        relative(if clip.is_some_and(|c| c.0.get()) {
+                            width
+                        } else {
+                            0.
+                        })
+                    })
+                })
                 .when(reaction.is_some(), |v| v.pb(px(13.)))
                 .child(frame.on_press(move || key.toggle(reveals)).child(content))
                 .children(reaction.map(|emoji| {
