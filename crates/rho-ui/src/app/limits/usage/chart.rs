@@ -186,14 +186,16 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         .find(|&x| x * 4. >= max)
         .unwrap_or(scale * 2.5)
         .ceil();
+    let drawn = series.clone().map(|r| r.provider.label).collect::<Vec<_>>();
+    let what = match metric {
+        Metric::Cost => "Estimated API cost",
+        Metric::Tokens => "Tokens",
+    };
     let mut chart = AreaChart::new(0..n)
         .x(move |&i: &usize| labels[i].clone())
         .x_tick_count(n.min(if width < 32. { 4 } else { 7 }))
         .appear(false)
-        .accessibility_label(match metric {
-            Metric::Cost => "Estimated API cost by provider",
-            Metric::Tokens => "Tokens by provider",
-        })
+        .accessibility_label(format!("{what} of {}", drawn.join(", ")))
         .y_domain(0., step * 4.)
         .y_padding(0., 0.)
         .y_axis(true)
