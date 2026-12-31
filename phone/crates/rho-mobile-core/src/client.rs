@@ -2442,6 +2442,7 @@ impl LinkState {
             open.surfaces = left.surfaces;
             open.workspace = left.workspace;
             open.cursor = open.session.reattach();
+            open.kept = true;
         } else if let Some(drafts) = drafts {
             open.surfaces.restore(drafts);
         }
@@ -2990,7 +2991,7 @@ impl MachineLink {
                 session: session.to_owned(),
                 reason,
             });
-        } else if expected.is_none() && open.shown_composing.is_some() {
+        } else if expected.is_none() && open.readable() {
             state
                 .left
                 .push_front((session.to_owned(), Left::from(open)));
@@ -3872,6 +3873,8 @@ struct Open {
     /// Set by an attach's answer until the replay caught up, which shows
     /// the whole timeline, with what the daemon sent again.
     resume: Option<Resume>,
+    /// It goes on from a [`Left`], whose timeline the app still shows.
+    kept: bool,
     /// What the app was last told.
     shown_state: Option<TurnState>,
     shown_inputs: BTreeSet<u64>,
@@ -3922,6 +3925,7 @@ impl Open {
             join_refused: None,
             continues: false,
             shown_composing: None,
+            kept: false,
             settings: settings::Settings::default(),
             session: Session::new(SessionId::from(session)),
             transcript: Transcript::new(),
@@ -3941,6 +3945,13 @@ impl Open {
 
     /// Whether an attach's replay caught up: until then what changes is
     /// history, not what it does now.
+    /// Whether what the app shows of it can be read here: it was told a
+    /// timeline, and no replay is writing that one again.
+    fn readable(&self) -> bool {
+        (self.kept || self.shown_composing.is_some())
+            && !matches!(self.resume, Some(Resume::Rewind | Resume::Reset))
+    }
+
     fn caught_up(&self) -> bool {
         !self.session.is_replaying()
     }

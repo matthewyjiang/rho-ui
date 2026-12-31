@@ -3093,7 +3093,7 @@ fn a_session_left_lately_resumes_with_tail() {
         replay_turns: 1,
         ..Script::default()
     });
-    let client = Client::new();
+    let client = Arc::new(Client::new());
     client
         .connect(&machine.machine(TOKEN))
         .expect("a valid machine");
@@ -3104,14 +3104,30 @@ fn a_session_left_lately_resumes_with_tail() {
         client.detach("devbox", "old").await.expect("old detaches");
         assert!(client.remembers("devbox", "old"));
 
+        // Left again before the daemon answered.
+        machine.fake.hold(Answers::Attaches);
+        let attaching = {
+            let client = Arc::clone(&client);
+            std::thread::spawn(move || block_on(client.attach("devbox", "old")))
+        };
+        until_fact("the attach is held", || {
+            machine.fake.waiting(Answers::Attaches) == 1
+        })
+        .await;
+        client.detach("devbox", "old").await.expect("old detaches");
+        assert!(client.remembers("devbox", "old"));
+        machine.fake.release(Answers::Attaches);
+        until_fact("the attach ends", || attaching.is_finished()).await;
+        let _ = attaching.join().expect("the attaching thread");
+
         machine.fake.deliver(&SessionId::from("old"), "While away");
         client.attach("devbox", "old").await.expect("old attaches");
         let (resume, after) = replaced(&client, "old").await;
         assert_eq!(resume, Resume::Tail);
         assert_eq!(
             machine.fake.tails("old"),
-            1,
-            "the daemon sent only the tail"
+            2,
+            "the daemon sent only the tail, both times"
         );
         assert!(after.rows.len() > before.rows.len());
         assert_eq!(after.rows[..before.rows.len()], before.rows);

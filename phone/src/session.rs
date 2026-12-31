@@ -124,6 +124,9 @@ pub struct Open {
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
+    /// The bot of a private chat, as the list had it when the chat was
+    /// opened: its header until the timeline tells it.
+    pub(crate) bot: Signal<Option<rho_mobile_core::BotHeader>>,
     pub(crate) client: Signal<Arc<Client>>,
     pub(crate) target: Signal<(String, String)>,
     pairing: Option<u64>,
@@ -174,6 +177,7 @@ impl Open {
             first: signal(0),
             chat_first: signal(0),
             details: signal(false),
+            bot: signal(None),
             retry: signal(None),
             sending: signal(None),
         };

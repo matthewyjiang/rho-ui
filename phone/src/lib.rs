@@ -178,9 +178,10 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         id: String,
         title: String,
         bot: Option<rho_mobile_core::ListBotKind>,
+        header: Option<rho_mobile_core::BotHeader>,
     }
     let pending = signal(None::<Rc<Visit>>);
-    let visit = move |machine: String, id, title, bot| {
+    let visit = move |machine: String, id, title, bot, header| {
         dismiss_keyboard();
         pending.set(
             live.client
@@ -193,6 +194,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     id,
                     title,
                     bot,
+                    header,
                 })
                 .map(Rc::new),
         );
@@ -248,6 +250,9 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                             session::Open::new(live.client, machine.clone(), id.clone())
                         })
                 });
+                if request.header.is_some() {
+                    open.bot.set(request.header.clone());
+                }
                 if request.from.is_some() {
                     children.update(|stack| stack.push((title, open)));
                 } else {
@@ -259,13 +264,15 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     });
     let open = move |row: rho_mobile_core::ListRow| {
         if !row.heard_only && page.get().is_none() {
-            visit(row.machine, row.id, row.title, row.bot);
+            let header = bot_chat::listed_header(&row);
+            visit(row.machine, row.id, row.title, row.bot, header);
         }
     };
     let browser = agents::Browser::new(
         move |row| {
             if !row.heard_only {
-                visit(row.machine, row.id, row.title, row.bot);
+                let header = bot_chat::listed_header(&row);
+                visit(row.machine, row.id, row.title, row.bot, header);
             }
         },
         move || pending.set(None),
@@ -354,7 +361,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         dismiss_keyboard();
         leave();
         if let Some(d) = destination {
-            visit(d.machine, d.session, d.title, None);
+            visit(d.machine, d.session, d.title, None, None);
         } else {
             filter.set(None);
             query.set(String::new());
