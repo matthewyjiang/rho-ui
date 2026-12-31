@@ -5,7 +5,7 @@ use gpui_kit::component::{
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Styled as _,
+    ParentElement as _, Role, Styled as _,
 };
 use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
@@ -218,6 +218,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
     }
     div()
         .id("usage-chart")
+        .role(Role::Image)
         .test_support()
         .aria_label(format!("{what} of {}", drawn.join(", ")))
         .w_full()
