@@ -152,7 +152,7 @@ fn compare_and_refresh_selection() {
         Some("Weekly: 0% left")
     );
     assert_eq!(
-        ui.fake().limits_reads()[2..],
+        &ui.fake().limits_reads()[2..],
         std::slice::from_ref(&refresh)
     );
     assert_eq!(remote.limits_reads()[2..], [refresh.clone(), refresh]);
