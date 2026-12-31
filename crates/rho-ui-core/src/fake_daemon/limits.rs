@@ -28,10 +28,14 @@ impl Limits {
         &mut self,
         params: LimitsReadParams,
     ) -> Result<LimitsReadResponse, RpcError> {
+        let refresh = params.refresh.clone();
         self.reads.push(params);
         self.answer
             .clone()
-            .map(LimitsReadResponse::new)
+            .map(|mut sections| {
+                sections.retain(|row| refresh.as_ref().is_none_or(|id| *id == row.id));
+                LimitsReadResponse::new(sections)
+            })
             .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, "no limits"))
     }
 }

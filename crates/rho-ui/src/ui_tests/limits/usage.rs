@@ -232,7 +232,15 @@ fn a_partial_series_is_drawn() {
         for point in &mut series.buckets {
             point.requests += 3;
             point.cost.unpriced_requests = 3;
-            point.total.missing_requests = 3;
+            for count in [
+                &mut point.total,
+                &mut point.input,
+                &mut point.output,
+                &mut point.cache_read,
+                &mut point.cache_write,
+            ] {
+                count.missing_requests = 3;
+            }
         }
     }
     let mut free = UsageSeries::empty(UsageProvider::Ollama, 7);
