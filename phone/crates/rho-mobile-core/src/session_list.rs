@@ -332,8 +332,11 @@ impl Sessions {
         )
     }
 
+    /// The folder of a session the machine listed. A row that only stands
+    /// in for a bot's session has none.
     pub(crate) fn folder(&self, machine: &str, session: &str) -> Option<std::path::PathBuf> {
-        Some(self.list.row(&session_key(machine, session))?.cwd.clone())
+        let cwd = &self.list.row(&session_key(machine, session))?.cwd;
+        (!cwd.as_os_str().is_empty()).then(|| cwd.clone())
     }
 
     /// Whether session `session` of `machine` is a subagent's, as the list

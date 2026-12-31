@@ -534,9 +534,12 @@ struct TerminalPage(Signal<bool>);
 fn terminal_button(open: session::Open) -> impl IntoElement {
     let live = use_context::<live::Live>().unwrap();
     let TerminalPage(showing) = use_context::<TerminalPage>().unwrap();
+    // The session says its folder once it is open.
+    let opened = computed(move || open.timeline.with(Option::is_some));
     when(
         move || {
             live.machines().get();
+            opened.get();
             let client = live.client.get();
             let (machine, id) = open.target.get();
             client.can_open_terminal(&machine, &id) || !client.terminals(&machine, &id).is_empty()

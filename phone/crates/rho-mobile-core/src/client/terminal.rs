@@ -67,15 +67,21 @@ impl EventListener for Replies {
 }
 
 impl Client {
-    /// The session's working folder on its machine.
+    /// The session's working folder on its machine, as the session itself
+    /// says once it is open, else as the list has it. A bot's private chat
+    /// can be missing from the list the machine sends.
     pub fn terminal_folder(&self, machine: &str, session: &str) -> Option<String> {
-        Some(
-            lock(&self.inner.machines)
+        let open = self.inner.machine(machine).ok().and_then(|link| {
+            let mut state = link.state();
+            state.open(session).ok()?.workspace.clone()
+        });
+        let folder = match open {
+            Some(folder) => folder,
+            None => lock(&self.inner.machines)
                 .sessions
-                .folder(machine, session)?
-                .to_string_lossy()
-                .into_owned(),
-        )
+                .folder(machine, session)?,
+        };
+        Some(folder.to_string_lossy().into_owned())
     }
 
     /// Whether the current connection can start shells here.

@@ -314,6 +314,11 @@ fn bot_chat_shows_a_post_and_a_reaction() {
         .await;
         client.attach("devbox", &chat).await.expect("chat attaches");
         replaced(&client, &chat).await;
+        let folder = client.terminal_folder("devbox", &chat).expect("a folder");
+        assert!(
+            std::path::Path::new(&folder).is_absolute(),
+            "a terminal in the chat opens in its folder: {folder:?}"
+        );
 
         let emoji = "1234567890123";
         daemon.deliver_messages(
