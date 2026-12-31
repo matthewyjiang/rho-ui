@@ -36,9 +36,19 @@ pub(crate) fn listed_header(row: &rho_mobile_core::ListRow) -> Option<BotHeader>
 }
 
 pub(crate) fn heading(session: Option<Open>, title: String) -> impl IntoElement {
+    let live = use_context::<crate::live::Live>();
     let info = computed(move || {
         let open = session?;
-        header(open).or_else(|| open.bot.get())
+        // The row a chat was opened from can be a stand-in with another id.
+        // One opened from a notification has only its id, and can come before
+        // the list.
+        header(open).or_else(|| open.bot.get()).or_else(|| {
+            let (machine, id) = open.target.get();
+            live?.sessions.with(|list| {
+                let row = (list.rows.iter()).find(|r| r.machine == machine && r.id == id)?;
+                listed_header(row)
+            })
+        })
     });
     let known = computed(move || info.with(Option::is_some));
     view().flex_1().child(dynamic(move || {
