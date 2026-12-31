@@ -211,6 +211,8 @@ jobs:
           gh release create "$tag" --verify-tag --target "$SHA" --latest=false --title "$tag" "$apk" "$apk.sha256" \
             --notes "On an arm64 Android phone, download and open $apk to install or update Rho.
 
+          For automatic updates, [add Rho to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.matthewyjiang.rho%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmatthewyjiang%2Frho-ui%22%2C%22author%22%3A%22matthewyjiang%22%2C%22name%22%3A%22Rho%22%2C%22additionalSettings%22%3A%22%7B%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5Ephone-v%5C%22%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5B0-9.%5D%2B%24%5C%22%7D%22%7D).
+
           Commit: $SHA
           versionCode: $CODE
           Signing certificate SHA-256: $FINGERPRINT"
