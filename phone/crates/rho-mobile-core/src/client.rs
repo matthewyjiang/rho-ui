@@ -3837,8 +3837,9 @@ struct Left {
 }
 
 impl Left {
-    /// A replay opens a session with 64 KiB of its history. Reading back adds
-    /// to that, and so do the pictures its messages hold.
+    /// How many sessions are kept; the one left longest ago goes first. It
+    /// bounds the memory they take: a replay opens each with 64 KiB of its
+    /// history, and reading back and pictures in its messages add to that.
     const KEPT: usize = 8;
 }
 
@@ -3943,8 +3944,6 @@ impl Open {
         }
     }
 
-    /// Whether an attach's replay caught up: until then what changes is
-    /// history, not what it does now.
     /// Whether what the app shows of it can be read here: it was told a
     /// timeline, and no replay is writing that one again.
     fn readable(&self) -> bool {
@@ -3952,6 +3951,8 @@ impl Open {
             && !matches!(self.resume, Some(Resume::Rewind | Resume::Reset))
     }
 
+    /// Whether an attach's replay caught up: until then what changes is
+    /// history, not what it does now.
     fn caught_up(&self) -> bool {
         !self.session.is_replaying()
     }
