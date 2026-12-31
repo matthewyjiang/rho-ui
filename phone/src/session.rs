@@ -138,6 +138,8 @@ impl PartialEq for Open {
 }
 
 impl Open {
+    const QUOTE_HELD: &str = "Delivery unconfirmed. Edit the draft before changing the quote.";
+
     pub fn new(client: Signal<Arc<Client>>, machine: String, id: String) -> Self {
         let (text, missing, reply) = crate::saved::BoxId::Session {
             machine: machine.clone(),
@@ -289,8 +291,15 @@ impl Open {
             .then(|| send.text.clone())
     }
 
+    fn clear_quote_warning(self) {
+        if self.error.with_untracked(|error| error == Self::QUOTE_HELD) {
+            self.error.set(String::new());
+        }
+    }
+
     pub(crate) fn confirmed_after_restart(self, text: String) {
         if self.untouched.get() {
+            self.clear_quote_warning();
             let (machine, session) = self.target.get();
             let (_, missing, reply) = crate::saved::BoxId::Session { machine, session }.restore();
             self.attachments.missing.set(missing);
@@ -306,6 +315,7 @@ impl Open {
     }
 
     fn save_edit(self, text: &str) {
+        self.clear_quote_warning();
         self.file_send.set(None);
         // Kept steers own a separate bubble. Other sends lose the editor on edit.
         if self.sending.with(Option::is_none) {
@@ -364,7 +374,11 @@ impl Open {
     }
 
     pub(crate) fn edit_reply(self, reply: Option<Reply>) -> bool {
-        if !self.writable() || self.editor_locked() || self.delivery_unconfirmed() {
+        if !self.writable() || self.editor_locked() {
+            return false;
+        }
+        if self.delivery_unconfirmed() {
+            self.error.set(Self::QUOTE_HELD.into());
             return false;
         }
         self.reply.set(reply);
@@ -385,12 +399,7 @@ impl Open {
             return false;
         }
         let (machine, session) = self.target.get();
-        if (crate::saved::BoxId::Session { machine, session }).unconfirmed() {
-            self.error
-                .set("Delivery unconfirmed. Edit the draft to send again.".into());
-            return true;
-        }
-        false
+        crate::saved::BoxId::Session { machine, session }.unconfirmed()
     }
 
     pub(crate) fn submit(self) {
@@ -406,6 +415,8 @@ impl Open {
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
         if !stop && self.delivery_unconfirmed() {
+            self.error
+                .set("Delivery unconfirmed. Edit the draft to send again.".into());
             return;
         }
         let turn = self.timeline.with(|t| match &t.as_ref()?.state {
