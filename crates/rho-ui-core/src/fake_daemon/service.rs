@@ -1643,6 +1643,9 @@ impl Service for Fake {
     fn features(&self) -> BTreeSet<DaemonFeature> {
         let state = self.lock();
         let mut features = BTreeSet::new();
+        if state.limits.answer.is_some() {
+            features.insert(DaemonFeature::DeviceLimits);
+        }
         features.extend(state.guest_features());
         if matches!(state.exports, super::export::Exports::Held) {
             features.insert(DaemonFeature::SessionExport);
@@ -3225,6 +3228,16 @@ impl SettingsService for Fake {
         };
         hold::released(wait).await?;
         answer
+    }
+
+    async fn read_device_limits_query(
+        &self,
+        params: rho_protocol::LimitsReadParams,
+    ) -> Result<rho_protocol::LimitsReadResponse, RpcError> {
+        if !params.include_direct {
+            return Err(RpcError::new(ErrorCode::LocalOnly, "limits are local only"));
+        }
+        self.read_limits(params, None).await
     }
 
     async fn read_limits(

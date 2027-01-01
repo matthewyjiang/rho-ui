@@ -4,17 +4,17 @@ title: Usage limits
 
 **Limits** uses each connected machine’s saved credentials, not the current model or project. The list can differ from `/limits` in a terminal where environment variables override those credentials.
 
-Opening the page shows the last readings, then asks every provider for new ones. **Refresh** asks again, for every source on the selected machines. Rho may contact the provider, run its installed command or renew a sign-in token. Some sources only report observations and can’t be refreshed.
+Opening the page shows the last readings, then asks every provider for new ones. **Refresh** checks the selected machines again, including for newly installed providers. Rho may contact the provider, run its installed command or renew a sign-in token. Some sources only report observations and can’t be refreshed.
 
 Percentages are what’s **left** in each window. Times use your local clock. A reading says how old it is once it’s an hour old, or if a refresh failed. A partial reading can omit windows or accounts. An unknown amount isn’t zero, and a rate limit on refreshing doesn’t mean you’ve used up your allowance.
 
-In **All machines**, identical complete readings for a provider share one set of bars. Expand the group to compare when each machine took its reading. A match doesn’t tell you whether the machines share an account or allowance. Don’t add their readings together.
+Each machine reports its own limits. Two machines can use the same account, so don’t add their percentages together.
 
 CLIProxyAPI subscriptions stay separate per monitor. Account numbers apply to one reading. Each window counts zero but skips missing percentages. One report stands alone.
 
 With multiple reports, **~** marks a figure worked out from them. It normally weights each percentage by the plan’s relative allowance for that window. If any reporting account’s weight is unknown, Claude’s is a plain average instead, so it doesn’t estimate combined capacity. For other providers, compare individual readings instead.
 
-A paired device can see only the [anonymous monitor readings](./providers#cliproxyapi-quota) that machine shares with it. Rho UI never combines anonymous accounts or windows.
+A paired device can also read the machine’s direct providers. Older daemons share at most [anonymous monitor readings](./providers#cliproxyapi-quota). Rho UI never combines anonymous accounts or windows.
 
 ## Usage history
 

@@ -4,11 +4,12 @@
 use std::collections::HashSet;
 
 use rho_protocol::{
-    methods::LimitsRead, ClientError, ErrorCode, LimitsFailure, LimitsReadParams, LimitsSample,
-    LimitsScope, LimitsSection, LimitsSectionId,
+    methods::LimitsRead, ClientError, DaemonFeature, ErrorCode, LimitsFailure, LimitsReadParams,
+    LimitsSample, LimitsScope, LimitsSection, LimitsSectionId,
 };
 
 use super::{Daemon, DaemonError};
+use crate::Runtime;
 
 /// Failure of the request itself, not a provider update failure. Discard
 /// previous readings on all but [`Self::Unavailable`]: the access changed.
@@ -43,6 +44,7 @@ impl From<ClientError> for LimitsError {
 pub struct ProviderLimit {
     daemon: Daemon,
     section: LimitsSection,
+    skipped_accounts: bool,
 }
 
 impl std::fmt::Debug for ProviderLimit {
@@ -60,7 +62,16 @@ impl ProviderLimit {
         if monitor {
             "CLIProxyAPI".clone_into(&mut section.label);
         }
+        let mut skipped_accounts = false;
         if let Some(sample) = &mut section.sample {
+            if monitor {
+                sample.windows.retain(|window| {
+                    let skipped = window.label == "Monitor"
+                        && window.note.as_deref().is_some_and(skipped_notice);
+                    skipped_accounts |= skipped;
+                    !skipped
+                });
+            }
             for window in &mut sample.windows {
                 if !monitor {
                     window.proxy = None;
@@ -78,6 +89,7 @@ impl ProviderLimit {
         Self {
             daemon: daemon.clone(),
             section,
+            skipped_accounts,
         }
     }
 
@@ -89,6 +101,24 @@ impl ProviderLimit {
     /// Last useful reading, possibly partial or empty, even on update failure.
     pub fn sample(&self) -> Option<&LimitsSample> {
         self.section.sample.as_ref()
+    }
+
+    /// Whether this monitor left accounts out of its report.
+    pub fn skipped_accounts(&self) -> bool {
+        self.skipped_accounts
+    }
+
+    /// The agent that can sign in here for this failed read, if any.
+    pub fn sign_in(&self) -> Option<Runtime> {
+        if self.failure() != Some(LimitsFailure::SignedOut) {
+            return None;
+        }
+        let runtime = match self.section.id.as_str() {
+            "antigravity" => Runtime::Antigravity,
+            "claude-code" => Runtime::ClaudeCode,
+            _ => return None,
+        };
+        self.daemon.info().signs_in(runtime).then_some(runtime)
     }
 
     /// Why the last update failed, not a measure of quota left.
@@ -105,6 +135,7 @@ impl ProviderLimit {
         Self {
             daemon: self.daemon.clone(),
             section,
+            skipped_accounts: self.skipped_accounts,
         }
     }
 
@@ -179,8 +210,8 @@ impl ProxyQuota {
 
 impl Daemon {
     /// All visible quota sources for the machine's saved credentials in
-    /// display order. Never probes providers. On a paired bridge only the
-    /// authorized, anonymous proxy monitor can appear.
+    /// display order. Never probes providers. On a paired bridge, a daemon
+    /// without `device_limits` supplies at most an anonymous proxy monitor.
     ///
     /// # Errors
     /// Fails if the request failed or the response is ambiguous.
@@ -192,10 +223,14 @@ impl Daemon {
         &self,
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Vec<ProviderLimit>, LimitsError> {
-        let sections = self
-            .read_limits(refresh)
-            .await?
-            .ok_or(LimitsError::Denied)?;
+        let params = stored(refresh);
+        let params =
+            if self.wire.is_some() && self.info.features.contains(&DaemonFeature::DeviceLimits) {
+                params.with_direct_providers()
+            } else {
+                params
+            };
+        let sections = self.read_limits(params).await?.ok_or(LimitsError::Denied)?;
         let mut seen = HashSet::new();
         for section in &sections {
             if section.id.as_str().trim().is_empty() || !seen.insert(&section.id) {
@@ -221,7 +256,7 @@ impl Daemon {
         &self,
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Option<ProxyQuota>, DaemonError> {
-        let Some(sections) = self.read_limits(refresh).await? else {
+        let Some(sections) = self.read_limits(stored(refresh)).await? else {
             return Ok(None);
         };
         let mut monitors = sections.into_iter().filter(is_monitor);
@@ -242,28 +277,42 @@ impl Daemon {
     // None means an inadmissible bridge reply, not an empty source list.
     async fn read_limits(
         &self,
-        refresh: Option<&LimitsSectionId>,
+        params: LimitsReadParams,
     ) -> Result<Option<Vec<LimitsSection>>, ClientError> {
-        let params = match refresh {
-            None => LimitsReadParams::snapshot(LimitsScope::Stored),
-            Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
-        };
         let sections = self.client.request::<LimitsRead>(&params).await?.sections;
-        if self.wire.is_some() && !anonymous_monitor(&sections) {
+        if self.wire.is_some() && !paired_sections(&sections, &params) {
             return Ok(None);
         }
         Ok(Some(sections))
     }
 }
 
+fn stored(refresh: Option<&LimitsSectionId>) -> LimitsReadParams {
+    match refresh {
+        None => LimitsReadParams::snapshot(LimitsScope::Stored),
+        Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
+    }
+}
+
+fn skipped_notice(note: &str) -> bool {
+    note == "unsupported or ambiguous accounts"
+        || note
+            .split_once(" skipped: ")
+            .is_some_and(|(count, reason)| {
+                ordinal(count)
+                    && matches!(
+                        reason,
+                        "no supported quota route"
+                            | "no usable quota plugin"
+                            | "ambiguous index"
+                            | "invalid index or eligibility"
+                    )
+            })
+}
+
 fn display_status(note: String) -> Option<String> {
-    if let Some((count, reason)) = note.split_once(" skipped: ") {
-        let recognized = ordinal(count)
-            && matches!(
-                reason,
-                "no usable quota plugin" | "ambiguous index" | "invalid index or eligibility"
-            );
-        return recognized.then_some(note);
+    if skipped_notice(&note) {
+        return Some(note);
     }
     match note.as_str() {
         "warning"
@@ -309,6 +358,7 @@ fn monitor_status(note: &str) -> bool {
             | "unsupported or ambiguous accounts"
             | "incomplete account list"
             | "v8 plugin quota unsupported"
+            | "v8 quota unsupported"
     )
 }
 
@@ -316,12 +366,27 @@ fn ordinal(value: &str) -> bool {
     !value.starts_with(['0', '+']) && value.parse::<u32>().is_ok()
 }
 
-// The bridge authenticates devices. Even a relay returning socket rows
-// must not surface local monitors, named accounts or other providers.
-fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
-    let [row] = sections else {
-        return sections.is_empty();
-    };
+// Keep checking the monitor even when the daemon now serves direct providers.
+fn paired_sections(sections: &[LimitsSection], params: &LimitsReadParams) -> bool {
+    let mut monitor = false;
+    for row in sections {
+        if params.include_direct
+            && matches!(
+                row.id.as_str(),
+                "codex" | "xai" | "opencode-go" | "kimi-code" | "antigravity" | "claude-code"
+            )
+        {
+            continue;
+        }
+        if monitor || !anonymous_monitor(row) {
+            return false;
+        }
+        monitor = true;
+    }
+    true
+}
+
+fn anonymous_monitor(row: &LimitsSection) -> bool {
     matches!(row.label.as_str(), "CLIProxyAPI" | "CLIProxyAPI (daemon)")
         && is_monitor(row)
         && row.id.as_str() != "monitor-unavailable"

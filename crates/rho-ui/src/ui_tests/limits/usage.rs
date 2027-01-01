@@ -91,9 +91,8 @@ fn open(name: &'static str, remote_id: u8) -> (Harness, FakeDaemon) {
     ui.type_in("Check the changelog before we publish.");
     ui.act(|w, cx| Theme::change(ThemeMode::Light, Some(w), cx));
     ui.click("open-limits");
-    ui.wait_until("matching limits", |w, _, _| {
-        is_usable(w, "limits-local-0-match")
-    });
+    ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    ui.wait_for_label("limits-Studio-0-0", "Weekly: 64% left");
     let app = ui.app.clone();
     ui.act(|_, cx| app.update(cx, |app, _| app.usage_clock(now())));
     ui.shot("limits");

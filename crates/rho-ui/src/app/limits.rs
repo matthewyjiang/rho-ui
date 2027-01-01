@@ -26,10 +26,12 @@ pub(super) struct Limits {
 
 struct Reading {
     binding: Rc<Binding>,
+    instance: u64,
     state: State,
+    snapshot: Option<Task<()>>,
 }
 
-// A new snapshot gets a fresh binding even when revisiting the same connection.
+// Each visit and connection gets its own binding, shared with Usage.
 struct Binding {
     machine: MachineId,
     daemon: Daemon,
@@ -38,7 +40,7 @@ struct Binding {
 }
 
 enum State {
-    Loading { _task: Task<()> },
+    Loading,
     Failed(LimitsError),
     Ready(Vec<Source>),
 }
@@ -50,17 +52,20 @@ struct Source {
     refresh: Option<Task<()>>,
 }
 
+// A press held across a replacement must not act on a different reading.
+fn instance() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Source {
     fn new(row: ProviderLimit) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        // Kit holds a press by element ID. Even a replacement at the same
-        // index must not inherit a click begun on an older reading.
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
             subscriptions: row
                 .sample()
                 .and_then(|sample| subscriptions::Summary::new(&sample.windows)),
-            instance: NEXT.fetch_add(1, Ordering::Relaxed),
+            instance: instance(),
             row: Rc::new(row),
             refresh: None,
         }
@@ -173,39 +178,14 @@ impl RhoApp {
                 epoch,
                 credentials: self.auths.read(cx).credential_revision(id),
             });
-            let request = Rc::clone(&binding);
-            let task = cx.spawn(async move |this, cx| {
-                let result = request.daemon.provider_limits().await;
-                let _ = this.update(cx, |this, cx| {
-                    let Some(state) = this.current_reading(&request, cx) else {
-                        return;
-                    };
-                    // What was last read shows at once; opening the page asks
-                    // each provider for what is left now.
-                    *state = match result {
-                        Ok(rows) => State::Ready(
-                            rows.into_iter()
-                                .map(|row| {
-                                    let mut source = Source::new(row);
-                                    if source.row.can_refresh() {
-                                        source.start_refresh(&request, cx);
-                                    }
-                                    source
-                                })
-                                .collect(),
-                        ),
-                        Err(error) => State::Failed(error),
-                    };
-                    cx.notify();
-                });
-            });
-            limits.readings.insert(
-                id.clone(),
-                Reading {
-                    binding,
-                    state: State::Loading { _task: task },
-                },
-            );
+            let mut reading = Reading {
+                binding,
+                instance: instance(),
+                state: State::Loading,
+                snapshot: None,
+            };
+            reading.refresh(cx);
+            limits.readings.insert(id.clone(), reading);
         }
         limits.usage.sync(&limits.readings, &self.machines, cx);
         self.limits = Some(limits);
@@ -222,59 +202,121 @@ impl RhoApp {
             })
     }
 
-    fn current_reading(&mut self, binding: &Rc<Binding>, cx: &App) -> Option<&mut State> {
+    fn current_reading(&mut self, binding: &Rc<Binding>, cx: &App) -> Option<&mut Reading> {
         if !self.current_binding(binding, cx) {
             return None;
         }
         let reading = self.limits.as_mut()?.readings.get_mut(&binding.machine)?;
-        Rc::ptr_eq(binding, &reading.binding).then_some(&mut reading.state)
+        Rc::ptr_eq(binding, &reading.binding).then_some(reading)
     }
 
-    // None while a machine of the current filter is busy.
+    fn sign_in_for_limits(
+        &mut self,
+        machine: &MachineId,
+        runtime: rho_ui_core::Runtime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(reading) = self
+            .limits
+            .as_ref()
+            .and_then(|visit| visit.readings.get(machine))
+        else {
+            return;
+        };
+        let binding = Rc::clone(&reading.binding);
+        if !self.current_binding(&binding, cx) || !self.auths.read(cx).signs_in(machine, runtime) {
+            return;
+        }
+        // Changing credentials already invalidates this machine's readings.
+        crate::agent_sign_in::open(&self.auths, machine, runtime, window, cx);
+    }
+
+    // An outstanding request only holds up its own machine.
     fn refresh_targets(&self, visit: &Limits, cx: &App) -> Option<Vec<u64>> {
         let mut targets = Vec::new();
-        for machine in self.machines.read(cx).iter() {
-            if !visit.includes(&machine.id) {
-                continue;
-            }
+        let mut busy = false;
+        for machine in self
+            .machines
+            .read(cx)
+            .iter()
+            .filter(|m| visit.includes(&m.id))
+        {
             let Some(reading) = visit.readings.get(&machine.id) else {
                 continue;
             };
-            let State::Ready(sources) = &reading.state else {
+            if !self.current_binding(&reading.binding, cx) {
                 continue;
-            };
-            if sources.iter().any(|s| s.refresh.is_some()) {
-                return None;
             }
-            if self.current_binding(&reading.binding, cx) {
-                targets.extend(
-                    sources
-                        .iter()
-                        .filter(|s| s.row.can_refresh())
-                        .map(|s| s.instance),
-                );
+            if reading.busy() {
+                busy = true;
+            } else {
+                targets.push(reading.instance);
             }
         }
-        Some(targets)
+        (!busy || !targets.is_empty()).then_some(targets)
     }
 
     fn refresh_limits(&mut self, pressed: &[u64], cx: &mut Context<'_, Self>) {
         let Some(visit) = &self.limits else { return };
-        if pressed.is_empty() || self.refresh_targets(visit, cx).as_deref() != Some(pressed) {
+        if self.refresh_targets(visit, cx).as_deref() != Some(pressed) {
             return;
         }
         let Some(visit) = &mut self.limits else {
             return;
         };
-        for reading in visit.readings.values_mut() {
-            let State::Ready(sources) = &mut reading.state else {
-                continue;
-            };
-            for source in sources.iter_mut().filter(|s| pressed.contains(&s.instance)) {
-                source.start_refresh(&reading.binding, cx);
-            }
+        for reading in visit
+            .readings
+            .values_mut()
+            .filter(|r| pressed.contains(&r.instance))
+        {
+            reading.refresh(cx);
         }
         cx.notify();
+    }
+}
+
+impl Reading {
+    fn busy(&self) -> bool {
+        self.snapshot.is_some()
+            || matches!(&self.state, State::Ready(rows) if rows.iter().any(|s| s.refresh.is_some()))
+    }
+
+    // Keep the last readings visible while rediscovering this machine's providers.
+    fn refresh(&mut self, cx: &mut Context<'_, RhoApp>) {
+        let request = Rc::clone(&self.binding);
+        self.snapshot = Some(cx.spawn(async move |this, cx| {
+            let result = request.daemon.provider_limits().await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(reading) = this.current_reading(&request, cx) else {
+                    return;
+                };
+                reading.snapshot = None;
+                reading.instance = instance();
+                match (result, &mut reading.state) {
+                    (Ok(rows), state) => {
+                        *state = State::Ready(
+                            rows.into_iter()
+                                .map(|row| {
+                                    let mut source = Source::new(row);
+                                    if source.row.can_refresh() {
+                                        source.start_refresh(&request, cx);
+                                    }
+                                    source
+                                })
+                                .collect(),
+                        );
+                    }
+                    (Err(LimitsError::Unavailable), State::Ready(rows)) if !rows.is_empty() => {
+                        for source in rows {
+                            *source = Source::new(source.row.unavailable());
+                        }
+                    }
+                    (Err(error), state) => *state = State::Failed(error),
+                }
+                cx.notify();
+            });
+        }));
     }
 }
 
@@ -285,10 +327,10 @@ impl Source {
         self.refresh = Some(cx.spawn(async move |this, cx| {
             let answer = row.refresh().await;
             let _ = this.update(cx, |this, cx| {
-                let Some(state) = this.current_reading(&binding, cx) else {
+                let Some(reading) = this.current_reading(&binding, cx) else {
                     return;
                 };
-                let State::Ready(sources) = state else {
+                let State::Ready(sources) = &mut reading.state else {
                     return;
                 };
                 let Some(index) = sources.iter().position(|s| Rc::ptr_eq(&s.row, &row)) else {
@@ -304,7 +346,7 @@ impl Source {
                         sources[index] = Source::new(row.unavailable());
                     }
                     Err(error @ (LimitsError::Unsupported | LimitsError::Denied)) => {
-                        *state = State::Failed(error);
+                        reading.state = State::Failed(error);
                     }
                 }
                 cx.notify();

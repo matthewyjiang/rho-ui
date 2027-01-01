@@ -79,6 +79,7 @@ impl Auths {
     ) {
         if let Some(entry) = self.entry_mut(machine) {
             entry.agents.entry(runtime).or_default().signed_in();
+            entry.credential_revision += 1;
             cx.notify();
         }
     }
