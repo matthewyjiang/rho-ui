@@ -638,12 +638,18 @@ fn page_notices(open: session::Open) -> View {
                     .border_color(|| theme().border)
                     .bg(|| theme().secondary)
                     .child(
-                        text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
+                        scroll()
                             .flex_1()
                             .min_w(px(0.))
-                            .text_size(SMALL)
-                            .line_height(px(20.))
-                            .text_color(ink),
+                            .max_h(|| px(20.) * font_scale() * 4.)
+                            .child(
+                                text(move || {
+                                    queued().unwrap_or_default().replace(['\r', '\n'], " ")
+                                })
+                                .text_size(SMALL)
+                                .line_height(px(20.))
+                                .text_color(ink),
+                            ),
                     )
             },
         ))

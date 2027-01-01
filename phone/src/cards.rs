@@ -43,7 +43,7 @@ fn room_for_card(stack: Stack) -> Points {
     } else {
         crate::composer::header_height()
     };
-    let composer = px(48.).max(px(22.) * font_scale() + px(26.)) + safe_area().bottom;
+    let composer = controls::field_height() + safe_area().bottom;
     let below = if stack.open.writable() {
         stack.open.message_box.get().max(composer)
     } else if keyboard_height() > px(0.) {
@@ -465,7 +465,6 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
         // The title and one choice stay readable. Capping the title let the
         // first option sit as a faded sliver under the actions at large type.
         let title = question.get();
-        let line = px(44.).max(px(22.) * font_scale() + px(16.));
         fixed()
             + if let Field::Inside(_) = field {
                 let lead = title.max(asked.get()).max(controls::field_height());
@@ -478,7 +477,7 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
                     lead
                 }
             } else {
-                title + line
+                title
             }
     };
     // The stack sizes itself from this card, so its viewport cannot be the

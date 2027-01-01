@@ -21,9 +21,23 @@ impl Filter {
 }
 
 const HEIGHT: Points = px(48.0);
+const FADE: Points = px(24.);
+const KEYBOARD_PAD: Points = px(10.);
 
 fn field_height() -> Points {
     HEIGHT.max(px(22.) * font_scale() + px(26.))
+}
+
+fn stacked() -> bool {
+    font_scale() > 1.3
+}
+
+fn below() -> Points {
+    if keyboard_height() > px(0.) {
+        KEYBOARD_PAD
+    } else {
+        safe_area().bottom
+    }
 }
 
 /// The home list reserves this much, so its last row can scroll fully above
@@ -31,17 +45,12 @@ fn field_height() -> Points {
 /// idle bar; the list keeps that room so opening Search does not cover a row.
 pub(crate) fn overlay_height() -> Points {
     let field = field_height();
-    let bar = if font_scale() > 1.3 {
+    let bar = if stacked() {
         field + SIBLING + field
     } else {
         field.max(HEIGHT)
     };
-    let below = if keyboard_height() > px(0.) {
-        px(10.)
-    } else {
-        safe_area().bottom
-    };
-    px(24.) + bar + below
+    FADE + bar + below()
 }
 
 pub fn controls(
@@ -61,7 +70,7 @@ pub fn controls(
         .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height))
         .child(
             view()
-                .h(px(24.))
+                .h(FADE)
                 .bg_linear(deg(180.))
                 .gradient_from(|| theme().background.opacity(0.))
                 .gradient_to(|| theme().background),
@@ -71,13 +80,7 @@ pub fn controls(
                 .bg(|| theme().background)
                 .pl(|| safe_area().left + GROUP)
                 .pr(|| safe_area().right + GROUP)
-                .pb(|| {
-                    if keyboard_height() > px(0.) {
-                        px(10.)
-                    } else {
-                        safe_area().bottom
-                    }
-                })
+                .pb(below)
                 .child(
                     when(
                         move || searching.get(),
@@ -183,7 +186,7 @@ fn editor(
         nsh_core::element::text_metrics(&font, "Search").height
     });
     dynamic(move || {
-        let stacked = font_scale() > 1.3;
+        let stacked = stacked();
         untracked(|| {
             let layout = if stacked {
                 view()
