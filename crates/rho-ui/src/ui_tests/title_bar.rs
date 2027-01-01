@@ -50,36 +50,32 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     let width = |ui: &mut Harness, id: &'static str| f32::from(ui.bounds_of(id).size.width);
     let names_whole = width(&mut ui, "title-project-names");
     let title_whole = width(&mut ui, "title-text");
-    for (name, step) in [("wide", Step::Whole), ("narrow", Step::Bare)] {
-        if step == Step::Whole {
-            resize_to(&mut ui, WIDE, step);
-        } else {
-            resize(&mut ui, f32::from(NARROWEST));
-            hold_sides_open(&mut ui);
-            settle_at(&mut ui, step);
-        }
-        ui.act(|window, _| assert_parts_apart(window, name, step));
-        ui.shot(name);
-        if step == Step::Bare {
-            continue;
-        }
-        let (names, title) = (
-            width(&mut ui, "title-project-names"),
-            width(&mut ui, "title-text"),
-        );
-        // What each gave up, as a share of its whole width: the names give
-        // up at least twice the title's share, until they are down to their
-        // least.
-        let (names_lost, title_lost) = (1. - names / names_whole, 1. - title / title_whole);
-        assert!(
-            names_lost >= 2. * title_lost || names <= names_whole * NAMES_KEEP,
-            "{name}: the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
-        );
-        assert!(
-            title >= title_whole * TITLE_KEEPS,
-            "{name}: the title keeps about 20 characters: {title} of {title_whole}"
-        );
-    }
+    resize_to(&mut ui, WIDE, Step::Whole);
+    ui.act(|window, _| assert_parts_apart(window, "wide", Step::Whole));
+    ui.shot("wide");
+    let (names, title) = (
+        width(&mut ui, "title-project-names"),
+        width(&mut ui, "title-text"),
+    );
+    // What each gave up, as a share of its whole width: the names give
+    // up at least twice the title's share, until they are down to their
+    // least.
+    let (names_lost, title_lost) = (1. - names / names_whole, 1. - title / title_whole);
+    assert!(
+        names_lost >= 2. * title_lost || names <= names_whole * NAMES_KEEP,
+        "the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
+    );
+    assert!(
+        title >= title_whole * TITLE_KEEPS,
+        "the title keeps about 20 characters: {title} of {title_whole}"
+    );
+
+    resize(&mut ui, f32::from(NARROWEST));
+    hold_sides_open(&mut ui);
+    settle_at(&mut ui, Step::Bare);
+    ui.act(|window, _| assert_parts_apart(window, "narrow", Step::Bare));
+    ui.shot("narrow");
+
     resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
 }

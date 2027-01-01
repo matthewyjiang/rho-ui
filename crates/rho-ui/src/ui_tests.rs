@@ -9894,7 +9894,7 @@ fn the_sidebar_resizes_from_its_edge() {
 /// A subagent's row in the background work opens its session, nested under
 /// its parent in the title bar: the subagent's messages as they come, and
 /// no composer, as only the subagent writes there. The parent's step in the
-/// title bar leads back. Once the run ends, its row in the ended work opens
+/// title bar leads back. Once the run ends, its row in Agents opens
 /// the session as saved, and still does after a restart, when neither the
 /// daemon's list nor its replay of the parent holds the run.
 #[test]
@@ -9974,23 +9974,7 @@ fn a_subagents_session_opens_nested_under_its_parent() {
             "the parent is on top"
         );
     });
-    ui.fake().unlist_subagent("sub-1");
-    advance_until(
-        &mut ui,
-        Duration::from_secs(1),
-        "the run in Background work",
-        |ui| {
-            agents_tab::header_menu(ui)
-                .iter()
-                .any(|label| label == "Background work")
-        },
-    );
-    open_from_menu(&mut ui, "Background work");
-    ui.wait_for_panel();
-    ui.wait_until("the ended run", |window, _, _| {
-        is_visible(window, "panel-ended-0")
-    });
-    ui.click("panel-ended-0");
+    open_finished_agent(&mut ui);
     ui.wait_for_session("the subagent's session as saved", subagent_saved);
     ui.shot("reopened");
     restart_and_open_the_ended_run(ui, &parent);
@@ -10061,9 +10045,22 @@ fn subagent_saved(session: &Session) -> bool {
         && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "Found the parser.")
 }
 
+fn open_finished_agent(ui: &mut Harness) {
+    advance_until(ui, Duration::from_secs(1), "Agents in the menu", |ui| {
+        agents_tab::header_menu(ui)
+            .iter()
+            .any(|label| label == "Agents")
+    });
+    open_from_menu(ui, "Agents");
+    ui.wait_for_panel();
+    ui.click("agents-finished");
+    ui.settle();
+    ui.click("agents-item-local-sub-1");
+}
+
 /// Ends the daemon's turn in `parent`, whose subagent's run ended, so the
 /// daemon drops the run; restarts the app, and opens the run from the
-/// parent's ended work.
+/// parent's Agents tab.
 fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
     ui.click("title-parent-0");
     ui.wait_for_session("the parent", |session| session.id() == parent);
@@ -10097,13 +10094,7 @@ fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
         )],
         "the run ended as the app saw it"
     );
-    open_from_menu(&mut ui, "Background work");
-    ui.wait_for_panel();
-    ui.wait_until("the ended run", |window, _, _| {
-        is_visible(window, "panel-ended-0")
-    });
-    ui.shot("restarted");
-    ui.click("panel-ended-0");
+    open_finished_agent(&mut ui);
     ui.wait_for_session("the subagent's session after the restart", subagent_saved);
     // Observed unloaded, a session whose run ended replays, then the
     // observe ends: it takes a follow-up, but holds nothing until then.
