@@ -198,7 +198,7 @@ pub enum Answers {
     /// `rho/skills/file/set`, made and answered once released, as over a
     /// slow link.
     SkillWrites,
-    /// The writes of one hook, of a trigger, of the MCP servers and of a
+    /// The writes of one hook, extension setting, trigger, MCP server or
     /// table of `config.toml`, made and answered once released, as over a slow link.
     EntryWrites,
     /// `rho/shared/get`, read and answered once released, as over a slow

@@ -120,6 +120,7 @@ fn approving_an_extension_while_the_last_field_saves() {
     ui.wait_until("lines", |w, _, _| {
         is_usable(w, "extension-project/build-lines")
     });
+    ui.act(|window, _| window.activate_window());
     ui.fake().hold(Answers::EntryWrites);
     super::configured::retype(&mut ui, "extension-project/build-lines", "8");
     ui.click("extension-toggle-project/build");
