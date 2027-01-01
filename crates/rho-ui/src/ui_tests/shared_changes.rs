@@ -396,9 +396,6 @@ fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
                 == Some(false)
     });
 
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.settle();
     open_settings_page(&mut ui, "Agents");
     ui.act(|window, _| {
         let shown = label_of(window, "machine-picker-machine");
