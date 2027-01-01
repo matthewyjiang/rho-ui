@@ -19,7 +19,8 @@
 //! (a command to run, why the agent asks, a plan, the question that shows)
 //! scrolls once the card reaches the height the session view gives it
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
-//! into view.
+//! into view. A questionnaire gives its reason the room the answers leave,
+//! with its own scroll area so the choices start in view.
 //!
 //! What an agent does to another session keeps more of it in place
 //! ([`control`]).
@@ -57,7 +58,7 @@ use gpui_kit::component::{
         QuestionnairePrevious, QuestionnaireProgress, QuestionnaireSkip, QuestionnaireState,
         QuestionnaireSubmission, QuestionnaireSubmit, QuestionnaireTitle,
     },
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode},
     tag::Tag,
     text::{MarkdownExtensions, TextViewState, TextViewStyle},
     tooltip::Tooltip,
@@ -1172,10 +1173,38 @@ impl InputCard {
                 .on_link_click(crate::link_menu::on_url_click(&self.links))
                 .selectable(true),
         );
+        let prose = div().id(id).test_support();
+        if matches!(self.body, Body::Questions { .. }) {
+            let scroll = self.control.reason_scroll();
+            let page = div()
+                .id("question-reason-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .pr(Scrollbar::width())
+                .child(text.pb_2());
+            let bar = Scrollbar::vertical(scroll)
+                .viewport_from_layout()
+                .mode(ScrollbarMode::Always)
+                // Kit's 48 px minimum fills a two-line viewport, leaving no travel.
+                .styles(|styles| styles.thumb(|thumb| thumb.min_length(Scrollbar::width())));
+            return Some(
+                prose
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    // One line of Markdown and the shade below it.
+                    .min_h(rems(1.5) + space::SIBLING)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(ScrollBounce::new("question-reason-bounce", scroll, page))
+                    .child(crate::design::more_beyond(scroll))
+                    .child(div().absolute().inset_0().child(bar))
+                    .into_any_element(),
+            );
+        }
         Some(
-            div()
-                .id(id)
-                .test_support()
+            prose
                 .when(!plan, |this| {
                     this.pb_2().border_b_1().border_color(cx.theme().border)
                 })
@@ -1373,7 +1402,7 @@ impl InputCard {
             .chain(self.render_subject(cx))
             .chain(self.render_work(cx))
             .chain(self.render_description(cx))
-            .chain(questions)
+            .chain(questions.map(|item| div().flex_shrink_0().child(item).into_any_element()))
             .collect()
     }
 
@@ -1428,6 +1457,9 @@ impl InputCard {
                 .flex_col()
                 .min_h_0()
                 .child(ScrollBounce::new("input-card-bounce", scroll, page))
+                .when(matches!(self.body, Body::Questions { .. }), |this| {
+                    this.child(crate::design::more_beyond(scroll))
+                })
                 .vertical_scrollbar(scroll)
                 .test_support()
                 .into_any_element(),

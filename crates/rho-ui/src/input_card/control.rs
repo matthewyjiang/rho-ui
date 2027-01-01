@@ -48,6 +48,11 @@ pub(super) struct ControlParts {
 }
 
 impl ControlParts {
+    /// A questionnaire and a session control both put the reason first.
+    pub(super) fn reason_scroll(&self) -> &gpui_kit::ScrollHandle {
+        &self.reason.view.scroll
+    }
+
     /// Scrolls the first of `middle` and the parts in it that `key` moves, in
     /// reading order. Says whether one did.
     pub(super) fn scroll(&self, middle: &InView<Control>, key: ScrollKey, window: &Window) -> bool {

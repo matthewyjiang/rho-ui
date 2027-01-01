@@ -997,7 +997,7 @@ fn scroll_card(ui: &mut Harness, by: Pixels) {
     scroll_at(ui, "input-card-body", by);
 }
 
-fn scroll_at(ui: &mut Harness, id: &'static str, by: Pixels) {
+pub(super) fn scroll_at(ui: &mut Harness, id: &'static str, by: Pixels) {
     ui.act(|window, cx| {
         let scroll = ScrollEvent {
             position: window.find(id).bounds().center(),
