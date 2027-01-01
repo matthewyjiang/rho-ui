@@ -58,12 +58,19 @@ impl SurfacePanel {
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
         // Several calls can arrive before the panel paints again. Only a
         // painted frame can replace the origin of the next transition.
-        if at.is_some() && self.changes.before.is_some() && self.changes.parts.borrow().is_empty() {
-            return;
+        let mut bounds = self.waits.bounds();
+        let progress = self.changes.progress.take();
+        if let (Some(_), Some(before)) = (at, &self.changes.before) {
+            let Some(progress) = progress else {
+                return;
+            };
+            if let (Some(from), Some(shown)) = (before.bounds, &mut bounds) {
+                shown.size.height = progress.position(from.size.height, shown.size.height);
+            }
         }
         self.changes.before = at.map(|at| Before {
             at,
-            bounds: self.waits.bounds(),
+            bounds,
             parts: self.changes.parts.take(),
         });
     }
