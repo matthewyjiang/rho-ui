@@ -90,11 +90,22 @@ fn the_composer_footer_fits_a_narrow_pane() {
         let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
         window.drag(from, gpui_kit::point(px(0.), from.y), cx);
     });
-    ui.shot("narrow");
+    shots(&mut ui, "narrow");
+    let model = ui.bounds_of("config-panel-name");
+    ui.act(|window, _| {
+        let prefix = crate::design::text_width("ink…", gpui_kit::rems(0.875), window);
+        assert!(
+            model.size.width >= prefix,
+            "no model prefix: {model:?}, needs {prefix:?}"
+        );
+    });
     assert!(
         ui.bounds_of("composer").size.width < wide,
         "a narrower pane"
     );
+    ui.act(|window, _| footer_fits(window, px(0.), "composer-stop"));
+    scale_window(&mut ui, 150, (1800., 1200.));
+    ui.shot("large");
     ui.act(|window, _| footer_fits(window, px(0.), "composer-stop"));
 }
 
@@ -149,7 +160,15 @@ fn side_footer_fits(ui: &mut Harness, last: &str) {
         ui.settle();
         shots(ui, &format!("{last}-{step}"));
         let panel = ui.bounds_of("right-panel");
-        ui.act(|window, _| footer_fits(window, panel.left(), last));
+        ui.act(|window, _| {
+            footer_fits(window, panel.left(), last);
+            let model = right_of(window, panel.left(), "config-panel-name").expect("side model");
+            let prefix = crate::design::text_width("ink…", gpui_kit::rems(0.875), window);
+            assert!(
+                model.size.width >= prefix,
+                "{step}: {model:?}, needs {prefix:?}"
+            );
+        });
         panel.size.width
     };
     let narrowest = check(window, "narrowest");
@@ -286,4 +305,21 @@ fn right_of(window: &Window, from: Pixels, id: &str) -> Option<Bounds<Pixels>> {
         .iter()
         .map(gpui_kit::test::ElementSnapshot::bounds)
         .find(|bounds| bounds.left() >= from)
+}
+
+/// Permission mode stays beside Attach before the first message, too.
+#[test]
+fn draft_mode_sits_in_the_composer() {
+    let mut ui = Harness::start("draft-mode", Script::default());
+    ui.open_draft();
+    for (scale, width) in [(150, 1200.), (100, 1200.), (100, 390.)] {
+        scale_window(&mut ui, scale, (width, 844.));
+        shots(&mut ui, &format!("{width}-{scale}"));
+        assert_eq!(ui.label("config-mode").as_deref(), Some("Mode, Auto"));
+    }
+    let mode = ui.bounds_of("config-mode");
+    assert!(
+        ui.bounds_of("composer").contains(&mode.center()),
+        "{mode:?}"
+    );
 }

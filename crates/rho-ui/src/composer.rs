@@ -80,6 +80,7 @@ use crate::{
     design::{space, touch_size, Touch as _, CHROME, FINGER},
     keys::{by_touch, main_modifier},
     machines::MachineId,
+    session_settings::SessionSettings,
     settings::{SendKey, Settings},
     updates::UpdateRho,
     usage::UsageRing,
@@ -1268,10 +1269,10 @@ const FOOTER_HEIGHT: Rems = Rems(2.);
 )]
 pub(crate) const FOCUS_RING: Pixels = px(3.);
 
-/// The narrowest footer that names the mode: 403px at the default scale.
+/// The footer with full gaps between controls: 403px at the default scale.
 /// Attach, "Supervised", Stop and the gaps take 227px of it, and leave
 /// 176px for the MCP mark, the context ring and a few letters of the model
-/// before "· Medium ⌄". The main pane at its narrowest
+/// beside the reasoning level. The main pane at its narrowest
 /// ([`crate::right_panel::MIN_PANE_REMS`]) leaves the footer 422px, a side
 /// chat in the right panel at its default width 325px.
 const LABELED_LEAST: Rems = Rems(403. / 16.);
@@ -1295,41 +1296,54 @@ enum Added {
     Hidden(usize),
 }
 
-/// How much the footer's controls say, by its width. The model's name gives
-/// way in either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The mode and model controls always keep their carets.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FooterFit {
     Labeled,
-    /// Under [`LABELED_LEAST`]: the mode is its icon alone, and the controls
-    /// sit closer.
+    Icon,
+    /// A side chat too narrow for the provider logo.
     Compact,
 }
 
 impl FooterFit {
-    /// The fit of a footer `width` wide, which has room for its labels from
-    /// `labeled` on, and the gap between its controls.
-    fn with_gap(room: Room, width: Pixels, labeled: Pixels) -> (Self, Rems) {
-        match room {
-            Room::Sides if width < labeled => (Self::Compact, space::PART),
-            // Controls a finger hits take about one more's room, and their
-            // glyphs are apart without a gap.
-            Room::Page if width < labeled + FINGER => (Self::Compact, rems(0.)),
-            Room::Sides | Room::Page => (Self::Labeled, space::SIBLING),
+    /// A mode label keeps its space until it would crowd the model's first
+    /// letters out. Measure with this window's font and the actual mode.
+    fn for_row(
+        width: Pixels,
+        settings: &Entity<SessionSettings>,
+        marks: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        use gpui_kit::{size, AvailableSpace::MaxContent};
+        let edges = touch_size(FOOTER_HEIGHT, window) * 2.;
+        let mark = touch_size(rems(1.5), window);
+        let room = (0..marks).fold(width - edges, |left, _| left - mark);
+        // Keep the same allowance for the model as the read-only footer,
+        // less the context control already counted above.
+        let model = LEAST_SETTINGS.to_pixels(window.rem_size()) - mark;
+        let button = SessionSettings::render_mode(settings, Self::Labeled, window, cx);
+        let mode =
+            button
+                .into_any_element()
+                .layout_as_root(size(MaxContent, MaxContent), window, cx);
+        if room >= mode.width + model {
+            Self::Labeled
+        } else if room < LEAST_SETTINGS.to_pixels(window.rem_size())
+            && Room::of(window) == Room::Sides
+        {
+            Self::Compact
+        } else {
+            Self::Icon
         }
     }
 }
-
-/// Draws the footer's leading controls to fit it.
-type Leading = Box<dyn FnOnce(FooterFit, &Window, &App) -> AnyElement>;
 
 #[derive(IntoElement)]
 pub(crate) struct Composer {
     state: Entity<ComposerState>,
     mode: ComposerMode,
-    /// Session settings at the left of the footer.
-    leading: Option<Leading>,
-    /// Session settings just before Send.
-    trailing: Option<AnyElement>,
+    settings: Option<Entity<SessionSettings>>,
     /// Marks of what needs the user's eye, before the context ring.
     status: Option<AnyElement>,
     /// Context use and cost, before the trailing settings.
@@ -1363,8 +1377,7 @@ impl Composer {
         Self {
             state: state.clone(),
             mode,
-            leading: None,
-            trailing: None,
+            settings: None,
             status: None,
             usage: None,
             refused: None,
@@ -1386,18 +1399,8 @@ impl Composer {
         self
     }
 
-    pub(crate) fn leading<E: IntoElement>(
-        mut self,
-        controls: impl FnOnce(FooterFit, &Window, &App) -> E + 'static,
-    ) -> Self {
-        self.leading = Some(Box::new(|fit, window, cx| {
-            controls(fit, window, cx).into_any_element()
-        }));
-        self
-    }
-
-    pub(crate) fn trailing(mut self, controls: Option<impl IntoElement>) -> Self {
-        self.trailing = controls.map(IntoElement::into_any_element);
+    pub(crate) fn settings(mut self, settings: Entity<SessionSettings>) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -1564,7 +1567,9 @@ impl Composer {
             .justify_end()
             .gap(space::PART)
             .children(self.usage.take())
-            .children(self.trailing.take());
+            .children(self.settings.as_ref().and_then(|settings| {
+                SessionSettings::render_panel_button(settings, FooterFit::Labeled, window, cx)
+            }));
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
         let draft = SharedString::from(with_quotes(
@@ -2140,8 +2145,7 @@ impl RenderOnce for Composer {
         let refusal = self.render_refusal(Composition::Editable, cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
-        let attach = self.render_attach(fit, cx).touch_area(window);
-        let (queue, action, labeled) = self.footer_actions(window, cx);
+        let actions @ (_, _, labeled) = self.footer_actions(window, cx);
         let one_row = self.takes_one_row(labeled, window);
         let drop_into = self.state.clone();
         let room = Room::of(window);
@@ -2156,45 +2160,9 @@ impl RenderOnce for Composer {
         };
         let rows = if one_row { 1 } else { fits };
         let mut text_box = Some(self.render_text(rows, window, cx));
-        let (leading, trailing, status, usage) =
-            (self.leading, self.trailing, self.status, self.usage);
         let inline = text_box.take_if(|_| one_row);
-        let footer = container_query(move |size, window, cx| {
-            let labeled = labeled.to_pixels(window.rem_size());
-            let (fit, gap) = match inline {
-                Some(_) => (FooterFit::Compact, rems(0.)),
-                None => FooterFit::with_gap(room, size.width, labeled),
-            };
-            // Until the message goes, the ring gives way to the model.
-            let tight = room == Room::Page && queue.is_some() && size.width < FINGER * 7.;
-            let apart = queue.is_some() && gap == rems(0.);
-            h_flex()
-                .size_full()
-                .gap(gap)
-                .child(attach)
-                .child(lead(
-                    leading.map(|draw| draw(fit, window, cx)),
-                    inline.as_ref(),
-                    size.width,
-                ))
-                .children(inline.map(|text| text.flex_1().min_w(LEAST_TEXT)))
-                .child(
-                    // Clipped, so what has no room left never lies under
-                    // Stop, past the room a focus ring takes.
-                    h_flex()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .p(FOCUS_RING)
-                        .m(-FOCUS_RING)
-                        .gap(gap)
-                        .children(status)
-                        .children(usage.filter(|_| !tight))
-                        .children(trailing),
-                )
-                .children(queue)
-                .child(action.when(apart, |button| button.ml(space::PART)))
-        })
-        .h(touch_size(FOOTER_HEIGHT, window));
+        let state = self.state.clone();
+        let footer = self.footer(fit, inline, actions, window, cx);
         let theme = cx.theme();
         let input_box = v_flex()
             .id("composer")
@@ -2202,13 +2170,13 @@ impl RenderOnce for Composer {
             .w_full()
             .pt(top)
             .map(|composer| match room {
-                Room::Sides => composer.px_3().pb_2(),
+                Room::Sides => composer.px_2().pb_2(),
                 Room::Page => composer.px_2().pb_1(),
             })
             .rounded(theme.radius_2xl())
             .border_1()
             .border_color(
-                if takes_input && self.state.read(cx).focus_handle(cx).is_focused(window) {
+                if takes_input && state.read(cx).focus_handle(cx).is_focused(window) {
                     theme.input
                 } else {
                     theme.border
@@ -2224,7 +2192,7 @@ impl RenderOnce for Composer {
             })
             .relative()
             .on_prepaint({
-                let state = self.state.downgrade();
+                let state = state.downgrade();
                 move |bounds, _, cx| {
                     let _ = state.update(cx, |state, cx| state.drew_at(bounds, cx));
                 }
@@ -2234,6 +2202,86 @@ impl RenderOnce for Composer {
             .child(added)
             .child(over_footer(text_box, footer, room));
         v_flex().w_full().gap_2().children(refusal).child(input_box)
+    }
+}
+
+impl Composer {
+    fn footer(
+        self,
+        fit: Added,
+        inline: Option<Div>,
+        (queue, action, labeled): (Option<Button>, Button, Rems),
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let attach = self.render_attach(fit, cx).touch_area(window);
+        let room = Room::of(window);
+        let (settings, status, usage) = (self.settings, self.status, self.usage);
+        container_query(move |size, window, cx| {
+            let labeled = labeled.to_pixels(window.rem_size());
+            let tight = room == Room::Page && queue.is_some() && size.width < FINGER * 7.;
+            let usage = usage.filter(|_| !tight);
+            let marks = usize::from(status.is_some()) + usize::from(usage.is_some());
+            let fit = match &settings {
+                _ if inline.is_some() => FooterFit::Icon,
+                Some(settings) => FooterFit::for_row(
+                    queue.as_ref().map_or(size.width, |_| {
+                        size.width - touch_size(FOOTER_HEIGHT, window)
+                    }),
+                    settings,
+                    marks,
+                    window,
+                    cx,
+                ),
+                None => FooterFit::Labeled,
+            };
+            let gap = if inline.is_none() && size.width >= labeled && fit == FooterFit::Labeled {
+                space::SIBLING
+            } else {
+                rems(0.)
+            };
+            let model = settings.as_ref().and_then(|settings| {
+                SessionSettings::render_panel_button(settings, fit, window, cx)
+            });
+            // Align the paperclip's stroke with Kit's fixed input inset even
+            // when the button grows to a touch target or the UI is scaled.
+            let icon = rems(1.).to_pixels(window.rem_size());
+            let inset = (touch_size(FOOTER_HEIGHT, window) - icon) / 2.;
+            let clip = gpui_kit::component::Size::Medium.input_px() - inset - icon / 16.;
+            let apart = queue.is_some() && gap == rems(0.);
+            h_flex()
+                .size_full()
+                .gap(gap / 2.)
+                .child(attach.ml(clip))
+                .child(lead(
+                    settings.as_ref().map(|settings| {
+                        SessionSettings::render_mode(settings, fit, window, cx).into_any_element()
+                    }),
+                    inline.as_ref(),
+                    size.width,
+                ))
+                .children(inline.map(|text| text.flex_1().min_w(LEAST_TEXT)))
+                .child(
+                    // Clipped, so what has no room left never lies under
+                    // Stop, past the room a focus ring takes.
+                    h_flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .p(FOCUS_RING)
+                        .m(-FOCUS_RING)
+                        .gap(gap)
+                        .children(status)
+                        .children(usage)
+                        .children(model),
+                )
+                .children(queue)
+                .child(
+                    action
+                        .when(apart, |button| button.ml(space::PART))
+                        .when(room == Room::Page, |button| button.mr(-space::PART)),
+                )
+        })
+        .h(touch_size(FOOTER_HEIGHT, window))
     }
 }
 

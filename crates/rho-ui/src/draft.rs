@@ -10,9 +10,9 @@
 //!
 //! A session's draft is a clean page: over the composer, the question
 //! "What should we build in <project>?" with a way out to No project under
-//! it, and under the composer one quiet row naming the machine, whether
+//! it, and under the composer one quiet row naming the machine and whether
 //! the session works in the project's checkout or in a new git worktree
-//! that rho adds for it, and the mode. Its [`ProjectPicker`] lists the
+//! that rho adds for it. Its [`ProjectPicker`] lists the
 //! user's projects in a window over the page, which New session opens
 //! ([`DraftView::choose_project`]), as the title bar's project does. A
 //! session's directory is fixed when it opens, so a move lets the open
@@ -1977,11 +1977,10 @@ impl Render for DraftView {
             .chain(missing)
             .chain(hooks)
             .collect();
-        if let Some(settings) = &settings {
-            composer =
-                composer.trailing(SessionSettings::render_panel_button(settings, window, cx));
+        if let Some(settings) = settings {
+            composer = composer.settings(settings);
         }
-        self.render_page(composer, settings.as_ref(), above, window, cx)
+        self.render_page(composer, above, window, cx)
             .into_any_element()
     }
 }
@@ -1993,7 +1992,6 @@ impl DraftView {
     fn render_page(
         &self,
         composer: Composer,
-        settings: Option<&Entity<SessionSettings>>,
         above: Vec<AnyElement>,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -2039,8 +2037,6 @@ impl DraftView {
         let controls = self
             .picker
             .update(cx, |picker, cx| picker.render_page_controls(cx));
-        let mode =
-            settings.map(|settings| SessionSettings::render_quiet_mode(settings, window, cx));
         let note = self.picker.read(cx).reach_note(cx).map(|note| {
             div()
                 .px_2()
@@ -2082,8 +2078,7 @@ impl DraftView {
                                     .id("draft-controls")
                                     .gap_1()
                                     .flex_wrap()
-                                    .children(controls)
-                                    .children(mode),
+                                    .children(controls),
                             )
                             .children(note),
                     )
