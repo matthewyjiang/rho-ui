@@ -534,8 +534,10 @@ mod tests {
         desk.release(Answers::Attaches);
         returned?;
         app.wait_for("id:composer")?;
+        // Nobody follows the child before its late attach either.
+        crate::tests::wait_for_machine(&mut app, "the late attach", || desk.attaches("tiles") == 1);
         crate::tests::wait_for_followers(&mut app, &desk, "tiles", 0);
-        assert_eq!(desk.followers("maps"), 1);
+        crate::tests::wait_for_followers(&mut app, &desk, "maps", 1);
         Ok(())
     }
 

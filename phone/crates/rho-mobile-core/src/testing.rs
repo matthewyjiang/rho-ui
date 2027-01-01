@@ -270,6 +270,11 @@ impl FakeMachine {
         u64::try_from(self.daemon.followers(session)).unwrap_or(u64::MAX)
     }
 
+    /// How many times a client attached to session `session`.
+    pub fn attaches(&self, session: &str) -> u64 {
+        u64::try_from(self.daemon.attaches(session)).unwrap_or(u64::MAX)
+    }
+
     /// How many times a client following session `session` again got only
     /// the events after its cursor in the daemon's stream
     /// ([`crate::Resume::Tail`]), not the session replayed.
