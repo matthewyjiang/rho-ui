@@ -822,8 +822,9 @@ fn history_scrolls_past_the_first_screen() {
     ui.wait_until("the first prompt", |window, _, _| {
         is_visible(window, "history-row-u0")
     });
+    // Fling twice the list height, past even an overestimate of the rows.
     let height = ui.bounds_of("history-row-u0").size.height;
-    let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(Pixels::ZERO, -height * 1001.));
+    let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(Pixels::ZERO, -height * 2000.));
     ui.act(|window, cx| window.scroll("history-page", down, cx));
     ui.settle();
     ui.act(|window, _| assert!(is_visible(window, "history-row-u999")));
