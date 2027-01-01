@@ -67,11 +67,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, Render, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Task, TextInputAction,
-    Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, relative, rems, AnyElement, App,
+    AppContext as _, Autocapitalize, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Subscription, Task, TextInputAction, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, PermissionMode, Question,
@@ -185,6 +185,7 @@ enum Body {
     },
     Questions {
         state: Entity<QuestionnaireState>,
+        split_reason: bool,
         minimized: bool,
         /// The answer that last had the keyboard.
         last_answer: Option<(Control, FocusHandle)>,
@@ -384,6 +385,7 @@ impl InputCard {
                 subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
+                    split_reason: false,
                     minimized: false,
                     last_answer: None,
                     decline: questions.decline.clone(),
@@ -1174,7 +1176,13 @@ impl InputCard {
                 .selectable(true),
         );
         let prose = div().id(id).test_support();
-        if matches!(self.body, Body::Questions { .. }) {
+        if matches!(
+            self.body,
+            Body::Questions {
+                split_reason: true,
+                ..
+            }
+        ) {
             let scroll = self.control.reason_scroll();
             let page = div()
                 .id("question-reason-scroll")
@@ -1185,20 +1193,17 @@ impl InputCard {
                 .child(text.pb_2());
             let bar = Scrollbar::vertical(scroll)
                 .viewport_from_layout()
-                .mode(ScrollbarMode::Always)
-                // Kit's 48 px minimum fills a two-line viewport, leaving no travel.
-                .styles(|styles| styles.thumb(|thumb| thumb.min_length(Scrollbar::width())));
+                .mode(ScrollbarMode::Always);
             return Some(
                 prose
                     .relative()
                     .flex()
                     .flex_col()
-                    // One line of Markdown and the shade below it.
-                    .min_h(rems(1.5) + space::SIBLING)
+                    .min_h_0()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(ScrollBounce::new("question-reason-bounce", scroll, page))
-                    .child(crate::design::more_beyond(scroll))
+                    .child(question_fade(scroll))
                     .child(div().absolute().inset_0().child(bar))
                     .into_any_element(),
             );
@@ -1402,8 +1407,40 @@ impl InputCard {
             .chain(self.render_subject(cx))
             .chain(self.render_work(cx))
             .chain(self.render_description(cx))
-            .chain(questions.map(|item| div().flex_shrink_0().child(item).into_any_element()))
+            .chain(questions.map(|item| {
+                let card = cx.entity().downgrade();
+                div()
+                    .flex_shrink_0()
+                    .child(item)
+                    .when(self.prose.is_some(), |this| {
+                        this.on_prepaint(move |bounds, window, cx| {
+                            let _ = card.update(cx, |_, cx| {
+                                cx.defer_in(window, move |this, window, cx| {
+                                    this.fit_question(bounds.size.height, window, cx);
+                                });
+                            });
+                        })
+                    })
+                    .into_any_element()
+            }))
             .collect()
+    }
+
+    /// Scroll the reason separately only if the whole question fits below
+    /// six lines of Markdown. Otherwise let the card scroll as one page.
+    fn fit_question(&mut self, question: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let Body::Questions { split_reason, .. } = &mut self.body else {
+            return;
+        };
+        let reason = (rems(6. * 1.5) + space::SIBLING).to_pixels(window.rem_size());
+        let fits = !matches!(self.shape, Shape::Alone)
+            && self.middle.scroll.bounds().size.height >= question + reason;
+        if *split_reason != fits {
+            *split_reason = fits;
+            self.middle.scroll_to_top();
+            self.control.reset_reason();
+            cx.notify();
+        }
     }
 
     /// `parts` in the card's middle, which scrolls when the card has less
@@ -1458,13 +1495,37 @@ impl InputCard {
                 .min_h_0()
                 .child(ScrollBounce::new("input-card-bounce", scroll, page))
                 .when(matches!(self.body, Body::Questions { .. }), |this| {
-                    this.child(crate::design::more_beyond(scroll))
+                    this.child(question_fade(scroll))
                 })
                 .vertical_scrollbar(scroll)
                 .test_support()
                 .into_any_element(),
         )
     }
+}
+
+/// Fade the last line into the card while more text follows it.
+fn question_fade(scroll: &gpui_kit::ScrollHandle) -> impl IntoElement {
+    let scroll = scroll.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if scroll.max_offset().y + scroll.offset().y > Pixels::ZERO {
+                let ground = cx.theme().secondary;
+                let fade = linear_gradient(
+                    180.,
+                    linear_color_stop(ground.opacity(0.), 0.),
+                    linear_color_stop(ground, 1.),
+                );
+                window.paint_quad(fill(bounds, fade));
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .left_0()
+    .right_0()
+    .h(rems(1.5))
 }
 
 /// The folder `request` is about, from `home`.
