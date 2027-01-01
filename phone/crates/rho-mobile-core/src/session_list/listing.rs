@@ -557,7 +557,12 @@ pub(super) fn list_row<'a>(
         first_project_root,
         project_names: project_names(&projects),
         projects,
-        status: row.status().map(status_mark),
+        // A bot watches for as long as it lives: that says nothing about it.
+        status: (row.status())
+            .filter(|status| {
+                !(matches!(status, Status::Watching) && (row.bot.is_some() || row.in_channel))
+            })
+            .map(status_mark),
         pinned: row.pinned.is_some(),
         wakes: shelf::wakes(row.mark),
         away: row.away(),

@@ -1,6 +1,8 @@
 //! Controls that several screens draw alike. Each is made once, here.
 
-use nsh_base::{CheckboxElement, Input, TabsElement, button, checkbox, tab, tabs, theme, toast};
+use nsh_base::{
+    ButtonElement, CheckboxElement, Input, TabsElement, button, checkbox, tab, tabs, theme, toast,
+};
 use nsh_core::prelude::*;
 
 use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet};
@@ -308,12 +310,8 @@ pub(crate) fn sheet_title_height() -> Points {
     px(52.).max(px(24.) * font_scale())
 }
 
-/// What a sheet from the bottom shows, under its title.
-pub(crate) fn sheet_panel(
-    title: impl IntoReactive<SharedString>,
-    done: impl Fn() + 'static,
-    content: impl IntoElement,
-) -> View {
+/// The shape of every sheet from the bottom, under its grabber.
+pub(crate) fn sheet_frame() -> View {
     view()
         .bg(|| theme().background)
         .rounded_t(px(24.))
@@ -323,46 +321,132 @@ pub(crate) fn sheet_panel(
         .child(
             view()
                 .self_center()
+                .flex_shrink_0()
                 .w(px(36.))
                 .h(px(4.))
                 .rounded(px(2.))
                 .bg(|| theme().input),
         )
+}
+
+/// The room under what a sheet shows.
+pub(crate) fn sheet_bottom() -> Points {
+    safe_area().bottom + GROUP
+}
+
+/// The most a sheet that scrolls may take: some of the page stays in view.
+pub(crate) fn sheet_limit() -> Points {
+    window().height - safe_area().top - keyboard_height() - SIBLING
+}
+
+/// A sheet's first row.
+pub(crate) fn sheet_title_row() -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .min_h(sheet_title_height)
+        // Over content that reaches up under it.
+        .z_index(1)
+}
+
+pub(crate) fn sheet_title(title: impl IntoReactive<SharedString>) -> Text {
+    text(title)
+        .flex_1()
+        .text_size(px(18.))
+        .line_height(px(24.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+}
+
+/// [`sheet_title`] beside something `beside` wide. Its words grow with the
+/// text size only until the longest would break in two.
+pub(crate) fn sheet_title_beside(
+    title: impl IntoReactive<SharedString>,
+    beside: impl Fn() -> Points + 'static,
+) -> Text {
+    let title = title.into_reactive();
+    let words = title.clone();
+    sheet_title(title).max_font_size_multiplier(move || {
+        let longest = (words.get().split_whitespace())
+            .map(|word| nsh_core::element::text_metrics("600 18px system-ui", word).width)
+            .fold(px(1.), Points::max);
+        ((page_width() - beside() - GROUP) / longest).max(1.)
+    })
+}
+
+/// The width of a button's `label` in a sheet's title row.
+pub(crate) fn sheet_action_width(label: &str) -> Points {
+    let font = format!("500 {}px system-ui", BODY.0 * font_scale());
+    nsh_core::element::text_metrics(&font, label)
+        .width
+        .max(px(44.))
+}
+
+pub(crate) fn sheet_done(done: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .test_id("done")
+        .accessibility_label("Done")
+        .min_w(px(44.))
+        .min_h(px(44.))
+        .justify_center()
+        .items_end()
+        .active(|s| s.opacity(0.65))
+        .on_press(done)
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .min_h(sheet_title_height)
-                // Over content that reaches up under it.
-                .z_index(1)
-                .child(
-                    text(title)
-                        .flex_1()
-                        .text_size(px(18.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink),
-                )
-                .child(
-                    button()
-                        .test_id("done")
-                        .accessibility_label("Done")
-                        .min_w(px(44.))
-                        .min_h(px(44.))
-                        .justify_center()
-                        .items_end()
-                        .active(|s| s.opacity(0.65))
-                        .on_press(done)
-                        .child(
-                            text("Done")
-                                .text_size(BODY)
-                                .line_height(px(22.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ink),
-                        ),
-                ),
+            text("Done")
+                .text_size(BODY)
+                .line_height(px(22.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink),
+        )
+}
+
+/// The way back at the start of a sheet's title row, where a page has it.
+pub(crate) fn sheet_back(label: &'static str, back: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .accessibility_label(label)
+        .ml(px(-12.))
+        .size(px(44.))
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .active(|s| s.opacity(0.65))
+        .on_press(back)
+        .child(icon(Icon::Back, 22., ink))
+}
+
+/// What a sheet from the bottom shows, under its title.
+pub(crate) fn sheet_panel(
+    title: impl IntoReactive<SharedString>,
+    done: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> View {
+    sheet_frame()
+        .child(
+            sheet_title_row()
+                .child(sheet_title_beside(title, || sheet_action_width("Done")))
+                .child(sheet_done(done)),
         )
         .child(content)
+}
+
+/// A field that narrows the list under it.
+pub(crate) fn search_field(focused: Signal<bool>, input: Input) -> View {
+    field_frame(crate::design::chat_fill, move || focused.get(), || false)
+        .flex_shrink_0()
+        .child(
+            view()
+                .pl(GROUP)
+                .flex_shrink_0()
+                .child(icon(Icon::Search, 18., quiet)),
+        )
+        .child(
+            field_input(input)
+                .auto_capitalize(AutoCapitalize::None)
+                .on_focus(move || focused.set(true))
+                .on_blur(move || focused.set(false)),
+        )
 }
 
 /// The black message over a page's bottom, with what can be done about it.

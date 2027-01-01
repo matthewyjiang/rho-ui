@@ -1,6 +1,7 @@
 //! A single control, compact until the editor has focus. The same choices
 //! drive the label, the checks and the handoff question.
-use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet};
+use crate::controls::{self, search_field};
+use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, main_button, quiet};
 use nsh_base::{SheetEvent, button, input, sheet, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{ModelPick, PermissionMode, Runtime, SessionSettings, Setting};
@@ -179,7 +180,7 @@ fn choice(
         .on_press(action)
         .children(bypass.then(|| icon(Icon::ShieldOff, 18., ink)))
         .child(text(name).text_size(BODY).text_color(ink).flex_1())
-        .children(checked.then(|| icon(Icon::Check, 20., || theme().primary)))
+        .children(checked.then(|| icon(Icon::Check, 20., ink)))
 }
 
 fn needs_probe(choices: Choices) -> bool {
@@ -225,33 +226,17 @@ fn panel(
             })
         },
         move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap(SIBLING)
-                .bg(|| theme().secondary)
-                .rounded(GROUP)
-                .px(GROUP)
-                .child(icon(Icon::Search, 18., quiet))
-                .child(
-                    input()
-                        .element_ref(&search)
-                        .test_id("model-query")
-                        .label("Search models")
-                        .placeholder("Search models")
-                        .placeholder_color(|| color(quiet()))
-                        .caret_color(|| color(ink()))
-                        .text_size(BODY)
-                        .text_color(ink)
-                        .flex_1()
-                        .h(|| px(48.).max(BODY * font_scale() + GROUP))
-                        .auto_capitalize(AutoCapitalize::None)
-                        .return_key_type(ReturnKeyType::Search)
-                        .value(query)
-                        .on_change(move |s: &str| query.set(s.into()))
-                        .on_focus(move || searching.set(true))
-                        .on_blur(move || searching.set(false)),
-                )
+            search_field(
+                searching,
+                input()
+                    .element_ref(&search)
+                    .test_id("model-query")
+                    .label("Search models")
+                    .placeholder("Search models")
+                    .return_key_type(ReturnKeyType::Search)
+                    .value(query)
+                    .on_change(move |s: &str| query.set(s.into())),
+            )
         },
     );
     let upper = dynamic(move || {
@@ -404,30 +389,15 @@ fn panel(
                         .text_size(BODY)
                         .py(GROUP),
                 )
-                .child(
-                    button()
-                        .min_h(px(48.))
-                        .rounded(GROUP)
-                        .bg(|| theme().primary)
-                        .items_center()
-                        .justify_center()
-                        .accessibility_label(action)
-                        .active(|s| s.opacity(0.65))
-                        .on_press(move || {
-                            change(Setting::Model {
-                                to: to.clone(),
-                                confirmed_from: Some(from.clone()),
-                            });
-                            if ask.get_untracked().is_none() {
-                                close();
-                            }
-                        })
-                        .child(
-                            text(action)
-                                .text_size(BODY)
-                                .text_color(|| theme().primary_foreground),
-                        ),
-                )
+                .child(main_button(action.into(), None).on_press(move || {
+                    change(Setting::Model {
+                        to: to.clone(),
+                        confirmed_from: Some(from.clone()),
+                    });
+                    if ask.get_untracked().is_none() {
+                        close();
+                    }
+                }))
                 .child(
                     button()
                         .min_h(px(48.))
@@ -438,41 +408,23 @@ fn panel(
                         .child(
                             text("Cancel")
                                 .text_size(BODY)
-                                .text_color(|| theme().primary),
+                                .line_height(px(22.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ink),
                         ),
                 );
         }
         body
     });
-    crate::design::sheet_body()
-        .rounded_t(px(20.))
-        .bg(|| theme().background)
-        .px_4()
-        .pt(SIBLING)
-        .pb(|| safe_area().bottom + SIBLING)
-        .max_h(|| window().height - safe_area().top - keyboard_height() - SIBLING)
-        .child(
-            view().items_center().child(
-                view()
-                    .w(px(40.))
-                    .h(PART)
-                    .rounded(px(2.))
-                    .bg(|| theme().input),
-            ),
-        )
+    controls::sheet_frame()
+        .pb(controls::sheet_bottom)
+        .max_h(controls::sheet_limit)
         .child(when(
             move || ask.get().is_none(),
             move || {
-                view().flex_row().justify_end().child(
-                    button()
-                        .min_h(px(44.))
-                        .min_w(px(48.))
-                        .justify_center()
-                        .accessibility_label("Done")
-                        .test_id("settings-done")
-                        .on_press(close)
-                        .child(text("Done").text_size(BODY).text_color(|| theme().primary)),
-                )
+                controls::sheet_title_row()
+                    .justify_end()
+                    .child(controls::sheet_done(close).test_id("settings-done"))
             },
         ))
         .child(

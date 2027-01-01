@@ -1,5 +1,6 @@
 use super::*;
-use crate::design::{GROUP, PART, SIBLING};
+use crate::controls;
+use crate::design::{GROUP, PART, SIBLING, main_button};
 use nsh_base::{SheetEvent, input, sheet};
 use std::{collections::HashMap, path::Path};
 
@@ -213,6 +214,7 @@ impl Draft {
 
     fn sheet(self, offers: Offers, showing: Signal<bool>) -> impl IntoElement {
         let query = signal(String::new());
+        let searching = signal(false);
         let folder = signal(None::<(String, Option<String>)>);
         let browser = resource(
             move || folder.get(),
@@ -274,25 +276,13 @@ impl Draft {
             folder.set(Some((id, None)));
         };
         let back = move || folder.set(None);
-        crate::design::sheet_body()
-            .rounded_t(px(20.))
-            .bg(|| theme().background)
-            .px_4()
-            .pt(SIBLING)
-            .pb(|| safe_area().bottom + SIBLING)
-            .max_h(|| window().height - safe_area().top - keyboard_height() - SIBLING)
-            .child(
-                view()
-                    .self_center()
-                    .w(px(40.))
-                    .h(PART)
-                    .rounded(px(2.))
-                    .bg(|| theme().input),
-            )
+        controls::sheet_frame()
+            .pb(controls::sheet_bottom)
+            .max_h(controls::sheet_limit)
             .child(dynamic(move || {
                 let rows = self.live.machines().get();
                 let mut body = view().min_h(px(0.)).flex_shrink_1();
-                let mut header = view().flex_row().items_center().gap(GROUP).min_h(px(56.));
+                let mut header = controls::sheet_title_row().gap(GROUP);
                 let mut list = view();
                 if let Some((id, path)) = folder.get() {
                     let home = offers.with(|map| map.get(&id)?.as_ref().ok()?.home.clone());
@@ -313,22 +303,16 @@ impl Draft {
                     );
                     header = header
                         .child(
-                            button()
-                                .accessibility_label("Back to projects")
-                                .min_h(px(44.))
-                                .min_w(px(44.))
-                                .active(|s| s.opacity(0.65))
-                                .justify_center()
-                                .on_press(move || {
-                                    if let Some(parent) = &parent {
-                                        folder.set(Some((machine.clone(), Some(parent.clone()))));
-                                    } else {
-                                        back();
-                                    }
-                                })
-                                .child(icon(Icon::Back, 20., ink)),
+                            controls::sheet_back("Back to projects", move || {
+                                if let Some(parent) = &parent {
+                                    folder.set(Some((machine.clone(), Some(parent.clone()))));
+                                } else {
+                                    back();
+                                }
+                            })
+                            .mr(-GROUP),
                         )
-                        .child(heading(title))
+                        .child(controls::sheet_title(title))
                         .child(icon(Icon::Laptop, 16., quiet))
                         .child(short(name));
                     body = body.child(header);
@@ -363,23 +347,16 @@ impl Draft {
                     return body
                         .child(scroll().min_h(px(0.)).flex_shrink_1().child(list))
                         .child(
-                            button()
-                                .accessibility_label(use_folder.clone())
-                                .min_h(px(48.))
-                                .rounded(GROUP)
-                                .bg(|| theme().primary)
-                                .justify_center()
-                                .items_center()
-                                .active(|s| s.opacity(0.65))
-                                .on_press(move || choose(id.clone(), folders.project.clone()))
-                                .child(
-                                    text(use_folder)
-                                        .text_size(BODY)
-                                        .text_color(|| theme().primary_foreground),
-                                ),
+                            main_button(use_folder, None)
+                                .mt(SIBLING)
+                                .flex_shrink_0()
+                                .on_press(move || choose(id.clone(), folders.project.clone())),
                         );
                 }
-                header = header.child(heading("Project".into()));
+                let lead = self.lead.get();
+                // Very large words leave no room for Browse beside Done.
+                let beside = rows.len() == 1 && !(lead && font_scale() > 1.3);
+                let mut browse_beside = None;
                 let map = offers.get();
                 let selected = self.destination.get();
                 let mut projects = Vec::new();
@@ -408,10 +385,10 @@ impl Draft {
                             .gap(SIBLING)
                             .active(|s| s.opacity(0.65))
                             .on_press(move || browse(id.clone()))
-                            .child(icon(Icon::Folder, 18., || theme().primary))
-                            .child(text(action).text_size(BODY).text_color(|| theme().primary));
-                        if rows.len() == 1 {
-                            header = header.child(button);
+                            .child(icon(Icon::Folder, 18., quiet))
+                            .child(controls::row_title(action));
+                        if beside {
+                            browse_beside = Some(button);
                         } else {
                             list = list.child(button);
                         }
@@ -430,45 +407,29 @@ impl Draft {
                         ));
                     }
                 }
-                if self.lead.get() {
-                    header = header.child(
-                        button()
-                            .min_h(px(44.))
-                            .min_w(px(44.))
-                            .accessibility_label("Done")
-                            .active(|s| s.opacity(0.65))
-                            .justify_center()
-                            .on_press(move || showing.set(false))
-                            .child(text("Done").text_size(BODY).text_color(|| theme().primary)),
-                    );
-                }
+                let browses = browse_beside.is_some();
+                let taken = move || {
+                    let browse =
+                        browses.then(|| controls::sheet_action_width("Browse") + px(18.) + SIBLING);
+                    let done = lead.then(|| controls::sheet_action_width("Done"));
+                    let gap = if browses && lead { GROUP } else { px(0.) };
+                    browse.unwrap_or_default() + gap + done.unwrap_or_default()
+                };
+                header = header
+                    .child(controls::sheet_title_beside("Project", taken))
+                    .children(browse_beside)
+                    .children(lead.then(|| controls::sheet_done(move || showing.set(false))));
                 body = body.child(header);
                 if projects.len() > 4 {
-                    body = body.child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(SIBLING)
-                            .bg(|| theme().secondary)
-                            .rounded(GROUP)
-                            .px(GROUP)
-                            .child(icon(Icon::Search, 18., quiet))
-                            .child(
-                                input()
-                                    .test_id("project-query")
-                                    .label("Search projects")
-                                    .placeholder("Search projects")
-                                    .placeholder_color(|| color(quiet()))
-                                    .caret_color(|| color(ink()))
-                                    .text_size(BODY)
-                                    .text_color(ink)
-                                    .flex_1()
-                                    .h(|| px(48.).max(BODY * font_scale() + GROUP))
-                                    .auto_capitalize(AutoCapitalize::None)
-                                    .value(query)
-                                    .on_change(move |s: &str| query.set(s.into())),
-                            ),
-                    );
+                    body = body.child(controls::search_field(
+                        searching,
+                        input()
+                            .test_id("project-query")
+                            .label("Search projects")
+                            .placeholder("Search projects")
+                            .value(query)
+                            .on_change(move |s: &str| query.set(s.into())),
+                    ));
                 }
                 projects.sort_by_key(|(_, _, _, p)| std::cmp::Reverse(p.used));
                 body.child(
@@ -544,11 +505,7 @@ impl Draft {
                                                         .child(status(subtitle)),
                                                 ),
                                         )
-                                        .children(
-                                            checked.then(|| {
-                                                icon(Icon::Check, 18., || theme().primary)
-                                            }),
-                                        ),
+                                        .children(checked.then(|| icon(Icon::Check, 20., ink))),
                                 );
                             }
                             matches
@@ -567,13 +524,6 @@ fn relative(path: &str, home: Option<&str>) -> String {
         )
 }
 
-fn heading(title: String) -> impl IntoElement {
-    text(title)
-        .flex_1()
-        .text_size(BODY)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ink)
-}
 fn status(title: impl Into<String>) -> impl IntoElement {
     text(title.into())
         .text_size(SMALL)

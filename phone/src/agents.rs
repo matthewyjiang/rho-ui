@@ -1,6 +1,7 @@
 //! Agents opens from Home or the current conversation. List indices belong to one snapshot.
 use crate::{
-    design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet},
+    controls,
+    design::{GROUP, Icon, PART, ROW, SIBLING, SMALL, icon, quiet},
     live::Live,
     rows,
     session::Open,
@@ -34,12 +35,6 @@ impl Browser {
         self.dismiss();
         self.open.with(|open| open(row));
     }
-}
-
-fn tree() -> impl IntoElement {
-    image(asset!("rows/agents.svg"))
-        .size(px(19.))
-        .tint_color(|| theme().primary)
 }
 
 /// What a row says of its agents: how they are, and the only one that asks.
@@ -285,34 +280,58 @@ pub fn sheet_for(parent: Option<Open>) -> impl IntoElement {
             move || list.with(Option::is_some),
             move || {
                 let finished = signal(false);
-                dynamic(move || {
+                let now = rows::minute_clock();
+                let lines = dynamic(move || {
                     list.get()
-                        .map_or_else(view, |listing| panel(browser, listing, finished))
-                })
+                        .map_or_else(view, |listing| lines(browser, listing, finished, now))
+                });
+                // Only the lines follow the agents, not the sheet around them.
+                controls::sheet_panel(
+                    "Agents",
+                    move || browser.target.set(None),
+                    scroll()
+                        .test_id("agents-list")
+                        .min_h(px(0.))
+                        .flex_shrink_1()
+                        .child(lines),
+                )
+                .pb(controls::sheet_bottom)
+                .max_h(controls::sheet_limit)
             },
         ))
 }
 
-fn panel(browser: Browser, listing: AgentsListing, finished: Signal<bool>) -> View {
-    let now = signal(std::time::SystemTime::now());
+/// The column of a line's icon, and the room after it.
+const ICON: Points = px(20.);
+
+/// Where the names of a workstream's own agents start, from the margin.
+const INDENT: Points = px(56.);
+
+fn lines(
+    browser: Browser,
+    listing: AgentsListing,
+    finished: Signal<bool>,
+    now: Signal<std::time::SystemTime>,
+) -> View {
     let mut items = view();
-    for part in listing.parts {
+    for (at, part) in listing.parts.into_iter().enumerate() {
         if part.part == AgentPart::Finished {
             let expanded = finished.get();
             items = items.child(
                 button()
-                    .min_h(px(48.))
+                    .mt(if at == 0 { px(0.) } else { SIBLING })
+                    .min_h(px(44.))
                     .flex_row()
                     .items_center()
                     .gap(PART)
                     .accessibility_label("Finished")
                     .expanded(Some(expanded))
+                    .active(|s| s.opacity(0.65))
                     .on_press(move || finished.set(!expanded))
-                    .child(
-                        text(format!("Finished · {}", part.count))
-                            .text_color(quiet)
-                            .text_size(SMALL),
-                    )
+                    .child(controls::section_heading(format!(
+                        "Finished · {}",
+                        part.count
+                    )))
                     .child(icon(
                         if expanded { Icon::Open } else { Icon::Folded },
                         14.,
@@ -324,109 +343,100 @@ fn panel(browser: Browser, listing: AgentsListing, finished: Signal<bool>) -> Vi
             }
         } else {
             items = items.child(
-                text(part.title)
-                    .py(GROUP)
-                    .text_size(SMALL)
-                    .text_color(quiet),
+                controls::section_heading(part.title)
+                    .pt(if at == 0 { PART } else { ROW })
+                    .pb(PART),
             );
         }
         for line in part.lines {
-            let (i, mark, question, worker) = match line.item {
-                AgentItem::Ask { row, question, .. } => (row, None, Some(question), false),
-                AgentItem::Worker { row, mark } => (row, Some(mark), None, true),
-                AgentItem::Stream { row, mark, .. } => (row, Some(mark), None, false),
-                AgentItem::Agent { row, .. } => (row, None, None, false),
-            };
-            let row = listing.rows[i as usize].clone();
-            let mut entry = button()
-                .flex_row()
-                .min_h(px(48.))
-                .items_center()
-                .gap(SIBLING)
-                .accessibility_label(question.clone().unwrap_or_else(|| row.plain_title.clone()))
-                .disabled(row.heard_only);
-            if let Some(question) = question {
-                entry = entry
-                    .child(
-                        image(asset!("rows/info.svg"))
-                            .size(px(16.))
-                            .tint_color(rows::WARNING),
-                    )
-                    .child(
-                        view()
-                            .flex_1()
-                            .py(SIBLING)
-                            .gap(PART)
-                            .child(text(question).text_size(BODY).text_color(ink))
-                            .child(
-                                text(row.plain_title.clone())
-                                    .text_size(SMALL)
-                                    .text_color(quiet),
-                            ),
-                    )
-                    .child(icon(Icon::Folded, 16., quiet));
-            } else {
-                if worker {
-                    entry = entry.pl(px(24.)).child(icon(Icon::Folded, 16., quiet));
-                } else if mark.is_some() {
-                    entry = entry.child(tree());
-                }
-                entry = entry
-                    .child(
-                        text(row.plain_title.clone())
-                            .flex_1()
-                            .text_size(BODY)
-                            .text_color(ink)
-                            .number_of_lines(2),
-                    )
-                    .child(rows::status(
-                        mark.as_ref().or(row.status.as_ref()),
-                        row.updated,
-                        now,
-                    ));
-            }
-            items = items.child(entry.on_press(move || browser.visit(row.clone())));
+            items = items.child(agent(browser, &listing.rows, line.item, now));
         }
     }
-    crate::design::sheet_body()
-        .bg(|| theme().background)
-        .rounded_t(px(20.))
-        .px_4()
-        .pt(SIBLING)
-        .pb(|| safe_area().bottom + GROUP)
-        .max_h(|| window().height - safe_area().top - keyboard_height() - SIBLING)
-        .child(
-            view().items_center().child(
+    items
+}
+
+fn agent(
+    browser: Browser,
+    rows: &[ListRow],
+    item: AgentItem,
+    now: Signal<std::time::SystemTime>,
+) -> impl IntoElement {
+    let (at, mark, question) = match &item {
+        AgentItem::Ask { row, question, .. } => (*row, None, Some(question.clone())),
+        AgentItem::Worker { row, mark } | AgentItem::Stream { row, mark, .. } => {
+            (*row, Some(mark), None)
+        }
+        AgentItem::Agent { row, .. } => (*row, None, None),
+    };
+    let row = rows[at as usize].clone();
+    let worker = matches!(item, AgentItem::Worker { .. });
+    let title = row.plain_title.clone();
+    let entry = button()
+        .flex_row()
+        .min_h(px(if worker { 44. } else { 48. }))
+        .py(px(7.))
+        .items_center()
+        .gap(GROUP)
+        .accessibility_label(question.clone().unwrap_or_else(|| title.clone()))
+        .disabled(row.heard_only)
+        .active(|s| s.opacity(0.65));
+    let entry = if row.heard_only {
+        entry.opacity(0.5)
+    } else {
+        entry
+    };
+    let column = |glyph: ImageAsset, side: f32, color: fn() -> AdaptiveColor| {
+        view()
+            .w(ICON)
+            .flex_shrink_0()
+            .items_center()
+            .child(image(glyph).size(px(side)).tint_color(color))
+    };
+    let entry = if let Some(question) = question {
+        entry
+            .child(column(asset!("rows/info.svg"), 18., || rows::WARNING))
+            .child(
                 view()
-                    .w(px(40.))
-                    .h(PART)
-                    .rounded(px(2.))
-                    .bg(|| theme().input),
-            ),
-        )
-        .child(
+                    .flex_1()
+                    .child(controls::row_title(question).font_weight(FontWeight::MEDIUM))
+                    .child(controls::row_detail(title)),
+            )
+            .child(
+                // Its tip, not its empty square, ends at the margin.
+                view()
+                    .mr(px(-4.5))
+                    .flex_shrink_0()
+                    .child(icon(Icon::Folded, 14., quiet)),
+            )
+    } else {
+        let name = controls::row_title(title)
+            .font_weight(if worker {
+                FontWeight::NORMAL
+            } else {
+                FontWeight::MEDIUM
+            })
+            .number_of_lines(2);
+        let state = rows::status(mark.or(row.status.as_ref()), row.updated, now);
+        // A large name and its state don't fit beside each other.
+        let words = if font_scale() > 1.3 {
+            view().flex_1().items_start().child(name).child(state)
+        } else {
             view()
+                .flex_1()
                 .flex_row()
                 .items_center()
-                .min_h(px(52.))
-                .child(
-                    text(format!("Agents · {}", listing.count))
-                        .flex_1()
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink),
-                )
-                .child(
-                    button()
-                        .accessibility_label("Done")
-                        .min_h(px(44.))
-                        .min_w(px(44.))
-                        .justify_center()
-                        .on_press(move || browser.target.set(None))
-                        .child(text("Done").text_size(BODY).text_color(|| theme().primary)),
-                ),
-        )
-        .child(scroll().min_h(px(0.)).flex_shrink_1().child(items))
+                .gap(SIBLING)
+                .child(name.flex_1())
+                .child(state)
+        };
+        match item {
+            AgentItem::Worker { .. } => entry.pl(INDENT),
+            AgentItem::Stream { .. } => entry.child(column(asset!("rows/agents.svg"), 19., quiet)),
+            _ => entry,
+        }
+        .child(words)
+    };
+    entry.on_press(move || browser.visit(row.clone()))
 }
 
 #[cfg(test)]
