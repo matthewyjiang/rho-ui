@@ -49,8 +49,9 @@ const PANEL_WIDTH: Rems = Rems(28.);
 /// the bands, whose hairlines it insets alike.
 pub(super) const PANEL_INSET: Rems = space::PART;
 
-/// The most the model list takes, with its search field: ten rows.
-const LIST_HEIGHT: Rems = Rems(22.);
+/// Search, ten rows, and the divider between Rho and other agents. Without
+/// the extra row, the last visible choice drops below the fold.
+const LIST_HEIGHT: Rems = Rems(22. + crate::design::LIST_ROW.0);
 
 /// The least the model list takes when the window leaves less: its search
 /// field and three rows. A window shorter still lets the panel cover its

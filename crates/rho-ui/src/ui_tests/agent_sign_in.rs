@@ -499,6 +499,7 @@ fn runtimes_waits_for_a_choice_before_asking_antigravity() {
     open_settings_page(&mut ui, "Models");
     ui.click("open-runtimes");
     ui.wait_for_label("runtime-status-claude-code", "Signed out");
+    ui.wait_for_label("runtime-status-antigravity", "Installed");
     ui.wait_for_label("runtime-open-antigravity", "Configure…");
     ui.click("runtime-open-antigravity");
     ui.wait_for_label("runtime-login-antigravity", "Sign in…");

@@ -1,13 +1,15 @@
 //! The agents a machine offers, from the same discovery and sign-in state as setup.
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     setting::{SettingField, SettingItem},
+    tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription,
-    WeakEntity,
+    div, rems, App, Context, Entity, FontWeight, ParentElement as _, SharedString, StyleRefinement,
+    Styled as _, Subscription, WeakEntity,
 };
 use rho_ui_core::{Runtime, RuntimeSignInState};
 
@@ -22,8 +24,8 @@ use crate::{
         machine::{Agent, KnownSignIn, Presence},
         Onboarding,
     },
-    previews,
     session_settings::{runtime_id, Attempt, InstallChanged, RuntimeInstalls},
+    window_fit::Room,
 };
 
 const INTRO: &str = "A runtime is the agent that does the work in a session.";
@@ -159,56 +161,85 @@ impl SettingsView {
             Runtime::Rho => unreachable!("built in"),
         };
         let signs_in = self.providers.auths.read(cx).signs_in(machine, runtime);
-        let (status, action) = match &agent.presence {
-            Presence::Missing { .. } => (Some(("Not installed", Mark::Off)), Some("Install…")),
+        let (status, mark, action) = match &agent.presence {
+            Presence::Missing { .. } => ("Not installed", Mark::Off, Some("Install…")),
             Presence::Unusable(why) => {
-                return super::nothing(previews::label(runtime, cx)).description(why.clone())
+                return super::nothing(runtime.name()).description(why.clone())
             }
             Presence::Found if agent.sign_in == KnownSignIn::Said(RuntimeSignInState::SignedIn) => {
-                (Some(("Signed in", Mark::Good)), None)
+                ("Signed in", Mark::Good, None)
             }
-            Presence::Found => (
-                agent.needs_sign_in().map(|why| (why, Mark::Off)),
-                signs_in.then_some(if agent.needs_sign_in().is_some() {
-                    "Sign in…"
-                } else {
-                    "Configure…"
-                }),
-            ),
+            Presence::Found => match agent.needs_sign_in() {
+                Some(why) => (why, Mark::Off, signs_in.then_some("Sign in…")),
+                None => ("Installed", Mark::Off, signs_in.then_some("Configure…")),
+            },
         };
+        let preview = agent.preview;
         let view = cx.weak_entity();
-        let field = SettingField::<SharedString>::render(move |options, _, cx| {
+        SettingItem::render(move |options, window, cx| {
             let view = view.clone();
             let id = runtime_id(runtime);
-            h_flex()
-                .w(rems(CONTROL_REMS))
-                .max_w_full()
+            let name = h_flex()
+                .flex_wrap()
+                .gap(space::SIBLING)
+                .child(runtime.name())
+                .children(preview.then(|| Tag::secondary().small().child("Preview")));
+            let label = v_flex()
+                .min_w_0()
+                .child(name)
+                .child(div().text_color(cx.theme().muted_foreground).child(company));
+            let state = status_mark(
+                format!("runtime-status-{id}").into(),
+                status,
+                mark,
+                status,
+                cx,
+            );
+            let button = action.map(|label| {
+                Button::new(format!("runtime-open-{id}"))
+                    .outline()
+                    .with_size(options.size())
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.choose(Tab::Runtimes, window, cx);
+                            this.runtimes.detail = Some(runtime);
+                        });
+                    })
+            });
+            let row = h_flex()
+                .w_full()
+                .text_sm()
                 .justify_between()
-                .gap(space::PART)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .children(status.map(|(text, mark)| {
-                            status_mark(format!("runtime-status-{id}").into(), text, mark, text, cx)
-                        })),
-                )
-                .children(action.map(|label| {
-                    Button::new(format!("runtime-open-{id}"))
-                        .outline()
-                        .with_size(options.size())
-                        .label(label)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.choose(Tab::Runtimes, window, cx);
-                                this.runtimes.detail = Some(runtime);
-                            });
-                        })
-                }))
-        });
-        SettingItem::new(previews::label(runtime, cx), field)
-            .description(company)
-            .keywords(action.into_iter().chain(status.map(|(text, _)| text)))
+                .gap(space::GROUP);
+            match Room::of(window) {
+                Room::Sides => row.child(label).child(
+                    h_flex()
+                        .w(rems(CONTROL_REMS))
+                        .justify_between()
+                        .child(state)
+                        .children(button),
+                ),
+                Room::Page => row
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_x(space::SIBLING)
+                            .child(label)
+                            .child(state),
+                    )
+                    .children(button),
+            }
+        })
+        .keywords(
+            [runtime.name(), company, status]
+                .into_iter()
+                .chain(action)
+                .chain(preview.then_some("Preview")),
+        )
     }
 
     fn runtime_detail(&self, machine: &MachineId, agent: &Agent, cx: &App) -> Destination {
@@ -227,19 +258,21 @@ impl SettingsView {
                 let daemon = self.rho_settings(cx).daemon(&machine);
                 let field = SettingField::<SharedString>::render(move |options, _, _| {
                     let daemon = daemon.clone();
-                    Button::new(format!("runtime-install-{id}"))
-                        .outline()
-                        .with_size(options.size())
-                        .label(label.clone())
-                        .loading(running)
-                        .disabled(running || daemon.is_none())
-                        .on_click(move |_, _, cx| {
-                            if let Some(daemon) = &daemon {
-                                RuntimeInstalls::shared(cx).update(cx, |installs, cx| {
-                                    installs.start(runtime, daemon.clone(), cx);
-                                });
-                            }
-                        })
+                    h_flex().w_full().justify_end().child(
+                        Button::new(format!("runtime-install-{id}"))
+                            .outline()
+                            .with_size(options.size())
+                            .label(label.clone())
+                            .loading(running)
+                            .disabled(running || daemon.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(daemon) = &daemon {
+                                    RuntimeInstalls::shared(cx).update(cx, |installs, cx| {
+                                        installs.start(runtime, daemon.clone(), cx);
+                                    });
+                                }
+                            }),
+                    )
                 });
                 super::described(SettingItem::new("Not installed", field), failure)
             }
@@ -258,13 +291,15 @@ impl SettingsView {
             Presence::Found => {
                 let field = SettingField::<SharedString>::render(move |options, _, _| {
                     let (auths, machine) = (auths.clone(), machine.clone());
-                    Button::new(format!("runtime-login-{id}"))
-                        .outline()
-                        .with_size(options.size())
-                        .label("Sign in…")
-                        .on_click(move |_, window, cx| {
-                            agent_sign_in::open(&auths, &machine, runtime, window, cx)
-                        })
+                    h_flex().w_full().justify_end().child(
+                        Button::new(format!("runtime-login-{id}"))
+                            .outline()
+                            .with_size(options.size())
+                            .label("Sign in…")
+                            .on_click(move |_, window, cx| {
+                                agent_sign_in::open(&auths, &machine, runtime, window, cx);
+                            }),
+                    )
                 });
                 super::described(
                     SettingItem::new("Account", field),
@@ -280,11 +315,17 @@ fn built_in(view: WeakEntity<SettingsView>) -> Section {
     let item = SettingItem::render(move |options, _, cx| {
         let view = view.clone();
         let muted = cx.theme().muted_foreground;
-        v_flex()
-            .w_full()
-            .gap(space::SIBLING)
+        GroupBox::new()
+            .id("runtime-rho")
+            .outline()
             .text_sm()
-            .child(div().text_color(muted).child(INTRO))
+            .gap_4()
+            .title(div().text_color(muted).child(INTRO))
+            .content_style(
+                StyleRefinement::default()
+                    .gap(space::SIBLING)
+                    .bg(cx.theme().tokens.group_box),
+            )
             .child(
                 h_flex()
                     .w_full()
@@ -294,7 +335,12 @@ fn built_in(view: WeakEntity<SettingsView>) -> Section {
                     .child(
                         h_flex()
                             .gap(space::SIBLING)
-                            .child("Rho")
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Rho"),
+                            )
                             .child(div().text_color(cx.theme().success).child("Built in")),
                     )
                     .child(
