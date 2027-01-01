@@ -45,7 +45,7 @@ impl AddProject {
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.machine = id.clone();
-                                    view.state = State::Choosing;
+                                    view.state = State::Choosing(None);
                                     view.preview(cx);
                                     cx.notify();
                                 });
@@ -107,33 +107,15 @@ impl AddProject {
     fn failure(&self, failure: &Failure, cx: &mut Context<'_, Self>) -> AnyElement {
         let Failure {
             request,
-            why,
             expanded: open,
+            ..
         } = failure;
         let title = match request {
             Request::Clone(source) => format!("Couldn't clone {}", source.name),
             Request::Folder(place) => format!("Couldn't open {}", place.path.display()),
         };
-        let advice = match request {
-            Request::Clone(source) if why.contains("terminal prompts disabled") => {
-                source.host().map(|host| {
-                    let on = self.machines.read(cx).label(&self.machine);
-                    if host.eq_ignore_ascii_case("github.com") {
-                        format!(
-                            "Sign in to GitHub on {on} with gh auth login, or use the SSH link."
-                        )
-                    } else {
-                        format!("Sign in to {host} on {on}, or use the SSH link.")
-                    }
-                })
-            }
-            _ => None,
-        };
-        let output = why
-            .lines()
-            .filter(|line| !line.starts_with("Cloning into "))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let machine = self.machines.read(cx).label(&self.machine);
+        let (advice, output) = failure.explain(&machine);
         let toggle = Button::new("clone-details")
             .ghost()
             .small()
@@ -164,17 +146,19 @@ impl AddProject {
                     .text_color(cx.theme().danger)
                     .child(title),
             )
-            .children(advice)
-            .child(
-                Collapsible::new()
-                    .open(*open)
-                    .child(h_flex().child(toggle))
-                    .content(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(SelectableText::new("clone-output", output)),
-                    ),
-            )
+            .child(advice)
+            .when(!output.is_empty(), |this| {
+                this.child(
+                    Collapsible::new()
+                        .open(*open)
+                        .child(h_flex().child(toggle))
+                        .content(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(SelectableText::new("clone-output", output)),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -191,16 +175,16 @@ impl AddProject {
             State::Failed(failure) => return self.failure(failure, cx),
             State::Cloning { .. } | State::Opening => self.progress(cx),
             State::Done(place) => place.path.display().to_string().into(),
-            State::Choosing if self.workspaces.read(cx).host(&self.machine).is_err() => {
+            State::Choosing(_) if self.workspaces.read(cx).host(&self.machine).is_err() => {
                 return note
                     .text_color(error)
                     .child(self.away(cx))
                     .into_any_element()
             }
-            State::Choosing if self.input.read(cx).value().trim().is_empty() => {
+            State::Choosing(_) if self.input.read(cx).value().trim().is_empty() => {
                 return Self::folder_row(cx)
             }
-            State::Choosing => match source {
+            State::Choosing(_) => match source {
                 Some(source) => return self.destination(source, held, cx),
                 None => {
                     return note
@@ -253,7 +237,7 @@ impl AddProject {
 
 impl Render for AddProject {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let source = Source::typed(&self.input.read(cx).value());
+        let source = self.source(cx);
         let retry = matches!(self.state, State::Failed(..));
         let held = source.as_ref().and_then(|s| self.existing(s, cx));
         let unavailable = self.workspaces.read(cx).host(&self.machine).is_err();

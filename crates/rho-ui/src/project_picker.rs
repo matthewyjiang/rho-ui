@@ -46,7 +46,7 @@ use gpui_kit::component::{
     menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, IndexPath, Side, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -370,7 +370,7 @@ impl ProjectPicker {
         list.start()
             .and_then(Pick::folder)
             .and_then(|folder| workspaces.find(&[folder]))
-            .is_some_and(|ix| workspaces.get(ix).branch.is_some())
+            .is_some_and(|ix| workspaces.get(ix).is_repository())
     }
 
     /// Where a session's draft's session starts, as checked; `None` in a
@@ -706,8 +706,17 @@ impl ProjectPicker {
         }
         if self.kind(cx) == Kind::Session {
             self.close_window(window, cx);
+            let list = self.list.read(cx).delegate();
+            let added = if list.machine() == &root.machine {
+                Vec::new()
+            } else {
+                list.added_on(&root.machine, &root, cx)
+            };
             cx.emit(PickerEvent::Cloned(
-                Start::alone(Pick::Folder(root)),
+                Start {
+                    pick: Pick::Folder(root),
+                    added,
+                },
                 operation,
             ));
         } else {
@@ -729,12 +738,21 @@ impl ProjectPicker {
     ) {
         self.close_window(window, cx);
         if let Some(active) = self.projects.read(cx).running(&machine, &source, cx) {
+            self.follow_clone(&active, cx);
             AddProject::show(&active, window, cx);
             return;
         }
         self.start_clone(cx);
         let view = AddProject::for_draft(self, machine, source.url.clone(), window, cx);
         view.update(cx, |view, cx| view.clone_repo(source, window, cx));
+    }
+
+    fn follow_clone(&mut self, active: &Entity<AddProject>, cx: &mut Context<'_, Self>) {
+        let picker = cx.weak_entity();
+        if !active.read(cx).for_picker(&picker, self.moves) {
+            self.start_clone(cx);
+            active.update(cx, |operation, _| operation.follow(picker, self.moves));
+        }
     }
 
     fn start_clone(&mut self, cx: &mut Context<'_, Self>) {
@@ -758,8 +776,14 @@ impl ProjectPicker {
         Button::new("project-add")
             .ghost()
             .with_size(TOOL)
-            .icon(Icon::new(IconName::Plus).text_color(cx.theme().muted_foreground))
-            .label("Add a project…")
+            .px_3()
+            .accessibility_label("Add a project…")
+            .child(
+                h_flex()
+                    .gap(space::SIBLING)
+                    .child(folder_tile(Icon::new(IconName::Plus), LINE_TILE_REMS, cx))
+                    .child(Label::new("Add a project…").text_sm()),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)))
     }
 
@@ -797,8 +821,6 @@ fn machine_menu(
     current: &MachineId,
     view: &WeakEntity<ProjectPicker>,
 ) -> PopupMenu {
-    // An item's machine icon takes the check's place on the left.
-    let menu = menu.check_side(Side::Right);
     choices.iter().fold(menu, |menu, choice| {
         let (view, machine) = (view.clone(), choice.id.clone());
         let item = machine_item(choice);
@@ -888,15 +910,15 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .children(note.clone())
-                    .child(
+                    .children(says.clone().map(|text| {
                         h_flex()
                             .id(presence_id.clone())
                             .test_support()
-                            .aria_label(says.clone().unwrap_or_default())
+                            .aria_label(text.clone())
                             .gap_1()
                             .when(asleep, |this| this.child(machines::moon(theme)))
-                            .children(says.clone()),
-                    ),
+                            .child(text)
+                    })),
             )
     })
     .accessibility_label(name)
@@ -1243,7 +1265,7 @@ impl ProjectList {
                 root,
             }));
         }
-        let source = Source::typed(&self.query)?;
+        let source = Source::project(&self.query)?;
         let held = self.known.iter().copied().find(|&ix| {
             let workspace = workspaces.get(ix);
             workspace.machine() == self.machine()

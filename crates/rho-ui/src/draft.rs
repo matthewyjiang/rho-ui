@@ -656,7 +656,7 @@ impl DraftView {
                         && prompt == self.composer.read(cx).prompt(cx)
                         && at == self.destination(cx)
                 });
-                self.move_to(start.clone(), window, cx);
+                self.set_start(start.clone(), window, cx);
                 if send {
                     self.send(cx);
                 }
@@ -743,8 +743,7 @@ impl DraftView {
     }
 
     /// Puts the keyboard where a message is written ([`Self::focus_target`])
-    /// as the draft moves, which a clone that lands has it do too, whatever
-    /// the user is typing: a dialog keeps the keyboard, and the rest of a
+    /// when the user moves the draft. A dialog keeps the keyboard, and the rest of a
     /// secret reaches nothing ([`crate::view_focus::guard_secret`]).
     fn take_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) {
@@ -828,16 +827,20 @@ impl DraftView {
         }
     }
 
+    fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.take_keyboard(window, cx);
+        self.set_start(start, window, cx);
+    }
+
     /// Moves the draft to `start`: a directory, or no project, whose root
     /// its session opens in, reaching its added projects too. The session
     /// opened for the old directory goes, unfollowed and unsaved, and the
     /// app opens one in the new; the text in the composer stays. A draft
     /// already sent stays where it is, including one whose worktree is
     /// still being made.
-    fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn set_start(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            self.take_keyboard(window, cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -859,8 +862,8 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.take_keyboard(window, cx);
         if self.sent() {
-            self.take_keyboard(window, cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -875,8 +878,8 @@ impl DraftView {
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
-    /// one it had, and puts the keyboard back in the composer
-    /// ([`Self::take_keyboard`]). On another machine it opens on what that
+    /// one it had, without taking focus from another session.
+    /// On another machine it opens on what that
     /// one starts sessions on: the runtime picked here may not run there,
     /// and a rho before 3.10 would ignore it and run its own. A lead's asks
     /// for the one picked, which only a rho that can run it takes
@@ -888,7 +891,6 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.take_keyboard(window, cx);
         let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));

@@ -688,6 +688,9 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
     });
     ui.settle();
     shots(&mut ui, "clone-here");
+    scale_window(&mut ui, 150, (1200., 800.));
+    shots(&mut ui, "clone-here-150");
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, cx| window.right_click(row, cx));
     ui.wait_until("Clone to Workstation", |window, _, _| {
         window
@@ -760,6 +763,9 @@ fn send_waits_for_the_machine_to_clone_the_project() {
     ui.wait_until("other machine", |w, _, _| is_visible(w, "machine-studio"));
     ui.settle();
     shots(&mut ui, "machine-menu");
+    scale_window(&mut ui, 150, (1200., 800.));
+    shots(&mut ui, "machine-menu-150");
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.click("machine-studio");
     ui.wait_until("cloning", |_, _, _| there.waiting(Answers::Clones) == 1);
     ui.type_in("where is this running?");
@@ -1245,4 +1251,67 @@ fn tab_out_of_the_project_search_clears_its_highlight() {
             assert!(!highlights_a_row(window, 3), "no row is the keyboard's");
         })
         .expect("window is open");
+}
+
+/// A background clone may add the checkout, but can't take the next
+/// keystroke from the session being written in.
+#[test]
+fn finishing_a_closed_clone_keeps_the_session_and_its_keyboard() {
+    check_closed_clone("ns-closed-palette", |ui| {
+        ui.act(|w, cx| w.dispatch_action(Box::new(crate::keys::AddProject), cx));
+    });
+}
+
+#[test]
+fn finishing_a_clone_in_another_draft_keeps_the_keyboard() {
+    check_closed_clone("ns-closed-draft", |ui| {
+        ui.type_in("save this draft");
+        ui.click("draft-add-project");
+    });
+}
+
+fn check_closed_clone(name: &'static str, open: impl FnOnce(&mut Harness)) {
+    let root = tempfile::tempdir().unwrap();
+    let path = rho_ui_core::platform::canonicalize(root.path()).unwrap();
+    crate::local::test::git(&path, &["init", "-q", "-b", "main", "widgets"]);
+    let mut settings = Settings::default();
+    settings.local_clone_folder = path.join("clones").display().to_string();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    daemon.hold(Answers::Clones);
+    let mut ui = Harness::open_with(
+        name,
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Default(Some(path.clone()))),
+            rho_home: Some(path.join("rho")),
+            settings,
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("saved session", |w, _, _| is_visible(w, "session-local-s1"));
+    ui.click("new-session");
+    ui.wait_until("empty draft", |w, _, _| is_visible(w, "draft-add-project"));
+    open(&mut ui);
+    ui.wait_until("add a project", |w, _, _| is_visible(w, "add-project"));
+    ui.settle();
+    let link = format!("file://{}/widgets", path.display());
+    ui.act(|w, cx| w.input(&link, cx));
+    ui.settle();
+    ui.click("project-clone");
+    ui.wait_for_daemon("clone started", |fake| fake.waiting(Answers::Clones) == 1);
+    ui.click("add-project-close");
+    ui.settle();
+    ui.click("session-local-s1");
+    ui.wait_for_session("saved session", |session| session.id().as_str() == "s1");
+    ui.type_in("still ");
+    ui.fake().release(Answers::Clones);
+    let to = Place::local(path.join("clones/widgets"));
+    ui.wait_until("added with a notice", |w, cx, app| {
+        app.projects(cx).contains(&to) && is_visible(w, "notice-words")
+    });
+    ui.settle();
+    ui.act(|w, cx| w.input("here", cx));
+    assert_eq!(ui.composer_text(), "still here");
 }

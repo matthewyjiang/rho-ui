@@ -239,7 +239,8 @@ impl ProjectPicker {
             })
             .child(
                 h_flex()
-                    .px_2()
+                    .pl_1()
+                    .pr_4()
                     .py_1p5()
                     .justify_between()
                     .gap(space::SIBLING)
@@ -744,8 +745,8 @@ impl ProjectList {
                             .children(unread)
                             .children(cloning)
                             .children(tag)
-                            .children(here)
-                            .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
+                            .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing))
+                            .children(here),
                     )
                     .held_menu(&self.menu, move |menu, _, cx| {
                         let menu = with_remove(menu, &projects, &root, cx);

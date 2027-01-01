@@ -44,8 +44,50 @@ struct Failure {
     expanded: bool,
 }
 
+impl Failure {
+    fn explain(&self, machine: &str) -> (String, String) {
+        let mut lines: Vec<_> = self
+            .why
+            .lines()
+            .filter(|line| !line.starts_with("Cloning into ") && !line.trim().is_empty())
+            .collect();
+        if let Request::Clone(source) = &self.request {
+            if let Some(host) = source.host() {
+                let github = host.eq_ignore_ascii_case("github.com");
+                if github
+                    && self
+                        .why
+                        .to_ascii_lowercase()
+                        .contains("repository not found")
+                {
+                    let advice = format!("Check the repo name. If it's private, sign in on {machine} with gh auth login, or use the SSH link.");
+                    return (advice, lines.join("\n"));
+                }
+                if self.why.contains("terminal prompts disabled") {
+                    let advice = if github {
+                        format!("Sign in to GitHub on {machine} with gh auth login, or use the SSH link.")
+                    } else {
+                        format!("Sign in to {host} on {machine}, or use the SSH link.")
+                    };
+                    return (advice, lines.join("\n"));
+                }
+            }
+        }
+        let reason = lines
+            .iter()
+            .rposition(|line| line.starts_with("fatal:") || line.starts_with("ERROR:"))
+            .unwrap_or_else(|| lines.len().saturating_sub(1));
+        let advice = if lines.is_empty() {
+            self.why.to_string()
+        } else {
+            lines.remove(reason).to_owned()
+        };
+        (advice, lines.join("\n"))
+    }
+}
+
 enum State {
-    Choosing,
+    Choosing(Option<Source>),
     Cloning { source: Source, _task: Task<()> },
     Opening,
     Failed(Failure),
@@ -53,7 +95,7 @@ enum State {
 }
 
 pub(crate) struct AddProject {
-    recipient: Recipient,
+    recipients: Vec<Recipient>,
     projects: WeakEntity<Projects>,
     workspaces: Entity<Workspaces>,
     machines: Entity<Machines>,
@@ -127,18 +169,18 @@ impl AddProject {
                 .default_value(value)
         });
         let mut this = Self {
-            recipient,
+            recipients: vec![recipient],
             projects: projects.downgrade(),
             workspaces: workspaces.clone(),
             machines: machines.clone(),
             machine,
-            state: State::Choosing,
+            state: State::Choosing(None),
             dialog: Rc::default(),
             folder: None,
             _subscriptions: [
                 cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                     InputEvent::Change if !this.busy() => {
-                        this.state = State::Choosing;
+                        this.state = State::Choosing(None);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -183,18 +225,26 @@ impl AddProject {
     }
 
     pub(super) fn for_picker(&self, picker: &WeakEntity<ProjectPicker>, moves: u64) -> bool {
-        matches!(&self.recipient,Recipient::Draft(view,start) if view==picker && *start==moves)
+        self.recipients.iter().any(|recipient| matches!(recipient, Recipient::Draft(view, start) if view == picker && *start == moves))
+    }
+
+    pub(super) fn follow(&mut self, picker: WeakEntity<ProjectPicker>, moves: u64) {
+        self.recipients
+            .retain(|recipient| matches!(recipient, Recipient::Draft(view, _) if *view != picker));
+        self.recipients.push(Recipient::Draft(picker, moves));
     }
 
     pub(crate) fn machine(&self) -> &MachineId {
         &self.machine
     }
+
     pub(crate) fn cloning(&self) -> Option<&Source> {
         match &self.state {
             State::Cloning { source, .. } => Some(source),
             _ => None,
         }
     }
+
     fn busy(&self) -> bool {
         matches!(self.state, State::Cloning { .. } | State::Opening)
     }
@@ -249,13 +299,20 @@ impl AddProject {
             .cloned()
     }
 
+    fn source(&self, cx: &App) -> Option<Source> {
+        match &self.state {
+            State::Choosing(Some(source)) => Some(source.clone()),
+            _ => Source::project(&self.input.read(cx).value()),
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.workspaces.read(cx).host(&self.machine).is_err() {
             return;
         }
         let request = match &self.state {
-            State::Choosing => {
-                let Some(source) = Source::typed(&self.input.read(cx).value()) else {
+            State::Choosing(_) => {
+                let Some(source) = self.source(cx) else {
                     return;
                 };
                 if let Some(place) = self.existing(&source, cx) {
@@ -279,6 +336,40 @@ impl AddProject {
         self.begin(Request::Clone(source), window, cx);
     }
 
+    /// A draft that picks a running clone waits for that same checkout.
+    fn track_clone(
+        &mut self,
+        projects: &Entity<Projects>,
+        source: &Source,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let active = projects.read(cx).running(&self.machine, source, cx);
+        if self.dialog.get().is_some() {
+            for recipient in &mut self.recipients {
+                let Recipient::Draft(view, moves) = recipient else {
+                    continue;
+                };
+                let _ = view.update(cx, |picker, cx| {
+                    if picker.moves == *moves {
+                        if let Some(other) = &active {
+                            picker.follow_clone(other, cx);
+                        } else {
+                            picker.start_clone(cx);
+                        }
+                        *moves = picker.moves;
+                    }
+                });
+            }
+        }
+        if let Some(active) = active {
+            self.close(window, cx);
+            Self::show(&active, window, cx);
+            return true;
+        }
+        false
+    }
+
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(projects) = self.projects.upgrade() else {
             return;
@@ -290,21 +381,8 @@ impl AddProject {
         let style = spaces.path_style(&machine);
         let folder = self.machines.read(cx).clone_folder(&machine).to_string();
         if let Request::Clone(source) = &request {
-            if let Some(active) = projects.read(cx).running(&machine, source, cx) {
-                self.close(window, cx);
-                Self::show(&active, window, cx);
+            if self.track_clone(&projects, source, window, cx) {
                 return;
-            }
-            // Direct machine switches already claimed the draft in clone_to.
-            if self.dialog.get().is_some() {
-                if let Recipient::Draft(picker, moves) = &mut self.recipient {
-                    let _ = picker.update(cx, |picker, cx| {
-                        if picker.moves == *moves {
-                            picker.start_clone(cx);
-                            *moves = picker.moves;
-                        }
-                    });
-                }
             }
             let view = cx.entity();
             projects.update(cx, |projects, cx| {
@@ -372,14 +450,17 @@ impl AddProject {
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.unregister(cx);
-        self.state = State::Choosing;
+        self.state = State::Choosing(self.cloning().cloned());
         self.call_off_send(cx);
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn call_off_send(&self, cx: &mut App) {
-        if let Recipient::Draft(picker, moves) = &self.recipient {
+        for recipient in &self.recipients {
+            let Recipient::Draft(picker, moves) = recipient else {
+                continue;
+            };
             let _ = picker.update(cx, |picker, cx| {
                 if picker.moves == *moves {
                     cx.emit(super::PickerEvent::CloneStopped);
@@ -389,8 +470,11 @@ impl AddProject {
     }
 
     fn done(&mut self, place: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.dialog.get().is_none() {
-            if let Some(source) = self.cloning() {
+        let background = self.dialog.get().is_none() && self.cloning().is_some();
+        if let Some(source) = self.cloning() {
+            self.workspaces
+                .update(cx, |spaces, cx| spaces.cloned(&place, &source.url, cx));
+            if background {
                 let on = self.machines.read(cx).label(&self.machine);
                 failure::tell_done(
                     format!("{} is cloned on {on} and ready for sessions.", source.name),
@@ -400,18 +484,21 @@ impl AddProject {
             }
         }
         self.close(window, cx);
-        self.state = State::Done(place.clone());
-        match &self.recipient {
-            Recipient::New(app) => {
-                let _ = app.update(cx, |app, cx| app.project_added(place, window, cx));
-            }
-            Recipient::Draft(picker, moves) => {
-                let id = cx.entity_id();
-                let _ = picker.update(cx, |picker, cx| {
-                    picker.landed(place, *moves, id, window, cx);
-                });
+        for recipient in &self.recipients {
+            match recipient {
+                Recipient::New(app) if !background => {
+                    let _ = app.update(cx, |app, cx| app.project_added(place.clone(), window, cx));
+                }
+                Recipient::New(_) => {}
+                Recipient::Draft(picker, moves) => {
+                    let id = cx.entity_id();
+                    let _ = picker.update(cx, |picker, cx| {
+                        picker.landed(place.clone(), *moves, id, window, cx);
+                    });
+                }
             }
         }
+        self.state = State::Done(place);
         cx.notify();
     }
 

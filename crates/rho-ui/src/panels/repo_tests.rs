@@ -396,12 +396,19 @@ fn one_repository_has_many_urls() {
         "ssh://git:word@github.com/me/build",
     ];
     for url in same {
-        assert_eq!(repo::repository(url), repo::repository(same[0]), "{url}");
+        assert_eq!(
+            crate::cloning::repository(url),
+            crate::cloning::repository(same[0]),
+            "{url}"
+        );
     }
     for other in [
         "https://github.com/you/build",
         "ssh://git@github.com:2222/me/build",
     ] {
-        assert_ne!(repo::repository(other), repo::repository(same[0]));
+        assert_ne!(
+            crate::cloning::repository(other),
+            crate::cloning::repository(same[0])
+        );
     }
 }

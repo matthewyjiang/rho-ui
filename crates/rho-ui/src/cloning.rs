@@ -40,7 +40,7 @@ impl Source {
     /// The repository `text`, typed in the project search, names, if it is
     /// a git URL: `https://`, `http://`, `ssh://`, `git://` or `file://`,
     /// or ssh's `user@host:path`. A bare `host:path` is left to be a
-    /// search, as it may be one. A GitHub owner/repo needs no scheme.
+    /// search, as it may be one.
     pub(crate) fn typed(text: &str) -> Option<Self> {
         let text = text.trim();
         let schemed = ["https://", "http://", "ssh://", "git://", "file://"]
@@ -49,17 +49,26 @@ impl Source {
         let scp = text.split_once(':').is_some_and(|(host, path)| {
             host.contains('@') && !host.contains('/') && !path.is_empty()
         });
-        let url = (schemed || scp) && !text.contains(char::is_whitespace);
-        if url {
-            if schemed {
-                let link = url::Url::parse(text).ok()?;
-                if link.path().trim_matches('/').is_empty()
-                    || (link.scheme() != "file" && !link.has_host())
-                {
-                    return None;
-                }
+        if (!schemed && !scp) || text.contains(char::is_whitespace) {
+            return None;
+        }
+        if schemed {
+            let link = url::Url::parse(text).ok()?;
+            if (link.path().trim_matches('/').is_empty()
+                && !matches!(link.scheme(), "http" | "https"))
+                || (link.scheme() != "file" && !link.has_host())
+            {
+                return None;
             }
-            return Self::new(text);
+        }
+        Self::new(text)
+    }
+
+    /// Project search and Add a project also accept GitHub shorthand.
+    pub(crate) fn project(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Some(link) = Self::typed(text) {
+            return Some(link);
         }
         let path = text
             .strip_prefix("github.com/")
@@ -80,8 +89,7 @@ impl Source {
     }
 
     pub(crate) fn same_repo(&self, other: &Self) -> bool {
-        self.url == other.url
-            || repo::web_url(&self.url).is_some_and(|url| Some(url) == repo::web_url(&other.url))
+        self.url == other.url || repository(&self.url) == repository(&other.url)
     }
 
     pub(crate) fn host(&self) -> Option<String> {
@@ -96,6 +104,29 @@ impl Source {
     /// cloned.
     pub(crate) fn folder(&self) -> &str {
         repo::without_owner(&self.name)
+    }
+}
+
+/// What tells the repository at `url` from others, whichever way it is
+/// reached. A web address's case doesn't count, as on GitHub. A port of ssh's
+/// own does, as another server may answer there.
+pub(crate) fn repository(url: &str) -> String {
+    let at = url
+        .strip_prefix("ssh://")
+        .and_then(|at| at.split('/').next()?.rsplit('@').next());
+    let port = at.and_then(|at| at.rsplit_once(':')).map(|(_, port)| port);
+    // An IPv6 address has colons too.
+    let port = port
+        .filter(|port| *port != "22" && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or_default();
+    match repo::web_url(url) {
+        Some(page) => page
+            .split_once("://")
+            .map_or_default(|(_, at)| format!("{}:{port}", at.to_lowercase())),
+        None => url
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_owned(),
     }
 }
 
@@ -209,12 +240,13 @@ mod tests {
         assert_eq!(typed("ssh://git@host/a/b.git").as_deref(), Some("a/b"));
         for repo in ["owner/repo", "github.com/owner/repo"] {
             assert_eq!(
-                Source::typed(repo).unwrap().url,
+                Source::project(repo).unwrap().url,
                 "https://github.com/owner/repo"
             );
         }
         for search in [
             "rho",
+            "owner/repo",
             "~/code/rho",
             "/srv/rho",
             "host:path",

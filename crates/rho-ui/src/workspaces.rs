@@ -130,6 +130,10 @@ impl Workspace {
         self.worktree
     }
 
+    pub(crate) fn is_repository(&self) -> bool {
+        self.repo.is_repository()
+    }
+
     /// Its repository's origin remote URL, which clones it elsewhere.
     pub(crate) fn origin(&self) -> Option<&str> {
         self.repo.origin.as_deref()
@@ -552,6 +556,17 @@ impl Workspaces {
         };
         self.read_soon(ix, cx);
         ix
+    }
+
+    /// The clone proves this is a Git checkout before its first metadata
+    /// read. A queued send must already honor New worktree at this point.
+    pub(crate) fn cloned(&mut self, place: &Place, origin: &str, cx: &mut Context<'_, Self>) {
+        let ix = self.index(place, cx);
+        self.list[ix]
+            .repo
+            .origin
+            .get_or_insert_with(|| origin.to_owned());
+        cx.notify();
     }
 
     /// Reads the repository of the folder at `ix` once this effect cycle
