@@ -10,7 +10,7 @@ use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _,
+    canvas, div, outline, AnyElement, App, BorderStyle, Bounds, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
@@ -35,9 +35,16 @@ pub(super) struct Shown {
 }
 #[derive(Clone, Copy)]
 enum Kind {
-    Button(ButtonVariant),
+    Button(ButtonVariant, Option<Paint>),
     Text(TextStyle),
     Answer,
+}
+
+#[derive(Clone, Copy)]
+struct Paint {
+    ink: Hsla,
+    fill: Hsla,
+    sent: bool,
 }
 
 struct Part {
@@ -105,11 +112,11 @@ impl SurfacePanel {
         let previous = self
             .changes
             .previous(&button.target, cx)
-            .filter(|(_, part)| matches!(part.kind, Kind::Button(_)));
+            .filter(|(_, part)| matches!(part.kind, Kind::Button(..)));
         let shown = previous.map_or(1., |(p, _)| p.opacity());
         let shrinking = previous.map(|(p, old)| {
             let shrink = |side| p.position(side, cx.theme().font_size);
-            button_face(div().absolute().top_0().left_0(), button.variant, cx)
+            old.button_face(div().absolute().top_0().left_0(), cx)
                 .w(shrink(old.bounds.size.width))
                 .h(shrink(old.bounds.size.height))
                 .opacity(1. - shown)
@@ -130,20 +137,44 @@ impl SurfacePanel {
     }
 }
 
-/// Kit has no paint-only button. A fading copy must not take clicks or focus.
-fn button_face(line: gpui_kit::Div, variant: ButtonVariant, cx: &App) -> gpui_kit::Div {
-    let theme = cx.theme();
-    let line = line.rounded(theme.radius);
-    match variant {
-        ButtonVariant::Default => line.border_1().border_color(theme.border),
-        ButtonVariant::Primary => line
-            .bg(theme.button_primary)
-            .text_color(theme.button_primary_foreground),
-        ButtonVariant::Borderless => line,
+impl Part {
+    /// Kit has no paint-only button. A fading copy must not take clicks or focus.
+    fn button_face(&self, line: gpui_kit::Div, cx: &App) -> gpui_kit::Div {
+        let Kind::Button(variant, Some(paint)) = self.kind else {
+            return line;
+        };
+        line.rounded(cx.theme().radius)
+            .bg(paint.fill)
+            .text_color(paint.ink)
+            .when(variant == ButtonVariant::Default, |d| {
+                d.border_1().border_color(cx.theme().border)
+            })
     }
 }
 
 impl Shown {
+    pub(super) fn button_ink(
+        &self,
+        key: Target,
+        fill: Hsla,
+        status: Option<Status>,
+    ) -> impl FnOnce(Rect, &mut Window, &mut App) + use<> {
+        let parts = Rc::clone(&self.parts);
+        move |_, w, _| {
+            if let Some(Part {
+                kind: Kind::Button(_, paint),
+                ..
+            }) = parts.borrow_mut().get_mut(&key)
+            {
+                *paint = Some(Paint {
+                    ink: w.text_style().color,
+                    fill,
+                    sent: status == Some(Status::Sent),
+                });
+            }
+        }
+    }
+
     pub(super) fn active(&self) -> Option<Arrival> {
         self.from.as_ref().map(|(at, _)| *at).or(self.entered.get())
     }
@@ -172,7 +203,11 @@ impl Shown {
 
     pub(super) fn part(&self, node: &Node, child: AnyElement, cx: &App) -> AnyElement {
         let label = match node {
-            Node::Button(b) => (&b.target, b.label.text.clone(), Kind::Button(b.variant)),
+            Node::Button(b) => (
+                &b.target,
+                b.label.text.clone(),
+                Kind::Button(b.variant, None),
+            ),
             Node::Text(t) => (&t.target, t.text.clone(), Kind::Text(t.style)),
             _ => return child,
         };
@@ -194,7 +229,7 @@ impl Shown {
         });
         let (parts, origin) = (Rc::clone(&self.parts), Rc::clone(&self.origin));
         let key = target.clone();
-        let button = matches!(kind, Kind::Button(_));
+        let button = matches!(kind, Kind::Button(..));
         let child = div()
             .min_w_0()
             .when(button, gpui_kit::Styled::flex_shrink_0)
@@ -274,9 +309,13 @@ impl Shown {
                         .h(old.bounds.size.height)
                         .opacity(old.opacity * (1. - p.opacity()));
                     match old.kind {
-                        Kind::Button(v) => {
-                            button_face(line.justify_center(), v, cx).child(old.label.clone())
-                        }
+                        Kind::Button(_, paint) => old
+                            .button_face(line.justify_center(), cx)
+                            .gap(space::PART)
+                            .when(paint.is_some_and(|p| p.sent), |line| {
+                                line.child(super::render::check(cx).size(super::render::CHECK))
+                            })
+                            .child(old.label.clone()),
                         Kind::Text(style) => line
                             .when(style == TextStyle::Caption, |d| {
                                 d.text_xs().text_color(cx.theme().muted_foreground)

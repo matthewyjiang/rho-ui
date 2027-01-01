@@ -11,7 +11,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     tab::{Tab, TabBar},
     text::MarkdownExtensions,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -43,7 +43,7 @@ pub(super) enum Fit {
 }
 
 /// The check of a sent button.
-const CHECK: Rems = Rems(0.75);
+pub(super) const CHECK: Rems = Rems(0.75);
 
 /// What the check takes before a label, with its gap. A label without an
 /// icon always has this much room beside it, so sending moves nothing.
@@ -72,7 +72,7 @@ pub(super) fn width_around(label: &str, around: Rems, window: &Window) -> Pixels
 )]
 const BORDERS: Pixels = px(2.);
 
-fn check(cx: &App) -> Icon {
+pub(super) fn check(cx: &App) -> Icon {
     Icon::new(Lucide::Check).text_color(cx.theme().primary)
 }
 
@@ -487,7 +487,7 @@ impl SurfacePanel {
         let busy = status == Some(Status::Sending);
         let sent = status == Some(Status::Sent);
         let has_icon = button.label.icon.is_some();
-        let label = button_label(&button.label, fit, status, cx);
+
         let kit = Button::new(self.id(Part::Control(&button.target)))
             .with_size(design::FIELD)
             .when(fit == Fit::Share, share_room)
@@ -497,7 +497,6 @@ impl SurfacePanel {
             } else {
                 button.accessible_name.clone()
             })
-            .when(!button.label.text.is_empty(), |kit| kit.child(label))
             .when_some(button.label.icon.as_deref(), |kit, icon| {
                 kit.icon(if sent {
                     check(cx)
@@ -532,6 +531,16 @@ impl SurfacePanel {
         let panel = panel.clone();
         let disabled = pressed.is_none() || self.stale.is_some() || status.is_some();
         let kit = kit
+            .when(!button.label.text.is_empty(), |kit| {
+                // Kit dims disabled primary fills to 15% (ButtonVariant::disabled).
+                let fill = match button.variant {
+                    ButtonVariant::Primary if disabled => cx.theme().button_primary.opacity(0.15),
+                    ButtonVariant::Primary => cx.theme().button_primary,
+                    _ => cx.theme().transparent,
+                };
+                let ink = self.changes.button_ink(button.target.clone(), fill, status);
+                kit.child(button_label(&button.label, fit, status, cx).on_prepaint(ink))
+            })
             .loading(busy && has_icon)
             .disabled(disabled)
             .when(disabled, |button| {
