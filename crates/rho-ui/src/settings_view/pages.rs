@@ -198,13 +198,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn menu(
-        &self,
-        pages: &'static [Page],
-        matches: &[Tab],
-        padding: gpui_kit::Rems,
-        cx: &Context<'_, Self>,
-    ) -> SidebarMenu {
+    fn menu(&self, pages: &'static [Page], matches: &[Tab], cx: &Context<'_, Self>) -> SidebarMenu {
         let selected = Tab::selected(&self.panel, cx);
         let searching = !self.panel.read(cx).query(cx).is_empty();
         let mut menu = SidebarMenu::new().gap_0();
@@ -228,7 +222,7 @@ impl SettingsView {
                     SidebarMenuItem::new(title)
                         .icon(page.icon)
                         .label_style(StyleRefinement::default().font_weight(FontWeight::NORMAL))
-                        .py(padding)
+                        .py_1()
                         .active(active)
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
@@ -253,20 +247,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        // At 150% the twelve rows, search and picker need 648 px (27 rem)
-        // with normal padding. Keep the larger touch targets on the phone.
-        let padding =
-            if front == Front::Both && dialog_size(window, cx).height < window.rem_size() * 27. {
-                space::PART / 2.
-            } else {
-                space::PART
-            };
         let app = self
-            .menu(APP, matches, padding, cx)
+            .menu(APP, matches, cx)
             .render("settings-app", window, cx)
             .into_any_element();
         let machine = self
-            .menu(MACHINE, matches, padding, cx)
+            .menu(MACHINE, matches, cx)
             .render("settings-machine", window, cx)
             .into_any_element();
         let picker = self.rho_picker(&self.rho_scope(cx), cx);
