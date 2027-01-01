@@ -378,18 +378,10 @@ impl Destination {
         query: &str,
         search: Option<&SharedString>,
     ) -> (SettingPage, bool) {
-        let detail = view
-            .runtimes
-            .detail
-            .as_ref()
-            .filter(|_| tab == super::Tab::Runtimes);
-        let extension = view
-            .extension
-            .as_ref()
-            .filter(|_| tab == super::Tab::Extensions);
-        let title = detail.map_or(tab.page().title, |detail| detail.runtime.name());
-        let name = extension.map_or_else(|| SharedString::from(title), |entry| entry.name.clone());
-        let header = if detail.is_some() || extension.is_some() {
+        let detail = view.detail.as_ref().filter(|detail| detail.tab() == tab);
+        let title = tab.page().title;
+        let name = detail.map_or_else(|| SharedString::from(title), super::Detail::title);
+        let header = if detail.is_some() {
             page_header().pl(gpui_kit::rems(narrow::BACK_ROOM_REMS))
         } else {
             page_header()

@@ -113,18 +113,21 @@ impl SettingsView {
                 groups.push(Section::new().item(message(error.clone(), true)));
             }
         }
-        let detail = self
-            .extension
-            .as_ref()
-            .filter(|detail| detail.spot == head.spot)
-            .and_then(|detail| entries.iter().find(|e| e.id == detail.id));
+        let detail = match &self.detail {
+            Some(super::Detail::Extension(detail)) if detail.spot == head.spot => {
+                entries.iter().find(|e| e.id == detail.id)
+            }
+            _ => None,
+        };
         if let Some(entry) = detail {
             groups.extend(fields::sections(entry, &target));
             return Destination::new().groups(groups);
         }
         groups.extend(list(entries, &target, &view));
         let page = head.page(groups);
-        self.extension = None;
+        if matches!(self.detail, Some(super::Detail::Extension(_))) {
+            self.detail = None;
+        }
         page
     }
 }
@@ -235,11 +238,11 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.choose(Tab::Extensions, window, cx);
-                            this.extension = Some(Detail {
+                            this.detail = Some(super::Detail::Extension(Detail {
                                 spot: spot.clone(),
                                 id: id.clone(),
                                 name: name.clone(),
-                            });
+                            }));
                         });
                     }),
             );
@@ -248,7 +251,7 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
         v_flex()
             .w_full()
             .gap(space::PART)
-            .child(super::bot::named_line(name.clone(), end))
+            .child(super::bot::named_line(None, name.clone(), end))
             .child(under)
     })
     .keywords(terms)

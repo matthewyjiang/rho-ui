@@ -159,21 +159,15 @@ impl SettingsView {
             .relative()
             .overflow_hidden()
             .child(close);
-        let detail = self.runtimes.detail.is_some() || self.extension.is_some();
-        let back_label = if self.extension.is_some() {
-            "Extensions"
-        } else if detail {
-            "Runtimes"
-        } else {
-            "All settings"
-        };
+        let detail = self.detail.as_ref();
+        let back_label = detail.map_or("All settings", |d| d.tab().title());
         let left = if front == Front::Both {
             rems(PAGES_REMS) + space::SIBLING
         } else {
             space::SIBLING
         };
         let back = (front != Front::List
-            && (detail || (front == Front::Page && !self.is_comparing())))
+            && (detail.is_some() || (front == Front::Page && !self.is_comparing())))
         .then(|| {
             title_button().left(left).child(
                 Button::new("settings-back")
@@ -181,8 +175,7 @@ impl SettingsView {
                     .icon(Lucide::ArrowLeft)
                     .accessibility_label(back_label)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.runtimes.detail.take().is_none() && this.extension.take().is_none()
-                        {
+                        if this.detail.take().is_none() {
                             this.narrow.listed = true;
                         }
                         this.focus_no_field(window, cx);

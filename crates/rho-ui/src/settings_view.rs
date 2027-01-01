@@ -15,6 +15,28 @@ mod detailed;
 mod exit;
 mod experimental;
 mod extensions;
+
+enum Detail {
+    Runtime(runtimes::Detail),
+    Extension(extensions::Detail),
+}
+
+impl Detail {
+    fn tab(&self) -> Tab {
+        match self {
+            Self::Runtime(_) => Tab::Runtimes,
+            Self::Extension(_) => Tab::Extensions,
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::Runtime(detail) => detail.runtime.name().into(),
+            Self::Extension(detail) => detail.name.clone(),
+        }
+    }
+}
+
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -376,7 +398,7 @@ impl FontRole {
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
     runtimes: runtimes::Runtimes,
-    extension: Option<extensions::Detail>,
+    detail: Option<Detail>,
     panel: Entity<SettingsState>,
     search: Entity<InputState>,
     narrow: Narrow,
@@ -467,7 +489,7 @@ impl SettingsView {
         });
         let mut view = Self {
             runtimes: runtimes::Runtimes::new(onboarding, cx),
-            extension: None,
+            detail: None,
             panel: panel.clone(),
             search,
             narrow: Narrow::new(window, cx),
@@ -534,7 +556,7 @@ impl SettingsView {
 
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
-        self.runtimes.detail = None;
+        self.detail = None;
         self.select_one();
         self.read_machine(&machine, cx);
         self.worktrees.clear_ticks();

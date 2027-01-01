@@ -179,8 +179,7 @@ impl Tab {
 impl SettingsView {
     /// Opens Settings on `tab`.
     pub(super) fn start_on(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
-        self.runtimes.detail = None;
-        self.extension = None;
+        self.detail = None;
         self.show_page();
         // Kit's reveal_item would tint the whole page.
         let page = SelectIndex {
@@ -451,12 +450,16 @@ impl SettingsView {
         let selected = Tab::selected(&self.panel, cx);
         let query = self.panel.read(cx).query(cx);
         let lower = query.to_lowercase();
-        if selected != Runtimes || !query.is_empty() || scope == Scope::All {
-            self.runtimes.detail = None;
-        }
         let show_extensions = scope != Scope::All && self.has_extensions(cx);
-        if selected != Extensions || !show_extensions || !query.is_empty() {
-            self.extension = None;
+        if !query.is_empty()
+            || scope == Scope::All
+            || self
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.tab() != selected)
+            || (selected == Extensions && !show_extensions)
+        {
+            self.detail = None;
         }
         let mut matches = Vec::new();
         let mut content = Vec::new();

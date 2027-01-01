@@ -1,6 +1,7 @@
 //! The agents a machine offers, from the same discovery and sign-in state as setup.
 mod account;
 mod defaults;
+pub(super) use defaults::Detail;
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -43,7 +44,6 @@ const LINK: &str = "Looking for Claude Code or Antigravity? Open Runtimes";
 
 pub(super) struct Runtimes {
     onboarding: Entity<Onboarding>,
-    pub(super) detail: Option<defaults::Detail>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -56,7 +56,6 @@ impl Runtimes {
         ];
         Self {
             onboarding,
-            detail: None,
             _subscriptions: subscriptions,
         }
     }
@@ -94,7 +93,9 @@ impl SettingsView {
     pub(super) fn runtimes_page(&mut self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
         if let Some(status) = unreachable_section(self.machine_list.read(cx), &machine) {
-            self.runtimes.detail = None;
+            if matches!(self.detail, Some(super::Detail::Runtime(_))) {
+                self.detail = None;
+            }
             return Destination::new().group(status);
         }
         let agents = self
@@ -120,19 +121,21 @@ impl SettingsView {
                 auths.update(cx, |state, cx| state.check_listed(&machine, unchecked, cx));
             }
         }
-        if let Some(selected) = self.runtimes.detail.as_ref() {
+        if let Some(super::Detail::Runtime(selected)) = &self.detail {
             if let Some(agent) = agents
                 .iter()
                 .find(|agent| agent.runtime == selected.runtime)
             {
                 let page = self.runtime_detail(&machine, agent, cx);
                 let daemon = self.rho_settings(cx).daemon(&machine);
-                if let (Some(detail), Some(daemon)) = (&mut self.runtimes.detail, daemon) {
+                if let (Some(super::Detail::Runtime(detail)), Some(daemon)) =
+                    (&mut self.detail, daemon)
+                {
                     return page.groups(detail.defaults(agent, daemon, cx));
                 }
                 return page;
             }
-            self.runtimes.detail = None;
+            self.detail = None;
         }
         let mut page = Destination::new().group(built_in(cx.weak_entity()));
         if !agents.is_empty() {
@@ -222,7 +225,7 @@ impl SettingsView {
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.choose(Tab::Runtimes, window, cx);
-                            this.runtimes.detail = Some(defaults::Detail::new(runtime));
+                            this.detail = Some(super::Detail::Runtime(Detail::new(runtime)));
                         });
                     })
             });
