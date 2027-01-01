@@ -79,6 +79,14 @@ fn stop_cancels_a_model_switch() {
         is_usable(window, "composer-stop")
     });
     ui.shot("stop");
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_eq!(ui.composer_text(), "");
+    ui.click("composer-stop");
+    assert_eq!(ui.composer_text(), "and then the tests");
+    assert!(matches!(
+        handoffs(&ui.session())[..],
+        [(_, HandoffState::Running)]
+    ));
     ui.click("composer-stop");
     ui.wait_for_session("the handoff to go", |session| handoffs(session).is_empty());
     ui.wait_until("Send again, on the old model", |window, _, _| {
