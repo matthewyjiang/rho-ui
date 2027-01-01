@@ -1463,8 +1463,12 @@ impl InputCard {
         let Body::Questions { split_reason, .. } = &mut self.body else {
             return;
         };
-        let reason = (rems(6. * QUESTION_TEXT_REMS * CHOICE_LINE) + space::SIBLING)
-            .to_pixels(window.rem_size());
+        let line = window
+            .text_style()
+            .line_height
+            .to_pixels(rems(QUESTION_TEXT_REMS).into(), window.rem_size())
+            .round();
+        let reason = line * 6. + space::SIBLING.to_pixels(window.rem_size());
         let fits = !matches!(self.shape, Shape::Alone)
             && self.middle.scroll.bounds().size.height >= question + reason;
         if *split_reason != fits {
@@ -1541,6 +1545,7 @@ impl InputCard {
 /// Fade the last line into the card while more text follows it.
 fn question_fade(scroll: &gpui_kit::ScrollHandle) -> impl IntoElement {
     let scroll = scroll.clone();
+    // Kit has no scroll-edge fade. Paint from this frame’s offset, not the previous one.
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
