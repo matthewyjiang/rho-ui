@@ -4616,11 +4616,7 @@ impl SessionView {
             }
         }))
         .when(self.shows_request(cx), Composer::under_request)
-        .trailing(SessionSettings::render_panel_button(
-            &self.settings,
-            window,
-            cx,
-        ))
+        .settings(self.settings.clone())
         .usage(Some(self.usage_ring(cx)));
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let actions = h_flex()
@@ -4653,15 +4649,11 @@ impl SessionView {
             // allows.
             return composer.read_only(actions, shape, window, cx);
         }
-        let settings = self.settings.clone();
         composer
             .status(self.mcp.clone())
             .refused(self.send_refusal(cx))
             .suggestion(self.suggestion())
             .on_machine(&self.cwd.machine)
-            .leading(move |fit, window, cx| {
-                SessionSettings::render_mode(&settings, fit, window, cx)
-            })
             .into_any_element()
     }
 
