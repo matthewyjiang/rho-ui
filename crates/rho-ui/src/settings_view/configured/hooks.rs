@@ -16,7 +16,7 @@ use std::path::Path;
 
 use crate::settings_view::Section;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     setting::{RenderOptions, SettingItem},
     Disableable as _, Sizable as _,

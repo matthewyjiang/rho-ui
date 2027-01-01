@@ -3,10 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, Sizable as _,
-};
+use gpui_kit::component::{button::Button, h_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{
     div, AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _,
     WeakEntity,

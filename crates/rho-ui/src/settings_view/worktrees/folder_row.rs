@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     checkbox::Checkbox,
     h_flex,
     setting::{RenderOptions, SettingItem},

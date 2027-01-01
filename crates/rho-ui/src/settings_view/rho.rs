@@ -450,7 +450,7 @@ impl SettingsView {
         if self.rho.controls_for.as_ref() != Some(&scope) {
             self.sync_rho_controls(window, cx);
         }
-        let (settings, notes) = match self.schema_and_notes(&scope, cx) {
+        let (settings, mut notes) = match self.schema_and_notes(&scope, cx) {
             Ok(data) => data,
             Err(status) => return status,
         };

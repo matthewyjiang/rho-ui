@@ -521,7 +521,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(front == Front::List, Styled::invisible)
+                    .when(front == Front::List, gpui_kit::Styled::invisible)
                     .child(div().min_h_0().flex_1().child(panel)),
             );
         self.narrowed(view, front, cx)
