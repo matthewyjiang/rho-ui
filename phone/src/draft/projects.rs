@@ -353,7 +353,10 @@ impl Draft {
                                 .on_press(move || choose(id.clone(), folders.project.clone())),
                         );
                 }
-                header = header.child(controls::sheet_title("Project"));
+                // Beside Browse, with its icon.
+                header = header.child(controls::sheet_title_beside("Project", || {
+                    controls::sheet_action_width("Browse") + px(18.) + SIBLING
+                }));
                 let map = offers.get();
                 let selected = self.destination.get();
                 let mut projects = Vec::new();

@@ -280,7 +280,7 @@ pub fn sheet_for(parent: Option<Open>) -> impl IntoElement {
             move || list.with(Option::is_some),
             move || {
                 let finished = signal(false);
-                let now = signal(std::time::SystemTime::now());
+                let now = rows::minute_clock();
                 let lines = dynamic(move || {
                     list.get()
                         .map_or_else(view, |listing| lines(browser, listing, finished, now))

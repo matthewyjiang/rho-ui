@@ -359,6 +359,30 @@ pub(crate) fn sheet_title(title: impl IntoReactive<SharedString>) -> Text {
         .text_color(ink)
 }
 
+/// [`sheet_title`] beside something `beside` wide. Its words grow with the
+/// text size only until the longest would break in two.
+pub(crate) fn sheet_title_beside(
+    title: impl IntoReactive<SharedString>,
+    beside: impl Fn() -> Points + 'static,
+) -> Text {
+    let title = title.into_reactive();
+    let words = title.clone();
+    sheet_title(title).max_font_size_multiplier(move || {
+        let longest = (words.get().split_whitespace())
+            .map(|word| nsh_core::element::text_metrics("600 18px system-ui", word).width)
+            .fold(px(1.), Points::max);
+        ((page_width() - beside() - GROUP) / longest).max(1.)
+    })
+}
+
+/// The width of a button's `label` in a sheet's title row.
+pub(crate) fn sheet_action_width(label: &str) -> Points {
+    let font = format!("500 {}px system-ui", BODY.0 * font_scale());
+    nsh_core::element::text_metrics(&font, label)
+        .width
+        .max(px(44.))
+}
+
 pub(crate) fn sheet_done(done: impl Fn() + 'static) -> ButtonElement {
     button()
         .test_id("done")
@@ -401,7 +425,7 @@ pub(crate) fn sheet_panel(
     sheet_frame()
         .child(
             sheet_title_row()
-                .child(sheet_title(title))
+                .child(sheet_title_beside(title, || sheet_action_width("Done")))
                 .child(sheet_done(done)),
         )
         .child(content)
