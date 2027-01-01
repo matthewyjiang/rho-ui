@@ -6,7 +6,7 @@ title: Pull requests
 
 ![PR board](/shots/pr-overview.webp)
 
-The title bar’s PR and links to any PR the session machine’s Rho can read open there, at the part linked. Opening a PR doesn’t link or list it. PRs on hosts unknown to Rho open in your browser.
+Links to any PR the session machine’s Rho can read open there, at the part linked. Opening a PR doesn’t link or list it. PRs on hosts unknown to Rho open in your browser.
 
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 

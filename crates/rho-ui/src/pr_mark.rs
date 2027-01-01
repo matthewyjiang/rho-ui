@@ -1,24 +1,14 @@
-//! A session's pull request in one line, on its sidebar row and in its
-//! title bar: its state's icon and its number, a dot for how its checks
-//! stand, and how many more the session links.
+//! Pull request state, number and checks for session rows and child cards.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    separator::Separator,
-    ActiveTheme as _, ColorName, Icon, Sizable as _, Theme,
-};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, Div, ElementId, Hsla, ParentElement as _, Styled as _, Window};
+use gpui_kit::component::{h_flex, ColorName, Icon, Sizable as _, Theme};
+use gpui_kit::{div, Div, Hsla, ParentElement as _, Styled as _};
 use rho_ui_core::{
     session_list::{Check, Note},
-    PullRequestState,
+    PullRequestState, PullRequestSummary,
 };
 
-use crate::design::{pill, Pill as _, Touch as _};
-use crate::pull_requests::Mark;
-use crate::window_fit::Room;
+use crate::design::pill;
 
 /// How a PR's state reads, on the Pull request surface and in its mark:
 /// its word, icon and color.
@@ -61,21 +51,16 @@ pub(crate) fn dot(check: Check, theme: &Theme) -> Div {
     }
 }
 
-/// What [`pr_mark`] shows of `mark`, in words: "#12, checks failing, 1
-/// more".
-pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
-    let checks = Check::of(mark.pr).map_or_default(|check| format!(", {}", check.words()));
-    let more = match mark.more {
-        0 => String::new(),
-        more => format!(", {more} more"),
-    };
-    format!("#{}{checks}{more}", mark.pr.id.number)
+/// What [`pr_mark`] shows of `mark`, in words: "#12, checks failing".
+pub(crate) fn mark_label(mark: &PullRequestSummary) -> String {
+    let checks = Check::of(mark).map_or_default(|check| format!(", {}", check.words()));
+    format!("#{}{checks}", mark.id.number)
 }
 
 /// `mark`'s PR's state as an icon, colored as the surface's tag colors
 /// its text: where a line has no room for more, as a child's row.
-pub(crate) fn state_icon(mark: &Mark<'_>, theme: &Theme) -> Icon {
-    let (_, icon, color) = state_shown(mark.pr.state, theme);
+pub(crate) fn state_icon(mark: &PullRequestSummary, theme: &Theme) -> Icon {
+    let (_, icon, color) = state_shown(mark.state, theme);
     Icon::new(icon).with_size(pill::ICON).text_color(color)
 }
 
@@ -90,63 +75,15 @@ pub(crate) fn state_shown(state: PullRequestState, theme: &Theme) -> (&'static s
 }
 
 /// `mark` in a line: its PR's state as an icon, its number, a dot for its
-/// checks while it is open, and "+2" when the session links two more.
-pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
+/// checks while it is open.
+pub(crate) fn pr_mark(mark: &PullRequestSummary, theme: &Theme) -> Div {
     h_flex()
         .gap(pill::GAP)
         .child(
             h_flex()
                 .gap_0p5()
                 .child(state_icon(mark, theme))
-                .child(format!("#{}", mark.pr.id.number)),
+                .child(format!("#{}", mark.id.number)),
         )
-        .children(Check::of(mark.pr).map(|check| dot(check, theme)))
-        .when(mark.more > 0, |this| this.child(format!("+{}", mark.more)))
-}
-
-/// How a pill says the agent watches its PR.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Watched {
-    /// "| watched", as the Pull request surface says it.
-    Words,
-    /// An eye, as the Agents list marks it, where the title bar is short
-    /// of room.
-    Eye,
-}
-
-/// `mark` as the title bar's button `id`: [`pr_mark`] in a pill that says
-/// "watched" as `watched` says while the agent watches the PR, with the
-/// PR's state and title for a tooltip.
-pub(crate) fn pr_pill(
-    id: impl Into<ElementId>,
-    mark: &Mark<'_>,
-    watched: Watched,
-    window: &Window,
-    cx: &App,
-) -> Button {
-    let theme = cx.theme();
-    let (state, ..) = state_look(mark.pr.state);
-    let mut label = mark_label(mark);
-    if mark.watched {
-        label.push_str(", watched by the agent");
-    }
-    let muted = theme.muted_foreground;
-    let line = pr_mark(mark, theme).when(mark.watched, |this| match watched {
-        Watched::Words => this
-            .child(Separator::vertical().h_3())
-            .child(div().text_color(muted).child("watched")),
-        Watched::Eye => this.child(Icon::new(Lucide::Eye).xsmall().text_color(muted)),
-    });
-    Button::new(id)
-        .map(|button| match Room::of(window) {
-            Room::Sides => button.outline(),
-            // The frame of one a finger hits would fill the bar.
-            Room::Page => button.ghost(),
-        })
-        .xsmall()
-        .pill(theme)
-        .touch_area(window)
-        .accessibility_label(label)
-        .tooltip(format!("{state}: {}", mark.pr.title))
-        .child(line)
+        .children(Check::of(mark).map(|check| dot(check, theme)))
 }

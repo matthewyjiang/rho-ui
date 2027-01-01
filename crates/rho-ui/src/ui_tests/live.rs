@@ -226,9 +226,6 @@ fn stop_and_follow_the_daemons_turn(ui: &mut Harness, long: usize) {
         app.active_session()
             .is_some_and(|view| ended(view.read(cx).session(), "600", BackgroundStatus::Cancelled))
     });
-    ui.click("background-history-button");
-    eprintln!("stopped: {:?}", labels_of(ui, ": Stopped"));
-    ui.act(|window, cx| window.press("escape", cx));
     ui.shot("stopped");
     // Sent as soon as the daemon's turn begins. Its wake row comes with
     // its first model output, which can come just before it ends.
@@ -283,10 +280,6 @@ fn follow_the_exit(ui: &mut Harness) {
             )
         })
     });
-    ui.click("background-history-button");
-    eprintln!("exited: {:?}", labels_of(ui, ": Exited "));
-    ui.shot("exited");
-    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_within(
         BACKGROUND_TURN,
         "the list to empty and the turn to end",

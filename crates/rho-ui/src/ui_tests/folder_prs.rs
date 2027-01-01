@@ -108,7 +108,6 @@ fn a_folders_pull_requests_show_in_its_panel_alone() {
     );
     ui.act(|window, _| {
         assert!(!is_visible(window, row("billing", 31)), "it is folded");
-        assert!(!is_visible(window, "title-pr"));
         assert!(!is_visible(window, "session-local-new-pr"));
     });
     ui.cx.update(|cx| {
@@ -147,8 +146,8 @@ fn a_folders_pull_requests_show_in_its_panel_alone() {
         let (state, rollup) = (PullRequestState::Open, PullRequestRollup::Failing);
         set.linked = vec![of("app", link(12, "Keep the cart", state, rollup))];
     });
-    ui.wait_until("the title bar's mark", |window, _, _| {
-        is_visible(window, "title-pr")
+    ui.wait_until("the session link", |_, cx, app| {
+        app.pull_requests().read(cx).mark(&key).is_some()
     });
     let unlink = vec!["Unlink".to_owned()];
     assert_eq!(owner_and_unlinks(&mut ui), (None, unlink));
@@ -280,7 +279,6 @@ fn a_workers_link_wins_over_its_leads_folder() {
     assert_eq!(facts(&mut ui), before);
     ui.wait_for_label("pr-ended-in-folder", "This folder · 1 merged");
     ui.act(|window, cx| {
-        assert!(!is_visible(window, "title-pr"));
         window.hover("session-view", cx);
     });
     ui.settle();

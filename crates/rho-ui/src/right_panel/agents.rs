@@ -135,8 +135,8 @@ impl Agent {
         let child = row.parent.as_ref()?.child.clone();
         let own = !child.is_delegated();
         let pr = prs.mark(&row.id).filter(|_| own).map(|mark| AgentPr {
-            id: mark.pr.id.clone(),
-            state: mark.pr.state,
+            id: mark.id.clone(),
+            state: mark.state,
         });
         Some(Self {
             id: row.id.clone(),
@@ -178,7 +178,7 @@ impl OpenWork {
         let mut above = HashSet::new();
         for row in list.rows().filter(|row| row.folds_under().is_some()) {
             let pr = prs.mark(&row.id).filter(|_| !row.is_delegated());
-            let pr = pr.map(|mark| mark.pr.state);
+            let pr = pr.map(|mark| mark.state);
             if row.finished() || own_stage(row.status_for_starter(), pr) == Stage::Finished {
                 continue;
             }

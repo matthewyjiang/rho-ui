@@ -281,8 +281,7 @@ enum Ended {
     UnlistedSubagent,
 }
 
-/// The top row at its fullest keeps its buttons on the page. The ended
-/// work's gives way, as the ⋯ menu opens what it lists.
+/// The top row at its fullest keeps its buttons on the page.
 #[test]
 fn a_phones_fullest_top_row_stays_on_the_page() {
     for (ended, listed_in) in [
@@ -294,7 +293,6 @@ fn a_phones_fullest_top_row_stays_on_the_page() {
         let row = [
             "toggle-sidebar",
             "title-back",
-            "title-pr",
             "title-triggers",
             "session-menu",
             "toggle-right-panel",
@@ -306,7 +304,6 @@ fn a_phones_fullest_top_row_stays_on_the_page() {
                 ui.settle();
             }
             a_finger_hits_each(&mut ui, &format!("{ended:?} {width}"), &row);
-            ui.act(|window, _| assert!(!is_visible(window, "background-history-button")));
             ui.click("session-menu");
             ui.wait_until(listed_in, |window, _, _| {
                 menu_labels(window).iter().any(|label| label == listed_in)
@@ -324,8 +321,7 @@ fn a_phones_fullest_top_row_stays_on_the_page() {
     }
 }
 
-/// A session another started, with a pull request, a trigger and `ended`
-/// work.
+/// A session another started, with a trigger and `ended` work.
 fn open_full_row(ended: Ended) -> Harness {
     let daemon = FakeDaemon::start(Script::default());
     daemon.save_session("top", Path::new("/srv/tally"), "Fix the parser");
@@ -334,9 +330,6 @@ fn open_full_row(ended: Ended) -> Harness {
     let worker = SessionId::from("worker");
     let trigger = triggers::hourly("count-words", "worker", JobState::Completed);
     daemon.put_trigger(trigger);
-    let mut pr = linked_pr("github.com", 12345, "Lexer", PullRequestLinkOrigin::Agent);
-    pr.watched = true;
-    daemon.edit_pull_requests(&worker, |set| set.linked.push(pr));
     if ended == Ended::Processes {
         daemon.ended_while_away(&worker, 0);
     }
@@ -369,14 +362,9 @@ fn open_full_row(ended: Ended) -> Harness {
         advance_until(&mut ui, second, "it to leave", |ui| !has_agents(ui));
     }
     ui.wait_until("the row", |window, _, _| {
-        [
-            "background-history-button",
-            "title-back",
-            "title-pr",
-            "title-triggers",
-        ]
-        .iter()
-        .all(|&id| is_visible(window, id))
+        ["title-back", "title-triggers"]
+            .iter()
+            .all(|&id| is_visible(window, id))
     });
     ui
 }

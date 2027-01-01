@@ -45,13 +45,15 @@ fn open_both(name: &'static str) -> Harness {
     Harness::open(name, daemon.target(), Some(daemon), Projects::default())
 }
 
-/// Shows session `id`, its PR found, with the right panel open.
+/// Shows session `id`, with the right panel open.
 fn show(ui: &mut Harness, id: &str) {
     let row = SharedString::from(format!("session-local-{id}"));
     ui.wait_until("its row", |window, _, _| is_visible(window, row.clone()));
     ui.act(|window, cx| window.click(row, cx));
     ui.cx.update(PanelLayout::show);
-    ui.wait_until("its PR pill", |window, _, _| is_visible(window, "title-pr"));
+    ui.wait_until("its panel", |window, _, _| {
+        is_visible(window, "open-surface-pull-request")
+    });
     ui.settle();
 }
 

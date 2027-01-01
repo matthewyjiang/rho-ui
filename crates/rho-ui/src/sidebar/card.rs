@@ -295,15 +295,15 @@ impl SidebarView {
         let projects = self.row_projects(row, cx);
         let branch = (row.own_project()).and_then(|ix| workspaces.get(ix).branch.as_ref());
         card.place(&projects, branch, muted);
-        if let Some(mark) = self.prs.read(cx).mark(&row.id) {
-            let (state, icon, color) = state_shown(mark.pr.state, theme);
-            let note = Standing::of(Some(mark.pr), None).note;
-            let mut text = format!("#{} · {state}", mark.pr.id.number);
+        if let Some(mark) = self
+            .failing_pr(row, cx)
+            .or_else(|| self.prs.read(cx).mark(&row.id))
+        {
+            let (state, icon, color) = state_shown(mark.state, theme);
+            let note = Standing::of(Some(mark), None).note;
+            let mut text = format!("#{} · {state}", mark.id.number);
             if let Some((note, ..)) = note.map(|note| note_shown(note, theme)) {
                 text = format!("{text} · {note}");
-            }
-            if mark.more > 0 {
-                text = format!("{text} · {} more", mark.more);
             }
             card.fact(icon, color, text);
         }
