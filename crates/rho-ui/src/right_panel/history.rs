@@ -27,9 +27,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, list, rems, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled,
-    Subscription, WeakEntity, Window,
+    div, list, rems, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use std::rc::Rc;
 
@@ -81,6 +81,7 @@ pub(super) struct HistorySurface {
     /// rows, a frame took 52 ms building them all, 3 ms building those on
     /// screen and 2 ms with the tab empty (debug build).
     list: ListState,
+    focus: FocusHandle,
     /// The row opened to show its moves, by ID, so a read keeps it open.
     open: Option<TreeNodeId>,
 }
@@ -99,6 +100,7 @@ impl HistorySurface {
     pub(super) fn new(
         view: &WeakEntity<SessionView>,
         sidebar: &Entity<SidebarView>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let watched = view.upgrade();
@@ -118,9 +120,12 @@ impl HistorySurface {
             _ages: cx.observe(sidebar, |_, _, cx| cx.notify()),
             lines: Rc::from([]),
             summary: SharedString::default(),
-            // Rows past the panel's edge aren't built: the outline's rows are
-            // short, so scrolling needs none ready.
-            list: ListState::new(0, ListAlignment::Top, Pixels::ZERO),
+            // A closed prompt measured 30.5 px at the default scale. Give
+            // unseen rows that space until GPUI replaces it with their real
+            // heights, or the scrollbar ends at the last measured row.
+            list: ListState::new(0, ListAlignment::Top, Pixels::ZERO)
+                .with_uniform_item_height(rems(2.).to_pixels(window.rem_size())),
+            focus: cx.focus_handle().tab_stop(true),
             open: None,
         };
         if let Some(view) = watched {
@@ -273,9 +278,37 @@ impl HistorySurface {
             .test_support()
             .relative()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::scroll_key))
             .child(list(self.list.clone(), render).size_full())
             .vertical_scrollbar(&self.list)
             .into_any_element()
+    }
+
+    fn scroll_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::scroll_keys::ScrollKey;
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let height = self.list.viewport_bounds().size.height;
+        match event.keystroke.key.as_str() {
+            "home" => self.list.scroll_to(Default::default()),
+            "end" => self.list.scroll_to_end(),
+            "pageup" => self
+                .list
+                .scroll_by(ScrollKey::PageUp.distance(height, window)),
+            "pagedown" => self
+                .list
+                .scroll_by(ScrollKey::PageDown.distance(height, window)),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Line `at` of the outline, as the tree [`Self::history`] read has it.
@@ -359,8 +392,9 @@ impl HistorySurface {
             // Its padding, which an open row's moves line up with.
             .px_3()
             .selected(open)
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
+                    window.focus(&this.focus, cx);
                     this.toggle(&id, message.as_deref(), cx);
                 });
             })

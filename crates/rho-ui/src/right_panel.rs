@@ -1451,7 +1451,7 @@ impl RightPanel {
                     .get(session)
                     .map_or_else(WeakEntity::new_invalid, |set| set.view.clone());
                 let sidebar = &self.sidebar;
-                Tab::History(cx.new(|cx| HistorySurface::new(&view, sidebar, cx)))
+                Tab::History(cx.new(|cx| HistorySurface::new(&view, sidebar, window, cx)))
             }
             Surface::Agents => {
                 // A session's kind until it is decided, which corrects it.
