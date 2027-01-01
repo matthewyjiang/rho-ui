@@ -1,33 +1,16 @@
 //! A server name can be free in the file but already have keys in the
-//! store. Check all new slots before the first write or a probe that
-//! would borrow a value the user didn't type.
+//! store. Check all new slots before the first write.
 
-use gpui_kit::{assets::IconName, App, Context, Window};
-use rho_ui_core::{Connection, Daemon, DaemonError, DraftSource, McpProbeError, McpServerDraft};
+use gpui_kit::{assets::IconName, Context, Window};
+use rho_ui_core::{Connection, DraftSource, McpServerDraft};
 
-use super::{settle, ServerForm, Test, Tested, Trouble, DISCONNECTED};
+use super::{settle, ServerForm, Trouble, DISCONNECTED};
 use crate::confirm::{Confirmation, Stakes};
 
-#[derive(Clone, Copy)]
-pub(super) enum Action {
-    Save,
-    Test,
-}
-
 impl ServerForm {
-    fn daemon(&self, cx: &App) -> Option<Daemon> {
-        let target = &self.target;
-        target
-            .configured
-            .read(cx)
-            .mcp_daemon(&target.machine)
-            .cloned()
-    }
-
     pub(super) fn check_keys(
         &mut self,
         draft: McpServerDraft,
-        action: Action,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -35,38 +18,43 @@ impl ServerForm {
             return;
         }
         self.blocked.clear();
-        let Some(daemon) = self.daemon(cx) else {
-            self.failed(
-                action,
-                DaemonError::Unreachable(DISCONNECTED.into()),
-                window,
-                cx,
-            );
-            return;
-        };
         let names: Vec<_> = draft
             .new_keys()
-            .filter(|value| {
-                matches!(action, Action::Save) || matches!(value.source, DraftSource::Secret(None))
-            })
             .map(|value| value.name.trim().to_owned())
             .collect();
-        let connection = daemon.connection();
         if names.is_empty() {
-            self.proceed(action, draft, &connection, window, cx);
+            self.save_checked(draft, window, cx);
             return;
         }
-        let task = cx.spawn_in(window, async move |this, cx| {
+        let target = &self.target;
+        let Some(daemon) = target
+            .configured
+            .read(cx)
+            .mcp_daemon(&target.machine)
+            .cloned()
+        else {
+            settle::say(self, Trouble::Refused(DISCONNECTED.into()), window, cx);
+            return;
+        };
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = daemon.stored_mcp_keys(draft.identity.trim(), names).await;
+            let connection = daemon.connection();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.checking = None;
                 cx.notify();
                 let stored = match answer {
                     Ok(stored) => stored,
-                    Err(error) => return this.failed(action, error, window, cx),
+                    Err(error) => {
+                        return settle::say(
+                            this,
+                            Trouble::Refused(error.to_string().into()),
+                            window,
+                            cx,
+                        )
+                    }
                 };
                 if stored.is_empty() {
-                    this.proceed(action, draft, &connection, window, cx);
+                    this.proceed(draft, &connection, window, cx);
                     return;
                 }
                 this.blocked = draft
@@ -81,37 +69,16 @@ impl ServerForm {
                 let view = cx.entity().downgrade();
                 replace(&draft.identity, &stored).ask(window, cx, move |window, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.proceed(action, draft, &connection, window, cx);
+                        this.proceed(draft, &connection, window, cx);
                     });
                 });
             });
-        });
-        self.checking = Some((action, task));
+        }));
         cx.notify();
-    }
-
-    fn failed(
-        &mut self,
-        action: Action,
-        error: DaemonError,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match action {
-            Action::Save => {
-                settle::say(self, Trouble::Refused(error.to_string().into()), window, cx);
-            }
-            Action::Test => {
-                let why = Err(McpProbeError::Daemon(error));
-                self.test = Test::Said(Tested::of(&why, &self.target.machine, &self.target.place));
-                cx.notify();
-            }
-        }
     }
 
     fn proceed(
         &mut self,
-        action: Action,
         draft: McpServerDraft,
         connection: &Connection,
         window: &mut Window,
@@ -120,19 +87,15 @@ impl ServerForm {
         if self.exit.is_closed() || self.draft(cx) != draft {
             return;
         }
-        let Some(daemon) = self.daemon(cx).filter(|daemon| connection.is_of(daemon)) else {
-            self.failed(
-                action,
-                DaemonError::Unreachable(DISCONNECTED.into()),
-                window,
-                cx,
-            );
-            return;
+        let target = &self.target;
+        let why = match target.configured.read(cx).mcp_daemon(&target.machine) {
+            None => DISCONNECTED,
+            Some(daemon) if connection.is_of(daemon) => {
+                return self.save_checked(draft, window, cx)
+            }
+            Some(_) => "Rho reconnected, so nothing was saved. Save again to check the keys.",
         };
-        match action {
-            Action::Save => self.save_checked(draft, window, cx),
-            Action::Test => self.probe(daemon, draft, cx),
-        }
+        settle::say(self, Trouble::Refused(why.into()), window, cx);
     }
 }
 

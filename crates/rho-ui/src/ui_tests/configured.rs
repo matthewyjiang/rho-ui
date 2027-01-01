@@ -506,7 +506,17 @@ fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
     });
     ui.shot("blank");
     retype(&mut ui, "mcp-value-value-0", "replacement");
+    ui.fake().hold(Answers::McpKeyChecks);
     ui.click("mcp-save");
+    ui.wait_for_daemon("checking stored keys", |fake| {
+        fake.waiting(Answers::McpKeyChecks) == 1
+    });
+    ui.wait_until("Save holds the fields during the check", |window, _, _| {
+        ["mcp-value-add", "mcp-value-remove-0", "mcp-test"]
+            .iter()
+            .all(|&id| window.find(id).disabled() == Some(true))
+    });
+    ui.fake().release(Answers::McpKeyChecks);
     shot_dialog(&mut ui, "Replace and save", "after-wide");
     scale_window(&mut ui, 100, (390., 844.));
     ui.shot("after-narrow");

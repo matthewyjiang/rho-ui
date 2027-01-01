@@ -17,13 +17,12 @@ use gpui_kit::{
     div, rems, AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpSave};
+use rho_ui_core::{DraftSource, DraftValue, McpSave};
 
-use super::{Sent, ServerForm};
+use super::ServerForm;
 use crate::configured::{Lack, Lacking};
 use crate::design::space;
 use crate::segmented;
-use crate::settings_view::settle::Saves;
 use crate::view_focus::guard_secret;
 
 /// Where a row's value comes from.
@@ -236,16 +235,15 @@ impl Rows {
             .collect()
     }
 
-    /// The rows' elements, then Add `noun`, all disabled while `saves` is
+    /// The rows' elements, then Add `noun`, all disabled while the form is
     /// busy.
     pub(super) fn render(
         &self,
         noun: &'static str,
-        saves: &Saves<Sent, McpEditError>,
-        blocked: &[String],
+        form: &ServerForm,
         cx: &mut Context<'_, ServerForm>,
     ) -> AnyElement {
-        let saving = saves.is_busy();
+        let saving = form.busy();
         let view = cx.entity().downgrade();
         let rows = self.rows.iter().map(|row| {
             let key = row.key;
@@ -318,7 +316,7 @@ impl Rows {
                         ),
                 )
                 .children(warning)
-                .when(blocked.iter().any(|name| name == row.name.read(cx).value().trim()), |line| {
+                .when(form.blocked.iter().any(|name| name == row.name.read(cx).value().trim()), |line| {
                     line.child(crate::design::problem_line(id("stored"), "A key is already stored under this name. Enter a value to replace it, or use a different name.".into(), cx))
                 })
         });

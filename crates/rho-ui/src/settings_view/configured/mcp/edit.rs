@@ -126,7 +126,7 @@ pub(super) struct ServerForm {
     tried: Tried,
     exit: Exit,
     test: Test,
-    checking: Option<(keys::Action, Task<()>)>,
+    checking: Option<Task<()>>,
     blocked: Vec<String>,
     _edits: Vec<Subscription>,
 }
@@ -236,11 +236,15 @@ impl Settles for ServerForm {
             cx.notify();
             return;
         }
-        self.check_keys(draft, keys::Action::Save, window, cx);
+        self.check_keys(draft, window, cx);
     }
 }
 
 impl ServerForm {
+    fn busy(&self) -> bool {
+        self.saves.is_busy() || self.checking.is_some()
+    }
+
     fn save_checked(
         &mut self,
         draft: McpServerDraft,
@@ -486,27 +490,36 @@ impl ServerForm {
     /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it
     /// lacks what it needs to start, which then shows by its fields. Its
     /// answer shows until a field changes.
-    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
         let draft = self.draft(cx);
         if !draft.start_problems().is_empty() {
             self.tried = Tried::Yes;
             cx.notify();
             return;
         }
-        self.check_keys(draft, keys::Action::Test, window, cx);
-    }
-
-    fn probe(
-        &mut self,
-        daemon: rho_ui_core::Daemon,
-        draft: McpServerDraft,
-        cx: &mut Context<'_, Self>,
-    ) {
+        self.blocked.clear();
+        let target = &self.target;
+        let Some(daemon) = target
+            .configured
+            .read(cx)
+            .mcp_daemon(&target.machine)
+            .cloned()
+        else {
+            self.test = Test::Said(Tested::unreachable(&target.place));
+            cx.notify();
+            return;
+        };
         let place = self.target.place.clone();
         let task = cx.spawn(async move |this, cx| {
             let answer = daemon.probe_mcp_draft(&draft).await;
             let _ = this.update(cx, |this, cx| {
-                this.test = Test::Said(Tested::of(&answer, &this.target.machine, &place));
+                this.test = match answer {
+                    Err(rho_ui_core::McpProbeError::StoredKeys(keys)) => {
+                        this.blocked = keys;
+                        Test::Idle
+                    }
+                    answer => Test::Said(Tested::of(&answer, &this.target.machine, &place)),
+                };
                 cx.notify();
             });
         });

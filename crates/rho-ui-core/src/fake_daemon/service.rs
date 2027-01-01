@@ -3614,6 +3614,8 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::McpSecretStatusParams,
     ) -> Result<rho_protocol::McpSecretStatusResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::McpKeyChecks).arrive();
+        hold::released(wait).await?;
         let stored = self
             .lock()
             .secrets
