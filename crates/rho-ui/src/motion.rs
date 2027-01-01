@@ -454,8 +454,8 @@ impl Progress {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        // Grow with the outline’s fade. Once it encloses every glyph,
-        // reveal the text while the bubble is still travelling.
+        // Kit’s BubbleContent sizes its border and text together. Grow a
+        // separate outline so the text keeps its final line breaks.
         let tokens = theme.motion_tokens();
         let open = (self.through * 3.).min(1.);
         let shown = relative(tokens.easing_move.sample(open).clamp(0., 1.));
