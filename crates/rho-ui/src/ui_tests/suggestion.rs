@@ -92,6 +92,39 @@ fn tab_takes_the_suggestion_once() {
     assert_eq!(ui.fake().prompts(id.as_str()), sent, "nothing is sent");
 }
 
+/// Rho allows up to 200 characters. A short window at a large scale can
+/// fit only part of that above the composer.
+#[test]
+fn the_end_of_a_tall_preview_is_in_reach() {
+    let mut ui = Harness::start("suggestion-scroll", Script::default());
+    replied(&mut ui);
+    scale_window(&mut ui, 150, (390., 480.));
+    suggest(&mut ui, &"compare both plans, ".repeat(10));
+    let key = ui.bounds_of(TAKE).center();
+    ui.act(|window, cx| window.pointer_move(key, None, cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.settle();
+    ui.shot("start");
+    let preview = ui.bounds_of("suggestion-preview");
+    assert!(
+        preview.top() >= px(0.) && preview.bottom() < ui.bounds_of("composer").top(),
+        "{preview:?}"
+    );
+    let text = ui.bounds_of("suggestion-words");
+    assert!(text.bottom() > preview.bottom());
+    ui.act(|window, cx| {
+        window.pointer_move(preview.center(), None, cx);
+        window.scroll(
+            "suggestion-preview",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), -text.size.height)),
+            cx,
+        );
+    });
+    ui.settle();
+    ui.shot("end");
+    assert!(ui.bounds_of("suggestion-words").bottom() <= preview.bottom());
+}
+
 /// The key sits right after the suggestion's last letter, or after the "…"
 /// of a long one, at any UI scale, and only it takes a click: beside it, the
 /// click is the text box's.

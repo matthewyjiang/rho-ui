@@ -222,7 +222,14 @@ impl Composer {
                         .aria_label(suggestion.clone())
                         .gap(space::SIBLING)
                         .text_sm()
-                        .child(div().flex_1().min_w_0().child(suggestion.clone()))
+                        .child(
+                            div()
+                                .id("suggestion-words")
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .child(suggestion.clone()),
+                        )
                         .child(
                             h_flex()
                                 .w(KEY_WIDTH)
