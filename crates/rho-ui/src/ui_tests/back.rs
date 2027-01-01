@@ -23,15 +23,12 @@ fn wait_for_shown(ui: &mut Harness, id: &str) {
 fn back_goes_to_the_session_above_that_opened_the_child() {
     let (mut ui, _home) = start_lead("back");
     let fake = ui.fake();
-    let mut pr = linked_pr("github.com", 1234, "Lexer", PullRequestLinkOrigin::Agent);
-    pr.watched = true;
     let others: Vec<String> = (0..30).map(|ix| format!("task-{ix}")).collect();
     for id in &others {
         fake.start_session("new-2", id, id, Started::Idle);
     }
     fake.start_session("new-2", "parser", "Write the parser", Started::Idle);
     fake.start_session("parser", "lexer", "Write the lexer", Started::Working);
-    fake.edit_pull_requests(&SessionId::from("lexer"), |set| set.linked.push(pr));
     ui.click("approval-allow-once");
     ui.wait_for_session("the lead's turn to end", |session| {
         session.state() == &RunState::Idle
@@ -108,8 +105,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
 }
 
 /// At the narrowest window, between the sidebar and the panel held open,
-/// the bar gives up its path but not Back, which leaves its PR and menu
-/// their room. Leaves the window wide again.
+/// the bar gives up its path but not Back, which leaves the menu room. Leaves the window wide again.
 fn stays_in_a_narrow_bar(ui: &mut Harness) {
     let resize = |ui: &mut Harness, width| {
         ui.act(|window, cx| {
@@ -135,7 +131,7 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
     let icon_right = menu.center().x + px(8.);
     assert!(icon_right <= bar.right(), "{menu:?} in {bar:?}");
     ui.act(|window, _| {
-        assert!(is_usable(window, "title-back") && is_visible(window, "title-pr"));
+        assert!(is_usable(window, "title-back"));
     });
     ui.shot("narrow");
     resize(ui, 1200.);

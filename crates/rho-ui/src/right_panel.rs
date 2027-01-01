@@ -396,7 +396,7 @@ pub(crate) struct OpenPanel(pub(crate) SharedString);
 /// What a session asks the panel to show ([`RightPanel::show_request`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelRequest {
-    /// A pull request, from the title bar or a link.
+    /// A link to a pull request.
     PullRequest(PrLink),
     /// A tab of the session's browser, as a browser call's Show asks.
     BrowserTab(String),

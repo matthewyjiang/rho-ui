@@ -132,12 +132,8 @@ fn a_moments_drop_changes_nothing_on_screen() {
         link.summary = Some(pr);
         set.linked.push(link);
     });
-    ui.wait_until("its pull request's marks", |window, _, _| {
-        let labels = labels(window);
-        ["#12, checks failing, watched by the agent", "Watching"]
-            .iter()
-            .all(|mark| labels.iter().any(|label| label == mark))
-    });
+    ui.wait_for_label("session-box-old-status", "Watching");
+    ui.wait_for_label("session-box-old-pr", "#12, checks failing");
     ui.wait_for_label("session-box-s1-status", "Working");
     ui.wait_for_label("toggle-working", "Working · 1");
     ui.settle();

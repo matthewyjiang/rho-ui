@@ -1,10 +1,8 @@
 //! The session's background work. What still runs is listed above the
 //! composer: the processes, workflow runs and subagents its turns left
 //! running, each with a button to stop it. A bot's session lists them in the
-//! right panel alone. Work leaves that list as it ends;
-//! a button in the header opens what ended and how, as the daemon's turn
-//! that tells the model can be missed or scroll away. The right panel's
-//! Background surface ([`BackgroundSurface`]) shows both lists at once. A
+//! right panel alone. The right panel's Background surface
+//! ([`BackgroundSurface`]) shows both running and ended work. A
 //! subagent's row, in any of them, opens the subagent's own session once it
 //! has one.
 //!
@@ -30,13 +28,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
-    popover::Popover,
     scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
+    div, rems, AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
@@ -48,8 +45,7 @@ use rho_ui_core::{
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
-use crate::design::{space, Touch as _, CHROME, TOOL};
-use crate::menus::fit_popover;
+use crate::design::{space, TOOL};
 use crate::session_list::Status;
 use crate::sidebar::status_icon;
 
@@ -482,38 +478,10 @@ impl RenderOnce for BackgroundList {
     }
 }
 
-/// A header button counting the session's ended background work, opening
-/// the list of it, newest first, with how each piece ended.
-#[derive(IntoElement)]
-pub(crate) struct BackgroundHistory {
-    ended: EndedRows,
-    on_open: OpenHandler,
-}
-
-impl BackgroundHistory {
-    /// `ended` with what `sources` say of it; each row opens what it opens
-    /// with `on_open`. `dropped` counts the older pieces the daemon no
-    /// longer keeps. `None` when nothing ended yet.
-    pub(crate) fn new(
-        ended: &[BackgroundWork],
-        dropped: u64,
-        sources: &Sources<'_>,
-        on_open: OpenHandler,
-    ) -> Option<Self> {
-        if ended.is_empty() {
-            return None;
-        }
-        Some(Self {
-            ended: EndedRows::new(ended, dropped, sources),
-            on_open,
-        })
-    }
-}
-
 /// The rows of the ended work, newest first, and under them, when the
 /// daemon no longer keeps older pieces, a line that says so.
 struct EndedRows {
-    rows: Rc<[Row]>,
+    rows: Vec<Row>,
     dropped: bool,
 }
 
@@ -536,22 +504,24 @@ impl EndedRows {
         self.rows.is_empty()
     }
 
-    /// The rows, named `ids-N`, each opening what it opens with `open`,
-    /// then the line, `ids-dropped`: in line with the rows' titles, where
+    /// The rows, named `panel-ended-N`, each opening what it opens with `open`,
+    /// then the line, `panel-ended-dropped`: in line with the rows' titles, where
     /// the older pieces would be, as the process output says it dropped
     /// earlier output.
-    fn render(&self, ids: &str, nest: Nest, open: &OpenHandler, cx: &App) -> Vec<AnyElement> {
+    fn render(&self, open: &OpenHandler, cx: &App) -> Vec<AnyElement> {
         let mut rows: Vec<_> = self
             .rows
             .iter()
             .enumerate()
-            .flat_map(|(ix, row)| row.render_tree(&format!("{ids}-{ix}"), 0, None, nest, open, cx))
+            .flat_map(|(ix, row)| {
+                row.render_tree(&format!("panel-ended-{ix}"), 0, None, Nest::Runs, open, cx)
+            })
             .collect();
         if self.dropped {
             let note = "Older ended work is no longer kept.";
             rows.push(
                 div()
-                    .id(SharedString::from(format!("{ids}-dropped")))
+                    .id("panel-ended-dropped")
                     .test_support()
                     .aria_label(note)
                     .pl(rems(INSET_REMS + STEP_REMS))
@@ -588,47 +558,6 @@ fn stop_button(
             cx.stop_propagation();
             on_stop(&work, window, cx);
         })
-}
-
-impl RenderOnce for BackgroundHistory {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let (ended, on_open) = (self.ended, self.on_open);
-        fit_popover(Popover::new("background-history"), window)
-            .anchor(Anchor::TopRight)
-            .trigger(
-                Button::new("background-history-button")
-                    .ghost()
-                    .with_size(CHROME)
-                    .touch_area(window)
-                    .icon(Lucide::ListChecks)
-                    .label(ended.rows.len().to_string())
-                    .accessibility_label("Ended background work")
-                    .tooltip("Ended background work"),
-            )
-            .content(move |_, _, cx| {
-                v_flex()
-                    .w(rems(28.))
-                    .max_w_full()
-                    .min_h_0()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Ended background work"),
-                    )
-                    .child(
-                        v_flex()
-                            .id("background-history-list")
-                            .test_support()
-                            .max_h(rems(20.))
-                            .overflow_y_scroll()
-                            .gap_1()
-                            .children(ended.render("background-ended", Nest::None, &on_open, cx)),
-                    )
-            })
-    }
 }
 
 /// The session's background work as a surface of the right panel: what
@@ -743,14 +672,13 @@ impl RenderOnce for BackgroundSurface {
                 )
             })
             .when(!ended.is_empty(), |this| {
-                this.child(v_flex().gap(space::SIBLING).child(heading("Ended")).child(
-                    v_flex().gap(space::PART).children(ended.render(
-                        "panel-ended",
-                        Nest::Runs,
-                        &on_open,
-                        cx,
-                    )),
-                ))
+                this.child(
+                    v_flex().gap(space::SIBLING).child(heading("Ended")).child(
+                        v_flex()
+                            .gap(space::PART)
+                            .children(ended.render(&on_open, cx)),
+                    ),
+                )
             });
         // Kit's scrollbar takes the scrolled element's ID: the surface's,
         // which UI tests find, goes inside it.

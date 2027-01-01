@@ -44,7 +44,7 @@ pub(crate) fn stream_glyph(kind: StreamKind) -> Lucide {
 /// What a rollup reads of session `id`'s pull request in `prs`.
 pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
     let mark = prs.mark(id)?;
-    Some(PrState::of(mark.pr.id.number, Some(mark.pr)))
+    Some(PrState::of(mark.id.number, Some(mark)))
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,

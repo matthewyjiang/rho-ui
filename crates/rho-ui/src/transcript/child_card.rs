@@ -31,7 +31,6 @@ use crate::design::{self, space};
 use crate::link::{Link, OpenHandler};
 use crate::plain;
 use crate::pr_mark::{mark_label, pr_mark};
-use crate::pull_requests::Mark;
 use crate::session_list::{plain_title, Status};
 use crate::sidebar::{self, child_marks, ends_mark, tally_words};
 
@@ -53,33 +52,7 @@ pub(crate) struct Linked {
     /// What it is to the session on screen, when that one started it.
     pub(crate) child: Option<Child>,
     /// Its pull request, as its sidebar row marks it.
-    pub(crate) pr: Option<LinkedPr>,
-}
-
-/// What a card shows of a session's [`Mark`], kept: the transcript holds
-/// it past the frame that read it. Whether the agent watches the PR, which
-/// the card doesn't say, is left out, so it changes nothing here.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LinkedPr {
-    pr: PullRequestSummary,
-    more: usize,
-}
-
-impl LinkedPr {
-    pub(crate) fn of(mark: &Mark<'_>) -> Self {
-        Self {
-            pr: mark.pr.clone(),
-            more: mark.more,
-        }
-    }
-
-    fn mark(&self) -> Mark<'_> {
-        Mark {
-            pr: &self.pr,
-            watched: false,
-            more: self.more,
-        }
-    }
+    pub(crate) pr: Option<PullRequestSummary>,
 }
 
 /// Where a child's card stands in its box: children whose cards follow
@@ -187,7 +160,7 @@ pub(crate) fn render(
         .map_or_default(|child| child_marks(&id, child, runtime, cx));
     let pr = linked
         .and_then(|linked| linked.pr.as_ref())
-        .map(|pr| pr_part(&id, &pr.mark(), cx));
+        .map(|pr| pr_part(&id, pr, cx));
     let target = match call.link() {
         CallLink::Subagent { session, .. } => session.clone().map(|session| Link::Subagent {
             session,
@@ -325,7 +298,7 @@ fn header(id: &SharedString, tally: Tally, cx: &App) -> AnyElement {
 
 /// The child's PR in its card, marked as a session's row in the sidebar
 /// marks its own.
-fn pr_part(id: &SharedString, mark: &Mark<'_>, cx: &App) -> AnyElement {
+fn pr_part(id: &SharedString, mark: &PullRequestSummary, cx: &App) -> AnyElement {
     div()
         .id(SharedString::from(format!("{id}-pr")))
         .test_support()

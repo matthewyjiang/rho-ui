@@ -9,7 +9,7 @@ use super::*;
 /// followed nothing shows that work once it attaches, newest first: a
 /// process that ran as the daemon stopped as ended, how unknown. A daemon
 /// that no longer keeps older ended work says so under the list, in the
-/// title bar's ended work and the panel's Background tab, which the ⋯ menu
+/// panel's Background tab, which the ⋯ menu
 /// offers while the session has ended work, nothing running.
 #[test]
 fn work_that_ended_while_away_shows_once_the_session_attaches() {
@@ -39,20 +39,6 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
         "the daemon's ended work, in the order it ended"
     );
     assert_eq!(session.ended_background_dropped(), 3);
-
-    ui.click("background-history-button");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "background-ended-0") && is_visible(window, "background-ended-1"),
-            "both processes are in the ended work"
-        );
-        assert!(
-            is_visible(window, "background-ended-dropped"),
-            "the list says older ended work isn't kept"
-        );
-    });
-    ui.shot("history");
-    ui.act(|window, cx| window.press("escape", cx));
 
     // With nothing running, the ⋯ menu still offers Background work, with
     // no count, and it opens the ended work in the panel.

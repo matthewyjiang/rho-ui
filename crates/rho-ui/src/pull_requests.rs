@@ -1,6 +1,6 @@
 //! Pull requests: each session's, as its machine's rho daemon reads them
 //! through the forge that serves each one's host. rho-ui only asks: `list`
-//! for the sidebar's rows and the title bar, `show` for the PR on the Pull
+//! for the sidebar and child cards, `show` for the PR on the Pull
 //! request surface, or a read by its ID for one there that no session has
 //! ([`Which::Unlinked`]), `link` and `unlink` for the user's links, `act` to
 //! comment, merge, or mark ready or draft ([`PullRequests::act`]); and
@@ -19,7 +19,7 @@ use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString
 
 use rho_ui_core::{
     found_pr, same_pr,
-    session_list::{PrTree, TreePr},
+    session_list::{Check, PrTree, TreePr},
     set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
     ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestArtifact,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
@@ -125,17 +125,6 @@ impl Which {
 pub(crate) struct Shown {
     pub(crate) session: SessionKey,
     pub(crate) which: Which,
-}
-
-/// A session's pull request as its sidebar row and its title bar mark it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Mark<'a> {
-    /// Its branch's, else the last linked one read.
-    pub(crate) pr: &'a PullRequestSummary,
-    /// Whether the session's agent watches `pr`.
-    pub(crate) watched: bool,
-    /// How many more the session links.
-    pub(crate) more: usize,
 }
 
 /// Whether a machine's daemon serves pull requests.
@@ -625,7 +614,7 @@ impl MachinePrs {
 
 /// Each session's pull requests, as each machine's daemon serves them.
 /// Two request loops keep the daemons reading what is on screen: `list`
-/// per machine for the sidebar's rows and the title bar, every
+/// per machine for the sidebar and child cards, every
 /// [`LIST_EVERY`], and `show` for the Pull request surface, every
 /// [`SHOW_EVERY`]. Each runs one request at a time: a request asked for
 /// while one is in flight is folded into one more after it. Neither runs
@@ -638,7 +627,7 @@ pub(crate) struct PullRequests {
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
     /// The sets each machine's last connection left, until the next one's
-    /// first list: what the title bar and the sidebar say meanwhile, so a
+    /// first list: what the sidebar and child cards say meanwhile, so a
     /// link that drops for a moment takes no mark away.
     left: HashMap<MachineId, HashMap<SessionId, SessionPullRequests>>,
     connections: u64,
@@ -1004,28 +993,33 @@ impl PullRequests {
         self.machines.get(machine)?.details.get(id)
     }
 
-    /// The PR that marks `session` on its sidebar row and in its title
-    /// bar: its branch's, else the last linked one read, which the Pull
-    /// request surface opens on ([`Self::which`]). Those of the repositories
-    /// its folder holds aren't its own: only its panel shows them.
-    pub(crate) fn mark(&self, session: &SessionKey) -> Option<Mark<'_>> {
+    /// The session's branch PR, then its links newest first. Repositories
+    /// inside its folder belong to the panel alone.
+    fn marks(&self, session: &SessionKey) -> impl Iterator<Item = &PullRequestSummary> {
         let left = || self.left.get(&session.machine)?.get(&session.id);
-        let set = self.of(session).or_else(left)?;
-        let pr = set.branch_pull_request().or_else(|| {
-            set.linked
-                .iter()
-                .rev()
-                .find_map(|linked| linked.summary.as_ref())
-        })?;
-        Some(Mark {
-            pr,
-            watched: set.link(&pr.id).is_some_and(|link| link.watched),
-            more: set
+        self.of(session).or_else(left).into_iter().flat_map(|set| {
+            let branch = set.branch_pull_request();
+            let links = set
                 .linked
                 .iter()
-                .filter(|linked| linked.id != pr.id)
-                .count(),
+                .rev()
+                .filter_map(|link| link.summary.as_ref());
+            branch
+                .into_iter()
+                .chain(links.filter(move |pr| branch.is_none_or(|own| !same_pr(&own.id, &pr.id))))
         })
+    }
+
+    pub(crate) fn mark(&self, session: &SessionKey) -> Option<&PullRequestSummary> {
+        self.marks(session).next()
+    }
+
+    /// The sidebar and transcript cards show failing checks ahead of a
+    /// passing branch or newer link. The Agents tab keeps the branch first.
+    pub(crate) fn card_mark(&self, session: &SessionKey) -> Option<&PullRequestSummary> {
+        self.marks(session)
+            .find(|pr| Check::of(pr) == Some(Check::Failing))
+            .or_else(|| self.mark(session))
     }
 
     /// Every session whose agent watches a pull request, as the daemons

@@ -22,11 +22,10 @@ use super::{
 use crate::design::space;
 use crate::pr_mark::{dot, mark_label, state_icon};
 use crate::project_stack::{self, Naming, ProjectStack};
-use crate::pull_requests::Mark as PrMark;
 use crate::session_list::{contains_ignore_case, Check, Headline, Row, Status};
 use crate::time;
 use crate::workspaces::Workspace;
-use rho_ui_core::Kind;
+use rho_ui_core::{Kind, PullRequestSummary};
 
 /// The lines of a row in the active list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,7 +65,7 @@ pub(super) fn meta_line(theme: &Theme) -> Div {
 
 /// `mark`'s pull request with its checks' dot, its icon under the row's
 /// first badge.
-fn pr_line(mark: &PrMark<'_>, theme: &Theme) -> Div {
+fn pr_line(mark: &PullRequestSummary, theme: &Theme) -> Div {
     h_flex()
         .gap(space::SIBLING)
         .child(
@@ -76,9 +75,8 @@ fn pr_line(mark: &PrMark<'_>, theme: &Theme) -> Div {
                 .justify_center()
                 .child(state_icon(mark, theme)),
         )
-        .child(format!("#{}", mark.pr.id.number))
-        .children(Check::of(mark.pr).map(|check| dot(check, theme)))
-        .when(mark.more > 0, |this| this.child(format!("+{}", mark.more)))
+        .child(format!("#{}", mark.id.number))
+        .children(Check::of(mark).map(|check| dot(check, theme)))
 }
 
 /// The badges and names of `projects`, those of the row `element_id`, on a
@@ -156,9 +154,11 @@ impl SidebarView {
     }
 
     /// `row`'s pull request, once its checks failed.
-    fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<PrMark<'a>> {
-        let mark = self.prs.read(cx).mark(&row.id)?;
-        (Check::of(mark.pr) == Some(Check::Failing)).then_some(mark)
+    fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
+        self.prs
+            .read(cx)
+            .card_mark(&row.id)
+            .filter(|pr| Check::of(pr) == Some(Check::Failing))
     }
 
     /// How a row names its project: with its owner only in a search, which
@@ -232,7 +232,7 @@ impl SidebarView {
             machine_words.map(|(_, words)| words).or(asleep),
             says,
             does,
-            pr.as_ref().map(|mark| mark_label(mark).into()),
+            pr.map(|mark| mark_label(mark).into()),
             lead.map(|lead| format!("from {}", lead.display_title()).into()),
             pinned.then(|| "pinned".into()),
         ]);
@@ -253,10 +253,10 @@ impl SidebarView {
             Lines::Title | Lines::Compact => inner,
             Lines::Detail => {
                 let pr = pr.map(|mark| {
-                    pr_line(&mark, theme)
+                    pr_line(mark, theme)
                         .id(SharedString::from(format!("{}-pr", row.element_id)))
                         .test_support()
-                        .aria_label(mark_label(&mark))
+                        .aria_label(mark_label(mark))
                         .flex_shrink_0()
                 });
                 let lead = self.left_out_tag(row, cx);

@@ -27,7 +27,7 @@ const UNLISTED: [&str; 5] = [
     "open-surface-hooks",
 ];
 
-/// Opens the app on a plain session and a lead, both with a PR.
+/// Opens the app on a plain session and a lead.
 fn open_both(name: &'static str) -> Harness {
     let daemon = FakeDaemon::start(Script::default());
     let projects = ["rho", "rho-ui"].map(|name| PathBuf::from("/srv").join(name));
@@ -39,20 +39,17 @@ fn open_both(name: &'static str) -> Harness {
     );
     daemon.save_session("plain", Path::new("/srv/rho-ui"), "Fix the parser");
     keep(&daemon, &["lead", "plain"]);
-    for id in ["lead", "plain"] {
-        daemon.open_pull_request(&SessionId::from(id), &serve_pictures());
-    }
     Harness::open(name, daemon.target(), Some(daemon), Projects::default())
 }
 
-/// Shows session `id`, its PR found, with the right panel open.
+/// Shows session `id`, with the right panel open.
 fn show(ui: &mut Harness, id: &str) {
     let row = SharedString::from(format!("session-local-{id}"));
     ui.wait_until("its row", |window, _, _| is_visible(window, row.clone()));
     ui.act(|window, cx| window.click(row, cx));
     ui.cx.update(PanelLayout::show);
-    ui.wait_until("its PR pill", |window, _, _| is_visible(window, "title-pr"));
-    ui.settle();
+    ui.wait_for_session(id, |session| session.id().as_str() == id);
+    ui.wait_for_panel();
 }
 
 /// The tops of the panel's rows `ids`, which must all show.
@@ -66,7 +63,7 @@ fn row_tops(window: &Window, ids: &[&'static str]) -> Vec<Pixels> {
 }
 
 /// A plain session's panel lists the work surfaces alone. Idle and without
-/// agents, its ⋯ menu lists Pull request, History and Hooks, which open in
+/// agents, its ⋯ menu lists History and Hooks, which open in
 /// the panel by click or by keyboard, and its directories, which open
 /// under the button.
 #[test]
@@ -219,7 +216,6 @@ fn the_command_palette_opens_the_panels_tools() {
     let daemon = FakeDaemon::start(Script::default());
     daemon.save_session("plain", folder.path(), "Fix the parser");
     keep(&daemon, &["plain"]);
-    daemon.open_pull_request(&SessionId::from("plain"), &serve_pictures());
     let target = daemon.target();
     let mut ui = Harness::open("palette-tools", target, Some(daemon), Projects::default());
     show(&mut ui, "plain");

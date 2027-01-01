@@ -358,7 +358,7 @@ impl AgentsSurface {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
         let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
         let rollup = list.session_rollup(lead, sidebar::pr_state(prs, &lead.id));
-        let pr = prs.mark(&lead.id).map(|mark| mark.pr.id.clone());
+        let pr = prs.mark(&lead.id).map(|mark| mark.id.clone());
         let state = self.rollup(&lead.id, &row_id, rollup, pr, cx);
         let id = lead.id.clone();
         let title = SharedString::from(lead.display_title());
@@ -413,7 +413,7 @@ impl AgentsSurface {
             // Its branch can have a pull request that nothing linked.
             let unlinked = linked.says == Some(Says::Idle) && mark.is_some();
             let (rollup, pr) = if self.filters.active() || unlinked {
-                let pr = mark.map(|mark| mark.pr.id.clone());
+                let pr = mark.map(|mark| mark.id.clone());
                 (
                     list.session_rollup(head, sidebar::pr_state(prs, &head.id)),
                     pr,
@@ -442,8 +442,8 @@ impl AgentsSurface {
         let workers = workers.map(|worker| {
             let (lead, pr) = match prs.mark(&worker.id) {
                 Some(mark) => (
-                    state_icon(&mark, theme).into_any_element(),
-                    Some(mark.pr.id.clone()),
+                    state_icon(mark, theme).into_any_element(),
+                    Some(mark.id.clone()),
                 ),
                 None => (glyph_mark(Lucide::Circle, cx), None),
             };

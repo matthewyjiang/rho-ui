@@ -129,7 +129,7 @@ use crate::{
     workspaces::Workspaces,
 };
 pub(crate) use ahead::BuildItem;
-pub(crate) use child_card::{Linked, LinkedPr};
+pub(crate) use child_card::Linked;
 pub(crate) use scroll::{pad_row, WheelTurn};
 
 use find::Find;

@@ -10,16 +10,12 @@ const HOST: &str = "workstation";
 const MACHINE_LABEL: &str = "mjiang@workstation-lunar.cc.gatech.edu";
 
 /// The bar's parts, by element ID, as a person reads them left to right.
-const PARTS: [&str; 5] = [
+const PARTS: [&str; 4] = [
     "title-projects",
     "title-project-names",
     "title-text",
-    "title-pr",
     "session-menu",
 ];
-
-/// The parts the bar keeps at every width.
-const KEPT: [&str; 2] = ["title-pr", "session-menu"];
 
 /// The lead's title, 57 characters.
 const TITLE: &str = "Deploy the KUKA policy through the XR trajectory pipeline";
@@ -41,12 +37,11 @@ const WIDE: f32 = 1600.;
 /// the window pushed them out ([`crate::window_fit`]).
 const NARROWEST: u16 = 720;
 
-/// A lead on a remote machine, in two long-named projects, its PR watched,
-/// with the right panel open: at each width, the title bar's parts keep
+/// A lead on a remote machine, in two long-named projects, with the right
+/// panel open: at each width, the title bar's parts keep
 /// apart, inside the bar, and the bar keeps out of the panel. The project
-/// names give way harder than the title, and the PR pill goes compact
-/// before the title is cut below 20 characters. At the narrowest, only the
-/// PR pill and the ⋯ menu stay; widened again, the bar is whole.
+/// names give way harder than the title. At the narrowest, only the ⋯
+/// menu stays; widened again, the bar is whole.
 #[test]
 fn the_title_bar_gives_way_as_the_pane_narrows() {
     let (mut ui, _remote) = open_the_lead(TITLE);
@@ -55,56 +50,37 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     let width = |ui: &mut Harness, id: &'static str| f32::from(ui.bounds_of(id).size.width);
     let names_whole = width(&mut ui, "title-project-names");
     let title_whole = width(&mut ui, "title-text");
-    let pill_whole = width(&mut ui, "title-pr");
-    for (name, step) in [
-        ("wide", Step::Whole),
-        ("narrow", Step::Bare),
-        ("medium", Step::Compact),
-    ] {
-        if step == Step::Whole {
-            resize_to(&mut ui, WIDE, step);
-        } else if step == Step::Bare {
-            resize(&mut ui, f32::from(NARROWEST));
-            hold_sides_open(&mut ui);
-            settle_at(&mut ui, step);
-        } else {
-            widen_to(&mut ui, step);
-        }
-        ui.act(|window, _| assert_parts_apart(window, name, step));
-        ui.shot(name);
-        if step == Step::Bare {
-            continue;
-        }
-        let (names, title) = (
-            width(&mut ui, "title-project-names"),
-            width(&mut ui, "title-text"),
-        );
-        // What each gave up, as a share of its whole width: the names give
-        // up at least twice the title's share, until they are down to their
-        // least.
-        let (names_lost, title_lost) = (1. - names / names_whole, 1. - title / title_whole);
-        assert!(
-            names_lost >= 2. * title_lost || names <= names_whole * NAMES_KEEP,
-            "{name}: the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
-        );
-        assert!(
-            title >= title_whole * TITLE_KEEPS,
-            "{name}: the title keeps about 20 characters: {title} of {title_whole}"
-        );
-        if step == Step::Compact {
-            // The pill has its eye.
-            assert!(width(&mut ui, "title-pr") < pill_whole);
-            assert_eq!(
-                ui.label("title-pr").as_deref(),
-                Some("#12, checks failing, watched by the agent")
-            );
-        }
-    }
+    resize_to(&mut ui, WIDE, Step::Whole);
+    ui.act(|window, _| assert_parts_apart(window, "wide", Step::Whole));
+    ui.shot("wide");
+    let (names, title) = (
+        width(&mut ui, "title-project-names"),
+        width(&mut ui, "title-text"),
+    );
+    // What each gave up, as a share of its whole width: the names give
+    // up at least twice the title's share, until they are down to their
+    // least.
+    let (names_lost, title_lost) = (1. - names / names_whole, 1. - title / title_whole);
+    assert!(
+        names_lost >= 2. * title_lost || names <= names_whole * NAMES_KEEP,
+        "the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
+    );
+    assert!(
+        title >= title_whole * TITLE_KEEPS,
+        "the title keeps about 20 characters: {title} of {title_whole}"
+    );
+
+    resize(&mut ui, f32::from(NARROWEST));
+    hold_sides_open(&mut ui);
+    settle_at(&mut ui, Step::Bare);
+    ui.act(|window, _| assert_parts_apart(window, "narrow", Step::Bare));
+    ui.shot("narrow");
+
     resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
 }
 
-/// A short title of wide letters ends before the PR pill as the bar widens:
+/// A short title of wide letters ends before the menu as the bar widens:
 /// it is whole, or narrower and so cut with an ellipsis, never as wide as
 /// ever and clipped.
 #[test]
@@ -123,10 +99,10 @@ fn a_short_wide_title_is_never_clipped() {
                 return;
             }
             let title = window.find("title-text").bounds();
-            let pill = window.find("title-pr").bounds();
+            let menu = window.find("session-menu").bounds();
             assert!(
-                title.right() + px(8.) <= pill.left(),
-                "{width}: the title {title:?} runs past the gap before the pill {pill:?}"
+                title.right() + px(8.) <= menu.left(),
+                "{width}: the title {title:?} runs past the gap before the menu {menu:?}"
             );
             cut += usize::from(title.size.width < whole);
         });
@@ -157,18 +133,6 @@ fn resize(ui: &mut Harness, width: f32) {
         window.resize(size(px(width), px(800.)));
         window.bounds_changed(cx);
     });
-}
-
-/// Widens the window from the narrowest until the title bar settles at
-/// `step`: at which width depends on the font.
-fn widen_to(ui: &mut Harness, step: Step) {
-    for width in (NARROWEST..1600).step_by(10) {
-        resize(ui, f32::from(width));
-        if settle(ui) == step {
-            return;
-        }
-    }
-    panic!("no width leaves the title bar at {step:?}");
 }
 
 /// Draws the title bar until it has settled, a step a frame and one to show
@@ -211,7 +175,7 @@ fn draw(ui: &mut Harness) -> Step {
 }
 
 /// Opens the app on this machine and the workstation, whose lead `title`
-/// works in two projects and watches its PR, and shows the lead with the
+/// works in two projects, and shows the lead with the
 /// right panel open. Returns the workstation's daemon, which runs while the
 /// harness does.
 fn open_the_lead(title: &str) -> (Harness, FakeDaemon) {
@@ -229,20 +193,6 @@ fn open_the_lead(title: &str) -> (Harness, FakeDaemon) {
         &projects,
     );
     keep(&remote, &["lead"]);
-    let id = SessionId::from("lead");
-    remote.open_pull_request(&id, &serve_pictures());
-    remote.edit_pull_requests(&id, |set| {
-        let pr = branch_pr(set).clone();
-        let mut link = LinkedPullRequest::new(
-            pr.id.clone(),
-            pr.url.clone(),
-            PullRequestLinkOrigin::Agent,
-            1_767_312_100,
-        );
-        link.watched = true;
-        link.summary = Some(pr);
-        set.linked.push(link);
-    });
     let mut workstation = RemoteMachine::new(HOST);
     MACHINE_LABEL.clone_into(&mut workstation.label);
     let mut settings = Settings::default();
@@ -272,10 +222,6 @@ fn open_the_lead(title: &str) -> (Harness, FakeDaemon) {
         ui.label("title-project-names").as_deref(),
         Some("kuka-policy-deployment + xr-to-trajectory-pipeline")
     );
-    assert_eq!(
-        ui.label("title-pr").as_deref(),
-        Some("#12, checks failing, watched by the agent")
-    );
     (ui, remote)
 }
 
@@ -299,7 +245,7 @@ fn assert_parts_apart(window: &Window, width: &str, step: Step) {
             "{width}: {tab} {tab_bounds:?} runs out of the panel {panel:?}"
         );
     }
-    let shown = |part: &&str| step != Step::Bare || KEPT.contains(part);
+    let shown = |part: &&str| step != Step::Bare || *part == "session-menu";
     let (parts, gone): (Vec<&str>, Vec<&str>) = PARTS.into_iter().partition(shown);
     for part in gone {
         assert!(!is_visible(window, part), "{width}: {part} shows");

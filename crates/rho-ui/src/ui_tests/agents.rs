@@ -114,21 +114,18 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
             label_of(window, status.clone()).as_deref() == Some("Working")
         });
     }
-    let link = linked_pr(
-        "github.com",
-        19,
-        "Run the corpus",
-        PullRequestLinkOrigin::Agent,
-    );
+    let agent = PullRequestLinkOrigin::Agent;
+    let mut failing = linked_pr("github.com", 19, "Run the corpus", agent);
+    failing.summary.as_mut().expect("read").rollup = PullRequestRollup::Failing;
     ui.fake()
         .edit_pull_requests(&SessionId::from(AGENTS_SESSION), |set| {
-            set.linked.push(link);
+            set.linked = vec![failing, linked_pr("github.com", 20, "Docs", agent)];
         });
     let started = card_of(&mut ui, AGENTS_SESSION, "").expect("its card");
     let started_pr = card_of(&mut ui, AGENTS_SESSION, "-pr").expect("its card");
     ui.wait_for_label(
         Box::leak(started_pr.to_string().into_boxed_str()),
-        "#19, checks passing",
+        "#19, checks failing",
     );
     // The finished turn's working folds away, and the two cards share a
     // box, which counts them. Opened, the working parts them again.

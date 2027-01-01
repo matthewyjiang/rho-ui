@@ -45,8 +45,8 @@
 //! its key once the session is followed again, so it runs once.
 //!
 //! The session's running background work is listed above the box, with a
-//! button to stop each piece; what ended is behind a button in the title
-//! bar. What ended before the session attached comes from the daemon, which
+//! button to stop each piece; what ended is in the right
+//! panel. What ended before the session attached comes from the daemon, which
 //! keeps each session's ended work ([`Session::ended_background`]).
 
 mod back;
@@ -139,8 +139,8 @@ use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
     background::{
-        processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
-        Opens, OpensOutput, Sources, StopHandler,
+        processes::Processes, BackgroundList, BackgroundSurface, OpenHandler, Opens, OpensOutput,
+        Sources, StopHandler,
     },
     bot::{BotSession, Bots, Seat},
     bot_face::face,
@@ -158,7 +158,6 @@ use crate::{
     path_links::{LinksEvent, PathLinks},
     pictures::PictureRead,
     plan::PlanList,
-    pr_mark::{pr_pill, Watched},
     projects::Projects,
     pull_requests::{PrLink, PullRequests},
     rho_settings::RhoSettings,
@@ -178,7 +177,7 @@ use crate::{
         latest_handoff,
         session_links::{linked_id, named_id},
         tail::TakeBack,
-        ActionHandler, Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked, LinkedPr,
+        ActionHandler, Chat, CopyText, Feed, Handlers, HandoffRetry, ItemContent, Linked,
         ModelLabels, MoveHandler, RetryHandler, Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
@@ -530,8 +529,7 @@ pub(crate) struct SessionView {
     /// The directories the session reaches besides its workspace, in the
     /// title bar.
     added_dirs: Entity<AddedDirs>,
-    /// Where the title bar reads the session's pull request, redrawn as
-    /// it changes; see [`Self::with_pull_requests`].
+    /// Pull requests for child cards and the panel.
     prs: Option<(Entity<PullRequests>, Subscription)>,
     /// The menu of a link in the transcript, while one is open.
     link_menu: Entity<HeldMenu>,
@@ -646,8 +644,7 @@ pub(crate) struct SessionView {
     _subscriptions: Vec<Subscription>,
     /// What the title bar reads besides the session.
     title_bar: TitleBarSources,
-    /// How much of the title bar shows, which its PR pill and its added
-    /// directories' button follow too.
+    /// How much of the title bar shows.
     title_fit: Entity<TitleFit>,
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
@@ -1098,7 +1095,7 @@ impl SessionView {
         self
     }
 
-    /// Marks the session's pull request in its title bar, as `prs` has it.
+    /// Uses `prs` for the panel and child cards.
     /// A subagent's session gets none: the sidebar, which has the PRs of
     /// its sessions listed, doesn't list it.
     pub(crate) fn with_pull_requests(
@@ -1106,7 +1103,6 @@ impl SessionView {
         prs: Entity<PullRequests>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        // The cards of the children the session started mark their PRs too.
         let redraw = cx.observe(&prs, |this, _, cx| {
             this.sync_sessions(cx);
             cx.notify();
@@ -1382,10 +1378,7 @@ impl SessionView {
                         .as_ref()
                         .filter(|parent| parent.id == here)
                         .map(|parent| parent.child.clone());
-                    let pr = prs
-                        .and_then(|prs| prs.mark(&key))
-                        .as_ref()
-                        .map(LinkedPr::of);
+                    let pr = prs.and_then(|prs| prs.card_mark(&key)).cloned();
                     let linked = Linked {
                         title: row.title.as_ref().map(SharedString::from),
                         status: row.status(),
@@ -5037,31 +5030,9 @@ impl SessionView {
         self.title_fit.read(cx).step()
     }
 
-    /// The session's pull request, marked as its sidebar row marks it. A
-    /// click shows it in the right panel.
-    fn render_pr_mark(&self, window: &Window, cx: &Context<'_, Self>) -> Option<Button> {
-        let (prs, _) = self.prs.as_ref()?;
-        let mark = prs.read(cx).mark(&self.key())?;
-        let id = mark.pr.id.clone();
-        let watched = if self.title_fit.read(cx).step().is_compact() {
-            Watched::Eye
-        } else {
-            Watched::Words
-        };
-        Some(
-            pr_pill("title-pr", &mark, watched, window, cx).on_click(cx.listener(
-                move |_, _, _, cx| {
-                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(
-                        id.clone().into(),
-                    )));
-                },
-            )),
-        )
-    }
-
     /// The project, which starts a new session in it, the sessions above
-    /// this one, each a link to it, and this one's title, with its pull
-    /// request, ended background work, triggers and ⋯ menu at the right.
+    /// this one, each a link to it, and this one's title, with
+    /// triggers and ⋯ menu at the right.
     fn render_title_bar(&self, window: &Window, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
@@ -5111,45 +5082,20 @@ impl SessionView {
                 let _ = this.update(cx, |_, cx| cx.emit(SessionEvent::Show(target.clone())));
             });
         }
-        let ended = BackgroundHistory::new(
-            self.session.ended_background(),
-            self.session.ended_background_dropped(),
-            &self.sources(cx),
-            Self::open_handler(cx.entity().downgrade()),
-        );
         let step = self.title_fit.read(cx).step();
-        // A phone's fullest row has no room for it. The ⋯ menu's Agents and
-        // Background work show all it lists.
-        let gives_way = Room::of(window) == Room::Page && !step.shows_path();
-        let mut tools: Vec<AnyElement> = ended
-            .filter(|_| !gives_way)
-            .map(IntoElement::into_any_element)
-            .into_iter()
-            .collect();
+        let mut tools = Vec::new();
         tools.extend(self.title_bar.triggers.as_ref().and_then(|(triggers, _)| {
             triggers::title_button(triggers, &self.key(), step, window, cx)
         }));
         tools.push(self.render_header_menu(window, cx));
-        let marks: Vec<AnyElement> = self
-            .render_origin(cx)
-            .into_iter()
-            .chain(
-                self.render_pr_mark(window, cx)
-                    .map(IntoElement::into_any_element),
-            )
-            .collect();
-        let mark = (!marks.is_empty()).then(|| {
-            h_flex()
-                .gap(space::SIBLING)
-                .children(marks)
-                .into_any_element()
-        });
-        bar.mark(mark).tools(tools).fit(self.title_fit.clone())
+        bar.mark(self.render_origin(cx))
+            .tools(tools)
+            .fit(self.title_fit.clone())
     }
 
     /// "from node0 · grok": the machine tag of a session a linked machine
     /// started for an outside agent there ([`Self::origin`],
-    /// [`origin_tag`]), whole, as the PR pill beside it is.
+    /// [`origin_tag`]), whole.
     fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let origin = self.listed.origin.as_ref()?;
         let machines = self.machines.read(cx);

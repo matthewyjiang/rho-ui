@@ -7105,10 +7105,8 @@ fn shows_an_error(window: &Window) -> bool {
 }
 
 /// A turn ends while the process it started runs on, which is listed above
-/// the composer. Stopping it takes it off that list, and the header's ended
-/// work says it was stopped, while the daemon's own turn tells the model,
-/// which shows like any turn and takes a steer. A process that exits by
-/// itself is listed in the ended work too.
+/// the composer. Stopping it takes it off that list while the daemon's
+/// own turn tells the model, shows like any turn and takes a steer.
 #[test]
 fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     let mut ui = Harness::start("background", Script::default());
@@ -7138,15 +7136,6 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
             "the turn shows as running"
         );
     });
-    ui.click("background-history-button");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "background-ended-0"),
-            "the stopped process is in the ended work"
-        );
-    });
-    ui.shot("stopped-history");
-    ui.act(|window, cx| window.press("escape", cx));
     let session = ui.session();
     assert!(
         matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "`sleep 30` was stopped."),
@@ -7170,10 +7159,6 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     });
     ui.act(|window, _| {
         assert!(!is_visible(window, "background"), "the list is gone");
-        assert!(
-            is_visible(window, "background-history-button"),
-            "ended work outlives the daemon's list"
-        );
         assert!(!shows_an_error(window));
     });
     assert!(
@@ -7192,12 +7177,10 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
             && session.background()[0].status() == BackgroundStatus::Completed
     });
     ui.act(|window, _| assert!(!is_visible(window, "background"), "it left the list"));
-    ui.click("background-history-button");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "background-ended-0") && is_visible(window, "background-ended-1"),
-            "both processes are in the ended work"
-        );
+    open_from_menu(&mut ui, "Background work");
+    ui.wait_for_panel();
+    ui.wait_until("both processes in the ended work", |window, _, _| {
+        is_visible(window, "panel-ended-0") && is_visible(window, "panel-ended-1")
     });
     ui.shot("exited");
 }
@@ -7871,7 +7854,8 @@ fn open_pr_surface_with(
 /// Opens the Pull request surface on the branch's PR 12, and waits for its
 /// checks.
 fn show_branch_pr(ui: &mut Harness) {
-    ui.toggle_panel_key();
+    ui.cx.update(PanelLayout::show);
+    ui.wait_for_panel();
     ui.click("open-surface-pull-request");
     ui.wait_until("the branch row", |window, _, _| {
         is_visible(window, "pr-github.com/acme/widgets#12")
@@ -8143,14 +8127,20 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
 /// finds it, and listing again within a minute finds its change. Once
 /// its agent watches the PR, the row says so, as the session will wake by
 /// itself. A settled session, which no row lists, has its PR listed once
-/// it is on screen: its title bar marks the PR with the panel hidden,
-/// where a click shows it in the panel.
+/// it is on screen.
 #[test]
 fn a_sidebar_row_marks_its_pr() {
     let daemon = FakeDaemon::start(Script::default());
     let (old, settled) = (SessionKey::local("old"), SessionKey::local("s1"));
     let pictures = serve_pictures();
     daemon.open_pull_request(&old.id, &pictures);
+    daemon.edit_pull_requests(&old.id, |set| {
+        branch_pr(set).rollup = PullRequestRollup::Passing;
+        let agent = PullRequestLinkOrigin::Agent;
+        let mut failing = linked_pr("github.com", 13, "Old widgets", agent);
+        failing.summary.as_mut().expect("read").rollup = PullRequestRollup::Failing;
+        set.linked = vec![failing, linked_pr("github.com", 14, "New widgets", agent)];
+    });
     daemon.open_pull_request(&settled.id, &pictures);
     keep(&daemon, &["old"]);
     let mut ui = Harness::open(
@@ -8165,7 +8155,7 @@ fn a_sidebar_row_marks_its_pr() {
     });
     assert_eq!(
         ui.label(mark.clone()).as_deref(),
-        Some("#12, checks failing")
+        Some("#13, checks failing")
     );
     assert_eq!(
         shows(&ui, &old),
@@ -8176,7 +8166,7 @@ fn a_sidebar_row_marks_its_pr() {
 
     let lists = ui.fake().pull_request_lists();
     ui.fake().edit_pull_requests(&old.id, |set| {
-        branch_pr(set).rollup = PullRequestRollup::Passing;
+        set.linked[0].summary.as_mut().expect("read").rollup = PullRequestRollup::Passing;
     });
     advance_until(
         &mut ui,
@@ -8184,11 +8174,6 @@ fn a_sidebar_row_marks_its_pr() {
         "the checks passing",
         |ui| ui.label(mark.clone()).is_none(),
     );
-    let rollup = ui.cx.update(|cx| {
-        let prs = ui.app.read(cx).pull_requests().read(cx);
-        prs.mark(&old).map(|mark| mark.pr.rollup)
-    });
-    assert_eq!(rollup, Some(PullRequestRollup::Passing));
     assert!(ui.fake().pull_request_lists() > lists);
 
     // Each agent watches its PR, which links it.
@@ -8210,42 +8195,21 @@ fn a_sidebar_row_marks_its_pr() {
     advance_until(&mut ui, Duration::from_secs(60), "the row's watch", |ui| {
         ui.label(status.clone()).as_deref() == Some("Watching")
     });
-    let (watching, marked) = ui.cx.update(|cx| {
-        let prs = ui.app.read(cx).pull_requests().read(cx);
-        (
-            prs.watching().contains(&old),
-            prs.mark(&old).map(|mark| mark.watched),
-        )
-    });
-    assert_eq!((watching, marked), (true, Some(true)));
     ui.shot("watching");
 
-    let marked = |ui: &mut Harness, session: &SessionKey| {
-        ui.cx.update(|cx| {
-            let prs = ui.app.read(cx).pull_requests().read(cx);
-            prs.mark(session).map(|mark| mark.watched)
-        })
-    };
-    assert_eq!(marked(&mut ui, &settled), None, "no row listed it");
+    ui.cx.update(|cx| {
+        let prs = ui.app.read(cx).pull_requests().read(cx);
+        assert!(!prs.watching().contains(&settled));
+    });
     ui.click("toggle-settled");
     let row = SharedString::from(format!("session-{settled}"));
     ui.wait_until("the settled session", |window, _, _| {
         is_visible(window, row.clone())
     });
     ui.act(|window, cx| window.click(row, cx));
-    ui.wait_until("the title bar's PR", |window, cx, _| {
-        is_visible(window, "title-pr") && !PanelLayout::get(cx)
+    ui.wait_until("the settled session's watch", |_, cx, app| {
+        app.pull_requests().read(cx).watching().contains(&settled)
     });
-    assert_eq!(marked(&mut ui, &settled), Some(true));
-    ui.shot("title");
-    ui.click_into_panel("title-pr");
-    ui.wait_until("the PR in the panel", |window, cx, _| {
-        PanelLayout::get(cx) && is_visible(window, "pull-request-title")
-    });
-    assert_eq!(
-        ui.label("pull-request-title").as_deref(),
-        Some("Add widgets")
-    );
 }
 
 /// A PR linked to the session by `origin`, read as open with passing
@@ -8359,14 +8323,9 @@ fn pull_requests_link_by_hand() {
     assert_eq!(linked(&ui), [12, 13]);
 }
 
-/// A session whose branch has no PR but which links some, as an agent's
-/// watches leave behind, opens one overview,
-/// not an empty tab beside a tab per link. The title bar's mark shows its
-/// PR in that tab, asking the daemon for that PR alone, not first for the
-/// one the tab showed. Closing the tab closes just it, and unlinks
-/// nothing.
+/// Closing the overview of linked PRs leaves both links in place.
 #[test]
-fn the_title_mark_targets_the_last_link_without_a_branch_pr() {
+fn closing_the_overview_keeps_the_sessions_links() {
     let mut ui = Harness::start_with("pull-request-no-branch-pr", Script::default(), &["s1"]);
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
@@ -8393,31 +8352,6 @@ fn the_title_mark_targets_the_last_link_without_a_branch_pr() {
     ui.wait_until("the other PR", |window, _, _| {
         shows_pr(window, "Old widgets")
     });
-
-    // With the panel hidden, the title bar marks the PR linked last. A
-    // minute on, the daemon's read of the tab's PR is due again.
-    ui.toggle_panel_key();
-    // The picked PR showed from the set at once; its show, or one before
-    // it, may still be on its way to the daemon, which counts it on arrival.
-    ui.wait_until("the shows answered", |_, cx, app| {
-        !app.pull_requests().read(cx).is_showing()
-    });
-    ui.cx.advance_clock(Duration::from_secs(60));
-    ui.frame();
-    let asked = ui.fake().pull_requests_shown(&key.id).len();
-    ui.click_into_panel("title-pr");
-    ui.wait_until("the marked PR in the panel", |window, cx, _| {
-        PanelLayout::get(cx) && shows_pr(window, "New widgets")
-    });
-    ui.wait_for_daemon("the marked PR asked for", |fake| {
-        fake.pull_requests_shown(&key.id).len() > asked
-    });
-    let new = PullRequestId::new("github.com", "acme", "widgets", 14);
-    assert_eq!(
-        ui.fake().pull_requests_shown(&key.id)[asked..],
-        [Some(new)],
-        "only the marked PR is asked for"
-    );
 
     ui.act(|window, cx| window.hover("panel-tab-pull-request", cx));
     ui.click("close-panel-tab-pull-request");
@@ -8475,13 +8409,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     let second = active_key(&mut ui);
     assert_ne!(first, second);
     ui.fake().open_pull_request(&second.id, &serve_pictures());
-    ui.wait_until("the second PR pill", |window, _, _| {
-        is_visible(window, "title-pr")
-    });
-    ui.click_into_panel("title-pr");
-    ui.wait_until("the second session's PR", |window, _, _| {
-        is_visible(window, "pull-request-check-0")
-    });
+    show_branch_pr(&mut ui);
     // Off screen, each waits on its process there.
     ui.open_working();
     for (session, other) in [(&first, &second), (&second, &first), (&first, &second)] {
@@ -9961,7 +9889,7 @@ fn the_sidebar_resizes_from_its_edge() {
 /// A subagent's row in the background work opens its session, nested under
 /// its parent in the title bar: the subagent's messages as they come, and
 /// no composer, as only the subagent writes there. The parent's step in the
-/// title bar leads back. Once the run ends, its row in the ended work opens
+/// title bar leads back. Once the run ends, its row in Agents opens
 /// the session as saved, and still does after a restart, when neither the
 /// daemon's list nor its replay of the parent holds the run.
 #[test]
@@ -10041,14 +9969,7 @@ fn a_subagents_session_opens_nested_under_its_parent() {
             "the parent is on top"
         );
     });
-    ui.click("background-history-button");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "background-ended-0"),
-            "the ended run is in the ended work"
-        );
-    });
-    ui.click("background-ended-0");
+    open_finished_agent(&mut ui);
     ui.wait_for_session("the subagent's session as saved", subagent_saved);
     ui.shot("reopened");
     restart_and_open_the_ended_run(ui, &parent);
@@ -10119,9 +10040,22 @@ fn subagent_saved(session: &Session) -> bool {
         && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "Found the parser.")
 }
 
+fn open_finished_agent(ui: &mut Harness) {
+    advance_until(ui, Duration::from_secs(1), "Agents in the menu", |ui| {
+        agents_tab::header_menu(ui)
+            .iter()
+            .any(|label| label == "Agents")
+    });
+    open_from_menu(ui, "Agents");
+    ui.wait_for_panel();
+    ui.click("agents-finished");
+    ui.settle();
+    ui.click("agents-item-local-sub-1");
+}
+
 /// Ends the daemon's turn in `parent`, whose subagent's run ended, so the
 /// daemon drops the run; restarts the app, and opens the run from the
-/// parent's ended work.
+/// parent's Agents tab.
 fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
     ui.click("title-parent-0");
     ui.wait_for_session("the parent", |session| session.id() == parent);
@@ -10155,15 +10089,7 @@ fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
         )],
         "the run ended as the app saw it"
     );
-    ui.click("background-history-button");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "background-ended-0"),
-            "the run is in the ended work"
-        );
-    });
-    ui.shot("restarted");
-    ui.click("background-ended-0");
+    open_finished_agent(&mut ui);
     ui.wait_for_session("the subagent's session after the restart", subagent_saved);
     // Observed unloaded, a session whose run ended replays, then the
     // observe ends: it takes a follow-up, but holds nothing until then.

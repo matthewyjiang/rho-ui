@@ -13,7 +13,7 @@
 //! Short of room, the bar's text gives way first, each part cut with an
 //! ellipsis and whole in a tooltip, or the projects' card, the project
 //! names harder than the title, which keeps about 20 characters. Narrower
-//! still, its parts give way in steps (see [`fit`]): the PR pill goes compact,
+//! still, its parts give way in steps (see [`fit`]): the triggers' button goes compact,
 //! then the title gives up its least, then the path goes. The button back
 //! to the session above, at the left end, stays at every width.
 //!
@@ -84,7 +84,7 @@ const BADGE_REMS: f32 = 1.375;
 const PARENT_CHARS: usize = 32;
 
 /// The characters of a long title the bar keeps before it gives up a
-/// part; the PR pill goes compact first.
+/// part; the triggers' button goes compact first.
 const TITLE_LEAST_CHARS: usize = 20;
 
 /// The characters of a stub: the least of the project names, and what is
@@ -664,7 +664,7 @@ struct StandIn {
     /// How much of their room they take ([`crate::motion::Shown::room_kept`]), so the
     /// parts left of them slide with the panel's edge and never past it.
     kept: f32,
-    /// The gap before the toggle: from the tools, or from the PR pill.
+    /// The gap before the toggle: from the tools, or from the status mark.
     lead: Rems,
 }
 
