@@ -1110,6 +1110,35 @@ fn a_tall_form_shows_its_end_immediately() {
     assert!(sent.is_empty(), "opening sends nothing: {sent:?}");
 }
 
+// The straight edge records the displayed height and opacity, unlike
+// the layout box which takes its final size at once.
+fn card_edge(
+    ui: &mut Harness,
+    picked: &SharedString,
+) -> (Pixels, Point<Pixels>, Vec<image::Rgba<u8>>) {
+    ui.frame();
+    let card = ui.bounds_of(element_id("travel", Part::Panel));
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, w, _| w.scale_factor())
+        .unwrap();
+    let image = ui.cx.capture_screenshot(ui.window).unwrap();
+    let x = u32::from(card.left().scale(scale));
+    let y = u32::from(card.top().scale(scale));
+    let edge = (y..image.height())
+        .map(|y| (image.get_pixel(x, y), image.get_pixel(x - 1, y)))
+        .skip_while(|(a, b)| a == b)
+        .take_while(|(a, b)| a != b)
+        .map(|(a, _)| *a)
+        .collect::<Vec<_>>();
+    assert!(!edge.is_empty(), "missing outline at {card:?}");
+    (
+        card.top(),
+        ui.bounds_of(picked.clone()).origin - card.origin,
+        edge,
+    )
+}
+
 /// A choice row turns into the picked answer, not a second set of live
 /// controls. Once the turn ends, the original choices work again.
 #[test]
@@ -1127,34 +1156,9 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
     )]));
     let (first, picked) = (control("travel", "rail"), control("travel", "bike"));
     ui.wait_until("the alternatives", |w, _, _| is_drawn(w, &picked));
-    // The straight edge records the displayed height and opacity, unlike
-    // the layout box which takes its final size at once.
-    let shown = |ui: &mut Harness| {
-        ui.frame();
-        let card = ui.bounds_of(element_id("travel", Part::Panel));
-        let scale = ui
-            .cx
-            .update_window(ui.window, |_, w, _| w.scale_factor())
-            .unwrap();
-        let image = ui.cx.capture_screenshot(ui.window).unwrap();
-        let x = u32::from(card.left().scale(scale));
-        let y = u32::from(card.top().scale(scale));
-        let edge = (y..image.height())
-            .map(|y| (image.get_pixel(x, y), image.get_pixel(x - 1, y)))
-            .skip_while(|(a, b)| a == b)
-            .take_while(|(a, b)| a != b)
-            .map(|(a, _)| *a)
-            .collect::<Vec<_>>();
-        assert!(!edge.is_empty(), "missing outline at {card:?}");
-        (
-            card.top(),
-            ui.bounds_of(picked.clone()).origin - card.origin,
-            edge,
-        )
-    };
     for event in ["grow", "shrink", "resize", "rewrap", "answer"] {
         ui.cx.advance_clock(Duration::from_millis(80));
-        let before = shown(&mut ui);
+        let before = card_edge(&mut ui, &picked);
         match event {
             "answer" => {
                 ui.act(|w, cx| w.click(picked.clone(), cx));
@@ -1186,7 +1190,7 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
                 });
             }
         }
-        assert_eq!(before, shown(&mut ui), "{event}");
+        assert_eq!(before, card_edge(&mut ui, &picked), "{event}");
     }
     let button = ui.bounds_of(picked.clone());
     ui.cx.advance_clock(Duration::from_millis(50));
@@ -1199,6 +1203,14 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
         "{button:?} {moving:?} {settled:?}"
     );
     assert_eq!(moving.size, settled.size);
+    // At rest the new wrapping and the outline are immediate.
+    ui.act(|w, cx| {
+        w.resize(size(px(610.), px(800.)));
+        w.bounds_changed(cx);
+    });
+    let resized = card_edge(&mut ui, &picked);
+    ui.settle();
+    assert_eq!(resized, card_edge(&mut ui, &picked));
     let sent = ui.fake().surface_actions(&session);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].action["action"]["name"], "cycle");

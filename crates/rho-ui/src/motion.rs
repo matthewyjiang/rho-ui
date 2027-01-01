@@ -432,6 +432,12 @@ impl Progress {
         t * t * (3. - 2. * t)
     }
 
+    pub(crate) fn transition(progress: Option<Self>, cx: &App) -> Transition {
+        let t = cx.theme().motion_tokens();
+        let left = progress.map_or(0., |p| 1. - p.through);
+        Transition::new((t.duration_normal * 2).mul_f32(left)).easing(t.easing_move.clone())
+    }
+
     pub(crate) fn placeholder(self) -> f32 {
         // Let the text clear the field before its hint comes back.
         (self.through * 2. - 100. / 180.).clamp(0., 1.)
@@ -578,13 +584,8 @@ impl<F: FnOnce(Rect, &mut Window, &mut App) -> Offset + 'static> Element for Tra
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (
-            self.child
-                .as_mut()
-                .expect("not yet deferred")
-                .request_layout(window, cx),
-            (),
-        )
+        let child = self.child.as_mut().expect("not yet deferred");
+        (child.request_layout(window, cx), ())
     }
 
     fn prepaint(

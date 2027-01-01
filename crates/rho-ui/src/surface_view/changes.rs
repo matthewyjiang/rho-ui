@@ -60,7 +60,16 @@ impl SurfacePanel {
     }
 
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
-        self.changes.change(at.filter(|_| self.tree.is_some()));
+        let shown = &mut self.changes;
+        let Some(at) = at.filter(|_| self.tree.is_some()) else {
+            *shown = Shown::default();
+            return;
+        };
+        if shown.origin.take().is_some() {
+            shown.from = Some((at, shown.parts.take()));
+        } else if shown.from.is_none() && shown.entered.get().is_none() {
+            shown.entered.set(Some(at));
+        }
     }
 
     pub(crate) fn has_receipt(&self) -> bool {
@@ -139,22 +148,10 @@ fn button_face(line: gpui_kit::Div, variant: ButtonVariant, cx: &App) -> gpui_ki
     }
 }
 
-fn policy(cx: &App) -> Transition {
-    let t = cx.theme().motion_tokens();
-    Transition::new(t.duration_normal * 2).easing(t.easing_move.clone())
-}
-
 impl Shown {
-    fn change(&mut self, at: Option<Arrival>) {
-        let Some(at) = at else {
-            *self = Self::default();
-            return;
-        };
-        if self.origin.take().is_some() {
-            self.from = Some((at, self.parts.take()));
-        } else if self.from.is_none() && self.entered.get().is_none() {
-            self.entered.set(Some(at));
-        }
+    fn policy(&self, cx: &App) -> Transition {
+        let at = self.from.as_ref().map(|(at, _)| *at).or(self.entered.get());
+        Progress::transition(at.and_then(|at| at.sample(cx)), cx)
     }
 
     pub(super) fn locate(&self) -> impl FnOnce(Rect, &mut Window, &mut App) + use<> {
@@ -200,11 +197,8 @@ impl Shown {
             let start = if same { part.opacity } else { 0. };
             start + (1. - start) * p.opacity()
         });
-        let (parts, origin, key) = (
-            Rc::clone(&self.parts),
-            Rc::clone(&self.origin),
-            target.clone(),
-        );
+        let (parts, origin) = (Rc::clone(&self.parts), Rc::clone(&self.origin));
+        let key = target.clone();
         let button = matches!(kind, Kind::Button(_));
         let child = div()
             .min_w_0()
@@ -217,9 +211,10 @@ impl Shown {
             .map(|p| p.place.clone())
             .or_else(|| old.map(|(_, p)| p.place.clone()))
             .unwrap_or_default();
+        let policy = self.policy(cx);
         crate::motion::place(child.into_any_element(), move |mut rect, w, cx| {
             rect.origin -= origin.get().unwrap_or_default();
-            let bounds = place.sample(rect, policy(cx), w, cx).value;
+            let bounds = place.sample(rect, policy, w, cx).value;
             let part = Part {
                 retained: Cell::default(),
                 bounds,
@@ -245,9 +240,9 @@ impl Shown {
         cx: &App,
     ) -> impl IntoElement + use<> {
         let height = self.height.clone();
-
+        let policy = self.policy(cx);
         let frame = canvas(
-            move |bounds, w, cx| height.sample(bounds.size.height, policy(cx), w, cx).value,
+            move |bounds, w, cx| height.sample(bounds.size.height, policy, w, cx).value,
             |mut bounds, h, w, cx| {
                 bounds.size.height = h;
                 w.paint_quad(

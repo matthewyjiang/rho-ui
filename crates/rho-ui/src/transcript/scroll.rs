@@ -310,12 +310,12 @@ impl Scroll {
                 return row;
             };
             let moving = progress.row(row, top, Rc::clone(&shift.carry));
-            // An incoming row can be inserted above messages still waiting.
-            // Reveal it in its own space, never over the queue below.
+            // Leave space before showing a new heading above a moving card.
             if top.is_none() && shift.rows.range(item..).next().is_some() {
                 div()
                     .w_full()
                     .overflow_hidden()
+                    .opacity(progress.placeholder())
                     .child(moving)
                     .into_any_element()
             } else {
@@ -361,12 +361,11 @@ impl Scroll {
             self.keep_held(cx);
         }
         let moving = self.shift.borrow().as_ref().map(|s| s.move_rows);
-        if let Some(rows) = moving {
-            if rewraps || resized {
-                if let Some(at) = Arrival::now(cx) {
-                    self.shift_rows(at, rows, cx);
-                }
-            }
+        if let (Some(rows), Some(at)) = (moving.filter(|_| rewraps || resized), Arrival::now(cx)) {
+            self.shift_rows(at, rows, cx);
+        }
+        if let Some(shift) = &*self.shift.borrow() {
+            shift.carry.set(None);
             window.request_animation_frame();
         }
         self.drawn.borrow_mut().clear();
