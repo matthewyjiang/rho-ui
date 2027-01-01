@@ -350,6 +350,22 @@ impl Arrival {
         (!cx.reduce_motion()).then(|| Self(cx.background_executor().now()))
     }
 
+    /// Fade a companion of the message without changing its layout or
+    /// letting a remount restart the delay.
+    pub(crate) fn reveal_after(self, delay: Duration, window: &Window, cx: &App) -> f32 {
+        let age = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.0);
+        let duration = cx.theme().motion_tokens().duration_normal;
+        if cx.reduce_motion() || age >= delay + duration {
+            return 1.;
+        }
+        window.request_animation_frame();
+        let t = age.saturating_sub(delay).as_secs_f32() / duration.as_secs_f32();
+        t * t * (3. - 2. * t)
+    }
+
     pub(crate) fn sample(self, cx: &App) -> Option<Progress> {
         let age = cx
             .background_executor()

@@ -123,6 +123,7 @@ impl Doing {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BotActivity {
+    pub(crate) sent: Option<crate::motion::Arrival>,
     pub(crate) face: crate::bot_face::Portrait,
     pub(crate) typing: bool,
 }
@@ -177,6 +178,7 @@ struct Word {
 /// The live line and the pill, over the transcript.
 pub(crate) struct Live {
     mascot: Option<Mascot>,
+    comes: Option<crate::motion::Arrival>,
     /// Since when the mascot goes, as its turn is over.
     goes: Option<Instant>,
     view: WeakEntity<SessionView>,
@@ -208,6 +210,7 @@ impl Live {
         Self {
             view,
             mascot: None,
+            comes: None,
             goes: None,
             word: None,
             in_sight: Rc::default(),
@@ -709,6 +712,7 @@ impl Live {
             mascot.release(cx);
         }
         self.goes = None;
+        self.comes = None;
     }
 
     /// The bot's mascot, or as its turn is over, the last of it as it fades.
@@ -742,6 +746,9 @@ impl Live {
         } else {
             BotDoes::Works
         };
+        if self.mascot.is_none() {
+            self.comes = bot.sent;
+        }
         let mascot = (self.mascot).get_or_insert_with(|| Mascot::new(bot.face, does, now));
         mascot.set(bot.face, does);
         Some(
@@ -866,8 +873,19 @@ impl Render for Live {
                 let _ = this.update(cx, |_, cx| cx.notify());
             }));
         }
-        let line = element
-            .map(|element| self.line(element, needs.filter(|_| self.mascot.is_none()), &state, cx));
+        let line = element.map(|element| {
+            let opacity = self.comes.map_or(1., |sent| {
+                let delay = cx.theme().motion_tokens().duration_fast * 2;
+                sent.reveal_after(delay, window, cx)
+            });
+            let element = if opacity < 1. {
+                div().opacity(opacity).child(element).into_any_element()
+            } else {
+                self.comes = None;
+                element
+            };
+            self.line(element, needs.filter(|_| self.mascot.is_none()), &state, cx)
+        });
         let says = match now {
             _ if !state.scrolled_up || self.in_sight.get() => None,
             Some(Now::Asking) => None,

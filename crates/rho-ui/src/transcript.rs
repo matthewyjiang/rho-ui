@@ -2473,6 +2473,7 @@ fn user_bubble(
         message.arrived(),
         cx,
     );
+    let more = more.when_some(shown.departure, |more, sent| more.after(sent.at));
     let said = (bubble, switcher);
     own_row(
         format!("user-{ix}").into(),
