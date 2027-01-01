@@ -290,6 +290,18 @@ pub(crate) struct AppState {
     pub(crate) channel_sessions: ChannelSessions,
 }
 
+impl SelectItem for UiScale {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        format!("{}%", self.percent()).into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+}
+
 /// One choice in a font Select.
 #[derive(Clone)]
 struct Choice {
@@ -360,6 +372,7 @@ struct SettingsView {
     panel: Entity<SettingsState>,
     search: Entity<InputState>,
     narrow: Narrow,
+    scale: Entity<SelectState<Vec<UiScale>>>,
     ui_font: FontSelect,
     code_font: FontSelect,
     /// Every machine, which the machine-scoped pages pick from.
@@ -383,7 +396,7 @@ struct SettingsView {
     installs: Entity<Installs>,
     /// rho-ui's and every Rho's updates, for About.
     updates: Entity<Updates>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl SettingsView {
@@ -442,6 +455,7 @@ impl SettingsView {
                 Choice::new(name, title)
             })
             .collect();
+        let (scale, scale_subscription) = scale_select(window, cx);
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
@@ -455,6 +469,7 @@ impl SettingsView {
             panel: panel.clone(),
             search,
             narrow: Narrow::new(window, cx),
+            scale,
             ui_font,
             code_font,
             agents,
@@ -494,6 +509,7 @@ impl SettingsView {
             installs,
             updates,
             _subscriptions: [
+                scale_subscription,
                 ui_subscription,
                 code_subscription,
                 installs_subscription,
@@ -583,6 +599,19 @@ fn font_title(family: &SharedString) -> SharedString {
     } else {
         family.clone()
     }
+}
+
+fn scale_select(
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> (Entity<SelectState<Vec<UiScale>>>, Subscription) {
+    let scale = cx.new(|cx| SelectState::new(UiScale::CHOICES.to_vec(), None, window, cx));
+    let subscription = cx.subscribe(&scale, |_, _, event: &SelectEvent<Vec<UiScale>>, cx| {
+        if let SelectEvent::Confirm(Some(scale)) = event {
+            update(cx, |settings| settings.ui_scale = *scale);
+        }
+    });
+    (scale, subscription)
 }
 
 /// A searchable Select over every installed font, showing `role`'s font.
@@ -994,40 +1023,31 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 impl SettingsView {
     /// The Appearance page: mode, themes, scale and fonts.
     fn appearance_page(&self, cx: &App) -> Destination {
-        let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
-            .into_iter()
-            .map(|scale| {
-                let percent = SharedString::from(scale.percent().to_string());
-                (percent, format!("{}%", scale.percent()).into())
-            })
-            .collect();
+        let scale = self.scale.clone();
         Destination::new()
             .group(Section::new().item(appearance::theme_item(cx)))
             .group(
                 Section::named("Typography").items([
                     SettingItem::new(
                         "UI scale",
-                        SettingField::dropdown(
-                            scales,
-                            |cx: &App| {
-                                cx.global::<Settings>()
-                                    .ui_scale
-                                    .percent()
-                                    .to_string()
-                                    .into()
-                            },
-                            |percent: SharedString, cx: &mut App| {
-                                if let Some(scale) =
-                                    percent.parse().ok().and_then(UiScale::from_percent)
-                                {
-                                    update(cx, |settings| settings.ui_scale = scale);
-                                }
-                            },
-                        )
-                        .default_value(UiScale::default().percent().to_string())
-                        .w(rems(CONTROL_REMS))
-                        .max_w_full()
-                        .justify_between(),
+                        SettingField::render(move |options, window, cx| {
+                            let current = cx.global::<Settings>().ui_scale;
+                            if scale.read(cx).selected_value() != Some(&current) {
+                                scale.update(cx, |select, cx| {
+                                    select.set_selected_value(&current, window, cx);
+                                });
+                            }
+                            Select::new(&scale)
+                                .id("setting-ui-scale")
+                                .accessibility_label("UI scale")
+                                .with_size(options.size())
+                                .w(rems(CONTROL_REMS))
+                                .max_w_full()
+                        })
+                        .on_reset(
+                            |cx| cx.global::<Settings>().ui_scale != UiScale::default(),
+                            |_, cx| update(cx, |settings| settings.ui_scale = UiScale::default()),
+                        ),
                     )
                     .keywords(["zoom", "size", "magnification", "ui_scale"]),
                     self.font_item(FontRole::Ui, "UI font").keywords([

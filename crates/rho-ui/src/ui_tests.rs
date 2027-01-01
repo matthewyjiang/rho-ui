@@ -3984,10 +3984,16 @@ fn settings_open_apply_and_close() {
     search_settings(&mut ui, "");
     open_settings_page(&mut ui, "Appearance");
 
+    ui.click("setting-ui-scale");
+    ui.settle();
+    ui.act(|window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    ui.settle();
     ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.ui_scale = UiScale::from_percent(125).expect("125% is on offer");
-        settings.apply(cx);
+        assert_eq!(cx.global::<Settings>().ui_scale.percent(), 125);
         assert_eq!(cx.theme().font_size, px(20.), "16 px at 125%");
         // Markdown code blocks read the Base theme, not GPUI Kit's.
         let code = gpui_kit::base::Theme::global(cx)
