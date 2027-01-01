@@ -53,8 +53,44 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
         assert!(labels.contains(&"Background work".to_owned()), "{labels:?}");
     });
     click_menu_item(&mut ui, "Background work");
+    ui.wait_until("finished work", |window, _, _| {
+        is_visible(window, "panel-finished")
+    });
+    ui.click("panel-finished");
     ui.wait_until("the panel's ended work", |window, _, _| {
         is_visible(window, "panel-ended-1") && is_visible(window, "panel-ended-dropped")
     });
     ui.shot("panel");
+}
+
+/// Finishing another job changes the expanded row's index, not the log the
+/// user is reading. A failure the agent has not received stays above the fold.
+#[test]
+fn an_unseen_failure_does_not_replace_the_open_process() {
+    let mut ui = Harness::start("background-failed", Script::default());
+    ui.open_draft();
+    for (index, prompt) in ["background", "service"].into_iter().enumerate() {
+        ui.send(prompt);
+        ui.wait_for_session("the job", |session| {
+            session.state() == &RunState::Idle && session.background().len() == index + 1
+        });
+    }
+    let session = ui.session().id().clone();
+    ui.act(|window, _| window.activate_window());
+    ui.click_into_panel("background-1");
+    ui.wait_until("the service log", |window, _, _| {
+        is_visible(window, "process-output")
+    });
+    ui.fake().finish_background_held(&session, 1);
+    ui.wait_for_label("panel-failed-0-error", "Exited 1");
+    ui.click("process-command-copy");
+    assert_eq!(
+        ui.cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("npm run dev")
+    );
+    assert_eq!(ui.session().ended_background()[0].exit_code(), Some(1));
+    ui.shot("unseen");
 }

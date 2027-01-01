@@ -313,6 +313,8 @@ fn a_phones_fullest_top_row_stays_on_the_page() {
         }
         if ended == Ended::UnlistedSubagent {
             open_from_menu(&mut ui, listed_in);
+            ui.wait_for_panel();
+            ui.click("panel-finished");
             ui.wait_for_label("panel-ended-0", &format!("{SUBAGENT_TASK}: Done"));
             ui.shot("its list");
             ui.click("panel-ended-0");

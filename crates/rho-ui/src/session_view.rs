@@ -161,7 +161,7 @@ use crate::{
     projects::Projects,
     pull_requests::{PrLink, PullRequests},
     rho_settings::RhoSettings,
-    right_panel::{Owner, PanelRequest, Surface, Visibility},
+    right_panel::{Owner, PanelRequest, Surface},
     session_list::{Activity, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -736,6 +736,7 @@ impl SessionView {
             cx.observe(&settings, Self::on_settings_changed),
             // The rows say what the daemon read of each process.
             cx.observe(&processes, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // The title bar shows the project and the machine, which
             // can change.
             cx.observe(workspace.table(), |_, _, cx| cx.notify()),
@@ -4748,6 +4749,11 @@ impl SessionView {
                 .m(-composer::FOCUS_RING)
                 .flex_shrink(GIVES_WAY_FIRST)
                 .min_h(BESIDE_LEAST)
+                // Sixteen two-line process rows fill an 800 px window.
+                // Keep half the view for the message and conversation.
+                .when(self.height > Pixels::ZERO, |this| {
+                    this.max_h(self.height / 2.)
+                })
                 .child(more_beyond(&self.beside))
         })
     }
@@ -4759,6 +4765,7 @@ impl SessionView {
         Sources {
             runs: &self.runs,
             processes: self.processes.read(cx),
+            entity: &self.processes,
             output: if self.is_side() {
                 OpensOutput::No
             } else {
@@ -4767,26 +4774,20 @@ impl SessionView {
         }
     }
 
-    /// The session's background work, running and ended, for the right
-    /// panel's Background surface, which may show a process's output in
-    /// its place ([`Self::listed_background`]). A subagent's session can't
-    /// stop its own.
+    /// Only copy the ended rows that will show, not every command in a
+    /// busy session on every tick. A subagent can't stop its own work.
     pub(crate) fn background_surface(view: &Entity<Self>, cx: &App) -> BackgroundSurface {
         let this = view.read(cx);
-        let back = view.downgrade();
-        let listed = |work: &[BackgroundWork]| -> Vec<BackgroundWork> {
-            this.listed_background(work).cloned().collect()
-        };
+        let work: Vec<_> = this
+            .listed_background(this.session.background())
+            .cloned()
+            .collect();
         let surface = BackgroundSurface::new(
-            &listed(this.session.background()),
-            &listed(this.session.ended_background()),
+            &work,
+            this.listed_background(this.session.ended_background()),
             this.session.ended_background_dropped(),
             &this.sources(cx),
-            &this.processes,
             Self::open_handler(view.downgrade()),
-            Rc::new(move |_, cx| {
-                let _ = back.update(cx, Self::unfollow_output);
-            }),
         );
         if !this.holds() {
             return surface;
@@ -4801,7 +4802,7 @@ impl SessionView {
     fn listed_background<'a>(
         &'a self,
         work: &'a [BackgroundWork],
-    ) -> impl Iterator<Item = &'a BackgroundWork> {
+    ) -> impl DoubleEndedIterator<Item = &'a BackgroundWork> {
         let machine = self.key().machine;
         work.iter().filter(move |work| {
             let in_agents = || {
@@ -4963,6 +4964,15 @@ impl SessionView {
                     title: title.clone(),
                 }),
                 Opens::Output(id) => {
+                    if this
+                        .processes
+                        .read(cx)
+                        .followed()
+                        .is_some_and(|f| f.log.id() == id)
+                    {
+                        this.unfollow_output(cx);
+                        return;
+                    }
                     this.processes
                         .update(cx, |processes, cx| processes.follow(id, cx));
                     cx.emit(SessionEvent::Panel(PanelRequest::Surface(
@@ -4973,15 +4983,7 @@ impl SessionView {
         })
     }
 
-    /// Notes whether the right panel shows this session's Background
-    /// surface: the output it may show is read only then.
-    pub(crate) fn set_output_shown(&mut self, shown: Visibility, cx: &mut Context<'_, Self>) {
-        self.processes
-            .update(cx, |processes, cx| processes.set_shown(shown, cx));
-    }
-
-    /// Stops following process output: the Background surface shows its
-    /// lists again.
+    /// Closes the inline process output.
     pub(crate) fn unfollow_output(&mut self, cx: &mut Context<'_, Self>) {
         self.processes.update(cx, Processes::unfollow);
     }

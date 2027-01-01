@@ -1835,7 +1835,7 @@ impl Session {
         if let Some(ended) = attached.ended {
             self.keep_ended(ended);
         }
-        self.set_background(response.background);
+        self.set_background(response.background, None);
         let replay = match response.replay_events {
             0 => Sync::Live,
             events => Sync::Replaying(events),
@@ -2674,7 +2674,12 @@ impl Session {
     fn keep_ended(&mut self, ended: SessionBackgroundEndedResponse) {
         self.ended_background_dropped = ended.dropped;
         for work in ended.work {
-            let work = BackgroundWork::from_wire(work.work);
+            let mut item = BackgroundWork::from_wire(work.work);
+            item.ended_at = work
+                .ended_at
+                .and_then(|at| DateTime::from_timestamp(i64::try_from(at).ok()?, 0));
+            item.process_title = work.process_title;
+            let work = item;
             let work = if work.status() == BackgroundStatus::Running {
                 work.ended_unseen()
             } else {
@@ -2828,7 +2833,7 @@ impl Session {
             | SessionEvent::InputHolderChanged { .. }
             | SessionEvent::InputTimeoutStarted { .. }) => self.track_input(event, arrived),
             SessionEvent::Background { work } => {
-                self.set_background(work);
+                self.set_background(work, arrived);
                 None
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
@@ -3117,7 +3122,11 @@ impl Session {
         matches!(latest, Some(Entry::Agent(_)))
     }
 
-    fn set_background(&mut self, work: Vec<rho_protocol::BackgroundWork>) {
+    fn set_background(
+        &mut self,
+        work: Vec<rho_protocol::BackgroundWork>,
+        at: Option<DateTime<Utc>>,
+    ) {
         let listed = work.into_iter().map(BackgroundWork::from_wire).collect();
         let before = std::mem::replace(&mut self.background, listed);
         let ended: Vec<_> = self
@@ -3126,7 +3135,8 @@ impl Session {
             .filter(|work| work.status() != BackgroundStatus::Running)
             .cloned()
             .collect();
-        for work in ended {
+        for mut work in ended {
+            work.ended_at = at;
             self.note_ended(work, Known::Keep);
         }
         // Work a list drops while it ran ended, and the model had its

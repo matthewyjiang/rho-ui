@@ -116,7 +116,7 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.act(|window, _| {
         assert!(is_visible(window, "panel-tab-background"));
         assert!(
-            !is_visible(window, "panel-ended-0"),
+            !is_visible(window, "panel-finished"),
             "its Background tab doesn't"
         );
     });
@@ -124,6 +124,12 @@ fn a_sessions_agents_open_with_its_first_agent() {
     // Once rho no longer lists its run, Agents drops it, and its Background
     // tab has it.
     ui.fake().unlist_subagent("sub-1");
+    wait_for_rows(
+        &mut ui,
+        "the subagent to leave Agents",
+        &["panel-finished".to_owned()],
+    );
+    ui.click("panel-finished");
     let ended = ["panel-ended-0".to_owned()];
     wait_for_rows(&mut ui, "the subagent among the ended work", &ended);
 
