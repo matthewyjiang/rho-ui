@@ -29,7 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, list, rems, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement as _, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    SharedString, Styled, Subscription, WeakEntity, Window,
 };
 use std::rc::Rc;
 
@@ -100,7 +100,6 @@ impl HistorySurface {
     pub(super) fn new(
         view: &WeakEntity<SessionView>,
         sidebar: &Entity<SidebarView>,
-        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let watched = view.upgrade();
@@ -124,7 +123,7 @@ impl HistorySurface {
             // unseen rows that space until GPUI replaces it with their real
             // heights, or the scrollbar ends at the last measured row.
             list: ListState::new(0, ListAlignment::Top, Pixels::ZERO)
-                .with_uniform_item_height(rems(2.).to_pixels(window.rem_size())),
+                .with_uniform_item_height(cx.theme().font_size * 2.),
             focus: cx.focus_handle().tab_stop(true),
             open: None,
         };
