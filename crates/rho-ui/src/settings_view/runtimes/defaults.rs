@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::{Agent, Presence, Section, SettingsView};
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     setting::{SettingField, SettingItem},
     Sizable as _,
 };

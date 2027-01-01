@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{Daemon, DaemonError};
 use crate::{ModelRef, Runtime, RuntimeInfo};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -17,6 +17,7 @@ struct Entry {
 }
 
 /// One entry together with the choices offered now and the revision it can replace.
+#[derive(Debug)]
 pub struct RuntimeDefaults {
     /// The agent's models and options as of opening its settings.
     pub info: RuntimeInfo,

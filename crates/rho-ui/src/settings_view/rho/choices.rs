@@ -79,14 +79,12 @@ pub(in crate::settings_view) fn layout(items: &[Choice], window: &Window, cx: &A
 pub(in crate::settings_view) fn field(
     id: SharedString,
     label: SharedString,
-    machine: &impl std::fmt::Display,
+    owner: &(impl std::fmt::Display + 'static),
     items: Vec<Choice>,
     selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> SettingField<SharedString> {
-    SettingField::render(control(
-        id, label, machine, items, selection, "Not set", pick,
-    ))
+    SettingField::render(control(id, label, owner, items, selection, "Not set", pick))
 }
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
