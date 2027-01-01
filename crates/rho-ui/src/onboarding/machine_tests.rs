@@ -118,6 +118,7 @@ fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
         name: runtime.name().into(),
         company: None,
         defaults: false,
+        account: false,
         preview: runtime == Runtime::Devin,
         modes: Some(modes.to_vec()),
         presence: Presence::Found,

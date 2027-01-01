@@ -489,6 +489,7 @@ fn runtime_list(
             .into_iter()
             .map(|mut info| {
                 info.defaults = info.runtime != AgentRuntime::Rho;
+                info.account = info.runtime == AgentRuntime::ClaudeCli;
                 let modes = takes(info.runtime);
                 info.with_permission_modes(Some(modes))
             })

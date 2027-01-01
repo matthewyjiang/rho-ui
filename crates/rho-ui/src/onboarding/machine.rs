@@ -143,6 +143,7 @@ pub(crate) struct Agent {
     pub(crate) name: String,
     pub(crate) company: Option<String>,
     pub(crate) defaults: bool,
+    pub(crate) account: bool,
     /// Whether rho ships it as a preview.
     pub(crate) preview: bool,
     /// The permission modes a session on it takes; `None` when the daemon

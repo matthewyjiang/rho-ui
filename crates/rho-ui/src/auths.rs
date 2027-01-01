@@ -1075,9 +1075,7 @@ impl Auths {
         if result.is_ok() && ended.to_bedrock {
             self.aws_sign_ins.entry(machine.clone()).or_default().0 += 1;
         }
-        if result.is_err() {
-            self.check_after(machine, &ended.of, cx);
-        }
+        self.check_after(machine, &ended.of, cx);
         emit_ended(machine, ended.of, result, cx);
         self.refresh(machine, cx);
         cx.notify();

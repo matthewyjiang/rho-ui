@@ -8,7 +8,7 @@
 //! says so too.
 
 use gpui_kit::{Context, SharedString, Task};
-use rho_ui_core::{Runtime, RuntimeSignInState};
+use rho_ui_core::{Daemon, Runtime, RuntimeLogoutOutcome, RuntimeSignInState};
 
 use super::{Auths, Begun, CodeTry, Ended, LoginOf, Phase};
 use crate::machines::MachineId;
@@ -20,11 +20,37 @@ pub(crate) fn asks_freely(runtime: Runtime) -> bool {
     runtime == Runtime::ClaudeCode
 }
 
+/// Only a confirmed, current account can be signed out. A lost result
+/// needs a fresh status, never another sign-out.
+pub(crate) enum Status {
+    Known(RuntimeSignInState),
+    Account {
+        label: SharedString,
+        can_logout: bool,
+    },
+    Expired(SharedString),
+    SigningOut(SharedString),
+    Changed,
+    StillSignedIn,
+    Unconfirmed,
+}
+
+impl Status {
+    fn state(&self) -> RuntimeSignInState {
+        match self {
+            Self::Known(state) => *state,
+            Self::Expired(_) => RuntimeSignInState::Expired,
+            Self::Account { .. } | Self::StillSignedIn => RuntimeSignInState::SignedIn,
+            Self::SigningOut(_) | Self::Changed | Self::Unconfirmed => RuntimeSignInState::Unknown,
+        }
+    }
+}
+
 /// What is known of one agent's sign-in.
 #[derive(Default)]
 pub(super) struct AgentAuth {
     /// As last said; `None` before.
-    state: Option<RuntimeSignInState>,
+    state: Option<Status>,
     /// What signs it in by hand, on its machine.
     command: Option<SharedString>,
     /// The check under way.
@@ -39,7 +65,7 @@ pub(super) struct AgentAuth {
 impl AgentAuth {
     /// It was signed in: a check begun before says nothing of it.
     pub(super) fn signed_in(&mut self) {
-        self.state = Some(RuntimeSignInState::SignedIn);
+        self.state = Some(Status::Known(RuntimeSignInState::SignedIn));
         self.check = None;
         self.signed_in_since = true;
     }
@@ -59,7 +85,11 @@ impl Auths {
         machine: &MachineId,
         runtime: Runtime,
     ) -> Option<RuntimeSignInState> {
-        self.entry(machine)?.agents.get(&runtime)?.state
+        self.agent_status(machine, runtime).map(Status::state)
+    }
+
+    pub(crate) fn agent_status(&self, machine: &MachineId, runtime: Runtime) -> Option<&Status> {
+        self.entry(machine)?.agents.get(&runtime)?.state.as_ref()
     }
 
     /// Whether `runtime`'s agent was signed in on `machine` since a turn
@@ -78,7 +108,7 @@ impl Auths {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(entry) = self.entry_mut(machine) {
-            entry.agents.entry(runtime).or_default().signed_in();
+            entry.agents.entry(runtime).or_default().signed_in_since = true;
             entry.credential_revision += 1;
             cx.notify();
         }
@@ -114,8 +144,8 @@ impl Auths {
         }
     }
 
-    /// Asks again after the agent whose sign-in `of` ended without signing
-    /// it in: it can empty one that expired as it starts a new one.
+    /// A completed login can change the account, and a failed one can clear
+    /// an expired sign-in. Refresh only agents safe to ask in the background.
     pub(super) fn check_after(
         &mut self,
         machine: &MachineId,
@@ -161,7 +191,7 @@ impl Auths {
         };
         let daemon = entry.daemon.clone();
         let agent = entry.agents.entry(runtime).or_default();
-        if agent.check.is_some() {
+        if agent.check.is_some() || matches!(agent.state, Some(Status::SigningOut(_))) {
             return;
         }
         let id = machine.clone();
@@ -171,14 +201,25 @@ impl Auths {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
-                let state = status
-                    .as_ref()
-                    .map_or(RuntimeSignInState::Unknown, |status| status.state);
                 let agent = entry.agents.entry(runtime).or_default();
-                agent.state = Some(state);
-                if let Some(command) = status.and_then(|status| status.command) {
-                    agent.command = Some(command.into());
-                }
+                agent.state = Some(match status {
+                    None => Status::Known(RuntimeSignInState::Unknown),
+                    Some(reply) => {
+                        if let Some(command) = reply.command {
+                            agent.command = Some(command.into());
+                        }
+                        match (reply.state, reply.account_label) {
+                            (RuntimeSignInState::SignedIn, Some(label)) => Status::Account {
+                                label: label.into(),
+                                can_logout: reply.can_logout,
+                            },
+                            (RuntimeSignInState::Expired, Some(label)) => {
+                                Status::Expired(label.into())
+                            }
+                            (state, _) => Status::Known(state),
+                        }
+                    }
+                });
                 agent.check = None;
                 cx.notify();
             });
@@ -199,10 +240,67 @@ impl Auths {
         if let Some(entry) = self.entry_mut(machine) {
             // A check under way goes on: it may bring the command.
             let agent = entry.agents.entry(runtime).or_default();
-            agent.state = Some(RuntimeSignInState::SignedOut);
+            if !matches!(agent.state, Some(Status::SigningOut(_))) {
+                agent.state = Some(Status::Known(RuntimeSignInState::SignedOut));
+            }
             agent.signed_in_since = false;
             cx.notify();
         }
+    }
+
+    /// Run once after confirmation, on the same connection as the label.
+    pub(crate) fn logout_agent(
+        &mut self,
+        machine: MachineId,
+        daemon: Daemon,
+        runtime: Runtime,
+        expected: SharedString,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self.entry_on(&machine, &daemon) else {
+            return;
+        };
+        let Some(agent) = entry.agents.get_mut(&runtime) else {
+            return;
+        };
+        let Some(Status::Account { label, can_logout }) = &agent.state else {
+            return;
+        };
+        if label != &expected || !can_logout {
+            agent.check = None;
+            agent.state = Some(Status::Changed);
+            cx.notify();
+            return;
+        }
+        agent.check = None;
+        agent.state = Some(Status::SigningOut(expected.clone()));
+        agent.signed_in_since = false;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = daemon.logout_runtime(runtime, expected.to_string()).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(entry) = this.entry_on(&machine, &daemon) else {
+                    return;
+                };
+                let Some(agent) = entry.agents.get_mut(&runtime) else {
+                    return;
+                };
+                if !matches!(agent.state, Some(Status::SigningOut(_))) {
+                    return;
+                }
+                agent.state = Some(match result {
+                    Ok(RuntimeLogoutOutcome::SignedOut) => {
+                        Status::Known(RuntimeSignInState::SignedOut)
+                    }
+                    Ok(RuntimeLogoutOutcome::StillSignedIn) => Status::StillSignedIn,
+                    Ok(RuntimeLogoutOutcome::AccountChanged) => Status::Changed,
+                    _ => Status::Unconfirmed,
+                });
+                entry.credential_revision += 1;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Starts signing `runtime`'s agent in on `machine`, unless that is

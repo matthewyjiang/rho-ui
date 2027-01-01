@@ -52,6 +52,7 @@ impl FakeDaemon {
             crate::RuntimeSignInState::SignedOut,
             crate::RuntimeSignInState::Unknown,
         );
+        fake.claude_account("ada@example.test");
         fake.enable_uploads();
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");

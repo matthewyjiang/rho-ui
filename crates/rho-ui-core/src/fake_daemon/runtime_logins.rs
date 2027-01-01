@@ -39,6 +39,7 @@ pub const AGENT_SIGNED_OUT: &str = "Claude Code is signed out. To sign in, run \
 #[derive(Debug)]
 struct FakeAgent {
     state: RuntimeSignInState,
+    account: Option<String>,
     /// How often its status was asked for.
     asked: usize,
 }
@@ -76,10 +77,27 @@ impl FakeAgentLogins {
     ) -> Result<RuntimeSignInStatusResponse, RpcError> {
         let agent = self.agent(params.runtime)?;
         agent.asked += 1;
-        Ok(RuntimeSignInStatusResponse::new(
-            agent.state,
-            Some(AGENT_LOGIN_COMMAND.to_owned()),
-        ))
+        let mut reply =
+            RuntimeSignInStatusResponse::new(agent.state, Some(AGENT_LOGIN_COMMAND.to_owned()));
+        reply.account_label.clone_from(&agent.account);
+        reply.can_logout = reply.account_label.is_some();
+        Ok(reply)
+    }
+
+    pub(super) fn logout(
+        &mut self,
+        params: &rho_protocol::RuntimeLogoutParams,
+    ) -> Result<rho_protocol::RuntimeLogoutResponse, RpcError> {
+        use rho_protocol::{RuntimeLogoutOutcome, RuntimeLogoutResponse};
+        let agent = self.agent(params.runtime)?;
+        let result = if agent.account.as_ref() == Some(&params.expected_account) {
+            agent.account = None;
+            agent.state = RuntimeSignInState::SignedOut;
+            RuntimeLogoutOutcome::SignedOut
+        } else {
+            RuntimeLogoutOutcome::AccountChanged
+        };
+        Ok(RuntimeLogoutResponse::new(result))
     }
 
     /// Starts a sign-in, whose prompt follows at once.
@@ -199,7 +217,16 @@ impl FakeDaemon {
             (Runtime::Antigravity, antigravity),
         ];
         self.service.lock().agent_logins.agents = agents
-            .map(|(runtime, state)| (runtime.name(), FakeAgent { state, asked: 0 }))
+            .map(|(runtime, state)| {
+                (
+                    runtime.name(),
+                    FakeAgent {
+                        state,
+                        account: None,
+                        asked: 0,
+                    },
+                )
+            })
             .into();
     }
 
@@ -211,6 +238,17 @@ impl FakeDaemon {
     /// If the daemon doesn't sign it in ([`Self::sign_in_agents`]).
     pub fn set_agent_sign_in(&self, runtime: Runtime, state: RuntimeSignInState) {
         self.service.lock().agent_mut(runtime).state = state;
+    }
+
+    /// An identified Claude Code sign-in for the settings page.
+    ///
+    /// # Panics
+    /// If the fake does not serve agent sign-ins.
+    pub fn claude_account(&self, label: &str) {
+        let mut service = self.service.lock();
+        let agent = service.agent_mut(Runtime::ClaudeCode);
+        agent.state = RuntimeSignInState::SignedIn;
+        agent.account = Some(label.to_owned());
     }
 
     /// How often clients asked whether `runtime`'s agent is signed in.
