@@ -401,9 +401,6 @@ impl Scroll {
             return;
         };
         let end = self.heights.borrow().len();
-        if end <= first + 1 {
-            return;
-        }
         let mut room = self.height.get();
         for item in (first..end).rev() {
             let known = self.heights.borrow().of(item);

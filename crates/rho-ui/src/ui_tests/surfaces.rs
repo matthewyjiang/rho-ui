@@ -1103,6 +1103,29 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
     });
 }
 
+/// If a single incoming form fills the viewport, its last control must
+/// already be in place on the first frame, before any animation ticks.
+#[test]
+fn a_tall_form_shows_its_end_immediately() {
+    use rho_ui_core::fake_daemon::{surface, StreamPart};
+    let mut ui = Harness::start("surface-tall", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    scale_window(&mut ui, 100, (430., 480.));
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("ask", "deploy", &surface::form()),
+    );
+    let button = control("deploy", "deploy");
+    ui.wait_until("the form", |w, _, _| is_drawn(w, &button));
+    let first = ui.bounds_of(button.clone());
+    assert!(ui.bounds_of("transcript").contains(&first.center()));
+    ui.settle();
+    assert_eq!(first, ui.bounds_of(button));
+    assert!(ui.fake().surface_actions(&session).is_empty());
+}
+
 /// A choice row turns into the picked answer, not a second set of live
 /// controls. Once the turn ends, the original choices work again.
 #[test]

@@ -46,6 +46,11 @@ struct Part {
 }
 
 impl SurfacePanel {
+    pub(crate) fn entering(&self) -> Option<Arrival> {
+        let before = self.changes.before.as_ref()?;
+        before.bounds.is_none().then_some(before.at)
+    }
+
     pub(super) fn changing(&self) -> bool {
         self.changes.before.is_some()
     }
@@ -145,10 +150,10 @@ impl SurfacePanel {
 impl Changes {
     pub(super) fn frame(&mut self, window: &Window, cx: &App) {
         self.progress = self.before.as_ref().and_then(|before| before.at.sample(cx));
-        if self.progress.is_some() {
-            window.request_animation_frame();
-        } else {
+        if self.progress.is_none() {
             self.before = None;
+        } else if self.resizing() {
+            window.request_animation_frame();
         }
         self.parts.borrow_mut().clear();
     }
@@ -253,7 +258,7 @@ impl Changes {
             return panel;
         };
         let Some(from) = before.bounds else {
-            return p.plain(panel, cx);
+            return panel;
         };
         // Kit's GroupBox always draws its final border. While the height
         // changes, paint that border at the interpolated edge instead.

@@ -1810,11 +1810,18 @@ impl Transcript {
         // turn's working, and does not fold with it. A surface that moved
         // under a later call, or was deleted, takes no room here.
         if let Some(shown) = self.surface_row(row, entries) {
-            let panel = surfaces.panel(shown).cloned();
-            return measure
-                .children(panel.map(|panel| div().pb_3().child(panel)))
-                .children(ending)
-                .into_any_element();
+            let panel = surfaces.panel(shown).map(|panel| {
+                let entrance = panel
+                    .read(cx)
+                    .entering()
+                    .filter(|&at| self.scroll.animates(at))
+                    .and_then(|at| at.sample(cx));
+                div()
+                    .pb_3()
+                    .child(panel.clone())
+                    .when_some(entrance, |row, progress| progress.plain(row, cx))
+            });
+            return measure.children(panel).children(ending).into_any_element();
         }
         let hidden = self.is_hidden(row, entries);
         let has_ending = ending.is_some();
