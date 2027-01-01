@@ -214,7 +214,20 @@ fn add_a_project_extension_from_a_repository() {
     ui.click("extension-continue");
     ui.wait_for_label("confirm-ok", "Add");
     assert_eq!(ui.fake().extensions(), []);
+    use rho_ui_core::fake_daemon::Answers;
+    ui.fake().hold(Answers::EntryWrites);
     ui.click("confirm-ok");
+    ui.wait_for_daemon("applying the reviewed copy", |fake| {
+        fake.waiting(Answers::EntryWrites) == 1
+    });
+    ui.wait_until("refresh while adding", |w, _, _| {
+        is_usable(w, "configured-refresh")
+    });
+    ui.click("configured-refresh");
+    ui.wait_until("refresh complete", |w, _, _| {
+        is_usable(w, "configured-refresh")
+    });
+    ui.fake().release(Answers::EntryWrites);
     ui.wait_for_label("extension-update", "Check for updates");
     assert_eq!(ui.fake().extensions(), [build.clone()]);
     ui.fake().expect_extension_change(
