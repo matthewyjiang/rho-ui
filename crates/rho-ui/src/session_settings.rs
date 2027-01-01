@@ -76,8 +76,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText,
-    Subscription, Task, WeakEntity, Window,
+    ParentElement as _, SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
@@ -113,6 +113,7 @@ pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use install::{InstallFocus, Offer};
 use install_notice::InstallRow;
 pub(crate) use install_notice::{failure_buttons, InstallNotice, Installed};
+use model_list::selection::{select_checked, set_catalog};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -2392,75 +2393,4 @@ fn new_model_picker(
         _subscription: subscription,
         _groups: groups,
     }
-}
-
-/// Lists `catalog` in place of the picker's, if it differs, searched again
-/// for what was typed. Keep the highlighted model across runtime updates;
-/// otherwise return the keyboard to the choice in effect. A search
-/// that leaves that choice out keeps its own first match. A row that
-/// installs keeps the keyboard while it shows, and never leaves it on the
-/// model that takes its place; from its buttons, the search takes it.
-fn set_catalog(
-    list: &Entity<ListState<ModelList>>,
-    catalog: Catalog,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let shown = list.read(cx);
-    let before = shown.delegate().install_row();
-    let selected = before.is_some() && shown.selected_index() == before;
-    let on_button = shown.delegate().install_focused(window, cx);
-    let model = shown
-        .selected_index()
-        .and_then(|ix| shown.delegate().model_to_keep(ix, &catalog));
-    let changed = list.update(cx, |list, cx| {
-        list.delegate_mut().set_catalog(catalog, window, cx)
-    });
-    if !changed {
-        return;
-    }
-    if selected || on_button {
-        let Some(row) = list.read(cx).delegate().install_row() else {
-            select_checked(list, window, cx);
-            if on_button {
-                list.update(cx, |list, cx| list.focus(window, cx));
-            }
-            return;
-        };
-        list.update(cx, |list, cx| {
-            if on_button {
-                list.delegate().keep_install_focus(window, cx);
-            }
-            // Why it failed goes in over the row, and may push it out.
-            if before != Some(row) {
-                list.scroll_to_item(row, ScrollStrategy::Nearest, window, cx);
-            }
-            if selected {
-                list.set_selected_index(Some(row), window, cx);
-                cx.notify();
-            }
-        });
-        if selected {
-            return;
-        }
-    }
-    let delegate = list.read(cx).delegate();
-    if let Some(row) = model.as_ref().and_then(|pick| delegate.row_for(pick)) {
-        list.update(cx, |list, cx| {
-            list.set_selected_index(Some(row), window, cx);
-            cx.notify();
-        });
-    } else if delegate.query.is_empty() || delegate.checked_row().is_some() {
-        select_checked(list, window, cx);
-    }
-}
-
-/// Moves the keyboard selection to the choice in effect, so arrows start
-/// from there.
-fn select_checked(list: &Entity<ListState<ModelList>>, window: &mut Window, cx: &mut App) {
-    list.update(cx, |list, cx| {
-        let row = list.delegate().checked_row();
-        list.set_selected_index(row, window, cx);
-        cx.notify();
-    });
 }

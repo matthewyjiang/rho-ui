@@ -33,6 +33,8 @@
 //! every match, whatever the folds. The user's arrangement is
 //! [`ModelGroups`], the same in every picker.
 
+pub(super) mod selection;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
@@ -1392,18 +1394,6 @@ impl ModelList {
         list
     }
 
-    /// Lists `catalog`, searched again for what was typed; `false` if it
-    /// lists that already.
-    pub(super) fn set_catalog(&mut self, catalog: Catalog, window: &Window, cx: &App) -> bool {
-        if self.catalog == catalog {
-            return false;
-        }
-        self.sections = catalog.sections();
-        self.catalog = catalog;
-        self.show(window, cx);
-        true
-    }
-
     /// Wraps the reasons again if the window now draws them otherwise, as
     /// after a resize or a new UI scale; whether it did.
     pub(super) fn rewrap(&mut self, window: &Window, cx: &App) -> bool {
@@ -1527,22 +1517,14 @@ impl ModelList {
             .update(cx, |settings, cx| settings.sign_in(runtime, window, cx));
     }
 
-    /// Where the row that installs a runtime's program is, if it shows.
-    pub(super) fn install_row(&self) -> Option<IndexPath> {
-        self.shown.iter().enumerate().find_map(|(section, rows)| {
-            let row = (rows.iter()).position(|row| matches!(row, Row::Install(_)))?;
-            Some(IndexPath::default().section(section).row(row))
-        })
-    }
-
     /// Whether the keyboard is on a button of the row that installs.
-    pub(super) fn install_focused(&self, window: &Window, cx: &App) -> bool {
+    fn install_focused(&self, window: &Window, cx: &App) -> bool {
         self.install_focus.row.contains_focused(window, cx)
     }
 
     /// Keeps the keyboard, which was on a button of the row that installs,
     /// on one the row still has.
-    pub(super) fn keep_install_focus(&self, window: &mut Window, cx: &mut App) {
+    fn keep_install_focus(&self, window: &mut Window, cx: &mut App) {
         let attempt = self.shown.iter().flatten().find_map(|row| match row {
             Row::Install(offer) => offer.attempt.as_ref(),
             _ => None,
@@ -1603,39 +1585,6 @@ impl ModelList {
             | Row::Install(_)
             | Row::SignIn(..) => None,
         }
-    }
-
-    /// A late runtime list may move the model under the keyboard. Keep the
-    /// pick, not the row number, unless the choice in effect changed too.
-    pub(super) fn model_to_keep(&self, ix: IndexPath, next: &Catalog) -> Option<Pick> {
-        if self.catalog.current != next.current
-            || self.catalog.queued != next.queued
-            || self.catalog.own_runtime != next.own_runtime
-            || self.catalog.runtimes == next.runtimes
-            || self.catalog.target != next.target
-            || !matches!(self.row(ix), Some(Row::Model { .. }))
-        {
-            return None;
-        }
-        self.pick_at(ix)
-    }
-
-    pub(super) fn row_for(&self, pick: &Pick) -> Option<IndexPath> {
-        self.shown.iter().enumerate().find_map(|(section, rows)| {
-            let row = rows.iter().position(
-                |row| matches!(row, Row::Model { pick: Some(candidate), .. } if candidate == pick),
-            )?;
-            Some(IndexPath::default().section(section).row(row))
-        })
-    }
-
-    /// Where the row in effect is among the rows shown, which the list
-    /// checks.
-    pub(super) fn checked_row(&self) -> Option<IndexPath> {
-        self.shown.iter().enumerate().find_map(|(section, rows)| {
-            let row = rows.iter().position(|row| self.catalog.is_checked(row))?;
-            Some(IndexPath::default().section(section).row(row))
-        })
     }
 }
 

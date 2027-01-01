@@ -80,7 +80,7 @@ use crate::{
         StartedReasoning, StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
-    runtime::{ModeUnsupported, OptionsListed, Runtime, RuntimeInfo},
+    runtime::{ModeUnsupported, Runtime, RuntimeInfo},
     server::{self, LinkedTarget, ServerLink, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
@@ -2057,31 +2057,7 @@ impl Daemon {
         params: rho_protocol::RuntimeListParams,
     ) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
         match self.client.request::<methods::RuntimeList>(&params).await {
-            Ok(list) => {
-                let defaults = self
-                    .info()
-                    .features
-                    .contains(&DaemonFeature::RuntimeDefaults);
-                let listed = if self
-                    .info()
-                    .features
-                    .contains(&DaemonFeature::PersonRuntimeOptions)
-                {
-                    OptionsListed::ForPeople
-                } else {
-                    OptionsListed::Every
-                };
-                Ok(Some(
-                    list.runtimes
-                        .iter()
-                        .filter_map(|info| RuntimeInfo::from_wire(info, listed))
-                        .map(|mut info| {
-                            info.defaults &= defaults;
-                            info
-                        })
-                        .collect(),
-                ))
-            }
+            Ok(list) => Ok(Some(RuntimeInfo::from_list(&list, &self.info().features))),
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
