@@ -36,7 +36,7 @@ mod settings;
 mod terminal;
 mod transcript;
 
-use design::{BODY, GROUP, Icon, SIBLING, SMALL, XSMALL, icon, ink, quiet};
+use design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
@@ -637,13 +637,6 @@ fn page_notices(open: session::Open) -> View {
                     .border_1()
                     .border_color(|| theme().border)
                     .bg(|| theme().secondary)
-                    .child(
-                        text("Queued")
-                            .text_size(XSMALL)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(quiet)
-                            .flex_shrink_0(),
-                    )
                     .child(
                         text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
                             .flex_1()
