@@ -394,20 +394,10 @@ impl Transcript {
                 _ => Vec::new(),
             };
         };
-        let mut names = Vec::new();
-        for (n, whom) in [&block.to, &block.from].into_iter().enumerate() {
-            if whom.is_empty() {
-                continue;
-            }
-            let parties = self.parties(whom, entries, cx);
-            if self.names_each(n, whom) {
-                names.extend(parties.into_iter().enumerate().map(|(index, party)| {
-                    (Field::Card(n, CardPart::Recipient(index)), party.name)
-                }));
-            } else {
-                names.push((Field::Card(n, CardPart::Text), named(&parties)));
-            }
-        }
+        let whom = [&block.to, &block.from].into_iter().enumerate();
+        let whom = whom
+            .filter(|(_, whom)| !whom.is_empty())
+            .map(|(n, whom)| (n, named(&self.parties(whom, entries, cx))));
         let news = block
             .listed()
             .enumerate()
@@ -416,11 +406,10 @@ impl Transcript {
             .posts
             .iter()
             .map(|posts| (0, self.channel(&posts.channel)));
-        names.extend(
-            news.chain(posts)
-                .map(|(n, name)| (Field::Card(n, CardPart::Text), name)),
-        );
-        names
+        whom.chain(news)
+            .chain(posts)
+            .map(|(n, name)| (Field::Card(n, CardPart::Text), name))
+            .collect()
     }
 
     /// The entries whose posts the line of entry `ix` stands for.

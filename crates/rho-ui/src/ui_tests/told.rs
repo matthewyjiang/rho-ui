@@ -304,7 +304,7 @@ fn a_bots_chat_is_told_nothing_while_the_bot_says_nothing() {
 }
 
 /// Work hidden between two turns doesn't separate the recipients, but each
-/// name still opens just the messages exchanged with that session.
+/// menu item still opens just the messages exchanged with that session.
 #[test]
 fn a_bots_adjacent_messages_open_separate_conversations() {
     let (mut ui, id) = bot::open_chat("told-recipients");
@@ -323,6 +323,7 @@ fn a_bots_adjacent_messages_open_separate_conversations() {
     assert_eq!(lines(&mut ui).len(), 1);
     ui.shot("joined");
     for (name, first) in [(SCROLL.1, "Go on."), (MENU.1, "Fixed.")] {
+        click_label(&mut ui, "Messaged 2 sessions");
         click_label(&mut ui, name);
         ui.wait_for_label("said-0", first);
         ui.click("messages-close");
