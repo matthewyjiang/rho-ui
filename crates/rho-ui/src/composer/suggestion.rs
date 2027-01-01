@@ -13,7 +13,8 @@ use gpui_kit::component::{
     hover_card::HoverCard,
     input::IndentInline,
     kbd::Kbd,
-    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, Size,
+    scroll::ScrollableElement as _,
+    v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -203,7 +204,10 @@ impl Composer {
         let key_end = room.left()
             + shown_width.min(room.size.width)
             + (space::SIBLING + KEY_WIDTH).to_pixels(window.rem_size());
-        let above = room.top() - composer.top() + rems(0.375).to_pixels(window.rem_size());
+        let gap = rems(0.375).to_pixels(window.rem_size());
+        let above = room.top() - composer.top() + gap;
+        // The same gap at the top, and the card's padding on both sides.
+        let height = composer.top() - (gap + space::SIBLING.to_pixels(window.rem_size())) * 2.;
         gpui_kit::container_query(move |size, _, _| {
             HoverCard::new("suggestion-row")
                 .anchor(Anchor::BottomLeft)
@@ -223,12 +227,18 @@ impl Composer {
                         .gap(space::SIBLING)
                         .text_sm()
                         .child(
-                            div()
-                                .id("suggestion-words")
-                                .test_support()
+                            v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .child(suggestion.clone()),
+                                .max_h(height.max(Pixels::ZERO))
+                                .child(
+                                    div()
+                                        .id("suggestion-words")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .child(suggestion.clone()),
+                                )
+                                .overflow_y_scrollbar(),
                         )
                         .child(
                             h_flex()
