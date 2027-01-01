@@ -6,21 +6,22 @@ A model or permission change made while a turn runs applies when the turn ends. 
 
 ## Handoffs
 
-Switching a Rho session that has a conversation to another model hands the conversation off: Rho has a model write a summary of it, and the new model starts from that summary, not the full history. The transcript stays as it was. A change that keeps the model, such as its reasoning level or fast mode, keeps the full history.
+When you switch models in Rho, the new model starts from a summary, not the full history. Changing only reasoning or fast mode keeps the full history.
 
-- **Rho UI asks first.** Picking a model that would hand off asks before anything is summarized, even mid-turn; Cancel leaves the session as it was. A session with nothing to summarize switches without asking.
-- **The new model reads only the summary.** Earlier turns' tool output and reasoning reach it only as far as the summary carries them.
+- **Rho UI asks first**, even mid-turn. Cancel leaves the session unchanged. With nothing to summarize, Rho switches without asking.
+- **The transcript stays visible.** The new model sees earlier tool output and reasoning only if the summary includes them.
 - **The session stays on its model until the summary is written.** A summary can take half a minute. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
 - **Sessions on another runtime** keep their own conversation when their model changes: no summary is written.
 - **A turn can hand off by itself.** When the session's model can't read reasoning another provider's model wrote, as in a session from an older Rho, Rho hands off to it before the turn's first request. If that fails, the prompt isn't sent.
 
 ## Switching to Claude Code or Antigravity
 
-A Rho session's picker also lists Claude Code's and Antigravity's models, and those of a [preview you switched on](./settings#experimental). Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
+The model picker lists Claude Code, Antigravity and any [preview you switched on](./settings#experimental). Switching keeps the session and title. The old model writes the summary. If it runs out of usage, the new model can write it instead.
 
-- **It's one way for now.** A session on another runtime can't switch back to Rho or to another agent. Start a new session instead.
+- **Claude Code can switch back to Rho** on [supported versions of Rho](./versions). The chat keeps your messages and Claude's replies but drops Claude's tool calls. Other runtimes can't switch back.
+- **[Leads](./leads#on-claude-code) can switch between Rho and Claude Code**. Their workers keep running and reporting to them.
 - **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused, as [Devin](#devin-in-bypass) refuses any but Bypass.
-- **Some sessions can't switch.** Rho refuses while the session has no reply yet, has sessions, subagents or background work it started still running, or uses what only Rho's loop has, such as added directories. The refusal says why, and the session stays on Rho.
+- **Some sessions can't switch.** Wait for the first reply and for subagents and workflows to finish. Rho explains if something else blocks the switch, such as added directories.
 
 ## Devin in Bypass
 

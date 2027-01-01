@@ -78,8 +78,7 @@ pub(crate) enum Scope {
     /// switch it ([`Others`]).
     Session,
     /// A lead's draft: as [`Self::Draft`], over the runtimes the daemon runs
-    /// rho's lead agent on, which may be rho's own loop alone. An open
-    /// lead's runtime stays fixed, whatever its engine can do.
+    /// rho's lead agent on, which may be rho's own loop alone.
     Lead,
 }
 
@@ -434,6 +433,12 @@ impl Catalog {
             // A switch is a model change, which needs a model to name:
             // before the runtime lists its models, there is none.
             let others = match (runtimes.others, info.models()) {
+                // From an agent's runtime, rho switches only to its own loop.
+                (Others::Switch(_), _)
+                    if self.own_runtime != Runtime::Rho && runtime != Runtime::Rho =>
+                {
+                    Others::Fixed(Fixed::NewSessionsOnly)
+                }
                 (Others::Switch(probe), _) if awaits_models(info) => {
                     return unlisted_section(runtime, probe);
                 }

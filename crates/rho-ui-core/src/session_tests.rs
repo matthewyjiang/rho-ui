@@ -3096,6 +3096,7 @@ fn a_switch_asks_only_when_it_hands_off() {
             from: current.clone(),
             to: other.clone(),
             after_turn,
+            hides_tools: false,
         })
     };
     for (name, state, events, asks) in [
@@ -3145,6 +3146,48 @@ fn a_switch_asks_only_when_it_hands_off() {
             Switch::Go(ModelChange(current.clone())),
             "{name}: the model it runs asks nothing"
         );
+    }
+}
+
+/// A session on Claude Code asks before it goes back to rho's loop, which
+/// hands off, and says that tool calls leave the chat only where Claude Code
+/// made some since the handoff that brought it there; rho's own stay.
+#[test]
+fn a_switch_back_to_rho_says_when_tool_calls_leave_the_chat() {
+    let said = json!({"type": "agent_message_chunk", "message": "m1", "text": "done"});
+    let call = |id: &str| {
+        json!({"type": "tool_call", "id": id, "name": "bash", "title": "ls",
+            "kind": "execute", "status": "completed"})
+    };
+    let handoff = [
+        json!({"type": "compaction", "id": "h1",
+            "status": {"type": "started", "trigger": "handoff"}}),
+        json!({"type": "handoff", "compaction": "h1", "handoff": {
+            "from": {"runtime": "rho", "model": {"provider": "b", "model": "x"}},
+            "to": {"runtime": "claude-cli", "model": {"provider": "a", "model": "org/x"}}}}),
+        json!({"type": "compaction", "id": "h1", "status": {"type": "completed",
+            "counts": {"previous_messages": 2, "current_messages": 1,
+                "previous_tokens": 20, "current_tokens": 10}}}),
+    ];
+    for (name, before, after, hides) in [
+        (
+            "Claude Code's call",
+            vec![],
+            vec![call("t1"), said.clone()],
+            true,
+        ),
+        ("rho's call", vec![call("t1")], vec![said], false),
+    ] {
+        let mut session = Session::new(SessionId::from("s1"));
+        session.attached(attach_response(JobState::Idle, 0));
+        let claude = json!({"type": "engine", "engine": "claude-cli", "capabilities": []});
+        for event in [&before[..], &handoff[..], &[claude], &after[..]].concat() {
+            session.apply(update(event));
+        }
+        let Switch::Ask(ask) = session.switch_to(ModelRef::new("b", "x")) else {
+            panic!("{name}: a switch back to rho asks");
+        };
+        assert_eq!(ask.hides_tools(), hides, "{name}");
     }
 }
 

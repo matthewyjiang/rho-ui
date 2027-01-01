@@ -35,6 +35,7 @@ pub struct HandoffAsk {
     pub(super) from: ModelRef,
     pub(super) to: ModelRef,
     pub(super) after_turn: bool,
+    pub(super) hides_tools: bool,
 }
 
 impl HandoffAsk {
@@ -52,6 +53,12 @@ impl HandoffAsk {
     /// Whether a turn is under way, so the handoff starts when it ends.
     pub fn after_turn(&self) -> bool {
         self.after_turn
+    }
+
+    /// Whether the chat shows tool calls that it won't after the switch: rho
+    /// keeps an agent's prompts and replies, and not its calls.
+    pub fn hides_tools(&self) -> bool {
+        self.hides_tools
     }
 
     /// The change to send, now that the person said yes.
@@ -79,10 +86,11 @@ impl ModelChange {
 
 impl Session {
     /// What switching this session to `model` takes. It asks when the
-    /// switch hands off: the session runs on rho's loop, `model` is
-    /// another model, and a turn is under way or a prompt or reply came
-    /// since the session's last handoff. Claude Code and Antigravity keep
-    /// their own conversation when their model changes, and a session with
+    /// switch hands off: the session runs on rho's loop or `model` on
+    /// another runtime than the session, `model` is another model, and a
+    /// turn is under way or a prompt or reply came since the session's last
+    /// handoff. Claude Code and Antigravity keep their own conversation when
+    /// it changes to another model of theirs, and a session with
     /// nothing said, or only a handoff since, has nothing to summarize.
     /// The daemon hands off only when a reply follows; asking after a
     /// prompt that never got one is the one time this asks for nothing.
@@ -92,13 +100,18 @@ impl Session {
         };
         let after_turn = self.state().is_busy();
         let hands_off = *from != model
-            && self.engine().external().is_none()
+            // An agent's own models all have its provider.
+            && (self.engine().external().is_none() || from.provider() != model.provider())
             && (after_turn || self.said_since_handoff());
         if hands_off {
             Switch::Ask(HandoffAsk {
                 from: from.clone(),
                 to: model,
                 after_turn,
+                hides_tools: self.engine().external().is_some()
+                    && self
+                        .since_handoff()
+                        .any(|entry| matches!(entry, Entry::Tool(_))),
             })
         } else {
             Switch::Go(ModelChange(model))
@@ -108,26 +121,28 @@ impl Session {
     /// Whether a prompt or any of a reply came after the latest handoff
     /// that finished, or at all without one.
     fn said_since_handoff(&self) -> bool {
-        self.entries()
-            .iter()
-            .rev()
-            .take_while(|entry| {
-                !matches!(
-                    entry,
-                    Entry::Handoff(handoff) if matches!(handoff.state, HandoffState::Done(_))
-                )
-            })
-            .any(|entry| match entry {
-                Entry::User(_)
-                | Entry::Agent(_)
-                | Entry::Thought(_)
-                | Entry::Tool(_)
-                | Entry::Wake(_) => true,
-                Entry::Notice(_)
-                | Entry::Compaction(_)
-                | Entry::Handoff(_)
-                | Entry::Surface(_)
-                | Entry::Child(_) => false,
-            })
+        self.since_handoff().any(|entry| match entry {
+            Entry::User(_)
+            | Entry::Agent(_)
+            | Entry::Thought(_)
+            | Entry::Tool(_)
+            | Entry::Wake(_) => true,
+            Entry::Notice(_)
+            | Entry::Compaction(_)
+            | Entry::Handoff(_)
+            | Entry::Surface(_)
+            | Entry::Child(_) => false,
+        })
+    }
+
+    /// What came after the latest handoff that finished, or all of it
+    /// without one, newest first.
+    fn since_handoff(&self) -> impl Iterator<Item = &Entry> {
+        self.entries().iter().rev().take_while(|entry| {
+            !matches!(
+                entry,
+                Entry::Handoff(handoff) if matches!(handoff.state, HandoffState::Done(_))
+            )
+        })
     }
 }

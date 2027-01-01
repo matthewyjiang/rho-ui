@@ -71,6 +71,10 @@ pub enum RuntimeMethods {
     /// `lead` agent there too, and `rho/agents/list` lists where, unless
     /// [`FakeDaemon::keep_leads_on_rho`].
     ClaudeDelegates,
+    /// As rho 3.43: as [`Self::ClaudeDelegates`], a lead that switches
+    /// runtime stays a lead, and a session on Claude Code can switch to
+    /// rho's loop.
+    SwitchesLeads,
     /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
     /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
     BeforeSwitch,
@@ -84,17 +88,29 @@ pub enum RuntimeMethods {
 impl RuntimeMethods {
     /// Adds the features the daemon names for how it runs its runtimes.
     pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
-        if self == Self::ClaudeDelegates {
+        if self.claude_delegates() {
             features.insert(DaemonFeature::AgentRuntimes);
+        }
+        if self == Self::SwitchesLeads {
+            features.insert(DaemonFeature::SwitchKeepsAgent);
         }
     }
 
     /// Whether a session `engine` runs can do `capability`, which
     /// [`unavailable`] says it can't, on this daemon.
     fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
-        self == Self::ClaudeDelegates
-            && engine == AgentRuntime::ClaudeCli
-            && capability == SessionCapability::Delegation
+        engine == AgentRuntime::ClaudeCli
+            && match capability {
+                SessionCapability::Delegation => self.claude_delegates(),
+                SessionCapability::SwitchRuntime => self == Self::SwitchesLeads,
+                _ => false,
+            }
+    }
+
+    /// Whether a session on Claude Code can start sessions, and rho's
+    /// `lead` agent runs there.
+    pub(super) fn claude_delegates(self) -> bool {
+        matches!(self, Self::ClaudeDelegates | Self::SwitchesLeads)
     }
 }
 
@@ -613,7 +629,7 @@ pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> Op
     let mut capabilities = capabilities(engine);
     match runtimes {
         RuntimeMethods::Listed => {}
-        RuntimeMethods::ClaudeDelegates => {
+        RuntimeMethods::ClaudeDelegates | RuntimeMethods::SwitchesLeads => {
             for status in &mut capabilities {
                 if runtimes.adds(engine, status.capability) {
                     status.unavailable = None;
@@ -946,10 +962,10 @@ impl FakeSession {
     }
 
     /// Runs the session on `engine`: an agent's runtime runs it as its
-    /// built-in agent, on the runtime's default model.
+    /// built-in agent, or still as a lead, on the runtime's default model.
     pub(super) fn run_on(&mut self, engine: AgentRuntime) {
         self.settings.engine = engine;
-        if let Some(agent) = built_in_agent(engine) {
+        if let Some(agent) = built_in_agent(engine).filter(|_| self.agent != LEAD_AGENT) {
             agent.clone_into(&mut self.agent);
         }
         if let Some(model) = opening_model(engine) {

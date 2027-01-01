@@ -581,6 +581,7 @@ impl SessionSettings {
             RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => false,
         };
         let wanted = self.open
+            && own == Runtime::Rho
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
             && self.runtimes_task.is_none()
@@ -647,7 +648,7 @@ impl SessionSettings {
 
     /// Says which agent the session runs as, which names the panel's tab
     /// for its own model, a lead's "Lead session", and keeps a lead's list
-    /// off other runtimes.
+    /// to the runtimes a lead runs on.
     pub(crate) fn set_agent(
         &mut self,
         agent: Option<&str>,
@@ -657,7 +658,7 @@ impl SessionSettings {
         let kind = agent.map_or(Kind::Session, Kind::of);
         if self.kind != kind {
             self.kind = kind;
-            // An open lead switches to no other runtime.
+            // An open lead's list differs from a session's.
             self.show_catalog(window, cx);
             self.ask_models(window, cx);
         }
@@ -734,8 +735,14 @@ impl SessionSettings {
             ""
         };
         let title = format!("Switch to {to}?");
+        let hidden = if ask.hides_tools() {
+            let agent = self.runtime().name();
+            format!(" {agent}'s tool calls no longer show in the chat.")
+        } else {
+            String::new()
+        };
         let description =
-            format!("{when}{from} summarizes the conversation so far, and {picks_up}.");
+            format!("{when}{from} summarizes the conversation so far, and {picks_up}.{hidden}");
         let weak = cx.entity().downgrade();
         Confirmation {
             icon: Lucide::ArrowRightLeft,
@@ -1035,12 +1042,12 @@ impl SessionSettings {
 
     /// What the picker does with a runtime other than the session's: a
     /// draft's opens again on it; an open session switches to it where its
-    /// engine can, but a lead, which would be one no longer.
+    /// engine can, but a lead only where it stays one.
     fn others(&self, cx: &App) -> Others {
         let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
         match self.scope {
             Scope::Draft | Scope::Lead => Others::Reopen,
-            Scope::Session if self.kind == Kind::Lead => {
+            Scope::Session if self.kind == Kind::Lead && !self.switches_as_lead() => {
                 Others::Fixed(match (self.runtime(), self.leads_run_on(cx)) {
                     (Runtime::Rho, LeadsRunOn::Rho) => Fixed::Lead,
                     _ => Fixed::NewSessionsOnly,
@@ -1052,6 +1059,12 @@ impl SessionSettings {
             }),
             Scope::Session => Others::Fixed(Fixed::NewSessionsOnly),
         }
+    }
+
+    /// Whether an open lead can switch runtime, and is a lead still.
+    fn switches_as_lead(&self) -> bool {
+        self.daemon.info().switch_keeps_agent()
+            && self.engine.unavailable(Capability::SwitchRuntime).is_none()
     }
 
     /// What the picker lists, from the options shown; `None` before they
@@ -1090,6 +1103,11 @@ impl SessionSettings {
         };
         let runtimes = match (self.scope, &target) {
             (Scope::Lead, Target::Session) => self.for_a_lead(runtimes, cx),
+            (Scope::Session, Target::Session)
+                if self.kind == Kind::Lead && self.switches_as_lead() =>
+            {
+                self.for_a_lead(runtimes, cx)
+            }
             _ => runtimes,
         };
         let runtimes = self.offered(runtimes, &target, cx);
@@ -1115,20 +1133,21 @@ impl SessionSettings {
         })
     }
 
-    /// Of `runtimes`, those a new lead can run on: rho's loop, and Claude
-    /// Code where the daemon says so. With rho's loop alone, its models need
-    /// no heading.
-    fn for_a_lead(&self, runtimes: Listing, cx: &App) -> Listing {
-        match (self.leads_run_on(cx), runtimes) {
-            (LeadsRunOn::Rho, _) => Listing::None,
-            (LeadsRunOn::Unread, _) => Listing::Loading,
-            (LeadsRunOn::ClaudeCode, Listing::Listed(mut runtimes)) => {
-                (runtimes.listed)
-                    .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
-                Listing::Listed(runtimes)
+    /// The lead definition limits where a lead can start, not its way
+    /// back to Rho from Claude Code.
+    fn for_a_lead(&self, mut runtimes: Listing, cx: &App) -> Listing {
+        if !matches!(self.scope, Scope::Session) || self.runtime() != Runtime::ClaudeCode {
+            match self.leads_run_on(cx) {
+                LeadsRunOn::Rho => return Listing::None,
+                LeadsRunOn::Unread => return Listing::Loading,
+                LeadsRunOn::ClaudeCode => {}
             }
-            (LeadsRunOn::ClaudeCode, runtimes) => runtimes,
         }
+        if let Listing::Listed(runtimes) = &mut runtimes {
+            (runtimes.listed)
+                .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
+        }
+        runtimes
     }
 
     /// Of `runtimes`, those the list offers `target`: all but an experimental
