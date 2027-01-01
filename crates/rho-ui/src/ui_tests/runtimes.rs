@@ -74,6 +74,20 @@ fn a_picker_opened_during_a_list_shows_what_changed_since() {
         .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
     assert_eq!(ui.fake().path_refreshes(), 0);
     ui.click("config-panel");
+    // A model refresh can finish before the draft's first list. It must
+    // not replace the picker open with a passive read.
+    ui.act(|window, cx| window.input("no-such-model", cx));
+    ui.wait_until("no match", |window, _, _| {
+        is_usable(window, "model-refresh")
+    });
+    ui.click("model-refresh");
+    ui.wait_until("refreshed", |window, _, _| {
+        is_visible(window, "model-refresh-note")
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
     ui.wait_until("the known models", |window, _, _| {
         is_usable(window, "model-fake/large")
     });
