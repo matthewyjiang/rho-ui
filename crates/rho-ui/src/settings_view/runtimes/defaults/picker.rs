@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, px, rems, AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Window,
+    Pixels, RenderOnce, SharedString, Styled as _, Window,
 };
 
 #[derive(Clone, PartialEq, IntoElement)]
@@ -92,7 +92,7 @@ pub(super) fn field(
         let room = popup_room(window).height.min(rem * 20.);
         let search = items
             .iter()
-            .fold(px(0.), |h, _| h + LIST_ROW.to_pixels(rem))
+            .fold(Pixels::ZERO, |h, _| h + LIST_ROW.to_pixels(rem))
             > room;
         let editor = editor.clone();
         let picker = window.use_keyed_state(
@@ -126,7 +126,12 @@ pub(super) fn field(
             state.update(cx, |state, cx| state.set_selected_value(value, window, cx));
         }
         // Kit's text_sm, input insets + border, one gap and its xsmall check.
-        let inset = (options.size().input_px() + px(1.)) * 2.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Kit Select insets the label by border_1 at every scale"
+        )]
+        const BORDER: Pixels = px(1.);
+        let inset = (options.size().input_px() + BORDER) * 2.
             + space::PART.to_pixels(rem)
             + rems(0.75).to_pixels(rem);
         let min = rem * CONTROL_REMS;

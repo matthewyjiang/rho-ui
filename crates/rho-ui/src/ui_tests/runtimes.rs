@@ -652,6 +652,8 @@ fn a_session_shows_its_runtimes_mark() {
     });
 }
 
+/// A second edit must use the first write's revision without losing the
+/// other choice, even when resetting the model to the program's default.
 #[test]
 fn runtime_defaults_edit_one_choice_and_keep_the_others() {
     use rho_ui_core::ConfigTable;
@@ -678,5 +680,14 @@ fn runtime_defaults_edit_one_choice_and_keep_the_others() {
     ui.wait_for_daemon("the platform saved with the model", |fake| {
         fake.config_table_entry(table, "devin")
             == Some(json!({"model":model,"options":{"platform":"macos"}}))
+    });
+    ui.wait_until("the saved platform", |window, _, _| {
+        is_visible(window, "runtime-default-model")
+    });
+    ui.click("runtime-default-model");
+    ui.settle();
+    click_label(&mut ui, "Default · devin-2-5");
+    ui.wait_for_daemon("only the platform remains", |fake| {
+        fake.config_table_entry(table, "devin") == Some(json!({"options":{"platform":"macos"}}))
     });
 }

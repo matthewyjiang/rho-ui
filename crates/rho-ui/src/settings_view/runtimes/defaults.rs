@@ -166,7 +166,7 @@ impl Editor {
             let vendor = models.iter().find(|choice| choice.model() == default);
             let alias = vendor
                 .filter(|choice| choice.label() == "Default")
-                .map(|choice| choice.model());
+                .map(rho_ui_core::ModelChoice::model);
             let mut items = vec![Choice::default_for(
                 Pick::Model(None),
                 vendor.map(rho_ui_core::ModelChoice::label),
@@ -184,7 +184,7 @@ impl Editor {
                 editor,
                 name,
                 "Model",
-                Pick::Model(saved.cloned()),
+                &Pick::Model(saved.cloned()),
                 items,
             ));
         } else if let Some(saved) = read.model() {
@@ -207,7 +207,7 @@ impl Editor {
                 editor,
                 name,
                 &option.name,
-                pick(read.options().get(&option.id).cloned()),
+                &pick(read.options().get(&option.id).cloned()),
                 items,
             ));
         }
@@ -253,11 +253,11 @@ fn row(
     editor: &Entity<Editor>,
     name: &str,
     label: &str,
-    saved: Pick,
+    saved: &Pick,
     items: Vec<Choice>,
 ) -> SettingItem {
-    let selected = items.iter().position(|item| item.pick == saved);
-    let stale = match &saved {
+    let selected = items.iter().position(|item| &item.pick == saved);
+    let stale = match saved {
         Pick::Model(Some(model)) => Some(model.model()),
         Pick::Option(_, Some(value)) => Some(value.as_str()),
         _ => None,
