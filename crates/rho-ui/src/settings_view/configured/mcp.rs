@@ -1,4 +1,4 @@
-//! The MCP servers group of MCP & hooks: a row per server, saying how a
+//! The MCP servers group of Tools: a row per server, saying how a
 //! session reaches it and how it stands, with a switch that turns a
 //! server of `config.toml` on or off and a menu that tests it ([`tested`])
 //! and removes it (asked first). A plugin's server is the plugin's to turn off, so its row has

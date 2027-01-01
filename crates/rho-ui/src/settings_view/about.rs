@@ -12,7 +12,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     setting::{RenderOptions, SettingField, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, rems, AnyElement, App, Entity, IntoElement as _,
@@ -41,6 +41,26 @@ struct DaemonButton {
     action: DaemonAction,
 }
 
+fn app_section(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> Section {
+    let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
+    let updates_item = updates_item(updates, machines, cx);
+    Section::named("About")
+        .about("Rho UI")
+        .items([version, updates_item].into_iter().chain([
+            SettingItem::new(
+                "Source",
+                SettingField::render(|options, _, _| {
+                    Button::new("about-source")
+                        .link()
+                        .with_size(options.size())
+                        .label(SOURCE.trim_start_matches("https://"))
+                        .on_click(|_, _, cx| cx.open_url(SOURCE))
+                }),
+            ),
+            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+        ]))
+}
+
 /// The About page: rho-ui, with how `updates` are doing under its
 /// version, then a row for each of `machines`, with an install of rho
 /// `installs` offers under it.
@@ -51,22 +71,20 @@ pub(super) fn about_page(
     cx: &App,
 ) -> Destination {
     let machines_read = machines.read(cx);
-    let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
-    let updates_item = updates_item(updates, machines, cx);
-    let app = Section::named("Rho UI").items([version, updates_item].into_iter().chain([
-        SettingItem::new(
-            "Source",
-            SettingField::render(|options, _, _| {
-                Button::new("about-source")
-                    .link()
-                    .with_size(options.size())
-                    .label(SOURCE.trim_start_matches("https://"))
-                    .on_click(|_, _, cx| cx.open_url(SOURCE))
-            }),
-        ),
-        SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-    ]));
+    let app = app_section(updates, machines, cx);
+    let show_warning = !cx.global::<Settings>().warn_other_builds
+        || machines_read.iter().any(|machine| {
+            matches!(
+                machines_read.status(&machine.id),
+                Some(MachineStatus::Ready {
+                    fit: Fit::Unordered,
+                    ..
+                })
+            )
+        });
     let rho = Section::named("Rho")
+        .icon(crate::brand::mark())
+        .about("About")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
@@ -134,10 +152,8 @@ pub(super) fn about_page(
             };
             std::iter::once(item).chain(install_item(installs, id, &label, cx))
         }))
-        .item(warn_item());
-    Destination::new("About", IconName::Info)
-        .group(app)
-        .group(rho)
+        .items(show_warning.then(warn_item));
+    Destination::new().group(app).group(rho)
 }
 
 /// An install of rho that `machine`, labelled `label`, needs, on a row of
@@ -202,6 +218,7 @@ fn warn_item() -> SettingItem {
             },
         ),
     )
+    .keywords(["warn_other_builds"])
 }
 
 /// What a machine's row shows at its end.

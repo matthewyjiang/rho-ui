@@ -192,7 +192,7 @@ fn an_older_rho_reads_prs_and_does_nothing_to_them() {
     shots(&mut ui, "pr-narrow");
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Source control");
+    open_settings_page(&mut ui, "Git");
     ui.act(|window, _| {
         assert!(!is_visible(window, "source-control-github.com"));
         assert!(!is_visible(window, "source-control-refresh"));
@@ -283,7 +283,7 @@ fn source_control_lists_every_forge() {
         Projects::default(),
     );
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Source control");
+    open_settings_page(&mut ui, "Git");
     // Tall enough to draw every forge.
     scale_window(&mut ui, 100, (1024., 1500.));
     let account = "source-control-github.com-account-0";

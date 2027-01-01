@@ -4,7 +4,7 @@ title: Sync settings
 
 Sync settings keeps Rho's settings the same on several machines: change one for all of them, and each follows. It is a preview, and needs [Rho 3.33](./versions) on every machine that takes part.
 
-Switch it on under [**Settings → Experimental**](./settings#experimental), then choose **Set up…**. To copy settings from one machine to another once instead, see [Copying settings](./machines#copying-settings).
+Switch it on under [**Settings → General → Experimental**](./settings#experimental), then choose **Set up…**. **Machines → Advanced → Sync settings…** takes you to the same place. For a one-time transfer, use [Copy settings…](./machines#copying-settings) instead.
 
 ## Setting it up
 
@@ -15,13 +15,13 @@ Rho UI compares the machines you tick. Settings that match are synced from then 
 
 ## What syncs
 
-Everything on the **Rho** page of Settings, but for what belongs to one machine, such as its shell. Sign-ins, API keys, MCP servers, hooks, skills, prompts and global instructions don't sync.
+Choose **All machines** in Settings to see only shared settings. Each machine keeps its own shell and [agent budget](./child-session-settings#the-agent-budget). Sign-ins, API keys, MCP servers, hooks, skills, prompts and global instructions don't sync.
 
 Machines pass changes on to each other directly, so they must be [linked](./linked-machines). A change waits for a machine that is asleep. Rho UI doesn't have to be running.
 
 ## Changing a setting
 
-While machines sync, the **Rho** page of Settings opens on **All machines**, where a change is for all of them. On the page of one machine, a change is an **override**: that machine keeps it, whatever changes for the others, until you remove it.
+A change under **All machines** applies to every machine taking part. Changing a shared setting with one machine selected creates an **override**: that machine keeps it, whatever changes for the others, until you remove it.
 
 When a setting was changed on two machines that couldn't reach each other, that is a **conflict**. Each keeps what it has until you pick a value.
 

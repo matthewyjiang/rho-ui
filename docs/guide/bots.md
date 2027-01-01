@@ -14,7 +14,7 @@ A reaction starts a turn just like a typed answer, even if the bot says nothing 
 
 When you reply, the bot gets the quoted text even if Rho has since summarized the conversation. You can quote your own messages too.
 
-One machine can keep several bots. Each has its own Rho chat and memory. Discord is optional. Even when two bots answer in the same channel, each has its own conversation there, account permissions and folders it can read. Deleting one bot leaves the others alone.
+**Settings → Bots** lists the selected machine's bots first, then those on other machines. One machine can keep several bots. Each has its own Rho chat and memory. Discord is optional. Even when two bots answer in the same channel, each has its own conversation there, account permissions and folders it can read. Deleting one bot leaves the others alone.
 
 A bot’s look is shared by the machines that show it in Rho UI. Older versions of Rho UI show one of the six original faces instead.
 

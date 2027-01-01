@@ -2,7 +2,7 @@
 title: Providers and sign-in
 ---
 
-Sign-ins belong to each machine's Rho, and reach its sessions at once.
+Sign in under **Settings → Models → Providers**. Sign-ins belong to that machine's Rho and reach its sessions at once.
 
 - **Keys from the environment**, such as `ANTHROPIC_API_KEY`, count as signed in but can't be changed or signed out in Rho UI.
 - **Account logins on a remote machine** use a device code, for any browser, where the provider offers one.
@@ -28,8 +28,8 @@ Account numbers distinguish accounts within one reading. The same number can ref
 
 ## Model lists
 
-Model lists are fetched when you sign in, so a model released later doesn't show until you refresh them, from **Models** in Settings or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
+Rho fetches models at sign-in. For newer models, refresh under **Settings → Models → Shown models** or from an empty search result. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
 
 ## The credential store
 
-Rho keeps sign-ins in the OS keyring or in a file in Rho's home, and Settings can switch between them. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice.
+Under **Models → Providers**, choose the OS keyring or a file in Rho's home for sign-ins. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice.

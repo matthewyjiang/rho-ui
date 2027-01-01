@@ -5,15 +5,15 @@ title: Settings
 Rho UI keeps two kinds of settings:
 
 - **Its own**, such as theme, scale, fonts and machines, in a file on this computer (see [Where things are kept](./files)). They apply before any daemon answers. If the file can't be written, Rho UI says why, and changes last only until it closes. A file it can't read is never written over.
-- **Rho's**, in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own forges, sign-ins, worktrees and Rho config. They all show the same machine, at first that of the session on screen.
+- **Rho's**, in each machine's `~/.rho/config.toml`. The machine you choose in Settings stays selected across pages. With [Sync settings](./sync-settings), **All machines** shows only shared settings. Choose a machine to manage its sign-ins, worktrees and other machine-specific settings.
 
 <a id="rho"></a>
 
 ## Rho's settings
 
-Rho's own settings on each machine. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
+Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
 
-While both compaction percentages are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. Reset both to go back.
+When both percentages under **Advanced → Compaction** are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. Reset both to go back.
 
 A model setting lists the models that machine's Rho can run with its sign-ins, following each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 
@@ -29,7 +29,7 @@ A channel's **Lead** is the one session the bot can hand work to. It has to be o
 
 ## Experimental
 
-**Settings → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
+**Settings → General → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
 
 ## More settings
 

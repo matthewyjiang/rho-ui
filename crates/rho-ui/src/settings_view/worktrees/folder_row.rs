@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     checkbox::Checkbox,
     h_flex,
     setting::{RenderOptions, SettingItem},
@@ -219,7 +219,7 @@ impl FolderRow {
         let delete = self.controls.map(|controls| {
             let (view, name) = (view.clone(), self.name.clone());
             Button::new(id("delete"))
-                .ghost()
+                .outline()
                 .with_size(options.size())
                 .flex_shrink_0()
                 .label("Delete…")

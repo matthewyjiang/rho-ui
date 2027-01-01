@@ -16,7 +16,7 @@ use std::path::Path;
 
 use crate::settings_view::Section;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     setting::{RenderOptions, SettingItem},
     Disableable as _, Sizable as _,
@@ -79,11 +79,7 @@ impl HooksPage<'_> {
     }
 }
 
-/// The events, in the order a session meets them, each with how a group
-/// of its hooks is headed. Settings' page list ([`super::super::PAGES_REMS`]
-/// wide) names each group by its heading on one line: at the default UI
-/// scale the headless shots fit "Before a tool runs" (18 characters) and
-/// cut "Workflow step starts" (20).
+/// Section headings in the order a session encounters the events.
 const EVENTS: [(HookEvent, &str); 14] = [
     (HookEvent::SessionStarted, "Session starts"),
     (HookEvent::BeforeToolUse, "Before a tool runs"),
@@ -226,7 +222,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
             ))
             .child(
                 Button::new("hooks-file-edit")
-                    .ghost()
+                    .outline()
                     .with_size(options.size())
                     .label("Edit file…")
                     .disabled(held)

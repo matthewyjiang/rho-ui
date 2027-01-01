@@ -180,7 +180,7 @@ impl Pairing {
         let close = || {
             let view = view.clone();
             Button::new(SharedString::from(format!("pairing-close-{machine}")))
-                .ghost()
+                .outline()
                 .small()
                 .label("Close")
                 .on_click(move |_, _, cx| {

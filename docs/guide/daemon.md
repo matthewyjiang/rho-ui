@@ -2,7 +2,7 @@
 title: The daemon
 ---
 
-**Settings → About** shows each machine's daemon, with **Restart…** and **Stop…**.
+**Settings → General → About** shows each machine's daemon, with **Restart…** and **Stop…**.
 
 - **Restart cuts running turns short.** They carry on afterwards, but background processes stop.
 - **Stop sticks, unless Rho's service is on.** Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts. On a machine where you set up a bridge, paired a device or linked another machine, Rho's service starts it again within a minute, and Rho UI reconnects then: run `rho daemon service off` there first.
@@ -11,4 +11,4 @@ title: The daemon
 - **A daemon newer than Rho UI** refuses to connect too, and **Updates** says to update Rho UI.
 - **A newer Rho needs nothing from you.** Rho UI works with every later Rho 3, and leaves out only what it doesn't know yet. If it ever can't read something, the error there says to update Rho UI.
 - **An older Rho than Rho UI needs** still connects, but some things won't work there. **Updates** lists it once an update is out, or with **Restart…** when a new enough Rho is installed and the daemon still runs the old one.
-- **A development build** of Rho or Rho UI, such as one built from source, may have the same version and still differ, so some requests may fail. The sidebar warns until you close the warning or turn off **Warn about development builds** in About.
+- **A development build** of Rho or Rho UI, such as one built from source, may have the same version and still differ, so some requests may fail. The sidebar warns until you close the warning or turn off **Warn about development builds** under **General → About**.

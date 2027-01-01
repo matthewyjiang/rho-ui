@@ -57,7 +57,7 @@ impl Wizard {
                 .when_some(auth.clone(), |row, auth| {
                     row.child(
                         Button::new("cp-sign-out")
-                            .ghost()
+                            .outline()
                             .with_size(o.size())
                             .label("Sign out")
                             .tooltip("Remove the saved key for this address, not the profile")
@@ -442,7 +442,7 @@ impl Form {
                 .gap_2()
                 .children(cancel.map(|label| {
                     Button::new("cp-cancel")
-                        .ghost()
+                        .outline()
                         .with_size(o.size())
                         .label(label)
                         .on_click(move |_, _, cx| skip.update(cx, |form, _| form.finish(None)))

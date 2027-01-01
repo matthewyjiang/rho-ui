@@ -5,7 +5,7 @@
 //! ([`add`]), edited and, once they confirm, deleted ([`delete`]) here; any
 //! other, and a linked one, is viewed ([`file`]).
 //!
-//! The machine and project shown are MCP & hooks', from the same read.
+//! The machine and project shown are the Tools tabs', from the same read.
 //!
 //! Its element IDs are `skill/{source}/{name}/{part}`, with a source's folder
 //! or plugin in it where it has one ([`ids`]).
@@ -16,7 +16,6 @@ mod file;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{button::Button, setting::SettingItem};
 use gpui_kit::{App, Context, Entity, Task, WeakEntity, Window};
 use rho_ui_core::{SkillAccess, SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus};
@@ -45,7 +44,7 @@ pub(super) struct SkillsFields {
 impl SettingsView {
     pub(super) fn skills_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Skills", Lucide::BookOpen);
+        let page = Destination::new();
         let head = match self.configured_head(page, view.clone(), cx) {
             Ok(head) => head,
             Err(page) => return *page,

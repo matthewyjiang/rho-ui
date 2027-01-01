@@ -74,10 +74,7 @@ pub(super) fn open_bots(
     };
     let mut ui = Harness::open_on(name, local.target(), None, machines, state);
     open_settings(&mut ui);
-    ui.wait_until("the page", |window, _, _| {
-        !window.find_all_by_label("Bot").is_empty()
-    });
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui
 }
 
@@ -208,10 +205,10 @@ fn a_bot_is_added_on_the_machine_chosen() {
     let mut ui = open_bots("bot-where", &local, &others, StateDb::in_memory());
     ui.wait_until("the button", |window, _, _| is_usable(window, "bot-add"));
     ui.click("bot-add");
-    ui.wait_for_label("machine-picker-machine", "Machine: workstation");
-    ui.click("machine-picker-machine");
+    ui.wait_for_label("bot-machine", "Machine: workstation");
+    ui.click("bot-machine");
     click_menu_item(&mut ui, "node0");
-    ui.wait_for_label("machine-picker-machine", "Machine: node0");
+    ui.wait_for_label("bot-machine", "Machine: node0");
     ui.click("bot-name");
     ui.act(|window, cx| window.input("helper", cx));
     ui.click("bot-add-ok");

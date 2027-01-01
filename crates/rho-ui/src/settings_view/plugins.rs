@@ -6,7 +6,7 @@
 //! install, or removes the plugin once the user confirms. Add plugin…
 //! installs one ([`add`]); Update all fetches every git install again.
 //!
-//! The page shows the machine and project MCP & hooks shows, from the same
+//! The page shows the machine and project Tools shows, from the same
 //! read, which every change reads again, as a plugin's MCP servers change
 //! with it. Changes apply to sessions opened afterwards.
 
@@ -93,7 +93,7 @@ fn failed(change: Change) -> &'static str {
 impl SettingsView {
     pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Plugins", Lucide::Puzzle);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
@@ -540,6 +540,7 @@ fn row_controls(
                 .ghost()
                 .with_size(options.size())
                 .icon(Lucide::Ellipsis)
+                .mr(-crate::settings_view::controls::DOTS_INSET)
                 .accessibility_label(format!("{name} actions"))
                 .tooltip("More actions")
                 .disabled(still)

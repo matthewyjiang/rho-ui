@@ -28,6 +28,8 @@ pub(super) fn theme_item(cx: &App) -> SettingItem {
     SettingItem::render(controls)
         .keywords([
             "theme",
+            "dark_theme",
+            "light_theme",
             "mode",
             "dark",
             "light",

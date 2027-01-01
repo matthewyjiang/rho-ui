@@ -9,7 +9,7 @@ fn open(name: &'static str, rig: &Rig) -> Harness {
     let folder = rig.here.panels.clone();
     ui.cx.update(|cx| panels::keep_in(folder, cx));
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Panels");
+    search_settings(&mut ui, "Panels");
     ui
 }
 

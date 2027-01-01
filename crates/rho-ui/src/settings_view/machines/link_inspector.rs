@@ -309,7 +309,7 @@ impl SettingsView {
                     .child(div().min_w_0().truncate().child(words))
                     .child(
                         Button::new(SharedString::from(format!("link-started-show-{from}")))
-                            .ghost()
+                            .outline()
                             .small()
                             .label("Show")
                             .on_click(move |_, window, cx| {

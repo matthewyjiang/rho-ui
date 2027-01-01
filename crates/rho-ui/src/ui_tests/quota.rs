@@ -58,7 +58,7 @@ fn only_the_visible_monitor_can_refresh() {
     );
     open_settings(&mut ui);
     assert_eq!(ui.fake().limits_reads(), []);
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
     ui.wait_until("cold quota", |w, _, _| is_usable(w, REFRESH));
     ui.fake().release(Answers::AuthLists);
     ui.wait_until("sign-ins resolve independently", |w, _, _| {
@@ -111,9 +111,7 @@ fn only_the_visible_monitor_can_refresh() {
     ui.fake().answer_limits(Vec::new());
     ui.click(REFRESH);
     ui.wait_until("withdrawn", |w, _, _| {
-        !is_visible(w, REFRESH)
-            && !is_visible(w, FIRST)
-            && is_visible(w, "providers-refresh-models")
+        !is_visible(w, REFRESH) && !is_visible(w, FIRST) && is_visible(w, "providers-add")
     });
 }
 
@@ -149,7 +147,7 @@ fn machine_and_connection_changes_replace_the_quota() {
         },
     );
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
     ui.wait_until("local", |w, _, _| is_usable(w, REFRESH));
     ui.fake().hold(Answers::Limits);
     ui.click(REFRESH);

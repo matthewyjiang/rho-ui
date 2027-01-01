@@ -398,7 +398,7 @@ fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
 
     ui.click("settings-back");
     ui.settle();
-    open_settings_page(&mut ui, "Notifications");
+    open_settings_page(&mut ui, "General");
     ui.settle();
     shots(&mut ui, "notifications");
     ui.click("settings-back");
@@ -414,7 +414,9 @@ fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
 
     ui.click("settings-back");
     ui.settle();
-    open_settings_page(&mut ui, "Plugins");
+    open_settings_page(&mut ui, "Tools");
+    ui.click("settings-tabs");
+    click_menu_item(&mut ui, "Plugins");
     ui.settle();
     ui.act(|window, _| {
         for id in [
@@ -459,6 +461,8 @@ fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
     ui.click("settings-back");
     ui.settle();
     open_settings_page(&mut ui, "Agents");
+    ui.click("settings-tabs");
+    click_menu_item(&mut ui, "Your agents");
     // The page has its project once its machine is connected.
     ui.wait_until("the page's project", |window, _, _| {
         is_visible(window, "configured-project")
@@ -467,7 +471,7 @@ fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
     ui.act(|window, _| {
         let machine = window.find("machine-picker-machine").bounds();
         let project = window.find("configured-project").bounds();
-        assert!(machine.right() <= project.left(), "{machine:?} {project:?}");
+        assert!(machine.bottom() <= project.top(), "{machine:?} {project:?}");
         assert!(is_in_settings(window, "configured-project"));
     });
     shots(&mut ui, "agents");
@@ -488,7 +492,8 @@ fn a_settings_page_keeps_its_tools_on_its_titles_line() {
         size(px(1200.), px(800.)),
         StateDb::in_memory(),
     );
-    open_settings_page(&mut ui, "Plugins");
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Plugins");
     ui.wait_until("the plugins", |window, _, _| {
         is_visible(window, "plugins-update-all")
     });
@@ -497,7 +502,6 @@ fn a_settings_page_keeps_its_tools_on_its_titles_line() {
         shots(&mut ui, &format!("plugins-{width}"));
         ui.act(|window, _| {
             let line = [
-                "machine-picker-machine",
                 "configured-project",
                 "configured-refresh",
                 "plugins-update-all",

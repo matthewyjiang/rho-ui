@@ -37,8 +37,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, navigation::add_button, nothing, outdated_item, status_mark,
-    unreachable_section, value, Mark, SettingsView, Tone,
+    described, navigation::add_button, nothing, outdated_item, status_mark, unreachable_section,
+    value, Mark, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -106,25 +106,36 @@ impl SettingsView {
     /// configured and installed forges, followed by the other built-ins.
     pub(super) fn source_control_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
-        let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let page = Destination::new("Source control", Lucide::GitBranch);
-        let scope = machine_picker(machines, &machine, view);
+        let page = Destination::new();
         if let Some(status) = unreachable_section(machines, &machine) {
-            return page.tools(scope).group(status);
+            return page.group(status);
         }
         let forges = self.source_control.forges.read(cx);
+        // Config diagnostics arrive independently of the forge listing.
+        let entries = forges.entries(&machine);
+        let problem = match forges.loads(&machine, cx) {
+            Some(Err(why)) => {
+                let why = format!("{why}\nRho uses no change to it until it loads.");
+                Some(config_item("Doesn't load", why.into()))
+            }
+            _ => entries
+                .err()
+                .map(|why| config_item("Can't be read", why.clone())),
+        };
+        let page = page.groups(problem.map(|item| Section::new().item(item)));
+        let entries = entries.unwrap_or_default();
         if forges.too_old(&machine, cx) {
             let on = pull_requests::on(&machine);
             let text = format!("Update Rho on {on} to see its forges here.");
             let item = outdated_item("source-control-too-old", text, &machine);
-            return page.tools(scope).group(Section::new().item(item));
+            return page.group(Section::new().item(item));
         }
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
         let refresh = refresh_button(&self.source_control.forges, &machine);
-        let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
+        let page = page.tools(move |_, cx| h_flex().child(refresh(cx)));
         let target = self.forge_target(&machine, cx);
         let page = page.action(
             &["Add forge", "Add a forge", "adapter", "GitHub Enterprise"],
@@ -140,21 +151,6 @@ impl SettingsView {
                 return page.group(status("Checking…".to_owned()).reading());
             }
         };
-        let (page, entries) = match forges.entries(&machine) {
-            Ok(entries) => (page, entries),
-            Err(why) => {
-                let item = config_item("Can't be read", why.clone());
-                (page.group(Section::new().item(item)), &[][..])
-            }
-        };
-        let unloaded = forges
-            .loads(&machine, cx)
-            .and_then(Result::err)
-            .filter(|_| forges.entries(&machine).is_ok());
-        let page = page.groups(unloaded.map(|why| {
-            let why = format!("{why}\nRho uses no change to it until it loads.");
-            Section::new().item(config_item("Doesn't load", why.into()))
-        }));
         let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
         let none = none.then(|| Section::new().item(nothing("No forges")));
         // Those rho lists, then the entries it doesn't: one just added, or
@@ -203,7 +199,7 @@ impl SettingsView {
         let install =
             SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
         let rows = other.into_iter().map(|forge| other_forge(forge, &target));
-        page.group(Section::named("Other forges").item(install).items(rows))
+        page.group(Section::named("Not installed").item(install).items(rows))
     }
 
     /// Where the page's dialogs write.

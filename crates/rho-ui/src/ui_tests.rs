@@ -3933,7 +3933,7 @@ fn the_menu_bar_offers_only_what_works() {
     let settings = action_of("Rho", "Settings…");
     ui.cx.update(|cx| cx.dispatch_action(settings.as_ref()));
     ui.wait_until("the settings dialog", |window, _, _| {
-        is_visible(window, "setting-ui-font")
+        is_visible(window, "scroll-off")
     });
 }
 
@@ -3972,6 +3972,7 @@ fn settings_open_apply_and_close() {
     });
 
     check_settings_search(&mut ui);
+    search_settings(&mut ui, "");
     open_settings_page(&mut ui, "Appearance");
 
     ui.cx.update(|cx| {
@@ -3998,12 +3999,12 @@ fn settings_open_apply_and_close() {
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("light");
 
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.wait_until("the About page", |window, _, _| {
         is_visible(window, "about-source")
     });
     ui.shot("about");
-
+    open_settings_page(&mut ui, "General");
     ui.act(|window, cx| window.press("escape", cx));
     // Past the dialog's exit transition.
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -4012,33 +4013,72 @@ fn settings_open_apply_and_close() {
     });
 }
 
-/// The settings search finds every page by its own title.
+/// The bottom of the list used to hide several pages. A larger UI scale
+/// must leave both ends of the menu reachable without a wheel or swipe.
 #[test]
-fn the_settings_search_finds_each_page_by_its_title() {
+fn settings_navigation_fits_the_default_window() {
+    let mut ui = Harness::start("settings-fit", Script::default());
+    open_settings(&mut ui);
+    for scale in [100, 150] {
+        scale_window(&mut ui, scale, (1200., 800.));
+        ui.act(|window, _| {
+            let dialog = window.find("settings-view").bounds();
+            for name in ["General", "Advanced"] {
+                let row = window
+                    .find_all_by_label(name)
+                    .into_iter()
+                    .find(|row| {
+                        row.path().contains(&ElementId::from("sidebar-item")) && row.visible()
+                    })
+                    .expect("visible page")
+                    .bounds();
+                assert!(
+                    row.top() >= dialog.top()
+                        && row.bottom() <= dialog.bottom()
+                        && row.left() >= dialog.left()
+                        && row.right() <= dialog.right(),
+                    "{name} at {scale}%: {row:?} in {dialog:?}"
+                );
+            }
+        });
+        ui.shot(&scale.to_string());
+    }
+}
+
+/// Old names and raw keys still lead to their settings after the split.
+#[test]
+fn settings_search_finds_old_names_and_schema_keys() {
     let mut ui = Harness::start("settings-page-search", Script::default());
     open_settings(&mut ui);
-    for page in [
-        "Appearance",
-        "Notifications",
-        "Machines",
-        "About",
-        "Experimental",
-        "Rho",
-        "Providers",
-        "Source control",
-        "Worktrees",
-        "MCP & hooks",
-        "Plugins",
-        "Prompts",
-        "Agents",
+    for (query, page, id) in [
+        ("Notifications", "General", "needs_you"),
+        ("About", "General", "about-source"),
+        ("Experimental", "General", "experimental-devin"),
+        ("Panels", "General", "panels-add"),
+        ("MCP & hooks", "Hooks", "hooks-file-user"),
+        (
+            "behavior.agent_concurrency",
+            "Behavior",
+            "setting-behavior.agent_concurrency-no-cap",
+        ),
+        ("Rho", "Advanced", "setting-general.auto_compact"),
     ] {
-        ui.act(|window, cx| window.press("secondary-f", cx));
-        ui.act(|window, cx| {
-            window.press("secondary-a", cx);
-            window.input(&page.to_lowercase(), cx);
-        });
+        search_settings(&mut ui, query);
         open_settings_page(&mut ui, page);
+        ui.wait_until(query, |window, _, _| is_visible(window, id));
     }
+}
+
+fn search_settings(ui: &mut Harness, words: &str) {
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        if !words.is_empty() {
+            window.input(words, cx);
+        }
+    });
+    ui.settle();
 }
 
 fn check_settings_search(ui: &mut Harness) {
@@ -4048,37 +4088,7 @@ fn check_settings_search(ui: &mut Harness) {
     });
     assert_eq!(ui.label("settings-scope").as_deref(), Some("local"));
     ui.shot("filtered");
-    // At minimum height Tools is below the fold once the filter clears.
-    let original = ui
-        .cx
-        .update_window(ui.window, |_, window, cx| {
-            let original = window.viewport_size();
-            window.resize(size(original.width, px(480.)));
-            window.bounds_changed(cx);
-            original
-        })
-        .expect("open window");
-    click_label(ui, "Jump to section");
-    click_menu_item(ui, "Tools");
-    ui.wait_until(
-        "jump reveals the Shell editor beside the filtered setting",
-        |window, _, _| {
-            window.try_find_by_label("Shell").is_some_and(|input| {
-                window
-                    .find("settings-view")
-                    .bounds()
-                    .contains(&input.bounds().center())
-            })
-        },
-    );
-    ui.shot("jumped");
-    click_label(ui, "Shell");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| {
-        window.resize(original);
-        window.bounds_changed(cx);
-    });
-    ui.act(|window, cx| window.input("motion", cx));
+    search_settings(ui, "motion");
     ui.wait_until("only scrolling matches", |window, _, _| {
         is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")
     });
@@ -4092,7 +4102,7 @@ fn check_settings_search(ui: &mut Harness) {
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("Escape cleared the search", |window, _, _| {
-        is_visible(window, "setting-ui-font")
+        is_visible(window, "needs_you")
     });
     ui.act(|window, cx| window.input("not-a-setting", cx));
     ui.wait_until(
@@ -4101,7 +4111,8 @@ fn check_settings_search(ui: &mut Harness) {
     );
     ui.shot("no-match");
     ui.act(|window, cx| window.press("escape", cx));
-    open_settings_page(ui, "Notifications");
+    search_settings(ui, "Notifications");
+    open_settings_page(ui, "General");
     ui.shot("notifications");
     click_label(ui, "Desktop notifications: Needs you only");
     ui.cx.update(|cx| {
@@ -4136,7 +4147,7 @@ fn open_settings(ui: &mut Harness) {
     });
     ui.click("open-settings");
     ui.wait_until("the settings dialog", |window, _, _| {
-        is_visible(window, "setting-ui-font")
+        is_visible(window, "scroll-off")
     });
     // The dialog fades in.
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -4151,7 +4162,9 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
         window
             .find_all_by_label(page)
             .into_iter()
-            .find(|element| element.path().contains(&ElementId::from("sidebar-item")))
+            .find(|element| {
+                element.visible() && element.path().contains(&ElementId::from("sidebar-item"))
+            })
             .map(|row| row.bounds().center())
     };
     ui.wait_until(&format!("the {page} page listed"), |window, _, _| {
@@ -4200,7 +4213,7 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
 /// Shows Settings → Rho and, once the machine's settings are there to find,
 /// types `words` in the search.
 fn search_rho_settings(ui: &mut Harness, words: &str) {
-    open_settings_page(ui, "Rho");
+    open_settings_page(ui, "Advanced");
     ui.wait_until("Rho's settings", |window, _, _| {
         is_visible(window, "setting-general.auto_compact")
     });
@@ -6028,7 +6041,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     });
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.wait_until("the daemon's controls", |window, _, _| {
         is_visible(window, "about-stop-local")
     });
@@ -6048,7 +6061,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     assert_eq!(ui.fake().hellos(), hellos, "nothing connected by itself");
     assert_eq!(ui.fake().restarts(), 0, "nor restarted it");
 
-    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("close");
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the sidebar's Start", |window, _, _| {
         is_visible(window, "start-daemon-local")
@@ -11817,7 +11830,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
         .update(|cx| assert_eq!(cx.global::<Settings>().machines, []));
 }
 
-/// rho's own settings show as a page drawn from its daemon's schema. A
+/// Rho settings are grouped across tabs from the machine’s schema. A
 /// switch flipped there changes the daemon's `config.toml`, and a hand
 /// edit of the file shows up on the open page. The reset button asks once
 /// for the settings it would reset, those the search shows, and resets no
@@ -11828,7 +11841,7 @@ fn rho_settings_write_and_follow_the_daemon() {
     keep(&fake, &["s1", "old"]);
     let mut ui = Harness::open("rho-settings", fake.target(), None, Projects::default());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     let compact = "setting-general.auto_compact";
     let switch_is = |on: bool| {
         move |window: &Window, _: &App, _: &RhoApp| {
@@ -11849,6 +11862,7 @@ fn rho_settings_write_and_follow_the_daemon() {
     fake.edit_agent_setting("general.auto_compact", SettingValue::Bool(true));
     ui.wait_until("the hand edit on the page", switch_is(true));
     ui.shot("edited");
+    open_settings_page(&mut ui, "Agents");
     let mode = "setting-behavior.permission_mode";
     let plan = "setting-behavior.permission_mode-plan";
     let mut direct = false;
@@ -11870,6 +11884,7 @@ fn rho_settings_write_and_follow_the_daemon() {
             && fake.agent_setting("behavior.permission_mode")
                 == Some(SettingValue::Text("plan".into()))
     });
+    open_settings_page(&mut ui, "Advanced");
     ui.click(compact);
     ui.wait_until("the switch off again", |_, _, _| {
         fake.agent_setting("general.auto_compact") == Some(SettingValue::Bool(false))
@@ -11877,8 +11892,8 @@ fn rho_settings_write_and_follow_the_daemon() {
     ui.click("reset");
     shot_dialog(&mut ui, "Reset", "reset-all");
     assert!(
-        ui.labels_seen().contains("Reset 3 settings?"),
-        "these two and the model, the ones the file sets: {}",
+        ui.labels_seen().contains("Reset Auto-compact?"),
+        "only the current tab’s override is reset: {}",
         ui.labels_seen()
     );
     ui.act(|window, cx| window.press("enter", cx));
@@ -11898,11 +11913,10 @@ fn rho_settings_write_and_follow_the_daemon() {
     );
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.press("escape", cx));
+    search_settings(&mut ui, "Title model");
     scale_window(&mut ui, 125, (960., 720.));
     ui.shot("narrow");
-    click_label(&mut ui, "Jump to section");
-    click_menu_item(&mut ui, "General · Models");
-    ui.wait_until("jump to title model below the fold", |window, _, _| {
+    ui.wait_until("search reveals the title model", |window, _, _| {
         window
             .try_find("setting-general.title_model")
             .is_some_and(|field| {
@@ -11921,7 +11935,7 @@ fn rho_settings_write_and_follow_the_daemon() {
 fn a_model_setting_picks_from_the_daemons_models() {
     let mut ui = Harness::start("model-setting", Script::default());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     let picker = "setting-general.title_model";
     let shows = |label: &'static str| {
         move |window: &Window, _: &App, _: &RhoApp| {
@@ -12025,7 +12039,7 @@ fn providers_add_a_login_and_sign_out() {
     fake.use_default_store();
     let mut ui = Harness::open("providers", fake.target(), Some(fake), Projects::default());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
     ui.wait_until("only the signed-in profile listed", |window, _, _| {
         is_visible(window, "providers-fake-api-key-logout")
             && is_visible(window, "providers-add")

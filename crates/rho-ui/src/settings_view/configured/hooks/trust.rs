@@ -5,11 +5,10 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    setting::{SettingField, SettingItem},
-    switch::Switch,
-    v_flex, Disableable as _, Sizable as _,
+    h_flex, setting::SettingItem, switch::Switch, v_flex, ActiveTheme as _, Disableable as _,
+    Sizable as _,
 };
-use gpui_kit::{div, rems, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
+use gpui_kit::{div, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::HookTrust;
 
 use super::super::Shown;
@@ -18,7 +17,7 @@ use crate::{
     design::problem_line,
     machines::MachineId,
     rho_settings::{HookSwitch, RhoSettings},
-    settings_view::{outdated_item, space, CONTROL_REMS},
+    settings_view::{outdated_item, space},
 };
 
 /// The row's ID, which Settings reveals it by.
@@ -55,7 +54,10 @@ pub(in crate::settings_view) fn item(
     };
     let (machine, settings) = (machine.clone(), settings.clone());
     let place = SharedString::from(place);
-    let field = SettingField::<SharedString>::render(move |options, _, cx| {
+    let description = SharedString::from(format!("{does} {from}"));
+    let search = description.clone();
+    // Kit’s standard setting caps the text at 60%, even beside a switch.
+    let row = SettingItem::render(move |options, _, cx| {
         let problem = settings.read(cx).hook_trust_problem(&machine);
         let (machine, settings, place) = (machine.clone(), settings.clone(), place.clone());
         let switch = Switch::new("hook-trust-switch")
@@ -73,22 +75,30 @@ pub(in crate::settings_view) fn item(
                     });
                 }
             });
+        let text = v_flex().flex_1().min_w_0().child(TITLE).child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(description.clone()),
+        );
         v_flex()
-            .items_end()
+            .w_full()
+            .text_sm()
             .gap(space::PART)
-            .child(switch)
-            .children(problem.map(|why| {
-                div()
-                    .max_w(rems(CONTROL_REMS))
-                    .child(problem_line("hook-trust-problem", why, cx))
-            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(text)
+                    .child(switch.flex_shrink_0()),
+            )
+            .children(problem.map(|why| problem_line("hook-trust-problem", why, cx)))
     });
-    Some(
-        SettingItem::new(TITLE, field)
-            .id(ROW)
-            .description(format!("{does} {from}"))
-            .keywords(["RHO_TRUST_PROJECT_HOOKS"]),
-    )
+    Some(row.id(ROW).keywords([
+        SharedString::from(TITLE),
+        search,
+        "RHO_TRUST_PROJECT_HOOKS".into(),
+        "behavior.trust_project_hooks".into(),
+    ]))
 }
 
 const TITLE: &str = "Trust projects' hooks";

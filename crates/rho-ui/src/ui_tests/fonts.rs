@@ -23,6 +23,7 @@ fn the_macos_system_font_can_be_chosen() {
         assert_eq!(Theme::global(cx).font_family, "Helvetica");
     });
     open_settings(&mut ui);
+    super::open_settings_page(&mut ui, "Appearance");
     ui.click("setting-ui-font");
     ui.act(|window, cx| window.input("SF Pro", cx));
     // The menu fades in.

@@ -111,11 +111,16 @@ impl Controls {
     }
 }
 
+/// The dots end 10 px inside a 32 px button at 100%. Hang that padding
+/// in the page gutter without shrinking the hit target.
+pub(super) const DOTS_INSET: gpui_kit::Rems = rems(0.625);
+
 /// The button of the menu of what is called `name`.
 pub(super) fn more_button(id: SharedString, name: &str) -> Button {
     Button::new(id)
         .ghost()
         .icon(Lucide::Ellipsis)
+        .mr(-crate::settings_view::controls::DOTS_INSET)
         .accessibility_label(format!("{name} actions"))
         .tooltip("More actions")
 }

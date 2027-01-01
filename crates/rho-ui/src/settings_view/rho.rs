@@ -1,8 +1,6 @@
-//! rho's own settings: one jump destination for each category or section the chosen
-//! machine's daemon describes, drawn from its schema alone, so a setting rho adds shows up
-//! with no change here. Each item is the setting's label, why the file's
-//! value isn't used if it isn't, that a change waits for Rho to restart if
-//! it does, and a control for its kind: a switch, direct or searchable
+//! Rho's schema settings, grouped by subject across tabs. Each row names the
+//! setting, says why the file's value isn't used or when a restart is needed,
+//! and shows a control for its kind: a switch, direct or searchable
 //! choices, a number or text box (applied on Enter or when it loses the
 //! keyboard), a number that also takes no cap beside a checkbox for that,
 //! or, for a model, a searchable picker of the models the
@@ -19,7 +17,9 @@
 //! page also shows those of all of them ([`Scope::All`]), and says beside a
 //! setting where a machine differs ([`shared_rows`]).
 
-use crate::settings_view::{Destination, Section};
+use std::collections::HashMap;
+
+use crate::settings_view::{Section, Tab};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -49,18 +49,14 @@ use rho_ui_core::{
 
 use self::{
     setting::{
-        settings_of, typed_change, BoxText, LastDrawn, Place, SettingInput, SettingRef, TextKind,
-        Typed,
+        settings_of, typed_change, BoxText, LastDrawn, SettingInput, SettingRef, TextKind, Typed,
     },
     shared_lines::{offers_removal, reset_lines, settles, Settles},
 };
 use super::model_picker::{ModelPickers, ModelSelect};
 use super::shared_setup::later_words;
-use super::{
-    narrow::menu_width, reverting, unreachable_section, SettingsView, CONTROL_REMS, RHO_PAGE,
-};
+use super::{narrow::menu_width, reverting, unreachable_section, SettingsView, CONTROL_REMS};
 use crate::{
-    brand,
     confirm::{Confirmation, Extras, Stakes},
     design::space,
     machines::Machines,
@@ -76,8 +72,7 @@ mod setting;
 mod shared_lines;
 mod shared_rows;
 
-/// The rho page's own state: the text boxes of the shown machine's text and
-/// number settings, and the pickers of its model settings.
+/// Inputs and model pickers for the selected scope, shared across tabs.
 pub(super) struct RhoFields {
     pub(super) settings: Entity<RhoSettings>,
     /// The settings that machines keep the same.
@@ -154,6 +149,7 @@ impl RhoFields {
 }
 
 /// Something a page says about the machine's settings, and how loudly.
+#[derive(Clone)]
 enum Note {
     /// Why there are no settings to show.
     Status(String),
@@ -161,8 +157,13 @@ enum Note {
     Reading(String),
     /// A problem rho works around: one in the file, or models it
     /// couldn't list.
-    Warning(String),
+    Warning {
+        key: Option<SettingKey>,
+        text: String,
+    },
 }
+
+type SchemaGroups = HashMap<Tab, Vec<Section>>;
 
 impl SettingsView {
     /// rho's own settings on each machine, with the models a model
@@ -188,7 +189,7 @@ impl SettingsView {
 
     /// Whose settings the page shows: those of all machines while any that
     /// syncs answers, unless a person picked.
-    fn rho_scope(&self, cx: &App) -> Scope {
+    pub(super) fn rho_scope(&self, cx: &App) -> Scope {
         let shared = self.rho.shared.read(cx);
         let shows_all = match self.rho.shows {
             Shows::One | Shows::Opened { all: false } => false,
@@ -202,13 +203,13 @@ impl SettingsView {
         }
     }
 
-    /// Keeps the page on what it opened on from when that shows settings,
-    /// and lets it follow the machines again once another page is picked.
+    /// Hold the initial scope while browsing schema tabs, even as machines
+    /// reconnect. An explicit choice lasts across all tabs.
     fn keep_open(&mut self, cx: &App) {
         let panel = self.panel.read(cx);
         // A search shows settings of any page.
         let is_shown =
-            panel.selected_index().page_ix == RHO_PAGE || !panel.query(cx).trim().is_empty();
+            Tab::selected(&self.panel, cx).schema() || !panel.query(cx).trim().is_empty();
         self.rho.shows = match self.rho.shows {
             Shows::Opened { .. } if !is_shown => Shows::Unpicked,
             Shows::Unpicked if is_shown => {
@@ -243,34 +244,25 @@ impl SettingsView {
         settings_of(scope, self.rho.shared.read(cx), self.rho.settings.read(cx))
     }
 
-    /// Each setting the page of `scope` has a control for, and whose: a
-    /// setting of one machine has one for each on the page of all. One a
-    /// person must settle first has none.
+    pub(super) fn select_one(&mut self) {
+        self.rho.shows = Shows::One;
+    }
+
+    /// A shared setting waiting for a decision has no input yet. A machine's
+    /// own settings only have controls when that machine is selected.
     fn controls<'a>(&self, scope: &Scope, cx: &'a App) -> Vec<(SettingRef, &'a SettingSpec)> {
         let shared = self.rho.shared.read(cx);
         let Some(settings) = self.settings_of(scope, cx) else {
             return Vec::new();
         };
-        if *scope != Scope::All {
-            return specs(settings)
-                .map(|spec| (self.setting(scope, &spec.key), spec))
-                .collect();
-        }
-        let mut controls = Vec::new();
-        for spec in specs(settings) {
-            if syncs(spec) {
-                if matches!(settles(shared, &spec.key), Settles::Control) {
-                    controls.push((self.setting(scope, &spec.key), spec));
-                }
-                continue;
-            }
-            controls.extend(shared.syncing().filter_map(|machine| {
-                let one = Scope::One(machine.id.clone());
-                let spec = self.settings_of(&one, cx)?.spec(&spec.key)?;
-                Some((self.setting(&one, &spec.key), spec))
-            }));
-        }
-        controls
+        specs(settings)
+            .filter(|spec| has_control(spec) && dedicated(&spec.key).is_none())
+            .filter(|spec| {
+                *scope != Scope::All
+                    || (syncs(spec) && matches!(settles(shared, &spec.key), Settles::Control))
+            })
+            .map(|spec| (self.setting(scope, &spec.key), spec))
+            .collect()
     }
 
     /// The text and number settings the page shows for `scope`, each with
@@ -405,96 +397,127 @@ impl SettingsView {
         self.show_saved(|shown| shown == at, window, cx);
     }
 
-    /// rho's settings page for the shown machine: the machine picker and
-    /// notes, then a group per category of its schema, or until they can
-    /// show, what stops them.
-    pub(super) fn rho_page(
+    fn schema_and_notes<'a>(
+        &self,
+        scope: &Scope,
+        cx: &'a App,
+    ) -> Result<(&'a AgentSettings, Vec<Note>), SchemaGroups> {
+        let machines = self.machine_list.read(cx);
+        let shared = self.rho.shared.read(cx);
+        let mut notes = Vec::new();
+        match scope {
+            Scope::All => notes = self.sync_notes(cx),
+            Scope::One(machine) => {
+                if super::unreachable_note(machines, machine).is_some() {
+                    // Worktree management already reports this machine's status.
+                    return Err(status_groups(|tab| match tab {
+                        Tab::Worktrees => None,
+                        _ => unreachable_section(machines, machine),
+                    }));
+                }
+                let label = machines.label(machine);
+                let reading = || Note::Reading(format!("Reading Rho's settings on {label}…"));
+                let failed = |why: &str| {
+                    Note::Status(format!("Couldn't read Rho's settings on {label}: {why}"))
+                };
+                let status = match self.rho_settings(cx).loaded(machine) {
+                    Some(_) if shared.is_reading(machine, cx) => Some(reading()),
+                    Some(Loaded::Ready(_)) => shared.unreadable(machine, cx).map(failed),
+                    Some(Loaded::Failed(why)) => Some(failed(why)),
+                    Some(Loaded::Reading) | None => Some(reading()),
+                };
+                if let Some(status) = status {
+                    return Err(status_groups(|_| header_group(vec![status.clone()])));
+                }
+                if shared.settings(scope).is_some() {
+                    notes.push(Note::Status(format!("Changes here apply to {label} only.")));
+                }
+            }
+        }
+        let Some(settings) = self.settings_of(scope, cx) else {
+            return Err(status_groups(|_| header_group(notes.clone())));
+        };
+        Ok((settings, notes))
+    }
+
+    /// Route the schema once, independent of the active tab: search needs the
+    /// same rows, including conflicts and machine-only settings, as browsing.
+    pub(super) fn rho_groups(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Destination {
+    ) -> SchemaGroups {
         self.keep_open(cx);
-        let machine = self.machine(cx);
         let scope = self.rho_scope(cx);
-        // The controls follow the machine picked since the last draw.
         if self.rho.controls_for.as_ref() != Some(&scope) {
             self.sync_rho_controls(window, cx);
         }
-        let machines = self.machine_list.read(cx);
-        let label = machines.label(&machine);
-        let page = rho_page().tools(self.rho_picker(&scope, cx));
-        if scope == Scope::All {
-            return self.all_machines_page(page, window, cx);
-        }
-        if let Some(status) = unreachable_section(machines, &machine) {
-            return page.group(status);
-        }
-        let rho_settings = self.rho.settings.read(cx);
-        let mut notes: Vec<Note> = Vec::new();
-        let reading = || Note::Reading(format!("Reading Rho's settings on {label}…"));
-        let failed = |why: &str| {
-            Err(Note::Status(format!(
-                "Couldn't read Rho's settings on {label}: {why}"
-            )))
+        let (settings, mut notes) = match self.schema_and_notes(&scope, cx) {
+            Ok(data) => data,
+            Err(status) => return status,
         };
         let shared = self.rho.shared.read(cx);
-        let settings = match rho_settings.loaded(&machine) {
-            // Whether it syncs says what a change here does.
-            Some(_) if shared.is_reading(&machine, cx) => Err(reading()),
-            Some(Loaded::Ready(settings)) => match shared.unreadable(&machine, cx) {
-                Some(why) => failed(why),
-                None => Ok(settings),
-            },
-            Some(Loaded::Failed(why)) => failed(why),
-            Some(Loaded::Reading) | None => Err(reading()),
-        };
-        let settings = match settings {
-            // With what is on its way to the machine.
-            Ok(settings) => self.settings_of(&scope, cx).unwrap_or(settings),
-            Err(why) => {
-                notes.push(why);
-                return page.groups(header_group(notes));
+        let query = self.panel.read(cx).query(cx);
+        let mut pages = HashMap::<Tab, SchemaPage>::new();
+        let syncing = shared.settings(&scope).is_some();
+        for category in settings.categories() {
+            for spec in settings
+                .settings(&category.id)
+                .filter(|spec| dedicated(&spec.key).is_none())
+            {
+                let (tab, heading) = route(category, spec);
+                let page = pages.entry(tab).or_default();
+                if scope == Scope::All && !syncs(spec) {
+                    page.own.push(spec.label.clone().into());
+                    page.terms.extend(keywords(spec, &heading));
+                    continue;
+                }
+                if let Some(controller) = inactive(spec, settings) {
+                    // A conflict or failed save still needs attention even if its mode is off.
+                    if self.setting(&scope, &spec.key).problem(cx).is_none()
+                        && (!syncing || shared_lines::lines(shared, &scope, &spec.key).is_empty())
+                        && file_problem(spec, settings).is_none()
+                        && !shared.lacks_one_value(&scope, &SettingKey::new(controller))
+                    {
+                        continue;
+                    }
+                }
+                page.models |= matches!(spec.kind, SettingKind::Model { .. });
+                let setting = self.setting(&scope, &spec.key);
+                let item = if !has_control(spec) {
+                    let field = super::value("Read only", super::Tone::Muted);
+                    let item = SettingItem::new(spec.label.clone(), field);
+                    Some(
+                        super::described(item, setting_description(spec, settings))
+                            .keywords(keywords(spec, &heading)),
+                    )
+                } else if syncing && syncs(spec) {
+                    self.shared_item((spec, &heading), settings, &setting, window, cx)
+                } else {
+                    self.setting_item(spec, settings, setting, window, cx)
+                        .map(|item| item.keywords(keywords(spec, &heading)))
+                };
+                if let Some(item) = item {
+                    page.add(spec, settings, heading, item, &query);
+                }
             }
-        };
-
-        let categories: Vec<(&ConfigCategory, Vec<&SettingSpec>)> = settings
-            .categories()
-            .iter()
-            .map(|category| {
-                let shown: Vec<&SettingSpec> = settings
-                    .settings(&category.id)
-                    .filter(|spec| has_control(spec))
-                    .collect();
-                (category, shown)
-            })
-            .filter(|(_, shown)| !shown.is_empty())
-            .collect();
-        notes.extend(file_notes(settings, &categories));
-        if let ListedModels::Failed(why) = settings.models() {
-            notes.push(models_failed(why));
         }
-        if categories.is_empty() && notes.is_empty() {
-            notes.push(Note::Status(format!("No supported settings on {label}")));
+        if scope != Scope::All {
+            file_notes(settings, &mut pages, &mut notes);
         }
-        if self.rho.shared.read(cx).settings(&scope).is_some() {
-            notes.insert(
-                0,
-                Note::Status(format!("Changes here apply to {label} only.")),
-            );
-            let groups = self.syncing_groups(&scope, settings, window, cx);
-            return page.groups(header_group(notes)).groups(groups);
+        if pages.is_empty() {
+            if let Scope::One(machine) = &scope {
+                notes.push(Note::Status(format!(
+                    "No supported settings on {}",
+                    self.machine_list.read(cx).label(machine)
+                )));
+            }
+            return status_groups(|_| header_group(notes.clone()));
         }
-        let groups = categories
+        pages
             .into_iter()
-            .flat_map(|(category, shown)| {
-                category_sections(category, shown, |spec, heading| {
-                    let setting = self.setting(&scope, &spec.key);
-                    let item = self.setting_item(spec, settings, setting, window, cx)?;
-                    Some(item.keywords(keywords(spec, heading)))
-                })
-            })
-            .collect::<Vec<_>>();
-        page.groups(header_group(notes)).groups(groups)
+            .map(|(tab, page)| (tab, page.sections(tab, notes.clone(), settings.models())))
+            .collect()
     }
 
     /// Asks before resetting `setting`, called `label`. Kit's reset button
@@ -655,8 +678,7 @@ impl SettingsView {
     ) -> Option<SettingItem> {
         let (is_set, reset) = self.resets(&spec.label, &setting);
         let said = setting.clone();
-        let (control, axis) =
-            self.control(spec, settings, setting, Place::row(spec), window, cx)?;
+        let (control, axis) = self.control(spec, settings, setting, window, cx)?;
         let problem_id = SharedString::from(format!("setting-{}-problem", spec.key));
         let field = SettingField::render(move |options, window, cx| {
             let problem = problem_text(&said, problem_id.clone(), CONTROL_REMS, cx);
@@ -685,25 +707,17 @@ impl SettingsView {
         spec: &SettingSpec,
         settings: &AgentSettings,
         setting: SettingRef,
-        place: Place,
         window: &Window,
         cx: &App,
     ) -> Option<(Control, Axis)> {
         let mut axis = Axis::Horizontal;
-        let Place {
-            id,
-            name: label,
-            column,
-        } = place;
-        let width = rems(column.unwrap_or(CONTROL_REMS));
+        let id = SharedString::from(format!("setting-{}", spec.key));
+        let label = SharedString::from(spec.label.clone());
         let separate = setting.lacks_one_value(cx);
-        let look = choices::Look {
-            width: column,
-            unset: if separate {
-                shared_rows::SEPARATE
-            } else {
-                settings.unset_text(&spec.key)
-            },
+        let unset = if separate {
+            shared_rows::SEPARATE
+        } else {
+            settings.unset_text(&spec.key)
         };
         let control: Control = match &spec.kind {
             // A switch is on or off, which machines that differ aren't.
@@ -719,7 +733,7 @@ impl SettingsView {
                     &scope,
                     items.into(),
                     Some((SharedString::default(), choices::Layout::Search)),
-                    look,
+                    unset,
                     move |value, _, cx| setting.set(SettingValue::Bool(value == "On"), cx),
                 ))
             }
@@ -739,7 +753,7 @@ impl SettingsView {
                     _ => SharedString::default(),
                 };
                 let items = choice_items(choices, setting.is_shared(cx).then_some(&current));
-                let layout = if separate || column.is_some() {
+                let layout = if separate {
                     choices::Layout::Search
                 } else {
                     choices::layout(&items, window, cx)
@@ -753,17 +767,12 @@ impl SettingsView {
                     &setting.scope.clone(),
                     items,
                     Some((current, layout)),
-                    look,
+                    unset,
                     move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
                 ))
             }
             SettingKind::Integer { unit, .. } => {
-                let place = Place {
-                    id,
-                    name: label,
-                    column,
-                };
-                self.number_control(spec, *unit, settings, setting, place)?
+                self.number_control(spec, *unit, settings, setting)?
             }
             SettingKind::Text => {
                 let (state, drawn) = self.input_for(&setting)?;
@@ -771,7 +780,7 @@ impl SettingsView {
                     let input = Input::new(&state)
                         .aria_label(label.clone())
                         .with_size(options.size())
-                        .w(width)
+                        .w(rems(CONTROL_REMS))
                         .max_w_full();
                     let setting = setting.clone();
                     let field = reverting(&state, move |cx| setting.give_up(cx), input);
@@ -780,7 +789,7 @@ impl SettingsView {
             }
             SettingKind::Model { .. } => {
                 let state = self.model_picker_for(&setting);
-                model_control(state, (id, label), setting, look)
+                model_control(state, (id, label), setting, unset)
             }
             _ => return None,
         };
@@ -796,11 +805,9 @@ impl SettingsView {
         unit: Option<IntegerUnit>,
         settings: &AgentSettings,
         setting: SettingRef,
-        place: Place,
     ) -> Option<Control> {
-        let id = SharedString::from(format!("{}-no-cap", place.id));
-        let label = place.name;
-        let column = place.column;
+        let id = SharedString::from(format!("setting-{}-no-cap", spec.key));
+        let label = SharedString::from(spec.label.clone());
         let (state, drawn) = self.input_for(&setting)?;
         let unit = unit.and_then(unit_label);
         let takes_no_cap = settings.takes_no_cap(&spec.key);
@@ -843,23 +850,14 @@ impl SettingsView {
                 && setting.is_set(cx)
                 && !offers_removal(setting.shared.read(cx), &setting.scope, &setting.key);
             let reset = resets.then(|| reset_button(&label, view.clone(), setting.clone()));
-            match column {
-                Some(width) => v_flex()
-                    .w(rems(width))
-                    .gap(space::PART)
-                    .child(field.w_full())
-                    .children(no_cap)
-                    .children(reset)
-                    .into_any_element(),
-                None => h_flex()
-                    .w(rems(CONTROL_REMS))
-                    .max_w_full()
-                    .gap(space::GROUP)
-                    .child(field.flex_1().min_w_0())
-                    .children(no_cap)
-                    .children(reset)
-                    .into_any_element(),
-            }
+            h_flex()
+                .w(rems(CONTROL_REMS))
+                .max_w_full()
+                .gap(space::GROUP)
+                .child(field.flex_1().min_w_0())
+                .children(no_cap)
+                .children(reset)
+                .into_any_element()
         }))
     }
 
@@ -894,40 +892,217 @@ fn specs(settings: &AgentSettings) -> impl Iterator<Item = &SettingSpec> {
         .flat_map(|category| settings.settings(&category.id))
 }
 
-/// Jump destinations for `category`: the settings `shown` outside a section
-/// first, then each section under its heading, in the order the schema first
-/// names it. `item` draws one, if this app can, given its heading, which
-/// the search finds it by too ([`keywords`]).
-fn category_sections(
-    category: &ConfigCategory,
-    shown: Vec<&SettingSpec>,
-    item: impl Fn(&SettingSpec, &str) -> Option<SettingItem>,
-) -> Vec<Section> {
-    let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
-    for spec in shown {
-        let section = spec.section.as_deref();
-        match sections.iter_mut().find(|(name, _)| *name == section) {
-            Some((_, specs)) => specs.push(spec),
-            None => sections.push((section, vec![spec])),
-        }
-    }
-    sections
-        .into_iter()
-        .filter(|(_, specs)| !specs.is_empty())
-        .map(|(section, specs)| {
-            let title = match section {
-                Some(name) => format!("{} · {name}", category.label),
-                None => category.label.clone(),
-            };
-            let items = specs.into_iter().filter_map(|spec| item(spec, &title));
-            Section::named(title.clone()).items(items.collect::<Vec<_>>())
-        })
-        .collect()
+/// Tabs with schema rows even before the machine tells us its schema.
+fn status_groups(status: impl Fn(Tab) -> Option<Section>) -> SchemaGroups {
+    [
+        Tab::Defaults,
+        Tab::Behavior,
+        Tab::WebSearch,
+        Tab::Worktrees,
+        Tab::Advanced,
+    ]
+    .into_iter()
+    .filter_map(|tab| status(tab).map(|section| (tab, vec![section])))
+    .collect()
 }
 
-/// What the search finds `spec`, under `heading`, by besides its label.
-fn keywords(spec: &SettingSpec, heading: &str) -> [String; 3] {
-    [heading.to_owned(), spec.help.clone(), spec.key.to_string()]
+/// These have dedicated flows, including trust confirmation and credential migration.
+fn dedicated(key: &SettingKey) -> Option<Tab> {
+    match key.as_str() {
+        "behavior.credential_store" => Some(Tab::Providers),
+        "behavior.trust_project_hooks" => Some(Tab::Hooks),
+        _ => None,
+    }
+}
+
+/// Only exceptions to category routing need to know keys. A newer Rho can
+/// add settings and sections without waiting for a new UI release.
+fn route(category: &ConfigCategory, spec: &SettingSpec) -> (Tab, String) {
+    let section = spec.section.as_deref();
+    let (tab, title) = match spec.key.as_str() {
+        "model" | "model.reasoning" | "model.fast_mode" => (Tab::Defaults, "Defaults"),
+        "behavior.permission_mode"
+        | "internal_agents.permission-classifier"
+        | "internal_agents.permission-classifier.reasoning" => (Tab::Behavior, "Permissions"),
+        "behavior.enable_subagents" | "behavior.agent_concurrency" => {
+            (Tab::Behavior, "Other agents")
+        }
+        "behavior.max_session_depth"
+        | "behavior.max_peer_conversation_hops"
+        | "behavior.provider_max_retries"
+        | "questionnaire.timeout_seconds"
+        | "output.max_output_bytes" => (Tab::Advanced, "Limits"),
+        "compaction.auto_compact"
+        | "compaction.compact_threshold_percent"
+        | "compaction.compact_target_percent" => (Tab::Advanced, "Compaction"),
+        "web_search.openai.api_base_url"
+        | "web_search.exa.api_base_url"
+        | "web_search.exa.mcp_url"
+        | "web_search.brave.api_base_url"
+        | "web_search.firecrawl.api_base_url" => (Tab::Advanced, "Web search endpoints"),
+        key if key.starts_with("web_search.") => (Tab::WebSearch, section.unwrap_or("Web search")),
+        "git.worktree_from_remote" => (Tab::Worktrees, "Worktrees"),
+        _ => match category.id.as_str() {
+            "models" => (Tab::Defaults, section.unwrap_or("Defaults")),
+            "providers" => (Tab::Providers, section.unwrap_or("Providers")),
+            "agent" => (Tab::Behavior, section.unwrap_or("Behavior")),
+            "git" => (Tab::SourceControl, section.unwrap_or("Source control")),
+            "tools" => (Tab::Advanced, section.unwrap_or("Tools")),
+            "context" => (Tab::Advanced, section.unwrap_or("Context")),
+            "notifications" => (Tab::Advanced, section.unwrap_or("Notifications")),
+            _ => {
+                let label = &category.label;
+                let title = match section {
+                    Some(section) => format!("{label} · {section}"),
+                    None => label.clone(),
+                };
+                return (Tab::Advanced, title);
+            }
+        },
+    };
+    (tab, title.to_owned())
+}
+
+fn inactive(spec: &SettingSpec, settings: &AgentSettings) -> Option<&'static str> {
+    let advisor = "behavior.advisor_mode";
+    let permission = "behavior.permission_mode";
+    match spec.key.as_str() {
+        "internal_agents.permission-classifier.reasoning" if matches!(settings.value(&SettingKey::new(permission)), Some(SettingValue::Text(mode)) if mode != "auto") => {
+            Some(permission)
+        }
+        "internal_agents.advisor" | "internal_agents.advisor.reasoning"
+            if matches!(
+                settings.value(&SettingKey::new(advisor)),
+                Some(SettingValue::Bool(false))
+            ) =>
+        {
+            Some(advisor)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct SchemaPage {
+    warnings: Vec<Note>,
+    groups: Vec<(String, Vec<SettingItem>)>,
+    models: bool,
+    /// On All machines, collect machine-only rows into one searchable note.
+    own: Vec<SharedString>,
+    terms: Vec<String>,
+}
+
+impl SchemaPage {
+    fn add(
+        &mut self,
+        spec: &SettingSpec,
+        settings: &AgentSettings,
+        heading: String,
+        mut item: SettingItem,
+        query: &str,
+    ) {
+        let searching = !query.is_empty();
+        if searching && spec.key.as_str() == "internal_agents.permission-classifier" {
+            if let Some(mode) = settings.spec(&SettingKey::new("behavior.permission_mode")) {
+                let (SettingItem::Item {
+                    keywords: terms, ..
+                }
+                | SettingItem::Element {
+                    keywords: terms, ..
+                }) = &mut item;
+                terms.extend(keywords(mode, &heading).map(SharedString::from));
+                terms.push(mode.label.clone().into());
+                terms.extend(setting_description(mode, settings).map(SharedString::from));
+            }
+        }
+        if searching
+            && matches!(
+                spec.key.as_str(),
+                "behavior.advisor_mode" | "behavior.permission_mode"
+            )
+        {
+            let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) =
+                &mut item;
+            for hidden in specs(settings)
+                .filter(|hidden| inactive(hidden, settings) == Some(spec.key.as_str()))
+            {
+                keywords.push(hidden.label.clone().into());
+                keywords.push(hidden.key.to_string().into());
+            }
+        }
+        self.push(heading, item);
+        if spec.key.as_str() == "behavior.advisor_mode"
+            && searching
+            && matches!(settings.value(&spec.key), Some(SettingValue::Bool(false)))
+        {
+            self.push(
+                "Advisor".to_owned(),
+                super::nothing("Turn on Advisor mode to choose its model and reasoning.").keywords(
+                    [
+                        "Advisor model",
+                        "Advisor reasoning",
+                        "internal_agents.advisor.reasoning",
+                    ],
+                ),
+            );
+        }
+    }
+
+    fn push(&mut self, heading: String, item: SettingItem) {
+        match self.groups.iter_mut().find(|(name, _)| *name == heading) {
+            Some((_, items)) => items.push(item),
+            None => self.groups.push((heading, vec![item])),
+        }
+    }
+
+    fn sections(mut self, tab: Tab, mut notes: Vec<Note>, models: &ListedModels) -> Vec<Section> {
+        notes.append(&mut self.warnings);
+        if self.models {
+            if let ListedModels::Failed(why) = models {
+                notes.push(models_failed(why));
+            }
+        }
+        if tab == Tab::Advanced {
+            let order = [
+                "Compaction",
+                "Limits",
+                "Tools",
+                "Web search endpoints",
+                "Notifications",
+            ];
+            self.groups.sort_by_key(|(name, _)| {
+                order
+                    .iter()
+                    .position(|title| *title == name.as_str())
+                    .unwrap_or(order.len())
+            });
+        }
+        let mut sections: Vec<_> = header_group(notes).into_iter().collect();
+        sections.extend(
+            self.groups
+                .into_iter()
+                .map(|(name, items)| Section::named(name).items(items)),
+        );
+        if !self.own.is_empty() {
+            let message = format!("Choose a machine to edit {}.", listed(&self.own));
+            sections.push(Section::new().item(super::nothing(message).keywords(self.terms)));
+        }
+        sections
+    }
+}
+
+/// Keep the old page and schema names searchable along with the new heading.
+fn keywords(spec: &SettingSpec, heading: &str) -> impl Iterator<Item = String> {
+    [
+        "Rho".to_owned(),
+        spec.category.clone(),
+        heading.to_owned(),
+        spec.help.clone(),
+        spec.key.to_string(),
+    ]
+    .into_iter()
+    .chain(spec.section.clone())
+    .chain(spec.per_machine.then(|| "Per machine".to_owned()))
 }
 
 /// Why the last change to `setting` didn't land as made, as element `id`,
@@ -975,48 +1150,62 @@ fn reset_button(
 /// for a restart.
 fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
     let timing = (spec.applies == Applies::Restart).then_some("After Rho restarts");
-    let rule = settings.can_be_automatic(&spec.key);
-    let rule = rule.then(|| spec.help.clone());
+    let rule = match spec.key.as_str() {
+        "behavior.permission_mode" => Some("What agents may do without asking"),
+        "internal_agents.permission-classifier" => Some("Needed to review actions in Auto"),
+        "behavior.advisor_mode" => Some("A second model to ask"),
+        "compaction.compact_threshold_percent" => Some("When to summarize older messages"),
+        "compaction.compact_target_percent" => Some("How much to keep after summarizing"),
+        "behavior.provider_max_retries" => Some("Times to try again after a temporary failure"),
+        "behavior.max_peer_conversation_hops" => {
+            Some("Replies between unrelated sessions before you step in")
+        }
+        "behavior.max_session_depth" => Some("How many levels of child sessions are allowed"),
+        "behavior.rtk" => Some("Shorten command output before the model reads it"),
+        "codemode.mode" => Some("Call several tools in one script"),
+        _ if settings.can_be_automatic(&spec.key) => Some(spec.help.as_str()),
+        _ => None,
+    };
     let lines: Vec<String> = file_problem(spec, settings)
         .into_iter()
-        .chain(rule.filter(|rule| !rule.is_empty()))
+        .chain(rule.filter(|rule| !rule.is_empty()).map(str::to_owned))
         .chain(timing.map(str::to_owned))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// What the page says of the problems in the file that no item shown in
-/// `categories` names, as an item names its own.
+/// A keyed warning belongs beside its editor, or in Advanced for unknown
+/// keys. Only file-wide problems apply to all tabs.
 fn file_notes(
     settings: &AgentSettings,
-    categories: &[(&ConfigCategory, Vec<&SettingSpec>)],
-) -> Vec<Note> {
-    let shown = |key: &SettingKey| {
-        categories
-            .iter()
-            .any(|(_, shown)| shown.iter().any(|spec| spec.key == *key))
-    };
-    settings
-        .errors()
-        .iter()
-        .filter(|error| !error.key.as_ref().is_some_and(shown))
-        .map(|error| {
-            let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
-            Note::Warning(format!(
-                "config.toml doesn't load{place}: {}",
-                error.message
-            ))
-        })
-        .collect()
+    pages: &mut HashMap<Tab, SchemaPage>,
+    general: &mut Vec<Note>,
+) {
+    for error in settings.errors() {
+        let target = match &error.key {
+            Some(key) => {
+                let tab = match dedicated(key) {
+                    Some(tab) => tab,
+                    None if settings.spec(key).is_some() => continue,
+                    None => match Tab::file_editor(key.as_str()) {
+                        // Forges::loads already puts the diagnostic in Source control.
+                        Some(Tab::SourceControl) => continue,
+                        Some(tab) => tab,
+                        None => Tab::guide_tab(key.as_str()),
+                    },
+                };
+                &mut pages.entry(tab).or_default().warnings
+            }
+            None => &mut *general,
+        };
+        let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
+        target.push(Note::Warning {
+            key: error.key.clone(),
+            text: format!("config.toml doesn't load{place}: {}", error.message),
+        });
+    }
 }
 
-/// The rho settings page, before its groups.
-fn rho_page() -> Destination {
-    Destination::new("Rho", brand::mark())
-}
-
-/// Whether the Rho page has a control for `spec`. One changed another way
-/// has its place elsewhere.
 fn has_control(spec: &SettingSpec) -> bool {
     let is_known = matches!(
         spec.kind,
@@ -1035,6 +1224,12 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
         return None;
     }
     let is_reading = notes.iter().any(|note| matches!(note, Note::Reading(_)));
+    let mut terms = vec!["Rho".to_owned()];
+    for note in &notes {
+        if let Note::Warning { key: Some(key), .. } = note {
+            terms.push(key.to_string());
+        }
+    }
     let notes = SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
         v_flex()
@@ -1048,11 +1243,12 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
                     Note::Status(text) | Note::Reading(text) => {
                         (SharedString::from(text.clone()), theme.muted_foreground)
                     }
-                    Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
+                    Note::Warning { text, .. } => (SharedString::from(text.clone()), theme.warning),
                 };
                 div().text_color(color).child(text)
             }))
-    });
+    })
+    .keywords(terms);
     Some(
         Section::new()
             .item(notes)
@@ -1082,7 +1278,10 @@ fn choice_items(choices: &[SettingChoice], shared: Option<&SharedString>) -> Vec
 
 fn models_failed(why: &str) -> Note {
     let why = plain(why);
-    Note::Warning(format!("Couldn't list the models Rho runs: {why}"))
+    Note::Warning {
+        key: None,
+        text: format!("Couldn't list the models Rho runs: {why}"),
+    }
 }
 
 /// Why the file's value of `spec` isn't used, if it isn't.
@@ -1102,16 +1301,16 @@ fn model_control(
     picker: Option<ModelSelect>,
     (id, label): (SharedString, SharedString),
     setting: SettingRef,
-    look: choices::Look,
+    unset: &'static str,
 ) -> Control {
-    let width = rems(look.width.unwrap_or(CONTROL_REMS));
+    let width = rems(CONTROL_REMS);
     match picker {
         Some(state) => Box::new(move |options, window, _| {
             Select::new(&state)
                 .id(id.clone())
                 .with_size(options.size())
                 .accessibility_label(label.clone())
-                .placeholder(look.unset)
+                .placeholder(unset)
                 .w(width)
                 .max_w_full()
                 .menu_width(menu_width(20., window))
@@ -1125,7 +1324,7 @@ fn model_control(
                 .max_w_full()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(model_name(setting.value(cx).as_ref(), look.unset))
+                .child(model_name(setting.value(cx).as_ref(), unset))
                 .into_any_element()
         }),
     }

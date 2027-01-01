@@ -118,6 +118,7 @@ fn says_all(ui: &mut Harness) -> bool {
 #[test]
 fn a_form_scrolls_to_its_buttons_in_a_short_window() {
     let mut ui = configured::open_with_s1("short-form", Script::default());
+    click_label(&mut ui, "Hooks");
     scale_window(&mut ui, 100, SHORT);
     configured::reveal(&mut ui, "hooks-add");
     ui.click("hooks-add");

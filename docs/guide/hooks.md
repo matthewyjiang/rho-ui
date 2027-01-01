@@ -2,7 +2,7 @@
 title: Hooks
 ---
 
-Hooks run programs at points in a session, such as before a tool runs. Each machine's Rho reads two hooks files: yours, `~/.rho/hooks.toml`, and a project's `.rho/hooks.toml`, which loads only once project hooks are [trusted](./project-trust) on that machine. **Settings → MCP & hooks** edits them.
+Hooks run programs at points in a session, such as before a tool runs. Each machine's Rho reads two hooks files: yours, `~/.rho/hooks.toml`, and a project's `.rho/hooks.toml`, which loads only once project hooks are [trusted](./project-trust) on that machine. **Settings → Tools → Hooks** edits them.
 
 - **Rho checks every change.** Adding, editing, turning off or removing a hook changes its hooks file on that machine, through its Rho. Rho checks the whole file as a session would load it and refuses a change that would break it. Comments in the file are kept.
 - **A new hook goes in your file**, or in the project's when Settings shows one. For a session in a worktree, that's the worktree's file ([which project Settings shows](./project-trust#which-project-settings-shows)). A project's hook runs from the project's folder and must name its program by path, as `./scripts/lint.sh`.

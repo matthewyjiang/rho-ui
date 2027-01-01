@@ -51,6 +51,8 @@ def open_view(page, machine, name):
     for id in view["open"]:
         scroll_to(page, id)
         page.click(id)
+    if "search" in view:
+        page.search_settings(view["search"])
     if "menu" in view:
         page.click(view["menu"], button="right")
     page.tab.mouse.move(0, 0)  # Off what it clicked, whose hover may or may not outlast a menu.
@@ -65,7 +67,7 @@ def scroll_to(page, id):
 
     def drawn():
         found = [e for e in page.seen()["elements"] if id in (e["path"][-1], e["label"])]
-        # The settings' list of pages draws only the rows near a short window.
+        # A short window may not have drawn the bottom of the settings list yet.
         if not found and height < 400 and page.find("sidebar-item"):
             page.scroll((0, 0, width, height), down=height / 2)
         return sorted((e["box"][1], e["box"][0], e["visible"]) for e in found)

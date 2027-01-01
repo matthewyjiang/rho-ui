@@ -685,6 +685,7 @@ def test_two_tabs_keep_each_others_settings(page, second_page, machine):
     # A page takes no news while Settings is open, so each has an old copy.
     page.click("open-settings")
     second_page.click("open-settings")
+    page.click("Appearance")
     page.click("appearance-light")
     page.wait("the first change", lambda: settings.exists() and "appearance = light" in settings.read_text())
     second_page.click("stream-Off")
@@ -925,14 +926,30 @@ def test_a_phones_keyboard_types_and_corrects_in_the_agents_browser(page, daemon
     holds("mthemattxyz!")
 
 
-@on_a_phone
-def test_a_keyboard_leaves_the_setting_it_came_for_in_view(page):
+def advanced_number(page, name):
+    """Scroll the number into view and return a way to check it still is."""
     page.tap("toggle-sidebar")
     page.tap("open-settings")
-    page.tap("Rho")
-    field = lambda: page.find("Shell timeout", lambda e: "number-input" in e["path"][-1])
-    # Kit's list draws no row much further down, which then can't ask.
-    box = page.wait_still("the setting", field)["box"]
+    page.tap("Advanced")
+    page.wait("the page", lambda: page.find("settings-back"))
+    page.tab.mouse.move(200, 500)
+    is_a_field = lambda element: element["path"][-1].startswith("number-input")
+    field = lambda: page.find(name, is_a_field)
+
+    def shown():
+        """The field, once none of it is past the page's end."""
+        found, settings = field(), page.find("settings-view")
+        return found if found and found["box"][3] <= settings["box"][3] else None
+
+    page.wait("the setting", lambda: shown() or page.tab.mouse.wheel(0, 60))
+    page.wait_still("the setting", shown)
+    return shown
+
+
+@on_a_phone
+def test_a_keyboard_leaves_the_setting_it_came_for_in_view(page):
+    field = advanced_number(page, "Shell timeout")
+    box = field()["box"]
     above = box[1] - 20
     page.tab.touchscreen.tap(*middle(box))
     page.wait("the keyboard", page.keyboard_is_up)
@@ -1180,9 +1197,7 @@ def start_mcp_sign_in(page, daemon):
     """Starts signing in to the MCP server "github", and returns the address
     its provider sends the browser back to."""
     page.click("open-settings")
-    listed = lambda: next((e for e in page.seen()["elements"]
-                           if e["label"] == "MCP & hooks" and "sidebar-item" in e["path"]), None)
-    page.tab.mouse.click(*middle(page.wait_still("the page listed", listed)["box"]))
+    page.click("Tools")
     page.click("mcp-sign-in-github")
     page.wait("the sign-in", lambda: page.find("mcp-login-prompt"))
     return daemon.mcp_return()
@@ -1250,7 +1265,8 @@ def test_a_phone_adds_and_removes_a_panel(page, machine, tmp_path):
     panel = machine.home / ".config/rho-ui/panels/build"
     page.tap("toggle-sidebar")
     page.tap("open-settings")
-    page.tap("Panels")
+    page.search_settings("Panels")
+    page.tap("General")
     page.tap("panels-add")
     page.tap("panel-url")
     page.wait("the keyboard", page.keyboard_is_up)
@@ -1269,7 +1285,9 @@ def test_a_phone_adds_and_removes_a_panel(page, machine, tmp_path):
 def test_a_tap_on_a_hooks_timeout_brings_the_keyboard(page):
     page.tap("toggle-sidebar")
     page.tap("open-settings")
-    page.tap("MCP & hooks")
+    page.tap("Tools")
+    page.tap("settings-tabs")
+    page.tap("Hooks")
     page.wait("the page", lambda: page.find("settings-back"))
     page.tab.mouse.move(200, 500)
 
@@ -1288,24 +1306,9 @@ def test_a_tap_on_a_hooks_timeout_brings_the_keyboard(page):
 @on_a_phone
 def test_a_setting_stays_above_a_phones_keyboard(page):
     """The page's canvas gets its new size after the app has drawn for it."""
-    page.tap("toggle-sidebar")
-    page.tap("open-settings")
-    page.tap("Rho")
-    page.wait("the page", lambda: page.find("settings-back"))
-    page.tab.mouse.move(200, 500)
-    is_a_field = lambda element: element["path"][-1].startswith("number-input")
-    field = lambda: page.find("Questionnaire timeout", is_a_field)
-
-    def shown():
-        """The field, once none of it is past the page's end."""
-        found, settings = field(), page.find("settings-view")
-        return found if found and found["box"][3] <= settings["box"][3] else None
-
-    page.wait("the setting", lambda: shown() or page.tab.mouse.wheel(0, 60))
-    page.wait_still("the setting", field)
-    page.tab.touchscreen.tap(*middle(field()["box"]))
+    shown = advanced_number(page, "Questionnaire timeout")
+    page.tab.touchscreen.tap(*middle(shown()["box"]))
     page.wait("the keyboard", page.keyboard_is_up)
-    # Its group is higher than what the keyboard leaves of the page.
     page.cover(450)
     page.wait("the page to get lower", lambda: page.find("settings-view")["box"][3] < 844 - 450)
     page.wait("the setting above the keyboard", shown)

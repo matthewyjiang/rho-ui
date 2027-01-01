@@ -13,12 +13,13 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     menu::PopupMenuItem,
-    setting::{SettingGroup, SettingItem, SettingPage, SettingsState},
-    Icon, IconName, Sizable as _,
+    separator::Separator,
+    setting::{SettingGroup, SettingItem, SettingPage},
+    v_flex, Icon, IconName, Sizable as _,
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
-    div, prelude::FluentBuilder, AnyElement, App, Div, Entity, FontWeight, IntoElement,
+    div, prelude::FluentBuilder, AnyElement, App, Context, Div, FontWeight, IntoElement,
     ParentElement as _, SharedString, Styled as _, Window,
 };
 
@@ -26,7 +27,7 @@ pub(super) struct Section {
     title: Option<SharedString>,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
-    /// What the search finds it by in place of its page's title.
+    /// Another name for the section, such as its former page.
     subject: Option<&'static str>,
     /// Whether it stands in for what is still being read.
     is_reading: bool,
@@ -64,8 +65,7 @@ impl Section {
         }
     }
 
-    /// Has the search find it by `subject` alone, not by its page's whole
-    /// title, which names another subject too.
+    /// Include `subject` in searches for every item in this section.
     pub(super) fn about(mut self, subject: &'static str) -> Self {
         self.subject = Some(subject);
         self
@@ -92,10 +92,34 @@ impl Section {
         self
     }
 
+    /// Kit virtualizes the groups. Count only the space known before drawing:
+    /// `page.rs` pads a group by one rem each way, `group_box.rs` spaces its
+    /// children one rem apart, and each separator has a gap on both sides.
+    fn minimum_height(&self) -> f32 {
+        if self.items.is_empty() {
+            return 0.;
+        }
+        let mut height = if self.title.is_some() { 4. } else { 2. };
+        for (index, item) in self.items.iter().enumerate() {
+            if index > 0 {
+                height += 2.;
+            }
+            if let SettingItem::Item { description, .. } = item {
+                height += crate::design::ROW_LINE.0;
+                if description.is_some() {
+                    height += crate::design::ROW_LINE.0;
+                }
+            }
+        }
+        height
+    }
+
     fn into_group(
         mut self,
         front: Front,
         page: &'static str,
+        query: &str,
+        found: &mut bool,
         terms: &[&'static str],
         search: Option<&SharedString>,
     ) -> SettingGroup {
@@ -108,14 +132,35 @@ impl Section {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(terms.iter().copied().map(SharedString::from));
             keywords.extend(search.cloned());
+            keywords.extend(self.title.iter().cloned());
+            keywords.extend(self.subject.map(SharedString::from));
+            keywords.extend(self.keywords.iter().copied().map(SharedString::from));
+            *found |= query.is_empty()
+                || keywords
+                    .iter()
+                    .any(|word| word.to_lowercase().contains(query));
+            if !*found {
+                if let SettingItem::Item {
+                    title, description, ..
+                } = item
+                {
+                    *found = title.to_lowercase().contains(query)
+                        || matches!(description,Some(Text::String(text)) if text.to_lowercase().contains(query));
+                }
+            }
         }
         let title = self.title;
         let heading =
             title.map(|title| heading(title, self.icon, self.action, self.keywords, &self.items));
-        front.group(
-            self.subject.unwrap_or(page),
-            heading.into_iter().chain(self.items),
-        )
+        let mut rows = Vec::new();
+        rows.extend(heading);
+        for (index, item) in self.items.into_iter().enumerate() {
+            if index > 0 && query.is_empty() {
+                rows.push(SettingItem::render(|_, _, _| Separator::horizontal()));
+            }
+            rows.push(item);
+        }
+        front.group(page, rows)
     }
 
     pub(super) fn item(self, item: SettingItem) -> Self {
@@ -161,6 +206,8 @@ fn heading(
     SettingItem::render(move |_, window, cx| {
         h_flex()
             .w_full()
+            .min_h_6()
+            .mb_neg_1()
             .gap(space::SIBLING)
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
@@ -169,6 +216,63 @@ fn heading(
             .children(action.as_ref().map(|action| at_end(action, window, cx)))
     })
     .keywords(terms)
+}
+
+fn clear_section(
+    panel: &gpui_kit::Entity<super::SettingsState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Once Kit has scrolled to the group, highlight its destination
+    // again. There is no sidebar item for a local section.
+    let selected = panel.read(cx).selected_index();
+    if selected.group_ix.is_some() {
+        let panel = panel.clone();
+        window.defer(cx, move |_, cx| {
+            panel.update(cx, |state, cx| {
+                if state.selected_index() == selected {
+                    state.set_selected_index(
+                        SelectIndex {
+                            group_ix: None,
+                            ..selected
+                        },
+                        cx,
+                    );
+                }
+            });
+        });
+    }
+}
+
+fn jump_menu(
+    panel: gpui_kit::Entity<super::SettingsState>,
+    links: Vec<(usize, SharedString)>,
+) -> impl IntoElement {
+    // Kit caches an open menu by ID. A live refresh can move
+    // a section even when its label is unchanged.
+    Button::new(("page-sections", gpui_kit::hash(&links)))
+        .ghost()
+        .small()
+        .icon(IconName::ChevronDown)
+        .label("Jump to section")
+        .accessibility_label("Jump to section")
+        .dropdown_menu(move |menu, _, _| {
+            links
+                .iter()
+                .fold(menu.scrollable(true), |menu, (index, title)| {
+                    let panel = panel.clone();
+                    let group_ix = Some(*index);
+                    menu.item(
+                        PopupMenuItem::new(title.clone()).on_click(move |_, window, cx| {
+                            panel.update(cx, |state, cx| {
+                                state.set_query("", window, cx);
+                                let page_ix = state.selected_index().page_ix;
+                                state.set_selected_index(SelectIndex { page_ix, group_ix }, cx);
+                            });
+                        }),
+                    )
+                })
+        })
 }
 
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
@@ -212,9 +316,7 @@ pub(super) fn title_button(
 }
 
 pub(super) struct Destination {
-    name: &'static str,
-    page: SettingPage,
-    sections: Vec<Section>,
+    pub(super) sections: Vec<Section>,
     tools: Option<Tools>,
     action: Option<Action>,
     /// What the search finds every row of the page by.
@@ -222,12 +324,8 @@ pub(super) struct Destination {
 }
 
 impl Destination {
-    pub(super) fn new(name: &'static str, icon: impl Into<Icon>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            name,
-            page: SettingPage::new(name)
-                .icon(icon)
-                .header_style(&page_header()),
             sections: Vec::new(),
             tools: None,
             action: None,
@@ -273,94 +371,98 @@ impl Destination {
     /// The page as Kit draws it. `search` is what is typed in the search,
     /// for the selected page alone, which stays selected while it is read.
     pub(super) fn finish(
-        self,
+        mut self,
+        tab: super::Tab,
         front: Front,
-        panel: &Entity<SettingsState>,
+        view: &super::SettingsView,
+        cx: &Context<'_, super::SettingsView>,
+        query: &str,
         search: Option<&SharedString>,
-    ) -> SettingPage {
-        let mut page = front.page(self.page);
+    ) -> (SettingPage, bool) {
+        let name = tab.page().title;
+        let mut page = front.page(SettingPage::new(name).header_style(&page_header()));
+        let panel = &view.panel;
+        let handle = cx.weak_entity();
+        let scoped = front == Front::Page && tab.by_machine();
+        let picker = scoped.then(|| view.rho_picker(&view.rho_scope(cx), cx));
+        let tabbed = tab.page().tabs.len() > 1;
         let below = self.tools.is_some() && front == Front::Page;
-        if below {
-            page = page.header_style(&narrow::header_over_tools());
+        if scoped || tabbed {
+            page = page.header_style(&narrow::header_over_tools(
+                front,
+                if below {
+                    narrow::Header::TabsAndTools
+                } else {
+                    narrow::Header::Tabs
+                },
+            ));
         }
+        self.terms.extend([name, tab.title()]);
+        self.terms.extend(tab.aliases(query));
+        let mut found = false;
+        let height: f32 = self.sections.iter().map(Section::minimum_height).sum();
+        let browsing = query.is_empty();
         let mut links = Vec::new();
         for (index, section) in self.sections.into_iter().enumerate() {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(front, self.name, &self.terms, search));
+            page =
+                page.group(section.into_group(front, name, query, &mut found, &self.terms, search));
         }
         let panel = panel.clone();
-        page.title_suffix(move |window, cx| {
-            // Once Kit has scrolled to the group, highlight its destination
-            // again. There is no sidebar item for a local section.
-            let selected = panel.read(cx).selected_index();
-            if selected.group_ix.is_some() {
-                let panel = panel.clone();
-                window.defer(cx, move |_, cx| {
-                    panel.update(cx, |state, cx| {
-                        if state.selected_index() == selected {
-                            state.set_selected_index(
-                                SelectIndex {
-                                    group_ix: None,
-                                    ..selected
-                                },
-                                cx,
-                            );
-                        }
-                    });
-                });
-            }
+        let page = page.title_suffix(move |window, cx| {
+            clear_section(&panel, window, cx);
             let mut row = h_flex()
                 .min_w_0()
                 .gap(space::SIBLING)
                 .pl(space::SIBLING)
                 .font_weight(FontWeight::NORMAL);
-            if !links.is_empty() {
-                let panel = panel.clone();
-                let links = links.clone();
-                row = row.child(
-                    // Kit caches an open menu by ID. A live refresh can move
-                    // a section even when its label is unchanged.
-                    Button::new(("page-sections", gpui_kit::hash(&links)))
-                        .ghost()
-                        .small()
-                        .icon(IconName::ChevronDown)
-                        .tooltip("Jump to section")
-                        .accessibility_label("Jump to section")
-                        .dropdown_menu(move |menu, _, _| {
-                            links
-                                .iter()
-                                .fold(menu.scrollable(true), |menu, (index, title)| {
-                                    let panel = panel.clone();
-                                    let group_ix = Some(*index);
-                                    menu.item(PopupMenuItem::new(title.clone()).on_click(
-                                        move |_, window, cx| {
-                                            panel.update(cx, |state, cx| {
-                                                state.set_query("", window, cx);
-                                                let page_ix = state.selected_index().page_ix;
-                                                state.set_selected_index(
-                                                    SelectIndex { page_ix, group_ix },
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ))
-                                })
-                        }),
-                );
+            let screen = dialog_size(window, cx).height / window.rem_size();
+            if browsing && links.len() > 1 && height > 2. * screen {
+                row = row.child(jump_menu(panel.clone(), links.clone()));
             }
-            let beside = match &self.tools {
-                Some(tools) if below => {
-                    let tools = tools(window, cx).flex_1().flex_nowrap();
-                    narrow::under_title(h_flex().child(tools).child(row), window, cx)
+            let mut beside = row;
+            if let Some(tools) = &self.tools {
+                if !below {
+                    beside = beside.child(tools(window, cx).flex_1().flex_nowrap());
                 }
-                // They share the title's line, so they give way, not wrap.
-                Some(tools) => row.child(tools(window, cx).flex_1().flex_nowrap()),
-                None => row,
+            }
+            let mut action = self
+                .action
+                .as_ref()
+                .map(|action| at_end(action, window, cx));
+            let under = if tabbed || scoped {
+                let tabs = super::SettingsView::tabs(tab, front, handle.clone());
+                let mut header_rows = v_flex().gap(space::SIBLING).child(
+                    h_flex()
+                        .min_w_0()
+                        .justify_between()
+                        .child(tabs)
+                        .children(if tab == super::Tab::Worktrees && !below {
+                            action.take()
+                        } else {
+                            None
+                        })
+                        .children(picker.as_ref().map(|picker| picker(window, cx))),
+                );
+                if let Some(tools) = self.tools.as_ref().filter(|_| below) {
+                    header_rows = header_rows.child(
+                        tools(window, cx).flex_nowrap().justify_between().children(
+                            if tab == super::Tab::Worktrees {
+                                action.take()
+                            } else {
+                                None
+                            },
+                        ),
+                    );
+                }
+                Some(narrow::under_title(header_rows, front, window, cx))
+            } else {
+                None
             };
-            let action = (self.action.as_ref()).map(|action| at_end(action, window, cx));
-            narrow::title_line(self.name, beside, action, front, window, cx)
-        })
+            narrow::title_line(name, beside, action, front, window, cx).children(under)
+        });
+        (page, found)
     }
 }

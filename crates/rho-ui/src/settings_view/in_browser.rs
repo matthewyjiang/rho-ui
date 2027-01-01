@@ -1,4 +1,4 @@
-//! What Settings → Notifications adds in a page: whether its browser lets
+//! What Settings → General → Notifications adds in a page: whether its browser lets
 //! it send any, and the button that has the browser ask.
 
 use super::*;

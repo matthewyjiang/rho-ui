@@ -13,6 +13,7 @@ use super::*;
 #[test]
 fn a_hook_is_added_to_the_projects_file() {
     let mut ui = open_with_s1("configured-hooks-add", Script::default());
+    click_label(&mut ui, "Hooks");
     ui.fake().edit_project_hooks_file(Path::new("/w/a"), None);
     ui.click("configured-refresh");
     reveal(&mut ui, "hooks-file-project");
@@ -74,6 +75,7 @@ fn a_hook_is_added_to_the_projects_file() {
 fn a_hooks_dialog_fits_a_phones_width() {
     const PARTS: [&str; 3] = ["hooks-saves-user", "hooks-saves-project", "hooks-timeout"];
     let mut ui = open_with_s1("configured-hooks-phone", Script::default());
+    click_label(&mut ui, "Hooks");
     reveal(&mut ui, "hooks-add");
     ui.click("hooks-add");
     ui.wait_until("the Add hook dialog", |window, _, _| {
@@ -108,6 +110,7 @@ fn a_hooks_dialog_fits_a_phones_width() {
 #[test]
 fn a_hook_row_edits_turns_off_and_removes_its_hook() {
     let mut ui = open_with_s1("configured-hooks-change", Script::default());
+    click_label(&mut ui, "Hooks");
     reveal(&mut ui, "hook-edit-user:notify");
     ui.click("hook-edit-user:notify");
     ui.wait_until("the Edit dialog", |window, _, _| {
@@ -169,6 +172,7 @@ fn a_hook_row_edits_turns_off_and_removes_its_hook() {
 #[test]
 fn a_hook_of_an_untrusted_project_turns_off_and_back_on() {
     let mut ui = open_with_s1("configured-hooks-trust", Script::default());
+    click_label(&mut ui, "Hooks");
     let switch = "hook-enabled-project:fmt";
     let fmt_file = |ui: &mut Harness| {
         ui.fake()
@@ -202,6 +206,7 @@ fn a_hook_of_an_untrusted_project_turns_off_and_back_on() {
 #[test]
 fn an_invalid_user_file_is_fixed_as_text() {
     let mut ui = open_with_s1("configured-hooks-file", Script::default());
+    click_label(&mut ui, "Hooks");
     ui.fake().edit_hooks_file(Some(BROKEN));
     ui.click("configured-refresh");
     reveal(&mut ui, "hooks-file-user");
@@ -378,7 +383,8 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
     );
     pick_large(&mut ui);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Hooks");
     reveal(&mut ui, SWITCH);
     ui.click(SWITCH);
     reveal(&mut ui, "hooks-file-project");

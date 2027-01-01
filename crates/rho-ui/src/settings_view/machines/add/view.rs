@@ -136,7 +136,7 @@ impl SettingsView {
         );
         let advanced = Button::new("add-advanced")
             .small()
-            .ghost()
+            .outline()
             .label("Advanced")
             .disabled(busy)
             .on_click(cx.listener(|this, _, _, cx| {

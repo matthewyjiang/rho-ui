@@ -449,12 +449,6 @@ impl Bots {
         !matches!(self.listing(machine), Some(Listing::Reading) | None)
     }
 
-    /// Whether any connected machine can keep one.
-    pub(crate) fn any_kept(&self) -> bool {
-        let mut connected = self.machines.iter();
-        connected.any(|entry| !matches!(entry.listing, Listing::TooOld))
-    }
-
     pub(crate) fn live(&self, machine: &MachineId) -> impl Iterator<Item = (&Option<BotId>, &Bot)> {
         let roster = match self.listing(machine) {
             Some(Listing::Read(roster)) => Some(roster),

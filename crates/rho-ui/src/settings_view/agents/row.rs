@@ -307,6 +307,7 @@ impl Controls {
             .ghost()
             .with_size(options.size())
             .icon(Lucide::Ellipsis)
+            .mr(-crate::settings_view::controls::DOTS_INSET)
             .accessibility_label(format!("{} actions", self.row.agent.key.id))
             .tooltip("More actions")
             .disabled(self.busy.is_some())

@@ -52,7 +52,7 @@ fn fill(ui: &mut Harness, id: &str, text: &str) {
 /// provider.
 fn add_provider(ui: &mut Harness, query: &str) {
     open_settings(ui);
-    open_settings_page(ui, "Providers");
+    open_settings_page(ui, "Models");
     ui.click("providers-add");
     ui.act(|window, cx| window.input(query, cx));
     ui.act(|window, cx| window.press("enter", cx));
@@ -128,6 +128,8 @@ fn a_key_is_saved_with_its_region() {
 
     fill(&mut ui, &id("region"), "us-west-2");
     fill(&mut ui, &id("key"), "bedrock-key");
+    click_label(&mut ui, "Defaults");
+    click_label(&mut ui, "Providers");
     ui.act(|window, cx| window.click(id("save"), cx));
     ui.wait_for_daemon("the key saved", |fake| fake.signed_in(AWS_KEY));
     assert_eq!(

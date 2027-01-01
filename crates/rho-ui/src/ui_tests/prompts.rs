@@ -30,7 +30,8 @@ pub(super) fn open_prompts(name: &'static str, script: Script) -> Harness {
         settings.apply(cx);
     });
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Prompts");
+    open_settings_page(&mut ui, "Agents");
+    click_label(&mut ui, "Prompts");
     ui
 }
 

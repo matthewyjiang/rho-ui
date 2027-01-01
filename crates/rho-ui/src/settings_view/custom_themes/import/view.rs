@@ -150,7 +150,7 @@ impl Import {
                 )
                 .child(
                     Button::new("clear-theme-file")
-                        .ghost()
+                        .outline()
                         .with_size(TOOL)
                         .label("Choose another or paste JSON")
                         .disabled(self.adding.is_some())

@@ -1,9 +1,5 @@
-//! Settings → Rho while machines keep settings the same: the page of All
-//! machines, and what each setting says beside its control there and on the
-//! page of one machine that syncs ([`super::shared_lines`]). The settings
-//! that belong to one machine have a group of their own, with a control for
-//! each. A machine that is asleep or can't be read is named once, above the
-//! settings.
+//! Settings while machines sync: the shared values, conflicts and overrides
+//! on All machines and on a single machine, and which machines can't be read.
 
 use std::rc::Rc;
 
@@ -14,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SelectIndex, SettingItem},
+    setting::{RenderOptions, SettingItem},
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -25,19 +21,18 @@ use gpui_kit::{
     Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
-    agent_settings::{ListedModels, SettingKey, SettingSpec},
-    shared_setup::{plain, Machine, Reach, Row, Shared, SharedValue, Standing, NOT_SET},
+    agent_settings::{SettingKey, SettingSpec},
+    shared_setup::{plain, Reach, Row, Shared, SharedValue, Standing, NOT_SET},
     AgentSettings,
 };
 
 use super::{
-    category_sections, has_control, header_group, keywords, models_failed, problem_text,
-    setting_description,
+    keywords, problem_text, setting_description,
     shared_lines::{
         asks, differing_text, effects, from_names, lines, read_machine, review_lines, settles,
         use_verb, use_words, Answer, Does, Line, Settles,
     },
-    specs, Control, Note, Place, SettingRef, Shows, CONTROL_REMS,
+    Control, Note, SettingRef, Shows, CONTROL_REMS,
 };
 use crate::{
     confirm::{Chosen, Confirmation, Extras, Stakes},
@@ -46,11 +41,8 @@ use crate::{
     menus::{self, DropdownMenu as _},
     rho_settings::Loaded,
     session_settings::BYPASS_ALLOWS,
-    settings_view::{
-        narrow::row_width, picker_row, shared_setup, AllMachines, Destination, MachineDropdown,
-        Section, SettingsView, PROVIDERS_PAGE,
-    },
-    shared_changes::{held_on, syncs, Offer, Offers, Question, Scope, SharedChanges},
+    settings_view::{picker_row, shared_setup, AllMachines, MachineDropdown, SettingsView, Tab},
+    shared_changes::{held_on, Offer, Offers, Question, Scope, SharedChanges},
     updates::UpdateRho,
     window_fit::Room,
     words::listed,
@@ -58,15 +50,6 @@ use crate::{
 
 /// What a control says of a setting the machines keep separately.
 pub(super) const SEPARATE: &str = "Separate";
-
-/// The heading of the settings each machine has for itself.
-const PER_MACHINE: &str = "Per machine";
-
-/// The width of one machine's column.
-const COLUMN_REMS: f32 = 7.;
-/// The most machines that get a column each: three leave a setting's name
-/// its room beside them.
-const MOST_COLUMNS: usize = 3;
 
 /// Asks before a value goes to all machines, naming what it changes.
 pub(super) fn ask(
@@ -145,9 +128,8 @@ fn row_id(key: &SettingKey) -> SharedString {
 }
 
 impl SettingsView {
-    /// The page's machine picker, with all machines above each while any
-    /// sync.
-    pub(super) fn rho_picker(
+    /// Offer All machines above individual machines while any sync.
+    pub(in crate::settings_view) fn rho_picker(
         &self,
         scope: &Scope,
         cx: &Context<'_, Self>,
@@ -161,7 +143,6 @@ impl SettingsView {
             &self.machine(cx),
             move |machine, window, cx| {
                 let _ = one.update(cx, |this, cx| {
-                    this.rho.shows = Shows::One;
                     this.pick_machine(machine, cx);
                     this.focus_view(window, cx);
                 });
@@ -182,14 +163,8 @@ impl SettingsView {
         }))
     }
 
-    /// The page of every machine that syncs: which of them can't be read,
-    /// the settings they share, then those of each machine.
-    pub(super) fn all_machines_page(
-        &self,
-        page: Destination,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> Destination {
+    /// Why any participating machines can't be read yet.
+    pub(super) fn sync_notes(&self, cx: &App) -> Vec<Note> {
         let shared = self.rho.shared.read(cx);
         let list = self.machine_list.read(cx);
         let mut notes: Vec<Note> = shared
@@ -212,7 +187,7 @@ impl SettingsView {
         for name in shared.unlisted() {
             notes.push(Note::Status(format!("{name}: Linked, not added")));
         }
-        let Some(settings) = shared.settings(&Scope::All) else {
+        if shared.settings(&Scope::All).is_none() {
             // One with trouble in what it shares is named above.
             for machine in shared.syncing() {
                 let is_fine = matches!(&machine.reach,
@@ -224,72 +199,14 @@ impl SettingsView {
                     _ => Note::Reading(format!("{name}: Reading…")),
                 });
             }
-            return page.groups(header_group(notes));
-        };
-        if let ListedModels::Failed(why) = settings.models() {
-            notes.push(models_failed(why));
         }
-        let groups = self.syncing_groups(&Scope::All, settings, window, cx);
-        page.groups(header_group(notes)).groups(groups)
-    }
-
-    /// The settings of `scope`, which syncs: those the machines share by
-    /// category, then those each machine has for itself.
-    pub(super) fn syncing_groups(
-        &self,
-        scope: &Scope,
-        settings: &AgentSettings,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> Vec<Section> {
-        let shared = self.rho.shared.read(cx);
-        let mut groups = Vec::new();
-        for category in settings.categories() {
-            let shown: Vec<&SettingSpec> = settings
-                .settings(&category.id)
-                .filter(|spec| has_control(spec) && syncs(spec))
-                .collect();
-            groups.extend(category_sections(category, shown, |spec, heading| {
-                let setting = self.setting(scope, &spec.key);
-                self.shared_item((spec, heading), settings, &setting, window, cx)
-            }));
-        }
-        let own = specs(settings).filter(|spec| has_control(spec) && !syncs(spec));
-        let items: Vec<SettingItem> = match scope {
-            Scope::One(_) => own
-                .filter_map(|spec| {
-                    let setting = self.setting(scope, &spec.key);
-                    let item = self.setting_item(spec, settings, setting, window, cx)?;
-                    Some(item.keywords(keywords(spec, PER_MACHINE)))
-                })
-                .collect(),
-            Scope::All => {
-                let machines: Vec<&Machine> = shared.syncing().collect();
-                let layout = Columns::fit(machines.len(), window, cx);
-                let rows: Vec<SettingItem> = own
-                    .map(|spec| self.columns_item(spec, &machines, layout, window, cx))
-                    .collect();
-                let heads = layout == Columns::Beside || layout == Columns::Below;
-                let heads = (heads && !rows.is_empty()).then(|| heads_item(&machines, layout));
-                heads.into_iter().chain(rows).collect()
-            }
-        };
-        if !items.is_empty() {
-            // A machine still being read may have settings the others lack.
-            let is_reading = *scope == Scope::All
-                && shared.syncing().any(|machine| {
-                    shared.is_awake(&machine.id) && self.rho_settings(cx).is_reading(&machine.id)
-                });
-            let own = Section::named(PER_MACHINE).items(items);
-            groups.push(own.when(is_reading, Section::reading));
-        }
-        groups
+        notes
     }
 
     /// One setting that syncs: how it stands under its name, and its control
     /// or the values to settle it on. A machine that can't say what it has
     /// gets the control alone, where a change says why it can't be made.
-    fn shared_item(
+    pub(super) fn shared_item(
         &self,
         (spec, heading): (&SettingSpec, &str),
         settings: &AgentSettings,
@@ -326,14 +243,7 @@ impl SettingsView {
             Settles::Control
         };
         let (control, axis): (Control, Axis) = match settles {
-            Settles::Control => self.control(
-                spec,
-                settings,
-                setting.clone(),
-                Place::row(spec),
-                window,
-                cx,
-            )?,
+            Settles::Control => self.control(spec, settings, setting.clone(), window, cx)?,
             Settles::Between(offers) => {
                 let on = offers.on.clone();
                 let choices = choices(shared, row, offers, &lines);
@@ -359,15 +269,16 @@ impl SettingsView {
             override_menu(view, spec, machines.collect())
         });
         let (is_set, reset) = self.resets(&spec.label, setting);
+        let description = setting_description(spec, settings);
         let words: Vec<String> = keywords(spec, heading)
-            .into_iter()
             .chain([spec.label.clone()])
+            .chain(description.iter().cloned())
             .chain(lines.iter().map(|line| line.text.clone()))
             .collect();
         let row = SharedRow {
             at,
             overridden,
-            description: setting_description(spec, settings).map(SharedString::from),
+            description: description.map(SharedString::from),
             lines,
             control,
             axis,
@@ -378,116 +289,6 @@ impl SettingsView {
             .keywords(words)
             .id(row_id(&spec.key));
         Some(item)
-    }
-
-    /// A setting each of `machines` has for itself: a control for each that
-    /// answers.
-    fn columns_item(
-        &self,
-        spec: &SettingSpec,
-        machines: &[&Machine],
-        layout: Columns,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> SettingItem {
-        let label = SharedString::from(spec.label.clone());
-        let width = match layout {
-            Columns::Beside | Columns::Below => COLUMN_REMS,
-            Columns::List => CONTROL_REMS,
-        };
-        let list = self.machine_list.read(cx);
-        let cells: Vec<_> = machines
-            .iter()
-            .map(|machine| {
-                let setting = self.setting(&Scope::One(machine.id.clone()), &spec.key);
-                let id = SharedString::from(format!("setting-{}-{}", spec.key, machine.id));
-                let place = Place {
-                    id: id.clone(),
-                    name: format!("{} on {}", spec.label, machine.name).into(),
-                    column: Some(width),
-                };
-                let own = setting.agent_settings(cx).filter(|_| {
-                    // What one that fell asleep had isn't shown as if it
-                    // could change.
-                    self.rho.shared.read(cx).is_awake(&machine.id)
-                });
-                let control = own.and_then(|settings| {
-                    let spec = settings.spec(&spec.key)?;
-                    let control =
-                        self.control(spec, settings, setting.clone(), place, window, cx)?;
-                    Some(control.0)
-                });
-                let instead = match &machine.reach {
-                    Reach::Asleep(_) => shared_setup::away(list, &machine.id, cx),
-                    Reach::NeedsUpdate => "Rho update required",
-                    Reach::Unreadable(_) => "Can't read",
-                    _ if own.is_some() => "Rho update required",
-                    _ => match self.rho_settings(cx).loaded(&machine.id) {
-                        Some(Loaded::Failed(_)) => "Can't read",
-                        _ => "Reading…",
-                    },
-                };
-                let name = SharedString::from(&machine.name);
-                (name, setting, control, instead, id)
-            })
-            .collect();
-        let words = keywords(spec, PER_MACHINE).into_iter();
-        let words: Vec<String> = words.chain([spec.label.clone()]).collect();
-        SettingItem::render(move |options, window, cx| {
-            let cells = cells.iter().map(|(name, setting, control, instead, id)| {
-                let cell = match control {
-                    Some(control) => control(options, window, cx),
-                    None => div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(*instead)
-                        .into_any_element(),
-                };
-                let problem_id = format!("{id}-problem").into();
-                let cell = v_flex()
-                    .w(rems(width))
-                    .max_w_full()
-                    .gap(space::PART)
-                    .child(cell)
-                    .children(problem_text(setting, problem_id, width, cx));
-                match layout {
-                    Columns::Beside | Columns::Below => cell,
-                    Columns::List => h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap(space::GROUP)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name.clone()),
-                        )
-                        .child(cell),
-                }
-            });
-            let cells: Vec<_> = cells.collect();
-            let title = Label::new(label.clone()).text_sm();
-            match layout {
-                Columns::Beside => h_flex()
-                    .w_full()
-                    .justify_between()
-                    .gap(space::GROUP)
-                    .child(div().flex_1().min_w_0().child(title))
-                    .children(cells),
-                Columns::Below => v_flex()
-                    .gap(space::SIBLING)
-                    .child(title)
-                    .child(h_flex().gap(space::GROUP).children(cells)),
-                Columns::List => v_flex()
-                    .w_full()
-                    .gap(space::SIBLING)
-                    .child(title)
-                    .children(cells),
-            }
-        })
-        .keywords(words)
     }
 
     /// Does what the button `answer` at setting `setting` says.
@@ -518,13 +319,7 @@ impl SettingsView {
             }
             Does::SignIn(machine) => {
                 self.pick_machine(machine.clone(), cx);
-                self.panel.update(cx, |panel, cx| {
-                    let providers = SelectIndex {
-                        page_ix: PROVIDERS_PAGE,
-                        group_ix: None,
-                    };
-                    panel.set_selected_index(providers, cx);
-                });
+                self.choose(Tab::Providers, window, cx);
             }
             // Its button is `UpdateRho`'s own.
             Does::Update(_) => {}
@@ -619,64 +414,10 @@ impl SettingsView {
     /// Shows setting `key` on the page of `machine`, where a change is that
     /// machine's override.
     fn override_on(&mut self, machine: MachineId, key: &SettingKey, cx: &mut Context<'_, Self>) {
-        self.rho.shows = Shows::One;
         self.pick_machine(machine, cx);
         self.panel
             .update(cx, |panel, cx| panel.reveal_item(row_id(key), cx));
     }
-}
-
-/// How the controls of each machine's own settings lie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Columns {
-    /// A column for each machine, beside the setting's name.
-    Beside,
-    /// The columns under the name.
-    Below,
-    /// A line for each machine under the name.
-    List,
-}
-
-impl Columns {
-    fn fit(machines: usize, window: &Window, cx: &App) -> Self {
-        if machines > MOST_COLUMNS {
-            return Self::List;
-        }
-        let Some(row) = row_width(window, cx) else {
-            return Self::Beside;
-        };
-        let mut width = rems(0.).to_pixels(window.rem_size());
-        for _ in 0..machines {
-            width += rems(COLUMN_REMS + space::GROUP.0).to_pixels(window.rem_size());
-        }
-        if width <= row {
-            Self::Below
-        } else {
-            Self::List
-        }
-    }
-}
-
-/// The names of `machines` over their columns.
-fn heads_item(machines: &[&Machine], layout: Columns) -> SettingItem {
-    let names: Vec<SharedString> = machines
-        .iter()
-        .map(|machine| SharedString::from(&machine.name))
-        .collect();
-    SettingItem::render(move |_, _, cx| {
-        h_flex()
-            .w_full()
-            .gap(space::GROUP)
-            .when(layout == Columns::Beside, gpui_kit::Styled::justify_end)
-            .children(names.iter().map(|name| {
-                div()
-                    .w(rems(COLUMN_REMS))
-                    .truncate()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(name.clone())
-            }))
-    })
 }
 
 /// The setting a row or a button is about.

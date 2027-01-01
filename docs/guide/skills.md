@@ -2,7 +2,7 @@
 title: Skills
 ---
 
-A skill is a folder with a `SKILL.md` in it: instructions an agent loads when a task calls for them, or when you type `$` and the skill's name. **Settings → Skills** lists every skill that machine's Rho finds for a session in the [project it shows](./project-trust#which-project-settings-shows), those it doesn't use included, and why.
+A skill is a folder with a `SKILL.md` in it: instructions an agent loads when a task calls for them, or when you type `$` and the skill's name. **Settings → Agents → Skills** lists every skill that machine's Rho finds for a session in the [project it shows](./project-trust#which-project-settings-shows), those it doesn't use included, and why.
 
 ## Which one is used
 

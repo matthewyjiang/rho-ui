@@ -1,22 +1,8 @@
-//! Settings, opened with Ctrl+, or the gear at the bottom of the sidebar, in a
-//! dialog over the window. Built from GPUI Kit's `Settings` component: pages
-//! on the left with a search, groups of items on the right. Each change
-//! applies at once and is saved. rho-ui's own settings come first, kept in
-//! its settings file: Appearance, whose themes are in [`appearance`] and
-//! [`theme_picker`], Notifications, the Machines page in [`machines`],
-//! which also syncs settings between machines, the user's own panels, in
-//! [`panels`], and the forges of each machine in [`source_control`].
-//! Then come rho's own: each machine's sign-ins to providers, in
-//! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
-//! page per category its daemon describes, saved in that machine's
-//! `config.toml`: see [`rho`], the MCP servers and hooks its
-//! configuration sets up, in [`configured`], its triggers, in
-//! [`triggers`], its agent plugins, which
-//! [`plugins`] manages, the skills its sessions find, in [`skills`], the
-//! user's global instructions and prompt templates, in [`prompts`], and the
-//! agents its sessions load, in [`agents`].
-//! [`about`] shows the versions of rho-ui and of Rho on each machine, and
-//! [`experimental`] switches the previews rho-ui offers.
+//! Settings, opened with Ctrl+, or the gear at the bottom of the sidebar.
+//! [`pages`] orders the sidebar and tabs. Each tab is a Kit settings page,
+//! so search, links, scrolling and reset all operate on the same rows.
+//! [`rho`] distributes a machine's schema among those tabs. [`navigation`]
+//! keeps each section's heading with its controls when filtering.
 
 mod about;
 mod agents;
@@ -33,6 +19,8 @@ mod in_browser;
 mod machines;
 mod model_picker;
 mod narrow;
+mod pages;
+use pages::Tab;
 mod navigation;
 use navigation::{Destination, Section};
 mod panels;
@@ -59,21 +47,18 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     group_box::GroupBoxVariant,
     h_flex,
-    input::{Escape, InputState},
+    input::{Escape, InputEvent, InputState},
     menu::PopupMenuItem,
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    setting::{
-        RenderOptions, SettingField, SettingItem, SettingPage, SettingSection, SettingsState,
-    },
+    setting::{RenderOptions, SettingField, SettingItem, SettingsState},
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 
 use crate::design::space;
@@ -135,8 +120,8 @@ const MIN_HEIGHT_REMS: f32 = 24.;
 /// The widest dialog, 1024 px at 100%: wider only spreads each label further
 /// from its control.
 const MAX_WIDTH_REMS: f32 = 64.;
-/// The page list on the panel's left: room for "Source control" beside
-/// its icon and submenu caret.
+/// Preserve the width of the machine graph and its single-row toolbar
+/// at the smallest desktop window. The picker wraps under its caption.
 const PAGES_REMS: f32 = 12.;
 /// The border Kit's dialog draws inside its width, on each side.
 #[expect(
@@ -153,11 +138,11 @@ const CLOSE_ROOM_REMS: f32 = 3.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
     FirstPage,
-    /// The switch that trusts projects' hooks, on MCP & hooks.
+    /// The switch that trusts projects' hooks, on Tools → Hooks.
     HookTrust,
     /// The bot, on whichever machine it lives.
     Bot,
-    /// A hooks file with something wrong in it, on MCP & hooks.
+    /// A hooks file with something wrong in it, on Tools → Hooks.
     HooksFile(OpenHooksFile),
     /// The page to add a machine, on Machines.
     AddMachine,
@@ -189,33 +174,40 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
+        if !matches!(start, Start::FirstPage | Start::AddMachine) {
+            view.select_one();
+        }
         match &start {
             Start::HookTrust => view.reveal_hooks(Reveal::Trust, cx),
             Start::HooksFile(asked) => view.reveal_hooks(Reveal::File(asked.path.clone()), cx),
-            Start::AddMachine => view.start_add_machine(cx),
+            Start::AddMachine => view.start_add_machine(window, cx),
             Start::Bot => {
-                view.bot.list();
-                view.start_on(BOT_PAGE, cx);
+                view.start_on(Tab::Bots, cx);
             }
-            Start::AddForge(_) => view.start_on(SOURCE_CONTROL_PAGE, cx),
+            Start::AddForge(_) => view.start_on(Tab::SourceControl, cx),
             Start::FirstPage => {}
         }
         view
     });
+    let tapped = crate::keys::raises_keyboard(window, cx);
     let shown = view.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
         let dialog = dialog
             .entrance(DialogEntrance::Fade)
+            .close_button(false)
             .centered()
             .w(dialog_size(window, cx).width + DIALOG_BORDER * 2.)
             .p_0();
         holding(dialog, move || view.clone())
     });
-    if Room::of(window) == Room::Page {
-        // Kit would open it in the search box, which raises a phone's keyboard.
-        shown.update(cx, |view, cx| view.focus_view(window, cx));
-    }
+    shown.update(cx, |view, cx| {
+        if tapped {
+            view.focus_no_field(window, cx);
+        } else {
+            view.focus_view(window, cx);
+        }
+    });
     if let Start::AddForge(asked) = start {
         shown.update(cx, |view, cx| view.add_forge(&asked.host, window, cx));
     }
@@ -262,7 +254,7 @@ pub(crate) struct AppState {
     /// and hooks show first.
     pub(crate) project: Option<Place>,
     /// The session on screen, in `project`, whose MCP mark says how it
-    /// sees each server, which MCP & hooks shows until rho says how
+    /// sees each server, which Tools → MCP shows until rho says how
     /// sessions saw each.
     pub(crate) session: Option<Entity<SessionView>>,
     /// The user's projects, to read MCP servers and hooks for.
@@ -353,6 +345,7 @@ impl FontRole {
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
     panel: Entity<SettingsState>,
+    search: Entity<InputState>,
     narrow: Narrow,
     ui_font: FontSelect,
     code_font: FontSelect,
@@ -377,10 +370,29 @@ struct SettingsView {
     installs: Entity<Installs>,
     /// rho-ui's and every Rho's updates, for About.
     updates: Entity<Updates>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl SettingsView {
+    fn search_field(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search_subscription = cx.subscribe_in(
+            &search,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value();
+                    this.panel
+                        .update(cx, |state, cx| state.set_query(query, window, cx));
+                }
+            },
+        );
+        (search, search_subscription)
+    }
+
     fn new(app: AppState, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let trigger_fields = TriggersFields::new(&app, cx);
         let AppState {
@@ -419,11 +431,13 @@ impl SettingsView {
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
         let panel = cx.new(|cx| SettingsState::new(window, cx));
+        let (search, search_subscription) = Self::search_field(window, cx);
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.panel_changed(window, cx);
         });
         let mut view = Self {
             panel: panel.clone(),
+            search,
             narrow: Narrow::new(window, cx),
             ui_font,
             code_font,
@@ -467,6 +481,7 @@ impl SettingsView {
                 installs_subscription,
                 updates_subscription,
                 panel_subscription,
+                search_subscription,
             ],
         };
         view.sync_machine_fields(window, cx);
@@ -483,6 +498,7 @@ impl SettingsView {
 
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
+        self.select_one();
         self.read_machine(&machine, cx);
         self.worktrees.clear_ticks();
         self.picked = PickedMachine(machine);
@@ -603,29 +619,16 @@ impl PickedMachine {
     }
 }
 
-/// The picker of the machine the pages show, among `machines`, set to
-/// `shown`.
-fn machine_picker(
-    machines: &Machines,
-    shown: &MachineId,
-    view: WeakEntity<SettingsView>,
-) -> impl Fn(&mut Window, &mut App) -> Div {
-    let dropdown = MachineDropdown::new("Machine", machines, shown, move |machine, window, cx| {
-        let _ = view.update(cx, |this, cx| {
-            this.pick_machine(machine, cx);
-            this.focus_view(window, cx);
-        });
-    });
-    picker_row(dropdown)
-}
-
 /// `dropdown` in a page's header; its choice alone where there is no other.
 fn picker_row(dropdown: MachineDropdown) -> impl Fn(&mut Window, &mut App) -> Div {
     move |_, cx| {
         let row = h_flex().min_w_0().gap(space::SIBLING);
         let row = if dropdown.choices.len() > 1 || dropdown.all.is_some() {
             // Beside other tools in a narrow window, its label gives way.
-            let button = dropdown.render_button(&RenderOptions::new(), None);
+            let button = dropdown.render_button(
+                &RenderOptions::new().with_size(gpui_kit::component::Size::Small),
+                None,
+            );
             row.child(div().min_w_0().child(button))
         } else {
             row.text_sm()
@@ -633,7 +636,7 @@ fn picker_row(dropdown: MachineDropdown) -> impl Fn(&mut Window, &mut App) -> Di
                 .child(dropdown.icon.clone().small())
                 .child(div().min_w_0().truncate().child(dropdown.label.clone()))
         };
-        h_flex().min_w_0().gap(space::SIBLING).flex_wrap().child(
+        h_flex().min_w_0().gap(space::SIBLING).child(
             div()
                 .id("settings-scope")
                 .test_support()
@@ -970,9 +973,8 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 }
 
 impl SettingsView {
-    /// The Appearance page: the mode and themes, the scale, the fonts, whether
-    /// scrolling glides, and which Enter sends.
-    fn appearance_page(&self, front: Front, cx: &App) -> SettingPage {
+    /// The Appearance page: mode, themes, scale and fonts.
+    fn appearance_page(&self, cx: &App) -> Destination {
         let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
             .into_iter()
             .map(|scale| {
@@ -980,89 +982,65 @@ impl SettingsView {
                 (percent, format!("{}%", scale.percent()).into())
             })
             .collect();
-        let page = "Appearance";
-        SettingPage::new(page)
-            .icon(IconName::Palette)
-            .default_open(true)
-            .resettable(true)
-            .header_style(&page_header())
-            .group(front.group(page, [appearance::theme_item(cx)]))
+        Destination::new()
+            .group(Section::new().item(appearance::theme_item(cx)))
             .group(
-                front.group(
-                    page,
-                    [
-                        SettingItem::render(|_, _, _| {
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Typography")
-                        }),
-                        SettingItem::new(
-                            "UI scale",
-                            SettingField::dropdown(
-                                scales,
-                                |cx: &App| {
-                                    cx.global::<Settings>()
-                                        .ui_scale
-                                        .percent()
-                                        .to_string()
-                                        .into()
-                                },
-                                |percent: SharedString, cx: &mut App| {
-                                    if let Some(scale) =
-                                        percent.parse().ok().and_then(UiScale::from_percent)
-                                    {
-                                        update(cx, |settings| settings.ui_scale = scale);
-                                    }
-                                },
-                            )
-                            .default_value(UiScale::default().percent().to_string())
-                            .w(rems(CONTROL_REMS))
-                            .max_w_full()
-                            .justify_between(),
+                Section::named("Typography").items([
+                    SettingItem::new(
+                        "UI scale",
+                        SettingField::dropdown(
+                            scales,
+                            |cx: &App| {
+                                cx.global::<Settings>()
+                                    .ui_scale
+                                    .percent()
+                                    .to_string()
+                                    .into()
+                            },
+                            |percent: SharedString, cx: &mut App| {
+                                if let Some(scale) =
+                                    percent.parse().ok().and_then(UiScale::from_percent)
+                                {
+                                    update(cx, |settings| settings.ui_scale = scale);
+                                }
+                            },
                         )
-                        .keywords(["zoom", "size", "magnification"]),
-                        self.font_item(FontRole::Ui, "UI font").keywords([
-                            "interface",
-                            "typeface",
-                            &cx.global::<Settings>().ui_font,
-                        ]),
-                        self.font_item(FontRole::Code, "Code font").keywords([
-                            "monospace",
-                            "typeface",
-                            &cx.global::<Settings>().code_font,
-                        ]),
-                    ],
-                ),
+                        .default_value(UiScale::default().percent().to_string())
+                        .w(rems(CONTROL_REMS))
+                        .max_w_full()
+                        .justify_between(),
+                    )
+                    .keywords(["zoom", "size", "magnification", "ui_scale"]),
+                    self.font_item(FontRole::Ui, "UI font").keywords([
+                        "ui_font",
+                        "interface",
+                        "typeface",
+                        &cx.global::<Settings>().ui_font,
+                    ]),
+                    self.font_item(FontRole::Code, "Code font").keywords([
+                        "code_font",
+                        "monospace",
+                        "typeface",
+                        &cx.global::<Settings>().code_font,
+                    ]),
+                ]),
             )
-            .group(front.group(
-                page,
-                [
-                    streaming_item(cx),
-                    scrolling_item(),
-                    send_key_item(),
-                    turn_ticks_item(),
-                ],
-            ))
-            .group(
-                // Unboxed: the item draws its own box, titled with buttons.
-                front
-                    .group(page, [custom_themes::item(cx)])
-                    .variant(GroupBoxVariant::Normal),
-            )
+            .group(Section::new().item(custom_themes::item(cx)))
     }
 }
 
 /// The switch for the transcript's rail of turns.
 fn turn_ticks_item() -> SettingItem {
     SettingItem::new(
-        "Turn ticks",
+        "Message markers",
         SettingField::switch(
             |cx: &App| cx.global::<Settings>().turn_ticks,
             |shown: bool, cx: &mut App| update(cx, |settings| settings.turn_ticks = shown),
         )
         .default_value(true),
     )
+    .description("Preview and jump to messages from the left edge")
+    .keywords(["turn_ticks", "Turn ticks"])
 }
 
 fn streaming_item(cx: &App) -> SettingItem {
@@ -1107,6 +1085,7 @@ fn streaming_item(cx: &App) -> SettingItem {
         ),
     )
     .keywords([
+        "output_streaming",
         "assistant",
         "reasoning",
         "live",
@@ -1163,7 +1142,13 @@ fn scrolling_item() -> SettingItem {
             },
         ),
     )
-    .keywords(["reduced motion", "animation", "wheel", "system"])
+    .keywords([
+        "smooth_scroll",
+        "reduced motion",
+        "animation",
+        "wheel",
+        "system",
+    ])
 }
 
 fn send_key_item() -> SettingItem {
@@ -1202,11 +1187,11 @@ fn send_key_item() -> SettingItem {
         ),
     )
     .keywords([
-        "composer", "enter", "newline", "new line", "keyboard", "shortcut",
+        "send_key", "composer", "enter", "newline", "new line", "keyboard", "shortcut",
     ])
 }
 
-fn notifications_page(front: Front, cx: &App) -> SettingPage {
+fn notifications(cx: &App) -> Section {
     let choices = Notifications::CHOICES;
     let field = SettingField::render(move |options, _, cx| {
         let current = cx.global::<Settings>().notifications;
@@ -1240,117 +1225,5 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
                 .into_iter()
                 .chain(["alerts", "mute"]),
         );
-    let page = "Notifications";
-    SettingPage::new(page)
-        .icon(Lucide::Bell)
-        .header_style(&page_header())
-        .group(front.group(page, in_browser::items(choice, cx)))
-}
-
-/// How many pages the App group has, before those of By machine.
-const APP_PAGES: usize = 6;
-const MACHINE_PAGES: usize = 4;
-/// Without Bot's.
-const EXTENSION_PAGES: usize = 6;
-// Where these pages are among those `render` lists: SettingsState indexes
-// pages in declaration order, including hidden pages.
-const MACHINES_PAGE: usize = 2;
-const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
-const RHO_PAGE: usize = APP_PAGES;
-const PROVIDERS_PAGE: usize = APP_PAGES + 1;
-const SOURCE_CONTROL_PAGE: usize = APP_PAGES + 2;
-const WORKTREES_PAGE: usize = APP_PAGES + 3;
-/// Last, after those that are always there.
-const BOT_PAGE: usize = APP_PAGES + MACHINE_PAGES + EXTENSION_PAGES;
-
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let front = self.front(window);
-        let appearance = front.page(self.appearance_page(front, cx));
-        let notifications = front.page(notifications_page(front, cx));
-        let machines = front.page(Self::machines_page(front, cx));
-        let panels = self.panels_page(cx);
-        let source_control = self.source_control_page(cx);
-        let providers = self.providers_page(window, cx);
-        let worktrees = self.worktrees_page(cx);
-        let rho = self.rho_page(window, cx);
-        let configured = self.configured_page(cx);
-        let triggers = self.triggers_page(cx);
-        let plugins = self.plugins_page(cx);
-        let skills = self.skills_page(cx);
-        let prompts = self.prompts_page(cx);
-        let agents = self.agents_page(cx);
-        let bot = self.bot_page(cx);
-        let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
-        let experimental = self.experimental_page(front, cx);
-        let app: [_; APP_PAGES] = [
-            appearance,
-            notifications,
-            machines,
-            panels.finish(front, &self.panel, None),
-            about.finish(front, &self.panel, None),
-            experimental,
-        ];
-        let by_machine: [_; MACHINE_PAGES] = [rho, providers, source_control, worktrees];
-        let extensions: [_; EXTENSION_PAGES] =
-            [configured, triggers, plugins, skills, prompts, agents];
-        let first_extension = app.len() + by_machine.len();
-        self.keep_hooks_revealed(first_extension, cx);
-        self.keep_box_in_view(window, cx);
-        let panel = self.panel.read(cx);
-        let (selected, query) = (panel.selected_index().page_ix, panel.query(cx));
-        // `first` is where the first of `pages` is among all of them.
-        let finish = |first: usize, pages: Vec<Destination>| -> Vec<SettingPage> {
-            (first..)
-                .zip(pages)
-                .map(|(ix, page)| {
-                    page.finish(front, &self.panel, (ix == selected).then_some(&query))
-                })
-                .collect()
-        };
-        let by_machine = finish(app.len(), by_machine.into());
-        // Last, as it comes with the first machine that can keep a bot,
-        // which would move the pages after it.
-        let extensions = extensions.into_iter().chain(bot).collect();
-        let extensions = finish(first_extension, extensions);
-        let theme = cx.theme();
-        // The page list is tinted, and rounded where it meets the dialog's
-        // corners, since the dialog has no padding to keep it inside.
-        let pages = StyleRefinement::default()
-            .bg(theme.tokens.sidebar)
-            // Kit makes the selected page's name medium, with no style for the
-            // others alone, so the whole list is; the search box is set back
-            // to normal below.
-            .font_weight(FontWeight::MEDIUM);
-        let search = StyleRefinement::default().font_weight(FontWeight::NORMAL);
-        let view = div()
-            .id("settings-view")
-            // Kit exposes focus on SettingsState but has no Find action for Settings.
-            .on_key_down(
-                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if key.key == "f"
-                        && main_modifier(key.modifiers, cx)
-                        && !key.modifiers.alt
-                        && !key.modifiers.shift
-                    {
-                        this.find(window, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .test_support()
-            .h(dialog_size(window, cx).height)
-            .min_h_0()
-            .child(
-                front
-                    .panel(pages, search, window, cx)
-                    .state(&self.panel)
-                    .with_group_variant(GroupBoxVariant::Fill)
-                    .section(SettingSection::new("App").pages(app))
-                    .section(SettingSection::new("By machine").pages(by_machine))
-                    .section(SettingSection::new("Extensions").pages(extensions)),
-            );
-        self.narrowed(view, front, cx)
-    }
+    Section::named("Notifications").items(in_browser::items(choice, cx))
 }

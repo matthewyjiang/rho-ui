@@ -31,22 +31,23 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use rho_ui_core::{
     is_aws_login, AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
-    StoreSelectedBy,
+    Daemon, StoreSelectedBy,
 };
 
 use super::{
-    machine_picker, outdated_item, reverting,
+    outdated_item, reverting,
     rho::choices::{self, Choice},
     status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
-    bedrock_form::asks_region,
+    bedrock_form::{asks_region, BedrockForm, FormState},
     confirm::{Confirmation, Stakes},
     design::space,
     machines::{MachineId, Machines},
@@ -56,12 +57,10 @@ use crate::{
 
 /// The page's own state: the profiles being added.
 pub(super) struct ProvidersFields {
-    /// Every machine's sign-ins, which MCP & hooks signs servers in with
+    /// Every machine's sign-ins, which Tools → MCP signs servers in with
     /// too.
     pub(super) auths: Entity<Auths>,
-    adding: Vec<Adding>,
-    /// The machine whose profiles `adding` are.
-    adding_on: Option<MachineId>,
+    adding: BTreeMap<MachineId, Vec<Adding>>,
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     quota: Option<limits::Quota>,
@@ -76,8 +75,19 @@ pub(super) struct ProvidersFields {
 /// removed.
 struct Adding {
     auth: String,
-    /// The key box, of a profile that takes an API key.
-    key: Option<KeyInput>,
+    draft: Option<Draft>,
+}
+
+struct Draft {
+    daemon: Daemon,
+    provider: String,
+    kind: AuthKind,
+    input: InputDraft,
+}
+
+enum InputDraft {
+    Key(KeyInput),
+    Bedrock(Entity<FormState>),
 }
 
 /// The key box of one API-key profile.
@@ -90,12 +100,12 @@ impl KeyInput {
     /// A key box for `auth` on `machine`, which Enter saves.
     fn new(
         machine: &MachineId,
-        auth: &str,
+        profile: &AuthSummary,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let state = sign_in::key_box("API key", window, cx);
-        let (saved_machine, saved_auth) = (machine.clone(), auth.to_owned());
+        let (saved_machine, saved_auth) = (machine.clone(), profile.auth.clone());
         let subscription = cx.subscribe_in(
             &state,
             window,
@@ -137,8 +147,7 @@ impl ProvidersFields {
         ];
         Self {
             auths,
-            adding: Vec::new(),
-            adding_on: None,
+            adding: BTreeMap::new(),
             model_refreshes: BTreeMap::new(),
             quota: None,
 
@@ -155,27 +164,39 @@ impl SettingsView {
     /// a session is.
     fn sync_adding(&mut self, machine: &MachineId, cx: &App) {
         let fields = &mut self.providers;
-        if fields.adding_on.as_ref() != Some(machine) {
-            fields.adding.clear();
-            fields.adding_on = Some(machine.clone());
-        }
         let auths = fields.auths.read(cx);
-        // What is listed stays while the profiles are read.
-        if !matches!(auths.profiles(machine), Some(Profiles::Ready(_))) {
-            return;
-        }
-        let signed_out = |auth: &str| {
-            auths
-                .profile(machine, auth)
-                .is_some_and(|profile| profile.status != AuthStatus::SignedIn)
-        };
-        fields.adding.retain(|adding| signed_out(&adding.auth));
+        // A draft belongs to one profile on one connection. Never offer it
+        // to a replacement machine that inherited the same sidebar name.
+        fields.adding.retain(|id, rows| {
+            let Some(daemon) = auths.daemon(id) else {
+                return false;
+            };
+            if matches!(auths.profiles(id), Some(Profiles::Ready(_))) {
+                rows.retain(|row| {
+                    auths.profile(id, &row.auth).is_some_and(|profile| {
+                        profile.status != AuthStatus::SignedIn
+                            && row.draft.as_ref().is_none_or(|draft| {
+                                draft.daemon.is_same_connection(&daemon)
+                                    && draft.provider == profile.provider
+                                    && draft.kind == profile.kind
+                                    && asks_region(profile)
+                                        == matches!(draft.input, InputDraft::Bedrock(_))
+                            })
+                    })
+                });
+            }
+            !rows.is_empty()
+        });
         if let Some(auth) = auths.login(machine).and_then(Login::auth) {
-            let listed = fields.adding.iter().any(|adding| adding.auth == auth);
-            if !listed && signed_out(auth) {
-                fields.adding.push(Adding {
+            let rows = fields.adding.entry(machine.clone()).or_default();
+            if !rows.iter().any(|adding| adding.auth == auth)
+                && auths
+                    .profile(machine, auth)
+                    .is_some_and(|p| p.status != AuthStatus::SignedIn)
+            {
+                rows.push(Adding {
                     auth: auth.to_owned(),
-                    key: None,
+                    draft: None,
                 });
             }
         }
@@ -191,33 +212,61 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let key = if asks_region(profile) {
-            None
-        } else if profile.kind == AuthKind::ApiKey {
-            let key = KeyInput::new(machine, &profile.auth, window, cx);
-            key.state.update(cx, |input, cx| input.focus(window, cx));
-            Some(key)
+        let draft = if asks_region(profile) || profile.kind == AuthKind::ApiKey {
+            let auths = &self.providers.auths;
+            let Some(daemon) = auths.read(cx).daemon(machine) else {
+                return;
+            };
+            let input = if asks_region(profile) {
+                InputDraft::Bedrock(
+                    cx.new(|cx| BedrockForm::state(auths, machine, profile, window, cx)),
+                )
+            } else {
+                let key = KeyInput::new(machine, profile, window, cx);
+                key.state.update(cx, |input, cx| input.focus(window, cx));
+                InputDraft::Key(key)
+            };
+            Some(Draft {
+                daemon,
+                provider: profile.provider.clone(),
+                kind: profile.kind,
+                input,
+            })
         } else {
             self.providers.auths.update(cx, |auths, cx| {
                 auths.login_to(machine, &profile.auth, None, cx);
             });
             None
         };
-        self.providers.adding.push(Adding {
-            auth: profile.auth.clone(),
-            key,
-        });
+        self.providers
+            .adding
+            .entry(machine.clone())
+            .or_default()
+            .push(Adding {
+                auth: profile.auth.clone(),
+                draft,
+            });
         cx.notify();
     }
 
     /// Takes `auth`, not signed in after all, back off the list, with what
     /// came of its last try.
     fn remove_provider(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
-        self.providers.adding.retain(|adding| adding.auth != auth);
+        if let Some(rows) = self.providers.adding.get_mut(machine) {
+            rows.retain(|adding| adding.auth != auth);
+        }
         self.providers
             .auths
             .update(cx, |auths, cx| auths.dismiss(machine, auth, cx));
         cx.notify();
+    }
+
+    /// Reconcile requests even when All machines replaces the provider page.
+    pub(super) fn sync_providers(&mut self, cx: &mut Context<'_, Self>) {
+        let machine = self.machine(cx);
+        self.sync_quota(&machine, cx);
+        self.sync_wizard(&machine, cx);
+        self.sync_adding(&machine, cx);
     }
 
     pub(super) fn providers_page(
@@ -226,18 +275,11 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> Destination {
         let machine = self.machine(cx);
-        self.sync_quota(&machine, cx);
 
-        self.sync_wizard(&machine, cx);
-        self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let mut page = Destination::new("Providers", Lucide::KeyRound).tools(machine_picker(
-            machines,
-            &machine,
-            view.clone(),
-        ));
+        let mut page = Destination::new();
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
@@ -262,17 +304,6 @@ impl SettingsView {
             }
         };
 
-        if let Some(load) = &self.providers.load {
-            if let Some(problem) = load.problem {
-                let text = format!("CLIProxyAPI: {}", problem.words());
-                page = page.group(match problem {
-                    wizard::Problem::OlderRho => {
-                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
-                    }
-                    wizard::Problem::Said(_) => status(text),
-                });
-            }
-        }
         let wizard = self.providers.wizard.as_ref();
 
         let loading = self
@@ -283,7 +314,11 @@ impl SettingsView {
         let profiles = profiles
             .iter()
             .filter(|profile| (!loading && wizard.is_none()) || profile.provider != "cliproxyapi");
-        let adding = &self.providers.adding;
+        let adding = self
+            .providers
+            .adding
+            .get(&machine)
+            .map_or(&[][..], Vec::as_slice);
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
         let offered: Vec<AuthSummary> = profiles
             .clone()
@@ -314,20 +349,33 @@ impl SettingsView {
         if setup.is_empty() && connected.is_empty() && editor.is_none() {
             page = page.group(status(format!("Rho on {label} has no providers.")));
         }
-        if !setup.is_empty() {
-            page = page.group(Section::new().items(setup));
-        }
-
         page = page.groups(editor);
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
         }
+        if !setup.is_empty() {
+            page = page.group(Section::new().items(setup));
+        }
+
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
-        let models = self.models_group(&machine, &view).items(store);
-        page.groups(quota)
-            .group(models.when(self.is_reading_proxy(), Section::reading))
+        let store = Section::new().items(store);
+        page = page
+            .groups(quota)
+            .group(store.when(self.is_reading_proxy(), Section::reading));
+        if let Some(load) = &self.providers.load {
+            if let Some(problem) = load.problem {
+                let text = format!("CLIProxyAPI: {}", problem.words());
+                page = page.group(match problem {
+                    wizard::Problem::OlderRho => {
+                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
+                    }
+                    wizard::Problem::Said(_) => status(text),
+                });
+            }
+        }
+        page
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other
@@ -413,9 +461,29 @@ impl SettingsView {
         super::described(
             SettingItem::new("Credential store", field)
                 .layout(axis)
-                .keywords(["keyring", "file"]),
+                .keywords(["keyring", "file", "behavior.credential_store"]),
             (!lines.is_empty()).then(|| lines.join("\n")),
         )
+    }
+
+    fn profile_inputs(
+        &self,
+        machine: &MachineId,
+        profile: &AuthSummary,
+    ) -> (Option<Entity<InputState>>, Option<Entity<FormState>>) {
+        let draft = self
+            .providers
+            .adding
+            .get(machine)
+            .into_iter()
+            .flatten()
+            .find(|adding| adding.auth == profile.auth)
+            .and_then(|adding| adding.draft.as_ref());
+        match draft.map(|draft| &draft.input) {
+            Some(InputDraft::Key(key)) => (Some(key.state.clone()), None),
+            Some(InputDraft::Bedrock(form)) => (None, Some(form.clone())),
+            None => (None, None),
+        }
     }
 
     /// One listed profile: its label, provider and how it signs in, with
@@ -448,13 +516,7 @@ impl SettingsView {
             format!("{} · {}", profile.provider, how(profile.kind))
         };
         let title = SharedString::from(profile.label.clone());
-        let key = self
-            .providers
-            .adding
-            .iter()
-            .find(|adding| adding.auth == profile.auth)
-            .and_then(|adding| adding.key.as_ref())
-            .map(|key| key.state.clone());
+        let (key, bedrock) = self.profile_inputs(machine, profile);
         let full_width = logging_in || key.is_some() || asks_region(profile);
         // Sign in again beside Sign out takes more.
         let width = if is_aws_login(profile) {
@@ -473,8 +535,18 @@ impl SettingsView {
             let controls = if profile.status == AuthStatus::SignedIn && !logging_in {
                 signed_in(&ids, &auths, &machine, &profile, size, cx)
             } else {
-                let controls =
-                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx);
+                let controls = if let Some(state) = &bedrock {
+                    BedrockForm {
+                        ids: ids.clone().into(),
+                        auths: auths.clone(),
+                        machine: machine.clone(),
+                        profile: profile.clone(),
+                        size,
+                    }
+                    .controls(state, cx)
+                } else {
+                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx)
+                };
                 let controls = match &key {
                     Some(key) => reverting(key, |_| SharedString::default(), controls),
                     None => div().child(controls),
@@ -631,7 +703,7 @@ fn signed_in(
     // It may have expired: rho can't tell.
     let again = is_aws_login(profile).then(|| {
         sign_in::login_button(ids, auths, machine, profile, cx)
-            .ghost()
+            .outline()
             .with_size(size)
     });
     let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
@@ -649,7 +721,7 @@ fn signed_in(
         .children(again)
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
-                .ghost()
+                .outline()
                 .with_size(size)
                 .label(if asks { "Sign out…" } else { "Sign out" })
                 .accessibility_label(label.clone())

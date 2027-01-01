@@ -178,6 +178,8 @@ impl<K: Clone + PartialEq> Problems<K> {
 
 /// What the user tried to make of a setting.
 pub(crate) enum Tried {
+    /// Auto was requested without a classifier model.
+    NeedsClassifier,
     /// Text the setting doesn't take.
     Text(SharedString),
     /// A number past the setting's bounds, which was clamped to them and
@@ -200,9 +202,10 @@ impl Problem {
                 SettingValue::Integer(number) => Some(number.to_string().into()),
                 _ => None,
             },
-            Tried::Change(SettingChange::Reset { .. }) | Tried::Clamped(_) | Tried::Answer(_) => {
-                None
-            }
+            Tried::NeedsClassifier
+            | Tried::Change(SettingChange::Reset { .. })
+            | Tried::Clamped(_)
+            | Tried::Answer(_) => None,
         }
     }
 
@@ -210,7 +213,7 @@ impl Problem {
     pub(crate) fn unsaved(&self) -> Option<&SettingChange> {
         match &self.tried {
             Tried::Change(change) => Some(change),
-            Tried::Text(_) | Tried::Clamped(_) | Tried::Answer(_) => None,
+            Tried::NeedsClassifier | Tried::Text(_) | Tried::Clamped(_) | Tried::Answer(_) => None,
         }
     }
 
@@ -222,6 +225,7 @@ impl Problem {
             Tried::Change(SettingChange::Set { key, value }) => settings.value(key) == Some(value),
             Tried::Change(SettingChange::Reset { key }) => !settings.is_set(key),
             Tried::Clamped(kept) => settings.value(&self.key) != Some(kept),
+            Tried::NeedsClassifier => settings.value(&self.key).is_some(),
             Tried::Text(_) | Tried::Answer(_) => false,
         }
     }

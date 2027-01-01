@@ -51,9 +51,10 @@ fn providers_refresh_the_model_lists() {
         fetched("google", ModelListKind::Chat, refused()),
     ]));
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
+    click_label(&mut ui, "Shown models");
     ui.wait_until("Refresh models", |window, _, _| {
-        is_visible(window, "providers-refresh-models") && is_visible(window, "providers-add")
+        is_visible(window, "providers-refresh-models")
     });
     ui.shot("listed");
 

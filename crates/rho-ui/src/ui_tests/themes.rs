@@ -47,6 +47,7 @@ fn press(ui: &mut Harness, key: &str) {
 fn the_palette_previews_reverts_and_keeps() {
     let mut ui = Harness::start("themes", Script::default());
     open_settings(&mut ui);
+    super::open_settings_page(&mut ui, "Appearance");
     ui.wait_until("the theme tiles", |window, _, _| {
         is_visible(window, "appearance-dark")
     });
@@ -121,6 +122,7 @@ fn the_palette_previews_reverts_and_keeps() {
 fn keeping_a_light_theme_in_dark_mode_switches_to_light() {
     let mut ui = Harness::start("themes-light", Script::default());
     open_settings(&mut ui);
+    super::open_settings_page(&mut ui, "Appearance");
     open_palette(&mut ui, "change-light-theme");
     ui.wait_until("the saved light theme shown", |_, cx, _| {
         Theme::global(cx).mode == ThemeMode::Light
@@ -150,6 +152,7 @@ fn keeping_a_light_theme_in_dark_mode_switches_to_light() {
 fn a_theme_button_takes_the_keyboard() {
     let mut ui = Harness::start("theme-tiles", Script::default());
     open_settings(&mut ui);
+    super::open_settings_page(&mut ui, "Appearance");
     ui.wait_until("the theme tiles", |window, _, _| {
         is_visible(window, "appearance-dark")
     });

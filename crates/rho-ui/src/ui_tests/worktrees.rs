@@ -140,7 +140,8 @@ fn open(name: &'static str, folders: Vec<WorktreeFolder>) -> Harness {
         put(&ui, folder);
     }
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ui.wait_until("the folders listed", |window, _, _| {
         names
             .iter()
@@ -215,7 +216,8 @@ fn a_delete_sends_what_the_dialog_showed() {
         put(&ui, folder);
     }
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ui.wait_until("the folders listed", |window, _, _| {
         is_visible(window, "worktree-tick-a-1")
     });
@@ -346,7 +348,8 @@ fn a_changed_worktree_is_asked_about_again() {
     ui.act(|window, cx| window.press("escape", cx));
     configured::wait_gone(&mut ui, "settings-view");
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     wait_idle(&mut ui);
     assert_eq!(reasons(&mut ui), 2);
     ui.click("worktrees-refresh");
@@ -461,7 +464,8 @@ fn a_late_change_doesnt_ask_over_another_machines_question() {
     );
     scale_window(&mut ui, 100, TALL);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ask(&mut ui, "worktree-delete-a-1");
     ui.fake().hold(Answers::WorktreeDeletes);
     confirm(&mut ui);
@@ -519,7 +523,8 @@ fn on_a_machine_that_moves(name: &'static str) -> (Harness, FakeDaemon, FakeDaem
     scale_window(&mut ui, 100, TALL);
     connected(&mut ui, &MachineId::remote("workstation"));
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, "workstation");
     ask(&mut ui, "worktree-delete-a-1");
@@ -603,10 +608,12 @@ fn a_late_change_doesnt_ask_over_another_pages_question() {
     });
     put(&ui, edited(on_branch(4, 5)));
 
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.fake().hold(Answers::Statuses);
     ui.click("about-stop-local");
-    open_settings_page(&mut ui, "Worktrees");
+    search_settings(&mut ui, "");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ui.fake().release(Answers::Statuses);
     wait_asked(&mut ui);
     ui.fake().release(Answers::WorktreeDeletes);
@@ -636,7 +643,8 @@ fn reconnect(ui: &mut Harness) {
     ui.click("retry-local");
     connected(ui, &MachineId::local());
     open_settings(ui);
-    open_settings_page(ui, "Worktrees");
+    open_settings_page(ui, "Git");
+    click_label(ui, "Worktrees");
     ui.wait_until("the folders listed", |window, _, _| {
         window.try_find(row("a-1")).is_some()
     });
@@ -819,7 +827,8 @@ fn worktrees_prune_the_merged_ones() {
         WorktreeVerdict::Unmerged { base: main() },
     );
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     let row = |name: &str| format!("worktree-/rho/worktrees/rho-{name}");
     ui.wait_until("the worktrees listed", |window, _, _| {
         ["merged", "dirty", "unmerged"]

@@ -80,7 +80,7 @@ fn a_preview_is_offered_only_while_switched_on() {
     ui.act(|window, cx| window.press("escape", cx));
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Experimental");
+    search_settings(&mut ui, "Experimental");
     ui.wait_until("the switches", |window, _, _| {
         is_usable(window, "experimental-kiro") && is_usable(window, "experimental-devin")
     });

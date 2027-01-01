@@ -28,7 +28,7 @@ fn open_page(name: &'static str, forges: Vec<ListedForge>, entries: &[(&str, Val
     keep(&daemon, &["s1"]);
     let mut ui = Harness::open(name, daemon.target(), Some(daemon), Projects::default());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Source control");
+    open_settings_page(&mut ui, "Git");
     ui.wait_until("the forges", |window, _, _| {
         window.try_find("source-control-github.com").is_some()
     });
@@ -194,7 +194,7 @@ fn opening_settings_reads_a_hand_edit() {
         ui.act(|window, cx| window.press("escape", cx));
         wait_gone(ui, "settings-view");
         open_settings(ui);
-        open_settings_page(ui, "Source control");
+        open_settings_page(ui, "Git");
     };
     // Its row says it is being checked, and one more hand edit is noticed
     // while that takes a while.

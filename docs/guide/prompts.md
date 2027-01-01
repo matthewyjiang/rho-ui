@@ -2,7 +2,7 @@
 title: Instructions and prompts
 ---
 
-**Settings → Prompts** edits what that machine's Rho reads for every project: your global instructions, `~/.rho/AGENTS.md`, your prompt templates, the files in `~/.rho/prompts/`, and your per-model prompts, in `~/.rho/model-prompts/`. All stay in your home folder there, even when `RHO_HOME` moves the rest of Rho's data.
+**Settings → Agents → Prompts** edits what that machine's Rho reads for every project: your global instructions, `~/.rho/AGENTS.md`, your prompt templates, the files in `~/.rho/prompts/`, and your per-model prompts, in `~/.rho/model-prompts/`. All stay in your home folder there, even when `RHO_HOME` moves the rest of Rho's data.
 
 ## Global instructions
 

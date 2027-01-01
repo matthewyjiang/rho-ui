@@ -83,6 +83,7 @@ fn unsaved_edits_to_a_settings_file_are_discarded_only_when_confirmed() {
     });
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Agents");
+    click_label(&mut ui, "Your agents");
     ui.wait_until("the agents", |window, _, _| {
         is_visible(window, "agent-def-new")
     });

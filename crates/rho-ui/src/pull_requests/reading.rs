@@ -201,7 +201,7 @@ fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<Shar
             format!("This session's checkout is on no branch, at {commit}.")
         }
         BranchLookup::NoForge if daemon.chooses_forges() => {
-            "This repository has no origin remote on github.com or another host in Settings → \
+            "This repository has no origin remote on github.com or another host in Settings → Git → \
              Source control."
                 .to_owned()
         }
@@ -235,7 +235,7 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
     match trouble {
         PullRequestTrouble::NotInstalled => format!(
             "gh isn't installed where Rho runs on {on}: install it on Rho's PATH there, or \
-                 correct its path if Settings → Source control sets one."
+                 correct its path if Settings → Git → Source control sets one."
         )
         .into(),
         PullRequestTrouble::SignedOut { host } => {
@@ -246,7 +246,7 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
             let login = forge::login_command(host);
             format!(
                 "Nothing on {on} serves {host}. If it is GitHub Enterprise, run `{login}` there. \
-                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it in Settings → Source control."
+                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it in Settings → Git → Source control."
             )
             .into()
         }

@@ -393,6 +393,7 @@ fn menu(button: Button, target: &Target, removal: &SharedString) -> impl IntoEle
     let (target, removal) = (target.clone(), removal.clone());
     button
         .icon(Lucide::Ellipsis)
+        .mr(-crate::settings_view::controls::DOTS_INSET)
         .accessibility_label(format!("{} actions", target.key.id))
         .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

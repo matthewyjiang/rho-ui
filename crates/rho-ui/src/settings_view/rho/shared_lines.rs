@@ -1,4 +1,4 @@
-//! What Settings → Rho says of a setting that machines keep the same, on the
+//! What Settings says of a setting that machines keep the same, on the
 //! page of all machines and on that of one: a [`Line`] for each machine that
 //! differs, with the answers it offers, and the values a conflict is settled
 //! on. [`super::shared_rows`] draws them.

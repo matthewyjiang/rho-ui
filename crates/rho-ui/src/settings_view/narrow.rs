@@ -8,25 +8,21 @@ use gpui_kit::base::ObservedElement;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
-    ActiveTheme as _,
+    setting::{SettingGroup, SettingItem, SettingPage},
+    Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Rems, SharedString, Stateful, StyleRefinement, Styled, Window,
+    ParentElement as _, Pixels, Rems, Stateful, StyleRefinement, Styled, Window,
 };
 
-use super::{dialog_size, page_header, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
+use super::{dialog_size, page_header, space, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
 use crate::window_fit::Room;
 
 /// Room on the left of a page's title for the button back to the list.
 const BACK_ROOM_REMS: f32 = 3.;
 /// A page's padding at each side, Kit's.
 const PAGE_REMS: f32 = 1.;
-/// A group's padding at each side, Kit's.
-const GROUP_REMS: f32 = 1.;
-/// Room beside the search box for the dialog's close button.
-const SEARCH_CLOSE_REMS: f32 = 2.;
 
 /// What the dialog shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,47 +64,11 @@ impl Front {
             Self::Page => page.header_style(&page_header().pl(rems(BACK_ROOM_REMS))),
         }
     }
-
-    /// Kit's panel with the list as wide as this shows it, drawn in `pages`.
-    pub(super) fn panel(
-        self,
-        pages: StyleRefinement,
-        search: StyleRefinement,
-        window: &Window,
-        cx: &App,
-    ) -> SettingsPanel {
-        // Kit keeps the list's width by ID.
-        let (id, width, pages, search) = match self {
-            Self::Both => {
-                let pages = pages.rounded_l(cx.theme().radius_lg);
-                return SettingsPanel::new("settings")
-                    .sidebar_width(window.rem_size() * PAGES_REMS)
-                    .sidebar_style(&pages)
-                    .header_style(&search);
-            }
-            Self::List => (
-                "settings-list",
-                dialog_size(window, cx).width,
-                pages.rounded(cx.theme().radius_lg),
-                search.pr(rems(SEARCH_CLOSE_REMS)),
-            ),
-            Self::Page => ("settings-page", Pixels::ZERO, pages.invisible(), search),
-        };
-        SettingsPanel::new(id)
-            .sidebar_width(width)
-            .sidebar_size_range(width..width)
-            .sidebar_style(&pages)
-            .header_style(&search)
-    }
 }
 
 /// Which of the two a narrow window shows.
 pub(super) struct Narrow {
     listed: bool,
-    /// Kit's panel says only that it changed: it is a page picked when a
-    /// press or Enter came just before, and the search is as it was.
-    pressed: bool,
-    query: SharedString,
     /// Has the keyboard when no field was picked, so a phone's own keyboard
     /// stays down.
     focus: FocusHandle,
@@ -118,8 +78,6 @@ impl Narrow {
     pub(super) fn new(window: &Window, cx: &App) -> Self {
         Self {
             listed: Room::of(window) == Room::Page,
-            pressed: false,
-            query: SharedString::default(),
             focus: cx.focus_handle(),
         }
     }
@@ -138,7 +96,7 @@ impl SettingsView {
     /// field in a narrow window.
     pub(super) fn focus_view(&self, window: &mut Window, cx: &mut App) {
         let handle = match self.front(window) {
-            Front::Both => self.panel.focus_handle(cx),
+            Front::Both => self.search.focus_handle(cx),
             Front::List | Front::Page => self.narrow.focus.clone(),
         };
         window.focus(&handle, cx);
@@ -153,7 +111,7 @@ impl SettingsView {
     /// Puts the keyboard in the search box, on the list in a narrow window.
     pub(super) fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.narrow.listed = true;
-        window.focus(&self.panel.focus_handle(cx), cx);
+        window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -162,29 +120,14 @@ impl SettingsView {
         self.narrow.listed = false;
     }
 
-    /// Notes a press or Enter until the next frame: what it picks has
-    /// changed the panel by then, and what changes it later isn't a pick.
-    fn pressed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.narrow.pressed = true;
-        cx.on_next_frame(window, |this, _, _| this.narrow.pressed = false);
-    }
-
-    /// Shows the page picked from the list, once Kit's panel has changed.
     pub(super) fn panel_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.leave_compare(cx);
-        let pressed = std::mem::take(&mut self.narrow.pressed);
         let query = self.panel.read(cx).query(cx);
-        if query != self.narrow.query {
-            self.narrow.query = query;
-        } else if pressed {
-            // In a wide window too, for when it narrows.
-            let listed = self.front(window) == Front::List;
-            self.narrow.listed = false;
-            if listed {
-                self.focus_view(window, cx);
-                cx.notify();
-            }
+        if self.search.read(cx).value() != query {
+            self.search
+                .update(cx, |input, cx| input.set_value(query, window, cx));
         }
+        cx.notify();
     }
 
     /// `view`, the dialog's, with what a narrow window adds to it.
@@ -195,22 +138,33 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> ObservedElement<Stateful<Div>> {
         // In a wide window too: it may have the keyboard as the window widens.
+        // Kit’s default close button is anchored to the dialog padding, not
+        // the page header. Center both controls on the title’s two-rem line.
+        let top = if front == Front::List {
+            space::SIBLING
+        } else {
+            rems(PAGE_REMS)
+        };
+        let title_button = || h_flex().absolute().top(top).h_8();
+        let close = title_button().right_2().child(
+            Button::new("close")
+                .ghost()
+                .small()
+                .icon(Lucide::Close)
+                .accessibility_label("Close")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        );
         let view = view
             .track_focus(&self.narrow.focus)
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.pressed(window, cx)))
-            .capture_key_down(
-                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.pressed(window, cx);
-                    }
-                }),
-            );
+            .relative()
+            .overflow_hidden()
+            .child(close);
         if front == Front::Both {
             return view;
         }
         // The comparison of Sync settings has its own way back.
         let back = (front == Front::Page && !self.is_comparing()).then(|| {
-            div().absolute().top_3p5().left_2().child(
+            title_button().left_2().child(
                 Button::new("settings-back")
                     .ghost()
                     .icon(Lucide::ArrowLeft)
@@ -222,13 +176,26 @@ impl SettingsView {
                     })),
             )
         });
-        view.relative().overflow_hidden().children(back)
+        view.children(back)
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Header {
+    Tabs,
+    TabsAndTools,
+}
+
 /// A page's header with room under the title for [`under_title`].
-pub(super) fn header_over_tools() -> StyleRefinement {
-    page_header().pl(rems(BACK_ROOM_REMS)).pb(rems(2.5))
+pub(super) fn header_over_tools(front: Front, rows: Header) -> StyleRefinement {
+    let mut header = page_header().pb(rems(match rows {
+        Header::Tabs => 2.5,
+        Header::TabsAndTools => 5.,
+    }));
+    if front == Front::Page {
+        header = header.pl(rems(BACK_ROOM_REMS));
+    }
+    header
 }
 
 /// The line of a page's title, `name`, with `beside` right after it and
@@ -259,20 +226,26 @@ pub(super) fn title_line(
 
 /// `tools`, a page's machine, project and the like, in a row of their own
 /// under its title, which has no room beside it for them.
-pub(super) fn under_title(tools: Div, window: &Window, cx: &App) -> Div {
-    let across = dialog_size(window, cx).width / window.rem_size() - 2. * PAGE_REMS;
+pub(super) fn under_title(tools: Div, front: Front, window: &Window, cx: &App) -> Div {
+    let (sidebar, left) = if front == Front::Both {
+        (PAGES_REMS, 0.)
+    } else {
+        (0., PAGE_REMS - BACK_ROOM_REMS)
+    };
+    let across = dialog_size(window, cx).width / window.rem_size() - 2. * PAGE_REMS - sidebar;
     tools
         .absolute()
         .top(rems(2.25))
-        .left(rems(PAGE_REMS - BACK_ROOM_REMS))
+        .left(rems(left))
         .w(rems(across))
+        .text_sm()
         .font_weight(FontWeight::NORMAL)
 }
 
 /// How wide a page's row is in a narrow window, where a control may not fit;
 /// `None` in a wide one, whose rows hold every control.
 pub(super) fn row_width(window: &Window, cx: &App) -> Option<Pixels> {
-    let padding = window.rem_size() * 2. * (PAGE_REMS + GROUP_REMS);
+    let padding = window.rem_size() * 2. * PAGE_REMS;
     (Room::of(window) == Room::Page).then(|| dialog_size(window, cx).width - padding)
 }
 

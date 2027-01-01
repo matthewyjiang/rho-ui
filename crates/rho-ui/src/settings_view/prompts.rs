@@ -7,7 +7,7 @@
 //! are only shown. A template another one overrides says which, and the files
 //! rho skips are listed last, with why.
 //!
-//! The machine and project shown are MCP & hooks', from the same read. The
+//! The machine and project shown are the Tools tabs', from the same read. The
 //! project decides only which templates its own override.
 //!
 //! Its element IDs are `instructions/{part}`, `prompt/{file}/{part}` and
@@ -20,7 +20,6 @@ mod models;
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
     setting::{RenderOptions, SettingItem},
@@ -55,7 +54,7 @@ const INSTRUCTIONS: &str = "~/.rho/AGENTS.md";
 impl SettingsView {
     pub(super) fn prompts_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Prompts", Lucide::ScrollText);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,

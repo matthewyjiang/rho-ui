@@ -9,7 +9,7 @@
 //! viewed. New agent… starts a session that asks what the agent is for and
 //! writes its file.
 //!
-//! The page shows the machine and project MCP & hooks and Plugins show,
+//! The page shows the machine and project the Tools tabs show,
 //! from the same read, which every change reads again.
 //!
 //! Its element IDs are `agent-def-{id}/{part}` for an agent's row, which
@@ -22,7 +22,6 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::settings_view::{Destination, Section as PageSection};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
     h_flex,
@@ -145,7 +144,7 @@ impl SettingsView {
 
     pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Agents", Lucide::Bot);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,

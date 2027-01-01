@@ -218,6 +218,28 @@ impl SettingRef {
 
     pub(super) fn set(&self, value: SettingValue, cx: &mut App) {
         let key = self.key.clone();
+        // Auto and its classifier are one policy in Rho. Older machines
+        // without the classifier setting can still accept Auto on its own.
+        if key.as_str() == "behavior.permission_mode"
+            && matches!(&value, SettingValue::Text(mode) if mode == "auto")
+        {
+            let classifier = Self {
+                key: SettingKey::new("internal_agents.permission-classifier"),
+                ..self.clone()
+            };
+            if classifier.read(cx, |settings| {
+                settings.spec(&classifier.key).is_some()
+                    && settings.value(&classifier.key).is_none()
+            }) == Some(true)
+            {
+                classifier.set_problem(
+                    "Choose a model here first.".into(),
+                    Tried::NeedsClassifier,
+                    cx,
+                );
+                return;
+            }
+        }
         self.change(SettingChange::Set { key, value }, cx);
     }
 
@@ -337,26 +359,6 @@ impl SettingRef {
         let settings = self.agent_settings(cx);
         let automatic = settings.filter(|settings| settings.can_be_automatic(&self.key));
         automatic.map_or("", |settings| settings.unset_text(&self.key))
-    }
-}
-
-/// Where a setting's control goes, and as what.
-pub(super) struct Place {
-    /// Its element ID.
-    pub(super) id: SharedString,
-    /// Its accessible name.
-    pub(super) name: SharedString,
-    /// Its width in rems, in a column of one machine's.
-    pub(super) column: Option<f32>,
-}
-
-impl Place {
-    pub(super) fn row(spec: &SettingSpec) -> Self {
-        Self {
-            id: format!("setting-{}", spec.key).into(),
-            name: spec.label.clone().into(),
-            column: None,
-        }
     }
 }
 

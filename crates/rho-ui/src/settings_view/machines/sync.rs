@@ -354,7 +354,7 @@ pub(super) fn left_words(left: &LeftSecrets, target: &str) -> String {
     } else {
         ("them", "values", "they now go")
     };
-    let store = format!("set {it} on {target} in Settings → MCP & hooks");
+    let store = format!("set {it} on {target} in Settings → Tools → MCP");
     let why = match &left.because {
         LeftBecause::TooOld(machines) => {
             let machines: Vec<SharedString> = machines.iter().map(Into::into).collect();

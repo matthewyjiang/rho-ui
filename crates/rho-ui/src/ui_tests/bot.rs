@@ -30,7 +30,7 @@ fn open_page(name: &'static str) -> Harness {
     };
     let mut ui = Harness::start(name, script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui
 }
 
@@ -639,7 +639,7 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
         ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
         ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
         open_settings(&mut ui);
-        open_settings_page(&mut ui, "Bot");
+        open_settings_page(&mut ui, "Bots");
         id
     };
     let ids = ["bot-channel-open-c-agents", "bot-channel-open-c-papers"].map(&mut asks);
@@ -1298,7 +1298,7 @@ fn bot_actions_need_a_private_chat_and_a_supporting_rho() {
     };
     let mut old = Harness::start_on("bot-old", daemon, &["s1"]);
     open_settings(&mut old);
-    open_settings_page(&mut old, "Bot");
+    open_settings_page(&mut old, "Bots");
     check(open_chat_from(old).0);
 
     let mut channel = open_bot("bot-channel-actions", &["c-agents"]);
@@ -2360,15 +2360,15 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
     open_memory(&mut ui);
 }
 
-/// A Rho that names no bot, as one from before it, is asked nothing of it, and nothing here tells of one.
+/// A Rho with no bot support offers an update, not bot actions.
 #[test]
-fn a_rho_that_names_no_bot_shows_nothing_of_it() {
+fn a_rho_without_bot_support_offers_an_update() {
     let mut ui = Harness::start("bot-none", Script::default());
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     open_settings(&mut ui);
-    ui.act(|window, _| {
-        assert!(!window.find_all_by_label("Agents").is_empty());
-        assert!(window.find_all_by_label("Bot").is_empty());
+    open_settings_page(&mut ui, "Bots");
+    ui.wait_until("update instead of adding a bot", |window, _, _| {
+        is_visible(window, "bot-too-old") && !is_visible(window, "bot-add")
     });
     close_dialogs(&mut ui);
     ui.act(|window, _| assert!(window.try_find("bot-local").is_none()));
@@ -2449,7 +2449,7 @@ fn discord_avatars_follow_the_writer() {
     assert_eq!(ui.fake().avatar_requests().len(), got.len() + 1);
     let mut ui = ui.reopen("discord-avatars-history");
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.click("bot-channel-open-c-agents");
     ui.settle();
     ui.wait_for_session("the channel again", |session| {
@@ -2509,7 +2509,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     start_outside(&mut ui, "a draft from its subagent");
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.click("bot-channel-open-c-agents");
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {

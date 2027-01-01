@@ -1,6 +1,6 @@
 //! A file of a machine's Rho as text, in a dialog over Settings, read and,
 //! where the user may change it, written whole through that machine's
-//! daemon, which checks the text before it writes it. MCP & hooks' Edit
+//! daemon, which checks the text before it writes it. Hooks' Edit
 //! file… opens the user's hooks file in one, Agents an agent's definition
 //! file ([`super::agents`]), and Prompts the global instructions, each prompt
 //! template, which asks for a name beside the text ([`Beside`]), and each

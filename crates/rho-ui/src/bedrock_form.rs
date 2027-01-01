@@ -137,7 +137,7 @@ pub(crate) fn named(name: &'static str, input: Input) -> Field {
 
 /// What a [`BedrockForm`] keeps while it shows, its login's page included,
 /// so that a sign-in that fails finds the region and profile typed.
-struct FormState {
+pub(crate) struct FormState {
     fields: Entity<AwsFields>,
     key: Entity<InputState>,
     _enter: [Subscription; 3],
@@ -155,18 +155,34 @@ pub(crate) struct BedrockForm {
 }
 
 impl BedrockForm {
-    fn state(&self, window: &mut Window, cx: &mut Context<'_, FormState>) -> FormState {
-        let fields = cx.new(|cx| AwsFields::new(&self.auths, &self.machine, window, cx));
+    pub(crate) fn state(
+        auths: &Entity<Auths>,
+        machine: &MachineId,
+        profile: &AuthSummary,
+        window: &mut Window,
+        cx: &mut Context<'_, FormState>,
+    ) -> FormState {
+        let fields = cx.new(|cx| AwsFields::new(auths, machine, window, cx));
         // Its label names it.
         let key = key_box("", window, cx);
         let AwsFields {
-            region, profile, ..
+            region,
+            profile: aws_profile,
+            ..
         } = fields.read(cx);
-        let enter = [region.clone(), profile.clone(), key.clone()].map(|input| {
-            let form = self.clone();
+        let enter = [region.clone(), aws_profile.clone(), key.clone()].map(|input| {
+            let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
             cx.subscribe_in(&input, window, move |state, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    form.submit(&state.fields, &state.key, window, cx);
+                    Self::submit(
+                        &auths,
+                        &machine,
+                        &profile,
+                        &state.fields,
+                        &state.key,
+                        window,
+                        cx,
+                    );
                 }
                 cx.notify();
             })
@@ -179,18 +195,14 @@ impl BedrockForm {
     }
 
     fn submit(
-        &self,
+        auths: &Entity<Auths>,
+        machine: &MachineId,
+        profile: &AuthSummary,
         fields: &Entity<AwsFields>,
         key: &Entity<InputState>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Self {
-            auths,
-            machine,
-            profile,
-            ..
-        } = self;
         // The button is disabled without a region, or while another login is
         // under way.
         let Some(setup) = fields.read(cx).setup(profile.kind, cx) else {
@@ -211,8 +223,14 @@ impl RenderOnce for BedrockForm {
         // Its own for each profile: Enter signs that one in.
         let id = format!("{}-{}-form-{}", self.ids, self.profile.auth, self.machine);
         let state = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
-            self.state(window, cx)
+            Self::state(&self.auths, &self.machine, &self.profile, window, cx)
         });
+        self.controls(&state, cx)
+    }
+}
+
+impl BedrockForm {
+    pub(crate) fn controls(&self, state: &Entity<FormState>, cx: &App) -> gpui_kit::AnyElement {
         let Self {
             ids,
             auths,
@@ -266,7 +284,17 @@ impl RenderOnce for BedrockForm {
             .items_end()
             .gap(space::SIBLING)
             .children(boxes)
-            .child(submit.on_click(move |_, window, cx| form.submit(&fields, &key, window, cx)))
+            .child(submit.on_click(move |_, window, cx| {
+                Self::submit(
+                    &form.auths,
+                    &form.machine,
+                    &form.profile,
+                    &fields,
+                    &key,
+                    window,
+                    cx,
+                );
+            }))
             .into_any_element()
     }
 }

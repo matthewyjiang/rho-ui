@@ -411,6 +411,7 @@ fn an_agent_on_devin_names_its_runtime() {
     let mut ui = Harness::open("devin-agent", target, Some(daemon), Projects::of(["/w/a"]));
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Agents");
+    click_label(&mut ui, "Your agents");
     ui.wait_until("the reviewer", |window, _, _| {
         is_visible(window, "agent-def-reviewer/details-all")
     });

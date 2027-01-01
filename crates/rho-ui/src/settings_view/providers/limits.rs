@@ -15,7 +15,7 @@ use gpui_kit::{rems, App, Context, Styled as _, Task, WeakEntity};
 use rho_ui_core::{Daemon, ProxyQuota};
 
 use super::{wizard::Load, MachineId, Section, SettingsView, CONTROL_REMS};
-use crate::settings_view::PROVIDERS_PAGE;
+use crate::settings_view::Tab;
 
 const TERMS: [&str; 3] = ["CLIProxyAPI", "quota", "limits"];
 
@@ -29,7 +29,8 @@ pub(super) struct Quota {
 
 impl SettingsView {
     pub(super) fn providers_daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
-        if self.panel.read(cx).selected_index().page_ix != PROVIDERS_PAGE
+        if self.panel.read(cx).selected_index().page_ix != Tab::Providers.index()
+            || self.rho_scope(cx) == crate::shared_changes::Scope::All
             || self.machine(cx) != *machine
         {
             return None;

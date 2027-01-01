@@ -1,50 +1,25 @@
-//! Settings → Experimental: a switch for each of [`FEATURES`], which says
+//! Settings → General → Experimental: a switch for each of [`FEATURES`], which says
 //! whether rho-ui offers it for something new. A setting of rho-ui's own, so
 //! the page has no machine.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    group_box::GroupBoxVariant,
     h_flex,
-    setting::{SettingField, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     switch::Switch,
-    ActiveTheme as _, Sizable as _, Size,
+    Sizable as _, Size,
 };
-use gpui_kit::{div, App, Div, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{ParentElement as _, SharedString, Styled as _};
 
-use super::{narrow::Front, page_header};
 use crate::design::space;
 use crate::experimental::{Feature, FEATURES, SYNC_SETTINGS};
 use crate::settings::{update, Settings};
 
-/// The page, whose entry for Sync settings is `sync`.
-pub(super) fn page(front: Front, sync: Vec<SettingItem>) -> SettingPage {
-    let page = "Experimental";
-    SettingPage::new(page)
-        .icon(Lucide::FlaskConical)
-        .header_style(&page_header())
-        // Unboxed, over the switches. Kit draws a page's own description in
-        // its title's weight.
-        .group(
-            front
-                .group(page, [SettingItem::render(|_, _, cx| intro(cx))])
-                .variant(GroupBoxVariant::Normal),
-        )
-        .group({
-            let previews = FEATURES
-                .into_iter()
-                .filter(|feature| feature.key != SYNC_SETTINGS.key);
-            front.group(page, previews.map(item).chain(sync))
-        })
-}
-
-/// What the page lists.
-fn intro(cx: &App) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child("Features still being tested.")
+pub(super) fn section(sync: Vec<SettingItem>) -> super::Section {
+    let previews = FEATURES
+        .into_iter()
+        .filter(|feature| feature.key != SYNC_SETTINGS.key);
+    super::Section::named("Experimental").items(previews.map(item).chain(sync))
 }
 
 /// Opens `feature`'s page of the guide.
@@ -79,5 +54,8 @@ fn item(feature: &'static Feature) -> SettingItem {
     });
     SettingItem::new(name, field)
         .description(feature.about)
-        .keywords(["preview"])
+        .keywords([
+            "preview".to_owned(),
+            format!("experimental.{}", feature.key),
+        ])
 }

@@ -1,4 +1,4 @@
-//! Settings → Experimental → Sync settings (`settings_view/shared_setup.rs`):
+//! Settings → General → Sync settings (`settings_view/shared_setup.rs`):
 //! comparing machines, having them sync, stopping and restoring. The rules
 //! behind it are tested in rho-ui-core (`tests/shared_setup.rs`).
 
@@ -121,9 +121,21 @@ async fn sync_both(first: &FakeDaemon, second: &FakeDaemon) {
     assert_eq!(synced, Ok(Vec::new()));
 }
 
-fn open_experimental(ui: &mut Harness) {
+fn open_sync_settings(ui: &mut Harness) {
     open_settings(ui);
-    open_settings_page(ui, "Experimental");
+    show_sync_settings(ui);
+}
+
+pub(super) fn show_sync_settings(ui: &mut Harness) {
+    open_settings_page(ui, "General");
+    // Search the whole section so the status and any warnings stay visible.
+    search_settings(ui, "Experimental");
+}
+
+fn confirm_sync(ui: &mut Harness) {
+    ui.click("sync-settings-confirm");
+    // Opening the comparison cleared the search.
+    search_settings(ui, "Experimental");
 }
 
 /// Whether the checkbox of machine `id` is ticked and can change.
@@ -191,7 +203,7 @@ fn machines_are_compared_then_sync_then_stop() {
             ("mac", None),
         ],
     );
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.act(|window, _| assert!(!is_visible(window, "sync-settings-open")));
     ui.click("experimental-sync");
     ui.settle();
@@ -241,7 +253,7 @@ fn machines_are_compared_then_sync_then_stop() {
     scale_window(&mut ui, 100, (390., 844.));
     shots(&mut ui, "confirm-phone");
     scale_window(&mut ui, 100, (1200., 800.));
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     ui.wait_until("the machines synced", |window, _, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
     });
@@ -280,7 +292,7 @@ fn a_machine_whose_network_went_is_listed_as_away() {
     );
     let (_dir, _there, sshd, mut ui) =
         super::reconnect::open_box_beside("shared-setup-network", local, there);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.settle();
     ui.click("sync-settings-open");
@@ -313,7 +325,7 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     mac.pass_settings_to(&local);
     let others = [("node0", Some(&node0)), ("mac", None)];
     let mut ui = open_knowing("shared-setup-later", local, &others, db);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("the switch on", |window, _, _| {
         is_usable(window, "sync-settings-open")
     });
@@ -362,7 +374,7 @@ fn a_machine_asleep_still_syncs_after_a_stop() {
     mac.pass_settings_to(&local);
     let others = [("mac", None), ("node0", Some(&node0))];
     let mut ui = open_knowing("shared-setup-still", local, &others, db);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     let says =
         |window: &Window, says| label_of(window, "sync-settings-status").as_deref() == Some(says);
     ui.wait_until("both syncing", |window, _, _| {
@@ -401,7 +413,7 @@ fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
     let mut ui = open(name, local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     // One names the other, but only a machine that was read is asked to stop.
     ui.wait_until("both read", |window, cx, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
@@ -472,7 +484,7 @@ fn a_question_before_a_sync_scrolls_to_its_warning_and_buttons() {
     node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     local.link_with(&node0);
     let mut ui = open("shared-setup-short", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.settle();
     ui.click("sync-settings-open");
@@ -527,7 +539,7 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     }
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("all three read", |window, cx, _| {
         label_of(window, "sync-settings-status").as_deref()
             == Some("Synced: workstation, node0, lab-gpu")
@@ -566,7 +578,7 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     shots(&mut ui, "confirm-bypass");
     let says = format!("These machines are already in Bypass. {BYPASS_ALLOWS}");
     assert_eq!(ui.label("sync-bypass"), Some(says));
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     ui.wait_until("the two synced again", |window, _, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
     });
@@ -589,13 +601,10 @@ fn machines_another_app_set_up_show_the_switch_on() {
         node0.edit_agent_setting(key, theirs);
     }
     let mut ui = open("shared-setup-off", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
-    // The comparison opens too when a search that it doesn't match found it.
-    ui.act(|window, cx| {
-        window.press("secondary-f", cx);
-        window.input("share", cx);
-    });
+    // The comparison opens even when the search only matches its entry.
+    search_settings(&mut ui, "share");
     ui.settle();
     ui.click("sync-settings-open");
     ui.wait_until("node0 compared", |window, _, _| {
@@ -611,7 +620,7 @@ fn machines_another_app_set_up_show_the_switch_on() {
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
     ui.settle();
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     ui.wait_until("the machines synced", |window, _, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
             && is_usable(window, "sync-settings-restore")
@@ -678,7 +687,7 @@ fn may_restore_bypass(cx: &App) -> Option<bool> {
 /// question before a restore open. It doesn't warn of Bypass.
 fn open_restore_question(name: &'static str, local: FakeDaemon, node0: &FakeDaemon) -> Harness {
     let mut ui = open(name, local, &[("node0", Some(node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
             && is_usable(window, "sync-settings-restore")
@@ -780,7 +789,7 @@ fn a_restore_waits_for_a_machine_that_woke_since() {
     local.pass_settings_to(&node0);
     node0.pass_settings_to(&local);
     let mut ui = open("shared-setup-woke", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         is_usable(window, "sync-settings-restore") && all_read(cx)
     });
@@ -862,7 +871,7 @@ fn a_restore_warns_of_bypass_while_the_mode_is_changing() {
     let (local, node0) = two_in_bypass();
     let mut ui = open("shared-setup-changing", local, &[("node0", Some(&node0))]);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     let plan = "setting-behavior.permission_mode-plan";
     ui.wait_until("the mode of all machines", |window, cx, _| {
         is_visible(window, "setting-behavior.permission_mode-menu")
@@ -873,7 +882,7 @@ fn a_restore_warns_of_bypass_while_the_mode_is_changing() {
         fake.hold(Answers::SharedWrites);
     }
     ui.click(plan);
-    open_settings_page(&mut ui, "Experimental");
+    show_sync_settings(&mut ui);
     ui.wait_until("both syncing", |window, _, _| {
         is_usable(window, "sync-settings-restore")
     });
@@ -923,7 +932,7 @@ fn sync_unread_after(ui: &mut Harness, slow: &[&FakeDaemon], meanwhile: impl FnO
     for fake in slow {
         fake.hold(Answers::SharedWrites);
     }
-    ui.click("sync-settings-confirm");
+    confirm_sync(ui);
     // One of them has it first, then the others.
     ui.wait_until("the mode on its way", |_, _, _| {
         slow.iter()
@@ -950,7 +959,7 @@ fn open_compared(name: &'static str) -> (Harness, FakeDaemon) {
     }
     local.link_with(&node0);
     let mut ui = open(name, local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.settle();
     ui.click("sync-settings-open");
@@ -987,7 +996,7 @@ fn machines_just_synced_are_not_forgotten_while_unread() {
     node0.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-apart", local, &others);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.settle();
     ui.click("sync-settings-open");
@@ -1019,7 +1028,7 @@ fn a_machine_that_hangs_during_the_stop_ends_it() {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
     let mut ui = open("shared-setup-stuck", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         is_usable(window, "experimental-sync") && all_read(cx)
     });
@@ -1097,7 +1106,7 @@ fn hang_in_first_read(ui: &mut Harness, node0: &FakeDaemon) {
     ui.click("sync-settings-sync");
     ui.settle();
     node0.hold(Answers::SharedReads);
-    ui.click("sync-settings-confirm");
+    confirm_sync(ui);
     ui.wait_until("node0 asked", |_, _, _| {
         node0.waiting(Answers::SharedReads) > 0
     });
@@ -1165,7 +1174,7 @@ fn a_machine_that_hangs_as_a_sync_is_undone_may_sync() {
     ui.settle();
     node0.hold(Answers::SharedStarts);
     node0.hold(Answers::SharedStops);
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     ui.wait_until("node0 asked to start", |_, _, _| {
         node0.waiting(Answers::SharedStarts) == 1
     });
@@ -1191,7 +1200,7 @@ fn a_machine_that_hangs_as_a_sync_is_undone_may_sync() {
 fn refuse_and_hang(name: &'static str, button: &'static str) -> Harness {
     let (local, node0) = two_in_bypass();
     let mut ui = open(name, local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         is_usable(window, "sync-settings-restore") && all_read(cx)
     });
@@ -1252,7 +1261,7 @@ fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     local.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("all read", |window, cx, _| {
         is_usable(window, "experimental-sync") && all_read(cx)
     });
@@ -1292,7 +1301,7 @@ fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
     ui.settle();
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     ui.wait_until("the other two synced", |_, cx, _| {
         let is_over = |setup: &SharedSetup| setup.running().is_none();
         lab.shares_settings() && SharedSetup::opened(cx).is_some_and(is_over)
@@ -1309,7 +1318,7 @@ fn an_answer_from_before_a_change_is_dropped() {
     let (local, node0) = two_in_bypass();
     node0.hold(Answers::SharedReadAnswers);
     let mut ui = open("shared-setup-stale", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("node0 being read", |_, _, _| {
         node0.waiting(Answers::SharedReadAnswers) == 1
     });
@@ -1336,7 +1345,7 @@ fn a_sync_that_hangs_keeps_the_switch_of_another_app_on() {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
     let mut ui = open("shared-setup-other", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         is_usable(window, "sync-settings-open") && all_read(cx)
     });
@@ -1388,7 +1397,7 @@ fn a_sync_with_a_slow_machine_is_not_cut_off() {
     ui.settle();
     node0.hold(Answers::SharedReads);
     node0.hold(Answers::SharedWrites);
-    ui.click("sync-settings-confirm");
+    confirm_sync(&mut ui);
     for (answers, asked) in [
         (Answers::SharedReads, "node0 being read"),
         (Answers::SharedWrites, "the mode on its way"),
@@ -1412,7 +1421,7 @@ fn a_stop_reaches_an_unread_machine_through_the_others() {
     node0.pass_settings_to(&local);
     node0.hold(Answers::SharedReads);
     let mut ui = open("shared-setup-hangs", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     wait_for_status(&mut ui, "Synced: workstation, node0");
     ui.click("sync-settings-restore");
     wait_for_notice(&mut ui, "node0 can't be read now. Try again later.");
@@ -1454,7 +1463,7 @@ fn a_machine_stopped_in_its_sleep_waits_for_nothing() {
     let waits = "Approval required on lab-gpu: Permission mode";
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-waits", local, &others);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.wait_until("lab-gpu waiting", |window, _, _| {
         labels(window).iter().any(|label| label == waits)
     });
@@ -1488,7 +1497,7 @@ fn a_machine_with_an_unreadable_file_is_not_compared() {
     );
     node0.set_file_trouble(Some(FileTrouble::Broken));
     let mut ui = open("shared-setup-broken", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.click("sync-settings-open");
     ui.wait_until("node0's trouble", |window, _, _| {
@@ -1508,7 +1517,7 @@ fn a_machine_with_an_unreadable_file_is_not_compared() {
 fn one_machine_alone_is_told_to_add_another() {
     let local = machine(SharedSettings::Served);
     let mut ui = open("shared-setup-alone", local, &[]);
-    open_experimental(&mut ui);
+    open_sync_settings(&mut ui);
     ui.click("experimental-sync");
     ui.settle();
     shots(&mut ui, "page");

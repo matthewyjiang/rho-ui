@@ -1,4 +1,4 @@
-//! Settings → Experimental → Sync settings: its entry on that page, and the
+//! Settings → General → Experimental → Sync settings: its entry on that page, and the
 //! page behind "Set up…", which compares the machines' settings and asks
 //! which value each difference gets. Comparing only reads: what was picked
 //! here is gone when the page closes, and nothing changes anywhere until
@@ -37,9 +37,7 @@ mod none_answers;
 
 use none_answers::NoneAnswers;
 
-use super::{
-    experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, EXPERIMENTAL_PAGE,
-};
+use super::{experimental, narrow::Front, SettingsView, Tab, CLOSE_ROOM_REMS, CONTROL_REMS};
 use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Extras, Stakes},
     design::{space, ROW_LINE},
@@ -211,12 +209,19 @@ impl Compare {
 }
 
 impl SettingsView {
-    /// Settings → Experimental, or the comparison opened from it.
-    pub(super) fn experimental_page(&self, front: Front, cx: &Context<'_, Self>) -> SettingPage {
-        match &self.shared_setup.compare {
-            Some(compare) => self.compare_page(compare, front, cx),
-            None => front.page(experimental::page(front, self.sync_items(front, cx))),
-        }
+    pub(super) fn comparison(&self, front: Front, cx: &Context<'_, Self>) -> Option<SettingPage> {
+        self.shared_setup
+            .compare
+            .as_ref()
+            .map(|compare| self.compare_page(compare, front, cx))
+    }
+
+    pub(super) fn open_sync_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.start_on(Tab::General, cx);
+        self.panel.update(cx, |state, cx| {
+            state.set_query("", window, cx);
+            state.reveal_item("sync-entry", cx);
+        });
     }
 
     pub(super) fn is_comparing(&self) -> bool {
@@ -250,7 +255,7 @@ impl SettingsView {
 
     /// Drops the comparison once another page is picked.
     pub(super) fn leave_compare(&mut self, cx: &App) {
-        if self.panel.read(cx).selected_index().page_ix != EXPERIMENTAL_PAGE {
+        if self.panel.read(cx).selected_index().page_ix != Tab::General.index() {
             self.shared_setup.compare = None;
         }
     }
@@ -289,7 +294,7 @@ impl SettingsView {
 
     /// The entry on the Experimental page: the feature with its switch, then
     /// how it is doing.
-    fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
+    pub(super) fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
         let overview = self.overview(cx);
         let setup = self.shared_setup.setup.read(cx);
         let running = setup.running();
@@ -367,8 +372,9 @@ impl SettingsView {
             })
         };
         let entry = SettingItem::new(SYNC_SETTINGS.name, entry)
+            .id("sync-entry")
             .description(SYNC_SETTINGS.about)
-            .keywords(["preview", "share", "all machines"])
+            .keywords(["preview", "share", "all machines", "experimental.sync"])
             .layout(axis(front));
         let mut items = vec![entry];
         if busy || !syncing.is_empty() || (on && any_unread) {
@@ -789,9 +795,9 @@ fn alone_item(view: WeakEntity<SettingsView>) -> SettingItem {
                     .outline()
                     .with_size(options.size())
                     .label("Add machine")
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            this.start_add_machine(cx);
+                            this.start_add_machine(window, cx);
                         });
                     }),
             )

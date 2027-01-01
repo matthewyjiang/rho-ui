@@ -10,7 +10,6 @@ mod form;
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -29,8 +28,8 @@ use gpui_kit::{
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::more_button, machine_picker, navigation::add_button, nothing, outdated_item,
-    unreachable_section, value, AppState, Destination, Section, SettingsView, Tone,
+    controls::more_button, navigation::add_button, nothing, outdated_item, unreachable_section,
+    value, AppState, Destination, Section, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -116,11 +115,7 @@ impl SettingsView {
     pub(super) fn triggers_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
         let machines = self.machine_list.read(cx);
-        let page = Destination::new("Triggers", Lucide::Zap).tools(machine_picker(
-            machines,
-            &machine,
-            cx.entity().downgrade(),
-        ));
+        let page = Destination::new();
         if let Some(status) = unreachable_section(machines, &machine) {
             return page.group(status);
         }
