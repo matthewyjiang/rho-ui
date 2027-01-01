@@ -425,13 +425,7 @@ impl Onboarding {
         let suits = reopened.map_or(StuckAgents::Any, |stuck| stuck.agents);
         let mut agents = match suits {
             StuckAgents::None => Some(Vec::new()),
-            StuckAgents::ClaudeCode | StuckAgents::Any => self
-                .found
-                .iter()
-                .find(|found| found.machine == *machine)
-                .and_then(|found| found.agents.clone())
-                .map(|agents| self.with_attempts(agents, machine, cx))
-                .map(|agents| self.with_sign_ins(agents, machine, cx)),
+            StuckAgents::ClaudeCode | StuckAgents::Any => self.runtime_agents(machine, cx),
         };
         let remembered = SetupAgents::of(machine, cx);
         if let Some(agents) = &mut agents {
@@ -473,6 +467,16 @@ impl Onboarding {
             remembered: remembered.is_some(),
             reopened: reopened.is_some(),
         }
+    }
+
+    /// The same connection’s discovery, installs and sign-ins for Settings and setup.
+    pub(crate) fn runtime_agents(&self, machine: &MachineId, cx: &App) -> Option<Vec<Agent>> {
+        self.found
+            .iter()
+            .find(|found| found.machine == *machine)
+            .and_then(|found| found.agents.clone())
+            .map(|agents| self.with_attempts(agents, machine, cx))
+            .map(|agents| self.with_sign_ins(agents, machine, cx))
     }
 
     /// `agents` of `machine`, those missing with how installing each goes.

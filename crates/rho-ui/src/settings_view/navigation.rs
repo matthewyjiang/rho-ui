@@ -379,8 +379,14 @@ impl Destination {
         query: &str,
         search: Option<&SharedString>,
     ) -> (SettingPage, bool) {
-        let name = tab.page().title;
-        let mut page = front.page(SettingPage::new(name).header_style(&page_header()));
+        let detail = view.runtimes.detail.filter(|_| tab == super::Tab::Runtimes);
+        let name = detail.map_or(tab.page().title, rho_ui_core::Runtime::name);
+        let header = if detail.is_some() {
+            page_header().pl(gpui_kit::rems(narrow::BACK_ROOM_REMS))
+        } else {
+            page_header()
+        };
+        let mut page = front.page(SettingPage::new(name).header_style(&header));
         let panel = &view.panel;
         let handle = cx.weak_entity();
         let scoped = front == Front::Page && tab.by_machine();

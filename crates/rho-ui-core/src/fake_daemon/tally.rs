@@ -48,6 +48,10 @@ impl FakeDaemon {
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
         });
+        fake.sign_in_agents(
+            crate::RuntimeSignInState::SignedOut,
+            crate::RuntimeSignInState::Unknown,
+        );
         fake.enable_uploads();
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");
