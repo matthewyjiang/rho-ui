@@ -8,7 +8,7 @@ use gpui_kit::component::{button::Button, notification::Notification, WindowExt 
 use gpui_kit::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
 use rho_ui_core::OfferState;
 
-use super::{RhoApp, SessionKey, Standing};
+use super::{RhoApp, SessionKey};
 use crate::{
     app_update::{AppUpdate, Loses, Restart, Server},
     failure,
@@ -240,9 +240,10 @@ impl RhoApp {
     /// The messages typed and not sent in what is open, the discarded drafts'
     /// aside.
     fn unsent_messages<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = Message> + 'a {
-        let drafts = (self.drafts.iter())
-            .filter(|open| open.standing != Standing::Discarded)
-            .filter_map(|open| open.view.read(cx).unsent(cx))
+        let drafts = self
+            .drafts
+            .kept()
+            .filter_map(|(_, view)| view.read(cx).unsent(cx))
             .map(|(_, message)| message);
         drafts.chain((self.sessions.iter()).filter_map(|open| open.view.read(cx).unsent(cx)))
     }
