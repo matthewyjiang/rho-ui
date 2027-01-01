@@ -536,7 +536,7 @@ pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> An
     bubble(
         hold,
         true,
-        chat_frame(true).child(content),
+        crate::transcript::sending::aimed(chat_frame(true)).child(content),
         None,
         false,
         false,

@@ -96,7 +96,7 @@ pub(super) fn sent(
         return (
             None,
             (!body.is_empty()).then(|| {
-                chat_frame(true)
+                transcript::sending::aimed(chat_frame(true))
                     .child(transcript::personal(body))
                     .into_element()
             }),

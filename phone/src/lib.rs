@@ -606,6 +606,7 @@ fn conversation(
                     .child(composer::composer(open, list, owner))
             },
         ))
+        .child(transcript::sending::layer(open))
 }
 
 fn page_notices(open: session::Open) -> View {
