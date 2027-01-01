@@ -5,7 +5,7 @@
 //! project, in sight however long the list (see [`session`]). A project is
 //! one repository, whichever machines hold a checkout of it and whatever
 //! branch each is on, so it lists once.
-//! A row on another machine offers Clone here. Moving a draft to a
+//! A project on another machine offers to clone. Moving a draft to a
 //! machine without a checkout clones the project there before it sends.
 //! A link or a path in search offers to add that project, with the link
 //! filled in or the folder chooser opened there. Remove takes a project off
@@ -46,7 +46,7 @@ use gpui_kit::component::{
     menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1277,23 +1277,48 @@ impl ProjectList {
         Some(held.map_or(Row::Clone(source), Row::Project))
     }
 
-    /// What a row that clones `url` shows on its right, muted: Clone to the
-    /// draft's machine, or while it clones there, [`Self::cloning_tag`].
-    fn clone_tag(&self, url: &str, cx: &App) -> AnyElement {
-        if self.clones(url, cx) {
-            return Self::cloning_tag(cx);
+    /// Clone without selecting the row: on a missing pick the row itself
+    /// unchecks it, while other rows also clone on Enter or click.
+    fn clone_button(&self, row: &str, source: Source, window: &Window, cx: &App) -> Button {
+        let cloning = self.clones(&source.url, cx);
+        let picker = self.picker.clone();
+        let button = Button::new(SharedString::from(format!("{row}-clone")))
+            .outline()
+            .with_size(TOOL)
+            .flex_shrink_0()
+            .disabled(cloning)
+            .loading(cloning)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                let _ = picker.update(cx, |picker, cx| {
+                    picker.clone_repo(source.clone(), window, cx);
+                });
+            });
+        if cloning {
+            button.label("Cloning…")
+        } else {
+            let machine = self.machines.read(cx).label(self.machine());
+            let label = SharedString::from(format!("Clone to {machine}"));
+            let button = button.icon(gpui_kit::assets::IconName::Download);
+            if window.viewport_size().width < window.rem_size() * session::WINDOW_REMS {
+                button
+                    .label("Clone")
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+            } else {
+                button.label(label)
+            }
         }
-        let machine = self.machines.read(cx).label(self.machine());
-        tag(cx)
-            .child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
-            .child(format!("Clone to {machine}"))
-            .into_any_element()
     }
 
     /// A spinner and "Cloning…", muted, `project-cloning`.
     fn cloning_tag(cx: &App) -> AnyElement {
-        tag(cx)
+        h_flex()
             .id("project-cloning")
+            .flex_shrink_0()
+            .gap_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
             .test_support()
             .child(Spinner::new().xsmall())
             .child("Cloning…")
@@ -1538,19 +1563,21 @@ impl ProjectList {
     /// line: its checkout `ix` on another machine, which its tag names,
     /// with Clone to the draft's machine for a repository with an origin,
     /// else dimmed.
-    fn elsewhere_item(&self, ix: usize, cx: &App) -> ListItem {
+    fn elsewhere_item(&self, ix: usize, window: &Window, cx: &App) -> ListItem {
         let workspace = self.workspaces.read(cx).get(ix);
         let held = workspace.machine();
         let here = self.machines.read(cx).label(self.machine());
-        let trailing = match workspace.origin() {
-            Some(origin) => self.clone_tag(origin, cx),
+        let row_id = elsewhere_id(workspace.place());
+        let trailing = match workspace.origin().and_then(Source::new) {
+            Some(source) => self
+                .clone_button(&row_id, source, window, cx)
+                .into_any_element(),
             None => div()
                 .flex_shrink_0()
                 .child(format!("Not on {here}"))
                 .into_any_element(),
         };
         let tag = self.machine_tag(held, self.presence(held, cx), cx);
-        let row_id = elsewhere_id(workspace.place());
         let unread = self.unread_mark(workspace, &row_id, cx);
         let (projects, root) = (self.projects.clone(), workspace.place().clone());
         // In the badges' column, after the checkboxes' room: it has none.
@@ -1564,6 +1591,7 @@ impl ProjectList {
             .accessibility_label(workspace.name.clone())
             .child(
                 line(tile, workspace.name.clone(), workspace.path.clone(), cx)
+                    .when(workspace.origin().is_some(), gpui_kit::Styled::py_0)
                     .when(workspace.origin().is_none(), |this| {
                         this.opacity(UNAVAILABLE_OPACITY)
                     })
@@ -1635,7 +1663,7 @@ impl ListDelegate for ProjectList {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<ListItem> {
         let radius = cx.theme().radius;
@@ -1648,24 +1676,23 @@ impl ListDelegate for ProjectList {
                     folder.shown.clone(),
                     cx,
                 )),
-            Row::Project(project) => self.line_item(*project, cx),
-            Row::Elsewhere(project) => self.elsewhere_item(*project, cx),
-            Row::Missing(pick) => self.missing_item(*pick, cx),
+            Row::Project(project) => self.line_item(*project, window, cx),
+            Row::Elsewhere(project) => self.elsewhere_item(*project, window, cx),
+            Row::Missing(pick) => self.missing_item(*pick, window, cx),
             Row::NoneHere => self.none_here_item(cx),
-            Row::Clone(source) => {
-                let tag = self.clone_tag(&source.url, cx);
-                ListItem::new("project-clone-url")
-                    .accessibility_label(format!("Clone {}…", self.query))
-                    .child(
-                        Self::folder_row(
-                            Icon::new(gpui_kit::assets::IconName::Download),
-                            format!("Clone {}…", self.query).into(),
-                            source.url.clone().into(),
-                            cx,
-                        )
-                        .child(tag),
+            Row::Clone(source) => ListItem::new("project-clone-url")
+                .accessibility_label(format!("Clone {}…", self.query))
+                .child(
+                    Self::folder_row(
+                        Icon::new(gpui_kit::assets::IconName::Download),
+                        format!("Clone {}…", self.query).into(),
+                        source.url.clone().into(),
+                        cx,
                     )
-            }
+                    .when(self.clones(&source.url, cx), |row| {
+                        row.child(Self::cloning_tag(cx))
+                    }),
+                ),
         };
         Some(item.rounded(radius))
     }
@@ -1764,16 +1791,6 @@ pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
         div().truncate().child(workspace.path.clone()),
         cx,
     )
-}
-
-/// A muted tag on a row's right: [`ProjectList::clone_tag`] and
-/// [`ProjectList::cloning_tag`].
-fn tag(cx: &App) -> Div {
-    h_flex()
-        .flex_shrink_0()
-        .gap_1()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
 }
 
 /// One line of the project window: a tile, the name, and after it the

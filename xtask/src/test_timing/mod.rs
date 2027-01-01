@@ -85,7 +85,7 @@ pub(crate) fn check(root: &Path) -> Result<()> {
 fn run(root: &Path) -> Result<Report> {
     let crates = root.join("crates");
     let mut paths = Vec::new();
-    rust_files(&crates, &mut paths)?;
+    crate::rust_files(&crates, &mut paths)?;
     paths.sort();
     let files = paths
         .into_iter()
@@ -140,18 +140,6 @@ fn run(root: &Path) -> Result<Report> {
         crates.display()
     );
     Ok(report)
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
-            rust_files(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -14,19 +14,20 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     list::{ListItem, ListState},
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    tooltip::Tooltip,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
 use super::{checkbox, newest_checkout, Candidate, ProjectList, ProjectPicker, Tone};
 use crate::{
     badge::Badge,
     cloning::Source,
-    design::{self, pill, space, Notice, Pill as _, TOOL},
+    design::{self, space, Notice, TOOL},
     machines::{MachineId, Place},
     workspaces::Workspaces,
 };
@@ -438,46 +439,41 @@ impl ProjectList {
     pub(super) fn missing_item(
         &self,
         pick: usize,
+        window: &Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> ListItem {
         let workspace = self.workspaces.read(cx).get(pick);
         let here = self.machines.read(cx).label(self.machine());
-        let theme = cx.theme();
-        let warning = theme.warning;
-        let clone = workspace.origin().and_then(Source::new).map(|source| {
-            let cloning = self.clones(&source.url, cx);
-            let picker = self.picker.clone();
-            let button = Button::new("project-missing-clone")
-                .secondary()
-                .xsmall()
-                .pill(theme)
-                .flex_shrink_0()
-                .disabled(cloning)
-                .loading(cloning)
-                .accessibility_label(SharedString::from(format!("Clone to {here}")))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    let source = source.clone();
-                    let _ = picker.update(cx, |picker, cx| {
-                        picker.clone_repo(source, window, cx);
-                    });
-                });
-            if cloning {
-                button.label("Cloning…")
-            } else {
-                button
-                    .icon(Icon::new(gpui_kit::assets::IconName::Download).with_size(pill::ICON))
-                    .label(format!("Clone to {here}"))
-            }
-        });
+        let warning = cx.theme().warning;
+        let row_id = missing_id(workspace.place());
+        let clone = workspace
+            .origin()
+            .and_then(Source::new)
+            .map(|source| self.clone_button(&row_id, source, window, cx));
+        let note = SharedString::from(format!("Not on {here}"));
+        // Keep the triangle. The full note either fits beside it or wraps
+        // below the single visible line, never down to a lone ellipsis.
         let why = h_flex()
+            .id(SharedString::from(format!("{row_id}-warning")))
+            .aria_label(note.clone())
+            .tooltip(crate::tooltip::unless_menu({
+                let note = note.clone();
+                move || Tooltip::new(note.clone())
+            }))
             .flex_1()
+            .min_w_3()
+            .h_5()
+            .flex_wrap()
+            .overflow_hidden()
             .gap(space::PART)
-            .min_w_0()
             .text_xs()
             .text_color(warning)
-            .child(Icon::new(IconName::TriangleAlert).xsmall().flex_shrink_0())
-            .child(div().min_w_0().truncate().child(format!("Not on {here}")));
+            .child(
+                h_flex()
+                    .h_5()
+                    .child(Icon::new(IconName::TriangleAlert).xsmall()),
+            )
+            .child(div().flex_shrink_0().whitespace_nowrap().child(note));
         let tile = h_flex()
             .gap(space::SIBLING)
             .flex_shrink_0()
@@ -487,7 +483,7 @@ impl ProjectList {
                     .opacity(0.6)
                     .into_any_element(),
             );
-        ListItem::new(missing_id(workspace.place()))
+        ListItem::new(row_id)
             .accessibility_label(workspace.name.clone())
             .aria_toggled(Toggled::True)
             .bg(warning.opacity(design::NOTICE_FILL))
@@ -495,9 +491,14 @@ impl ProjectList {
                 h_flex()
                     .w_full()
                     .gap(space::SIBLING)
-                    .py_0p5()
+                    .min_h_6()
                     .child(tile)
-                    .child(Label::new(workspace.name.clone()).text_sm().flex_shrink_0())
+                    .child(
+                        Label::new(workspace.name.clone())
+                            .text_sm()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .child(why)
                     .children(clone),
             )

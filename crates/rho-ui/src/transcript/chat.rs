@@ -622,7 +622,7 @@ impl Transcript {
             let open = Rc::clone(open);
             Button::new(SharedString::from(format!("{id}-open")))
                 .outline()
-                .xsmall()
+                .with_size(crate::design::INLINE)
                 .flex_shrink_0()
                 .icon(Lucide::ArrowRight)
                 .label("Open session")
@@ -660,7 +660,7 @@ impl Transcript {
             h_flex().child(
                 Button::new(SharedString::from(format!("{key}-earlier")))
                     .ghost()
-                    .xsmall()
+                    .with_size(crate::design::INLINE)
                     .icon(if open {
                         Lucide::ChevronDown
                     } else {

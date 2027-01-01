@@ -2190,6 +2190,6 @@ impl DraftView {
                 }))
         }
         .custom(quiet(cx))
-        .xsmall()
+        .with_size(crate::design::INLINE)
     }
 }

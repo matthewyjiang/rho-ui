@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, Icon, Sizable as _, Size, Theme,
+    h_flex, Icon, Sizable as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -97,7 +97,7 @@ pub(crate) fn rollup_line(
             (Progress::Pr(_), Some(open)) => {
                 open(Button::new(SharedString::from(format!("{id}-pr"))))
                     .ghost()
-                    .with_size(Size::XSmall)
+                    .with_size(crate::design::INLINE)
                     // Its padding hangs outside the line's own spacing.
                     .mx(-space::PART)
                     .text_color(theme.muted_foreground)

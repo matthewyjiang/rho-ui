@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use super::older::Progress;
 use super::SessionView;
-use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD};
+use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD, TOOL};
 use crate::transcript::find::{Count, Direction, Found};
 
 /// The field keeps this much in a narrow pane, such as a side chat: its
@@ -235,7 +235,7 @@ fn progress_line(progress: Progress, cx: &mut Context<'_, SessionView>) -> impl 
             .child(
                 Button::new("find-retry")
                     .label("Retry")
-                    .xsmall()
+                    .with_size(TOOL)
                     .outline()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.retry_older(window, cx);

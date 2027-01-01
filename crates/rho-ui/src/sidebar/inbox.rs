@@ -382,7 +382,7 @@ impl SidebarView {
         Button::new(id)
             .ghost()
             .tab_stop(false)
-            .xsmall()
+            .with_size(crate::design::INLINE)
             // Its padding hangs outside the line's own spacing.
             .mx(-space::PART)
             .accessibility_label(words.clone())

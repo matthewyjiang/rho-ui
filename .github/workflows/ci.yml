@@ -437,6 +437,9 @@ jobs:
       - name: Clippy for the browser
         if: runner.os == 'Linux'
         run: cargo xtask clippy-web
+      - name: Check text button sizes
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo xtask check-buttons
       - name: Check a custom panel's components
         if: runner.os == 'Linux' && !cancelled()
         run: cargo xtask check-panels

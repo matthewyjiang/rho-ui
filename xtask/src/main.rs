@@ -10,6 +10,7 @@
 //!   `rho-ui serve`, just the release `rho-ui`.
 //! - `dist-web`: just the gzipped web build for the Unix releases.
 //! - `clippy-web`: clippy on the code the web build compiles, as CI runs it.
+//! - `check-buttons`: checks the size of text commands; see [`button_sizes`].
 //! - `check-test-timing`: fails on test code that waits on wall-clock
 //!   time; see [`test_timing`].
 //! - `dev --rho CHECKOUT [-- ARGS]`: rho-ui against a rho checkout's
@@ -35,6 +36,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+mod button_sizes;
 mod test_timing;
 
 use anyhow::{ensure, Context as _, Result};
@@ -50,6 +52,7 @@ const USAGE: &str = "usage: cargo xtask TASK
                 (on Windows, which has no `rho-ui serve`, without)
   dist-web      build target/web-gz for embedding in a release
   clippy-web    run clippy on the web build's code, as CI does
+  check-buttons reject extra-small text commands in the app
   check-test-timing
                 fail on test code that synchronizes on wall-clock time
   check-panels  check the types and classes of a custom panel's components
@@ -116,6 +119,7 @@ fn main() -> ExitCode {
         ["dist"] => dist(),
         ["dist-web"] => dist_web(),
         ["clippy-web"] => clippy_web(),
+        ["check-buttons"] => button_sizes::check(&root()),
         ["check-test-timing"] => test_timing::check(&root()),
         ["check-panels"] => check_panels(),
         ["dev", "--rho", checkout] => dev(Path::new(checkout), &[]),
@@ -140,6 +144,18 @@ fn root() -> PathBuf {
         .parent()
         .expect("xtask sits in the workspace")
         .to_owned()
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            rust_files(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// Where cargo builds: `CARGO_TARGET_DIR`, else the workspace's `target`.

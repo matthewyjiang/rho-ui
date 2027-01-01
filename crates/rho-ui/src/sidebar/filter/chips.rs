@@ -66,7 +66,7 @@ pub(in crate::sidebar) fn chips(
     chips.push(
         Button::new("sidebar-filter-chips-clear")
             .ghost()
-            .xsmall()
+            .with_size(crate::design::INLINE)
             .pill(cx.theme())
             .border_1()
             .border_dashed()

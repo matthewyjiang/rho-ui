@@ -198,9 +198,13 @@ pub(crate) const CHROME: Size = Size::Medium;
 /// Fields you type in, and the controls beside them.
 pub(crate) const FIELD: Size = Size::Medium;
 
-/// Controls inside the content: a surface's own header, a row's actions, a
-/// control riding a line of text (a project's in the title bar's card).
+/// The row chooses one size for its commands: this for notices and compact
+/// toolbars, [`CHROME`] or [`FIELD`] beside larger controls.
 pub(crate) const TOOL: Size = Size::Small;
+
+/// Text that belongs to a line or chip, not a row of commands: links,
+/// disclosures and clickable metadata. Don't stretch it to fit a toolbar.
+pub(crate) const INLINE: Size = Size::XSmall;
 
 /// A borderless button on a `secondary` surface (the composer, cards above
 /// it). Kit's `.ghost()` hovers with `accent`, which in dark themes can
@@ -341,14 +345,14 @@ impl Notice {
 }
 
 /// Diagnostic text can be long. Keep it off the notice, in a scrolling popover.
-pub(crate) fn details(place: &str, output: SharedString, size: Size) -> impl IntoElement {
+pub(crate) fn details(place: &str, output: SharedString) -> impl IntoElement {
     let id = |part: &str| SharedString::from(format!("{place}-{part}"));
     let printed = id("printed");
     Popover::new(id("details"))
         .trigger(
             Button::new(id("output"))
                 .outline()
-                .with_size(size)
+                .with_size(TOOL)
                 .label("Details"),
         )
         .content(move |_, window, cx| {
