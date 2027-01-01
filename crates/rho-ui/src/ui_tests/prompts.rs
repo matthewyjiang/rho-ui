@@ -536,7 +536,6 @@ fn a_search_finds_the_prompts_page() {
         ui.act(|window, cx| window.input(words, cx));
         ui.settle();
         // Panics when the page isn't listed.
-        open_settings_page(&mut ui, "Agents");
-        click_label(&mut ui, "Prompts");
+        open_settings_page(&mut ui, "Prompts");
     }
 }
