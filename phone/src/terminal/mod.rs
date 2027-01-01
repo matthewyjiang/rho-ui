@@ -5,7 +5,8 @@ mod keys;
 
 use std::sync::Arc;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
+use crate::controls::{row_detail, row_icon, row_title};
+use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, main_button, quiet};
 use crate::live::Live;
 use chrono::{DateTime, Local};
 use nsh_base::{alert_dialog, button, theme};
@@ -106,6 +107,7 @@ pub(crate) fn page(
     view()
         .flex_1()
         .bg(|| theme().background)
+        .pt(|| safe_area().top)
         .pb(|| keyboard_height().max(safe_area().bottom))
         .child(header(
             selected,
@@ -239,6 +241,12 @@ fn shell_title(shell: &Terminal) -> String {
     }
 }
 
+/// The software keyboard is open on a phone on its side: too little height
+/// for the header too.
+fn typing_sideways() -> bool {
+    keyboard_height() > px(0.) && window().width > window().height
+}
+
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -266,19 +274,15 @@ fn header(
     busy: Signal<bool>,
     leave: impl Fn() + 'static,
 ) -> impl IntoElement {
-    crate::header_row()
-        .pr(|| safe_area().right)
-        .child(
-            button()
-                .accessibility_label("Back")
-                .test_id("terminal-back")
-                .size(px(48.))
-                .items_center()
-                .justify_center()
-                .active(|s| s.opacity(0.65))
-                .on_press(leave)
-                .child(icon(Icon::Back, 23., ink)),
-        )
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .pl(|| safe_area().left)
+        .pr(|| safe_area().right + PART)
+        .min_h(crate::composer::header_height)
+        .style_when(typing_sideways, |s| s.hidden())
+        .child(crate::header_back(leave).test_id("terminal-back"))
         .child(
             view()
                 .flex_1()
@@ -289,13 +293,15 @@ fn header(
                             .map_or_else(|| "Terminal".to_owned(), |s| shell_title(&s))
                     })
                     .text_size(BODY)
+                    .line_height(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .number_of_lines(1),
                 )
                 .child(
                     text(subtitle)
-                        .text_size(SMALL)
+                        .text_size(px(13.))
+                        .line_height(px(16.))
                         .text_color(quiet)
                         .number_of_lines(1),
                 ),
@@ -307,19 +313,17 @@ fn header(
                 .has_popup(true)
                 .disabled(busy)
                 .expanded(move || Some(showing.get()))
-                .size(px(48.))
+                .size(px(44.))
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.65))
+                .style_when(busy, |s| s.opacity(0.5))
                 .on_press(move || {
                     dismiss_keyboard();
                     showing.set(true);
                 })
-                .child(
-                    image(asset!("icons/copy.svg"))
-                        .size(px(22.))
-                        .tint_color(ink),
-                ),
+                .child(icon(Icon::Copy, 20., quiet)),
         )
 }
 
@@ -351,17 +355,17 @@ fn terminal(
         .child(grid::screen(shell.clone(), focused, preedit, attached))
         .child(
             when(ended, move || {
+                // Very large words leave no room for the button beside them.
+                let beside = || font_scale() <= 1.3;
                 view()
                     .mx(GROUP)
                     .pt(GROUP)
-                    .border_t_1()
-                    .border_color(|| theme().border)
-                    .flex_row()
-                    .items_center()
+                    .items_start()
+                    .style_when(beside, |s| s.flex_row().items_center())
                     .gap(SIBLING)
                     .child(
                         view()
-                            .flex_1()
+                            .style_when(beside, |s| s.flex_1())
                             .child(
                                 text("Shell ended")
                                     .test_id("shell-ended")
@@ -375,22 +379,12 @@ fn terminal(
                             })),
                     )
                     .child(
-                        button()
+                        main_button("New shell".to_owned(), None)
                             .test_id("new-shell")
-                            .min_h(px(48.))
                             .px_4()
-                            .rounded(px(16.))
-                            .justify_center()
-                            .bg(|| theme().primary)
-                            .active(|s| s.opacity(0.65))
                             .disabled(move || !available())
                             .style_when(move || !available(), |s| s.opacity(0.5))
-                            .on_press(open)
-                            .child(
-                                text("New shell")
-                                    .text_size(SMALL)
-                                    .text_color(|| theme().primary_foreground),
-                            ),
+                            .on_press(open),
                     )
             })
             .otherwise(move || {
@@ -472,20 +466,15 @@ fn new_terminal(
 ) -> impl IntoElement {
     button()
         .test_id("new-terminal")
-        .min_h(px(56.))
+        .min_h(px(60.))
         .flex_row()
         .items_center()
-        .gap(GROUP)
         .active(|s| s.opacity(0.65))
         .disabled(move || !available())
         .style_when(move || !available(), |s| s.opacity(0.5))
         .on_press(open)
-        .child(
-            image(asset!("icons/plus.svg"))
-                .size(px(22.))
-                .tint_color(ink),
-        )
-        .child(text("New terminal").text_size(BODY).text_color(ink))
+        .child(row_icon(icon(Icon::Plus, 20., ink)))
+        .child(row_title("New terminal"))
 }
 
 fn row(
@@ -513,32 +502,24 @@ fn row(
     view()
         .flex_row()
         .items_center()
-        .border_b_1()
-        .border_color(|| theme().border)
         .child(
             button()
                 .test_id(&format!("terminal-{number}"))
                 .flex_1()
-                .min_h(px(62.))
+                .min_h(px(60.))
                 .flex_row()
                 .items_center()
-                .gap(GROUP)
                 .selected(checked)
                 .disabled(busy)
                 .active(|s| s.opacity(0.65))
                 .on_press(move || select(pick.clone()))
-                .child(icon(Icon::Execute, 22., ink))
+                .child(row_icon(icon(Icon::Execute, 20., quiet)))
                 .child(
                     view()
                         .flex_1()
+                        .child(row_title(title).number_of_lines(1))
                         .child(
-                            text(title)
-                                .text_color(ink)
-                                .text_size(BODY)
-                                .number_of_lines(1),
-                        )
-                        .child(
-                            text(move || {
+                            row_detail(move || {
                                 if ended.get() {
                                     return "Shell ended".to_owned();
                                 }
@@ -547,18 +528,18 @@ fn row(
                                     None => detail.clone(),
                                 }
                             })
-                            .text_color(quiet)
-                            .text_size(SMALL)
                             .number_of_lines(1),
                         ),
                 )
-                .children(checked.then(|| icon(Icon::Check, 22., ink))),
+                .children(checked.then(|| icon(Icon::Check, 20., ink))),
         )
         .child(
             button()
                 .test_id(&format!("close-terminal-{number}"))
                 .accessibility_label(action.clone())
-                .size(px(48.))
+                .size(px(44.))
+                .mr(-GROUP)
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.65))
@@ -575,7 +556,7 @@ fn row(
                         }
                     });
                 })
-                .child(text("×").text_size(px(24.)).text_color(quiet)),
+                .child(icon(Icon::Close, 20., quiet)),
         )
 }
 
@@ -735,6 +716,35 @@ mod tests {
         });
         fake.exit_shell("shell-1");
         app.wait_for("id:new-shell")
+    }
+
+    /// Without the key, a phone on its side has no way back to the header.
+    #[test]
+    fn hiding_the_keyboard_sideways_brings_the_header_back() -> Result<(), String> {
+        use nsh_core::prelude::{px, size};
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        app.press("id:terminal-grid")?;
+        app.wait_for("id:terminal-keys")?;
+        app.set_environment("keyboard", |e| e.keyboard_height = px(336.))?;
+        assert!(!app.screen().matches("label:Hide keyboard")?);
+        app.set_viewport(size(px(874.), px(402.)))?;
+        app.set_environment("sideways", |e| e.keyboard_height = px(209.))?;
+        app.wait_for_gone("id:terminal-back", std::time::Duration::from_secs(5))?;
+        // A dropped link takes the other keys away, not this one.
+        use nsh_core::platform::Lifecycle;
+        desk.shells().turn_away(1);
+        desk.shells().crash();
+        app.wait_for("text:Unreachable")?;
+        assert!(app.screen().matches("label:Hide keyboard")?);
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+        app.wait_for("id:terminal-keys")?;
+        app.press("label:Hide keyboard")?;
+        app.wait_for_gone("id:terminal-keys", std::time::Duration::from_secs(5))?;
+        app.set_environment("keyboard closed", |e| e.keyboard_height = px(0.))?;
+        app.press("id:terminal-back")?;
+        app.wait_for("id:composer")
     }
 
     /// At capacity, ending another shell must free a slot without losing the active one.
