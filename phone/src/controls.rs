@@ -41,6 +41,14 @@ pub(crate) fn row<E: Styled>(element: E) -> E {
         .py(px(9.))
 }
 
+/// The room above and below an answer's words, half of [`ROW`].
+pub(crate) const ANSWER_PAD: Points = px(8.);
+
+/// The least height of an answer, which one short line doesn't fill. The
+/// answers touch: none takes another's presses, and there is no dead space
+/// between them.
+pub(crate) const ANSWER: Points = px(44.);
+
 /// What a row is about.
 pub(crate) fn row_title(words: impl IntoReactive<SharedString>) -> Text {
     text(words)
@@ -109,20 +117,26 @@ pub(crate) fn field_height() -> Points {
     px(48.).max(px(22.) * font_scale() + px(26.))
 }
 
-/// Sets `input` up for [`field_frame`], its line in the field's middle: an
-/// input is as high as the font's own line, which isn't 22 points.
+/// An input's line is as high as the font's own, which isn't 22 points.
+pub(crate) fn input_line() -> Points {
+    let font = format!("{}px system-ui", BODY.0 * font_scale());
+    nsh_core::element::text_metrics(&font, "Name").height
+}
+
+/// Sets `input` up for [`field_frame`], its line in the field's middle.
 pub(crate) fn field_input(input: Input) -> Input {
     let height = || field_height() - px(4.);
+    field_text(input)
+        .h(height)
+        .py(move || (height() - input_line()).max(px(0.)) * 0.5)
+}
+
+/// Sets `input` up for [`field_frame`], but for its height.
+pub(crate) fn field_text(input: Input) -> Input {
     input
         .flex_1()
         .min_w(px(0.))
-        .h(height)
         .px(GROUP)
-        .py(move || {
-            let font = format!("{}px system-ui", BODY.0 * font_scale());
-            let line = nsh_core::element::text_metrics(&font, "Name").height;
-            (height() - line).max(px(0.)) * 0.5
-        })
         .text_size(BODY)
         .text_color(ink)
         .placeholder_color(|| color(quiet()))
@@ -137,29 +151,57 @@ pub(crate) fn section_heading(label: impl IntoReactive<SharedString>) -> Text {
         .text_color(quiet)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// Several may be on.
+    Check,
+    /// One of several is on.
+    Choice,
+}
+
+/// The mark before the words of something to pick, centered on their first
+/// line if they wrap.
+pub(crate) fn mark(kind: Mark, on: impl Fn() -> bool + Copy + 'static) -> View {
+    let inside = move || match kind {
+        Mark::Check => icon(Icon::Check, 14., || theme().background).into_element(),
+        Mark::Choice => view()
+            .size(px(8.))
+            .rounded(px(4.))
+            .bg(|| theme().background)
+            .into_element(),
+    };
+    view()
+        .h(|| px(22.) * font_scale())
+        .flex_shrink_0()
+        .justify_center()
+        .child(
+            view()
+                .size(px(20.))
+                .rounded(px(match kind {
+                    Mark::Check => 6.,
+                    Mark::Choice => 10.,
+                }))
+                .items_center()
+                .justify_center()
+                .border(px(1.5))
+                .border_color(move || if on() { ink() } else { quiet() })
+                .bg(move || {
+                    if on() {
+                        ink()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .child(when(on, inside)),
+        )
+}
+
 /// A box to check, and its words.
 pub(crate) fn check_row(
     label: &'static str,
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
 ) -> CheckboxElement {
-    let mark = view()
-        .size(px(20.))
-        .rounded(px(6.))
-        .items_center()
-        .justify_center()
-        .border(px(1.5))
-        .border_color(move || if checked() { ink() } else { quiet() })
-        .bg(move || {
-            if checked() {
-                ink()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .child(when(checked, || {
-            icon(Icon::Check, 14., || theme().background)
-        }));
     checkbox()
         .accessibility_label(label)
         .checked(checked)
@@ -172,14 +214,7 @@ pub(crate) fn check_row(
                 .flex_row()
                 .items_start()
                 .gap(GROUP)
-                // The mark stays on the first line if the words wrap.
-                .child(
-                    view()
-                        .h(|| px(22.) * font_scale())
-                        .flex_shrink_0()
-                        .justify_center()
-                        .child(mark),
-                )
+                .child(mark(Mark::Check, checked))
                 .child(
                     text(label)
                         .flex_shrink_1()
@@ -215,10 +250,21 @@ pub(crate) fn segments_height(count: usize, fit: bool) -> Points {
 /// One of a few views of the same thing, under each other if their words
 /// don't fit beside each other.
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
-    parts: &'static [(T, &'static str)],
+    parts: &[(T, &'static str)],
     picked: impl Fn() -> T + Copy + 'static,
     fit: impl Fn() -> bool + Copy + 'static,
     pick: impl Fn(T) + Copy + 'static,
+) -> TabsElement {
+    let parts = parts.iter().map(|&(part, label)| (part, label.into()));
+    segments(parts.collect(), picked, fit, pick)
+}
+
+/// [`segmented`], of parts known only once they are shown.
+pub(crate) fn segments<T: Copy + PartialEq + 'static>(
+    parts: Vec<(T, SharedString)>,
+    picked: impl Fn() -> T + Copy + 'static,
+    fit: impl Fn() -> bool + Copy + 'static,
+    pick: impl Fn(T) + Clone + 'static,
 ) -> TabsElement {
     tabs()
         .p(PART)
@@ -226,11 +272,12 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
         .rounded(px(18.))
         .bg(crate::design::chat_fill)
         .style_when(fit, |s| s.flex_row())
-        .children(parts.iter().map(move |&(part, label)| {
+        .children(parts.into_iter().map(move |(part, label)| {
+            let pick = pick.clone();
             tab()
                 .selected(move || picked() == part)
                 .on_press(move || pick(part))
-                .accessibility_label(label)
+                .accessibility_label(label.clone())
                 .min_h(|| px(44.).max(px(22.) * font_scale()))
                 .items_center()
                 .justify_center()

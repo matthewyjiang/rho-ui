@@ -1,8 +1,9 @@
 use crate::{
     composer::DOUBLE_TAP,
-    controls,
+    controls::{self, Mark},
     design::{
-        BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, chat_fill, ink, main_button, quiet,
+        BLOCK, BODY, GROUP, PART, REPLY_RISE, ROW, SIBLING, SMALL, SWAP_MS, chat_fill, ink,
+        main_button, outline_button, quiet,
     },
     session::Open,
 };
@@ -18,7 +19,23 @@ struct Stack {
     scroll: ElementRef,
     viewport: Signal<Points>,
     extras: Signal<Points>,
+    /// The height of a request that nothing limits. The scroll view starts
+    /// from it: what it gets of that is the request's limit in turn.
+    request: Signal<Option<Points>>,
     open: Open,
+}
+
+impl Stack {
+    /// What isn't the request.
+    fn rest(self) -> Points {
+        self.extras.get()
+            + GROUP
+            + if self.open.writable() {
+                px(0.)
+            } else {
+                safe_area().bottom + GROUP
+            }
+    }
 }
 
 /// The input stays below this viewport, even when the approval and the quote
@@ -28,6 +45,7 @@ pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
         scroll: element_ref(),
         viewport: signal(px(0.)),
         extras: signal(px(0.)),
+        request: signal(None),
         open,
     };
     provide_context(stack);
@@ -44,6 +62,10 @@ pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
         .keyboard_taps(KeyboardTaps::Handled)
         .min_h(px(0.))
         .flex_shrink_1()
+        .style_when(
+            move || stack.request.get().is_some(),
+            move |s| s.h(move || stack.request.get().unwrap_or_default() + stack.rest()),
+        )
         .on_layout(move |b: &Bounds<Points>| stack.viewport.set(b.size.height))
         .child(cards(open))
         .child(extras.on_layout(move |b: &Bounds<Points>| stack.extras.set(b.size.height)))
@@ -137,20 +159,22 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     } else {
                         PointerEvents::Auto
                     }
-                })
-                .mx(GROUP);
+                });
             let approval = prompt.for_person && matches!(prompt.form, InputForm::Choices { .. });
             let question = signal(px(0.));
+            let (list_top, asked_first) = (signal(px(0.)), signal(px(0.)));
+            let viewport = signal(px(0.));
+            let asks = matches!(prompt.form, InputForm::Questions { .. });
             let title = if approval {
                 approval_title(&prompt.title)
-                    .on_layout(move |b: &Bounds<Points>| question.set(b.size.height))
+            } else if asks {
+                // The question is what to read; this says what it is about.
+                note(prompt.title)
             } else {
-                text(prompt.title)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(BODY)
-                    .text_color(ink)
-            };
-            let mut body = view().gap(if approval { PART } else { SIBLING }).child(
+                title_text(prompt.title)
+            }
+            .on_layout(move |b: &Bounds<Points>| question.set(b.size.height));
+            let mut body = view().gap(PART).child(
                 view()
                     .flex_row()
                     .gap(SIBLING)
@@ -162,7 +186,8 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                         })
                     })),
             );
-            let mut actions = view().gap(PART);
+            let mut actions = None;
+            let mut field = Field::None;
             if !prompt.for_person {
                 body = body.child(note("Waiting for the starting session"));
             } else {
@@ -189,67 +214,106 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                         let controls = approval_controls(
                             choices, text, leaving, sending, focused, field_top, send,
                         );
-                        return card
-                            .mt(GROUP)
-                            .ml(|| safe_area().left + GROUP)
-                            .mr(|| safe_area().right + GROUP)
-                            .mb(move || {
-                                if has_composer() {
-                                    px(0.)
-                                } else {
-                                    safe_area().bottom + GROUP
-                                }
-                            })
-                            .rounded(px(22.))
-                            .bg(chat_fill)
-                            .min_h(px(0.))
-                            .flex_shrink(1.)
-                            .child(approval_scroll(
-                                body, controls, question, problem, focused, field_top,
-                            ));
+                        field = Field::Below {
+                            focused,
+                            top: field_top,
+                        };
+                        actions = Some(controls);
                     }
                     InputForm::Secret { name, reason } => {
                         if let Some(reason) = reason {
                             body = body.child(note(reason));
                         }
                         let value = signal(String::new());
-                        actions = actions
-                            .child(editor(name, value, true, leaving, || {}))
-                            .child(submit(
-                                sending,
-                                send,
-                                computed(move || value.with(|s| !s.trim().is_empty())),
-                                move || InputReply::Secret { value: value.get() },
-                            ));
+                        let typing = signal(None);
+                        field = Field::Inside(typing);
+                        let valid = computed(move || value.with(|s| !s.trim().is_empty()));
+                        let tried = signal(0);
+                        let missing = computed(move || tried.get() > 0 && !valid.get());
+                        let key = element_ref();
+                        effect(move || {
+                            if tried.get() > 0 {
+                                key.reveal(RevealOptions::default());
+                            }
+                        });
+                        body = body.child(
+                            view().pt(ROW - PART).element_ref(&key).child(
+                                Editor {
+                                    value,
+                                    typing,
+                                    index: 0,
+                                    missing,
+                                    leaving,
+                                    viewport,
+                                }
+                                .field(name, true, || {}),
+                            ),
+                        );
+                        actions = Some(submit(sending, send, valid, tried, move || {
+                            InputReply::Secret { value: value.get() }
+                        }));
                     }
                     InputForm::Questions { reason, questions } => {
                         if let Some(reason) = reason {
                             body = body.child(note(reason));
                         }
+                        let typing = signal(None);
+                        field = Field::Inside(typing);
+                        let tried = signal(0);
                         let mut fields = Vec::new();
-                        for question in questions {
+                        let mut all: Vec<Memo<bool>> = Vec::new();
+                        let mut list = view().pt(BLOCK - PART).gap(BLOCK);
+                        for (index, question) in questions.into_iter().enumerate() {
                             let picks = signal(question.suggested.clone());
                             let own = signal(String::new());
-                            body = body.child(question_view(
-                                question.clone(),
-                                picks,
-                                own,
+                            let optional = !question.required;
+                            let answered = computed(move || {
+                                optional
+                                    || picks.with(|p| !p.is_empty())
+                                    || own.with(|t| !t.trim().is_empty())
+                            });
+                            let missing = computed(move || tried.get() > 0 && !answered.get());
+                            let typed_only = question.choices.is_empty();
+                            let editor = Editor {
+                                value: own,
+                                typing,
+                                index,
+                                missing: computed(move || typed_only && missing.get()),
                                 leaving,
-                                too_soon,
-                            ));
+                                viewport,
+                            };
+                            let asked = element_ref();
+                            let before = all.clone();
+                            all.push(answered);
+                            effect(move || {
+                                // The first one missing, each time Send is pressed.
+                                if tried.get() > 0
+                                    && untracked(|| {
+                                        missing.get() && before.iter().all(|it| it.get())
+                                    })
+                                {
+                                    asked.reveal(RevealOptions::default());
+                                }
+                            });
+                            list = list.child(
+                                question_view(
+                                    question.clone(),
+                                    picks,
+                                    editor,
+                                    missing,
+                                    (index == 0).then_some(asked_first),
+                                    too_soon,
+                                )
+                                .element_ref(&asked),
+                            );
                             fields.push((question, picks, own));
                         }
-                        let fields = std::rc::Rc::new(fields);
-                        let check = fields.clone();
-                        actions = actions.child(submit(
-                            sending,
-                            send,
-                            computed(move || {
-                                check.iter().all(|(q, p, t)| {
-                                    !q.required || !p.get().is_empty() || !t.get().trim().is_empty()
-                                })
-                            }),
-                            move || InputReply::Questions {
+                        body = body.child(list.on_layout(move |b: &Bounds<Points>| {
+                            list_top.set(b.top() + BLOCK - PART)
+                        }));
+                        let valid = computed(move || all.iter().all(|it| it.get()));
+                        actions = Some(submit(sending, send, valid, tried, move || {
+                            InputReply::Questions {
                                 answers: fields
                                     .iter()
                                     .map(|(q, p, t)| {
@@ -261,36 +325,57 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                                         (q.id.clone(), picked)
                                     })
                                     .collect(),
-                            },
-                        ));
+                            }
+                        }));
                     }
                 }
             }
-            card.p(GROUP)
-                .rounded(px(20.0))
-                .border_1()
-                .border_color(|| theme().input)
-                .bg(|| theme().secondary)
-                .max_h(move || (window().height - keyboard_height()) * 0.65)
-                .child(scroll().min_h(px(0.0)).flex_shrink(1.0).child(body))
-                .child(dynamic(move || {
-                    problem.get().map(|why| {
-                        text(why)
-                            .text_color(|| theme().destructive)
-                            .text_size(SMALL)
-                    })
-                }))
-                .child(actions.mt(SIBLING))
+            let gap = match &actions {
+                None => px(0.),
+                Some(_) => BLOCK,
+            };
+            card.mt(GROUP)
+                .ml(|| safe_area().left + GROUP)
+                .mr(|| safe_area().right + GROUP)
+                .mb(move || {
+                    if has_composer() {
+                        px(0.)
+                    } else {
+                        safe_area().bottom + GROUP
+                    }
+                })
+                .rounded(px(22.))
+                .bg(chat_fill)
+                // In a stack, all of it scrolls with the rest.
+                .when(use_context::<Stack>().is_none(), |card| {
+                    card.min_h(px(0.)).flex_shrink(1.)
+                })
+                .child(request_scroll(
+                    body,
+                    actions.unwrap_or_else(view),
+                    Room {
+                        question,
+                        asked: computed(move || list_top.get() + asked_first.get()),
+                        problem,
+                        field,
+                        viewport,
+                        gap,
+                    },
+                ))
         })
     })
 }
 
-fn approval_title(title: &str) -> Text {
-    let line = text("")
+fn title_text(title: impl Into<SharedString>) -> Text {
+    text(title.into())
         .text_size(BODY)
         .line_height(px(22.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ink);
+        .text_color(ink)
+}
+
+fn approval_title(title: &str) -> Text {
+    let line = title_text("");
     if let Some((prefix @ ("Run " | "Allow "), rest)) = title.split_once('`')
         && let Some(command) = rest.strip_suffix("`?")
     {
@@ -307,14 +392,51 @@ fn approval_title(title: &str) -> Text {
     line.child(title.to_owned())
 }
 
-fn approval_scroll(
-    body: View,
-    controls: View,
+/// Where a request takes typed text.
+#[derive(Clone, Copy)]
+enum Field {
+    None,
+    /// Among the choices, this far down.
+    Below {
+        focused: Signal<bool>,
+        top: Signal<Points>,
+    },
+    /// In the part that scrolls. Each field shows itself; this is the focused
+    /// one.
+    Inside(Signal<Option<usize>>),
+}
+
+impl Field {
+    fn focused(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Below { focused, .. } => focused.get(),
+            Self::Inside(typing) => typing.get().is_some(),
+        }
+    }
+}
+
+struct Room {
+    /// The height of the request's title.
     question: Signal<Points>,
+    /// Down to the end of the first question, if it asks any.
+    asked: Memo<Points>,
     problem: Signal<Option<&'static str>>,
-    focused: Signal<bool>,
-    field_top: Signal<Points>,
-) -> impl IntoElement {
+    field: Field,
+    viewport: Signal<Points>,
+    /// Above the choices.
+    gap: Points,
+}
+
+fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
+    let Room {
+        question,
+        asked,
+        problem,
+        field,
+        viewport,
+        gap,
+    } = room;
     const PAD: Points = px(16.);
     let more = || nsh_core::FadingEdge {
         start: px(0.),
@@ -323,46 +445,54 @@ fn approval_scroll(
     let stack = use_context::<Stack>();
     let outer = stack.map_or_else(element_ref, |s| s.scroll);
     let details = element_ref();
-    let viewport = signal(px(0.));
     let content = signal(px(0.));
     let actions = signal(px(0.));
-    let fixed = move || actions.get() + PAD * 3.;
-    let minimum = move || fixed() + question.get().min(px(44.) * font_scale());
-    let room = computed(move || {
-        stack.map_or_else(
-            || viewport.get(),
-            |s| {
-                s.viewport.get()
-                    - s.extras.get()
-                    - GROUP
-                    - if s.open.writable() {
-                        px(0.)
-                    } else {
-                        safe_area().bottom + GROUP
-                    }
-            },
-        )
-    });
+    let fixed = move || actions.get() + PAD * 2. + gap;
+    let minimum = move || {
+        let title = question.get().min(px(44.) * font_scale());
+        fixed()
+            + if let Field::Inside(_) = field {
+                title.max(asked.get()).max(controls::field_height())
+            } else {
+                title
+            }
+    };
+    let room =
+        computed(move || stack.map_or_else(|| viewport.get(), |s| s.viewport.get() - s.rest()));
     let pinned = computed(move || room.get() >= minimum());
+    effect(move || {
+        if !pinned.get() {
+            // All of it scrolls with the choices then.
+            details.scroll_to_offset(px(0.), false);
+        }
+    });
     // Keep the editor mounted when the keyboard takes the last two lines.
     effect(move || {
         let height = stack.map_or_else(|| viewport.get(), |s| s.viewport.get());
-        if problem.get().is_some() && !focused.get() {
+        if problem.get().is_some() && !field.focused() {
             outer.scroll_to_offset(px(0.), false);
             details.scroll_to_offset(px(0.), false);
-        } else if height > px(0.) && !pinned.get() && focused.get() {
-            let top = if stack.is_some() { GROUP } else { px(0.) };
-            outer.scroll_to_offset(top + content.get() + PAD + field_top.get(), false);
+        } else if let Field::Below { focused, top } = field
+            && height > px(0.)
+            && !pinned.get()
+            && focused.get()
+        {
+            let over = if stack.is_some() { GROUP } else { px(0.) };
+            outer.scroll_to_offset(over + content.get() + gap + top.get(), false);
         }
     });
     let height = move || {
         let cap = (window().height - keyboard_height()) * 0.65;
         (content.get() + fixed()).min(cap.max(minimum()))
     };
+    if let Some(stack) = stack {
+        effect(move || stack.request.set(Some(height())));
+        cleanup(move || stack.request.set(None));
+    }
     let panel = view()
         .px(PAD)
         .py(move || if pinned.get() { PAD } else { px(0.) })
-        .gap(PAD)
+        .gap(gap)
         .child(
             scroll()
                 .element_ref(&details)
@@ -393,17 +523,20 @@ fn approval_scroll(
     if stack.is_some() {
         return panel
             .min_h(minimum)
-            .style_when(
-                move || pinned.get(),
-                |s| s.h(move || height().min(room.get())),
-            )
+            .h(move || {
+                if pinned.get() {
+                    height().min(room.get())
+                } else {
+                    content.get() + gap + actions.get()
+                }
+            })
             .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
             .into_element();
     }
     scroll()
         .element_ref(&outer)
         .fading_edge_length(move || {
-            if focused.get() {
+            if field.focused() {
                 Default::default()
             } else {
                 more()
@@ -440,7 +573,7 @@ fn approval_controls(
                 .iter()
                 .position(|c| c.kind == OptionKind::Reject && &c.id == id)
         });
-    let mut controls = view().gap(px(2.));
+    let mut controls = view().gap(ROW);
     let mut reason = field.as_ref().map(|field| {
         let editor = element_ref();
         effect(move || {
@@ -448,58 +581,33 @@ fn approval_controls(
                 editor.blur();
             }
         });
-        controls::field_frame(|| theme().background, move || focused.get(), || false)
-            .on_layout(move |b: &Bounds<Points>| field_top.set(b.top()))
-            .child(
-                input()
-                    .element_ref(&editor)
-                    .test_id("answer-field")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .disabled(move || leaving.get())
-                    .value(value)
-                    .on_change(move |s: &str| value.set(s.to_owned()))
-                    .on_focus(move || focused.set(true))
-                    .on_blur(move || focused.set(false))
-                    .placeholder(field.hint.clone())
-                    .placeholder_color(|| color(quiet()))
-                    .text_size(BODY)
-                    .text_color(ink)
-                    .pl(GROUP)
-                    .h(|| px(48.).max(px(22.) * font_scale())),
-            )
+        controls::field_frame(|| theme().background, move || focused.get(), || false).child(
+            controls::field_input(input())
+                .element_ref(&editor)
+                .test_id("answer-field")
+                .disabled(move || leaving.get())
+                .value(value)
+                .on_change(move |s: &str| value.set(s.to_owned()))
+                .on_focus(move || focused.set(true))
+                .on_blur(move || focused.set(false))
+                .placeholder(field.hint.clone()),
+        )
     });
+    let placed = move |row: View| row.on_layout(move |b: &Bounds<Points>| field_top.set(b.top()));
     if inline.is_none()
-        && let Some(row) = reason.take()
+        && let Some(field) = reason.take()
     {
-        controls = controls.child(row);
+        controls = controls.child(placed(field));
     }
     for (index, choice) in choices.into_iter().enumerate() {
         let carries = field
             .as_ref()
             .is_some_and(|f| f.enter.as_ref().is_none_or(|id| id == &choice.id));
         let deny = inline == Some(index);
-        let default = index == primary && !deny;
-        let action = if default {
-            main_button(choice.label, None).py(px(0.))
+        let action = if index == primary && !deny {
+            main_button(choice.label, None)
         } else {
-            let mut action = button()
-                .accessibility_label(choice.label.clone())
-                .min_h(px(44.))
-                .justify_center()
-                .items_center()
-                .rounded(px(14.))
-                .active(|s| s.opacity(0.65));
-            if deny {
-                action = action.min_h(px(48.)).px(px(16.)).flex_shrink(1.);
-            }
-            action.child(
-                text(choice.label)
-                    .text_size(BODY)
-                    .line_height(px(22.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ink),
-            )
+            outline_button(choice.label)
         }
         .disabled(move || sending.get())
         .on_press(move || {
@@ -509,8 +617,15 @@ fn approval_controls(
             })
         })
         .opacity(move || if sending.get() { 0.5 } else { 1.0_f32 });
-        controls = if deny && let Some(row) = reason.take() {
-            controls.child(row.child(action))
+        controls = if deny && let Some(field) = reason.take() {
+            controls.child(placed(
+                view()
+                    .gap_x(SIBLING)
+                    .gap_y(ROW)
+                    .style_when(one_line, |s| s.flex_row())
+                    .child(field.style_when(one_line, |s| s.flex_1().min_w(px(0.))))
+                    .child(action.px(GROUP)),
+            ))
         } else {
             controls.child(action)
         };
@@ -518,158 +633,217 @@ fn approval_controls(
     controls
 }
 
-fn note(label: impl Into<String>) -> impl IntoElement {
-    text(label.into()).text_size(SMALL).text_color(quiet)
+/// Whether two buttons, or a field and its button, share a line.
+fn one_line() -> bool {
+    window().width / font_scale() >= px(240.)
 }
 
-fn editor(
-    hint: String,
+fn note(label: impl Into<String>) -> Text {
+    text(label.into())
+        .text_size(SMALL)
+        .line_height(px(20.))
+        .text_color(quiet)
+}
+
+/// A field in the part of a request that scrolls.
+#[derive(Clone, Copy)]
+struct Editor {
     value: Signal<String>,
-    secret: bool,
+    /// Which field of the request has the focus.
+    typing: Signal<Option<usize>>,
+    index: usize,
+    /// Whether Send was pressed without it.
+    missing: Memo<bool>,
     leaving: Memo<bool>,
-    typed: impl Fn() + 'static,
-) -> impl IntoElement {
-    let field = element_ref();
-    effect(move || {
-        if leaving.get() {
-            field.blur();
-        }
-    });
-    input()
-        .element_ref(&field)
-        .disabled(move || leaving.get())
-        .masked(secret)
-        .value(value)
-        .on_change(move |s: &str| {
-            typed();
-            value.set(s.to_owned());
-        })
-        .placeholder(hint)
-        .test_id("answer-field")
-        .text_size(BODY)
-        .text_color(ink)
-        .placeholder_color(|| color(quiet()))
-        .px(GROUP)
-        .h(px(44.0))
-        .rounded(GROUP)
-        .bg(|| theme().background)
+    viewport: Signal<Points>,
 }
 
-fn action(
-    label: String,
-    primary: bool,
-    disabled: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .accessibility_label(label.clone())
-        .disabled(disabled)
-        .on_press(press)
-        .min_h(px(44.0))
-        .justify_center()
-        .items_center()
-        .rounded(GROUP)
-        .active(|s| s.opacity(0.65))
-        .opacity(move || if disabled() { 0.5 } else { 1.0_f32 })
-        .bg(move || {
-            if primary {
-                theme().primary
-            } else {
-                theme().muted
+impl Editor {
+    fn field(self, hint: String, secret: bool, typed: impl Fn() + 'static) -> impl IntoElement {
+        let Self {
+            value,
+            typing,
+            index,
+            missing,
+            leaving,
+            viewport,
+        } = self;
+        let editor = element_ref();
+        let frame = element_ref();
+        effect(move || {
+            if leaving.get() {
+                editor.blur();
             }
-        })
-        .child(text(label).text_size(BODY).text_color(move || {
-            if primary {
-                theme().primary_foreground
-            } else {
-                ink()
+        });
+        let focused = move || typing.get() == Some(index);
+        let stack = use_context::<Stack>();
+        effect(move || {
+            // The keyboard and what it leaves of the request come after the focus.
+            viewport.get();
+            if let Some(stack) = stack {
+                stack.viewport.get();
             }
-        }))
+            if focused() {
+                // The scroll views around it change size with this.
+                request_animation_frame(move |_| {
+                    let nearest = RevealOptions::default().vertical(ScrollAlignment::Nearest);
+                    frame.reveal(nearest.animated(false));
+                });
+            }
+        });
+        controls::field_frame(|| theme().background, focused, move || missing.get())
+            .element_ref(&frame)
+            .child(
+                controls::field_input(input())
+                    .element_ref(&editor)
+                    .test_id("answer-field")
+                    .disabled(move || leaving.get())
+                    .masked(secret)
+                    .value(value)
+                    .on_change(move |s: &str| {
+                        typed();
+                        value.set(s.to_owned());
+                    })
+                    .on_focus(move || typing.set(Some(index)))
+                    .on_blur(move || {
+                        if typing.get_untracked() == Some(index) {
+                            typing.set(None);
+                        }
+                    })
+                    .placeholder(hint),
+            )
+    }
 }
 
+/// `tried` counts the presses of Send while an answer is missing.
 fn submit(
     sending: Signal<bool>,
     send: impl Fn(InputReply) + Copy + 'static,
     valid: Memo<bool>,
+    tried: Signal<u32>,
     reply: impl Fn() -> InputReply + 'static,
-) -> impl IntoElement {
+) -> View {
+    let faded = move || if sending.get() { 0.5 } else { 1.0_f32 };
     view()
-        .flex_row()
-        .gap(SIBLING)
-        .child(view().flex_1().child(action(
-            "Decline".into(),
-            false,
-            move || sending.get(),
-            move || send(InputReply::Decline),
-        )))
-        .child(view().flex_1().child(action(
-            "Send".into(),
-            true,
-            move || sending.get() || !valid.get(),
-            move || send(reply()),
-        )))
+        // Send is over Decline where they can't share a line.
+        .flex_col_reverse()
+        .gap_x(SIBLING)
+        .gap_y(ROW)
+        .style_when(one_line, |s| s.flex_row())
+        .child(
+            outline_button("Decline".into())
+                .style_when(one_line, |s| s.flex_1())
+                .disabled(move || sending.get())
+                .opacity(faded)
+                .on_press(move || send(InputReply::Decline)),
+        )
+        .child(
+            main_button("Send".into(), None)
+                .style_when(one_line, |s| s.flex_1())
+                .disabled(move || sending.get())
+                .opacity(faded)
+                .on_press(move || {
+                    if valid.get() {
+                        send(reply());
+                    } else {
+                        tried.update(|times| *times += 1);
+                    }
+                }),
+        )
 }
 
 fn question_view(
     q: QuestionPrompt,
     picks: Signal<Vec<String>>,
-    own: Signal<String>,
-    leaving: Memo<bool>,
+    own: Editor,
+    missing: Memo<bool>,
+    height: Option<Signal<Points>>,
     too_soon: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    let mut body = view().gap(PART);
-    if let Some(header) = q.header {
-        body = body.child(note(header));
+) -> View {
+    // The header names the question for the agent's tabs. Read out, it still
+    // helps; on screen it says the question twice.
+    let (asked, about) = if q.prompt.trim().is_empty() {
+        (q.header.unwrap_or_default(), None)
+    } else {
+        (q.prompt, q.header)
+    };
+    let mut spoken = about.map_or_else(String::new, |about| format!("{about}. "));
+    spoken.push_str(&asked);
+    let mut question = title_text("").child(asked);
+    if !q.required {
+        spoken.push_str(", optional");
+        question = question.child(
+            text("  Optional")
+                .text_size(SMALL)
+                .font_weight(FontWeight::NORMAL)
+                .text_color(quiet),
+        );
     }
-    body = body.child(text(q.prompt).text_size(BODY).text_color(ink));
-    if q.required {
-        body = body.child(note("Required"));
-    }
-    if let Some(help) = q.help {
-        body = body.child(note(help));
+    let hint = match (q.choices.is_empty(), q.takes_text) {
+        (true, _) => "Type an answer",
+        (false, true) => "Choose or type an answer",
+        (false, false) => "Choose an answer",
+    };
+    let mut body = view()
+        .child(question.label(spoken).on_layout(move |b: &Bounds<Points>| {
+            if let Some(height) = height {
+                height.set(b.size.height);
+            }
+        }))
+        .children(q.help.map(|help| note(help).pt(PART)))
+        .child(when(
+            move || missing.get(),
+            move || note(hint).pt(PART).text_color(|| theme().destructive),
+        ));
+    let listed = !q.choices.is_empty();
+    if listed {
+        body = body.child(view().h(ROW - controls::ANSWER_PAD));
     }
     for item in q.choices {
         let value = item.value.clone();
         let selected = computed(move || picks.with(|p| p.contains(&value)));
-        let mut row = view()
-            .flex_1()
-            .child(text(item.label.clone()).text_size(BODY).text_color(ink));
-        if let Some(description) = item.description {
-            row = row.child(note(description));
-        }
-        if q.suggested.contains(&item.value) {
-            row = row.child(note("Suggested"));
-        }
+        let kind = if q.multiple {
+            Mark::Check
+        } else {
+            Mark::Choice
+        };
+        let suggested = q.suggested.contains(&item.value);
         body = body.child(
             button()
-                .accessibility_label(item.label)
+                .accessibility_label(item.label.clone())
                 .selected(selected)
                 .active(|s| s.opacity(0.65))
-                .min_h(px(44.0))
-                .flex_row()
-                .gap(SIBLING)
-                .items_center()
+                .min_h(controls::ANSWER)
+                .justify_center()
+                .py(controls::ANSWER_PAD)
                 .child(
                     view()
-                        .size(px(18.0))
-                        .rounded(if q.multiple { PART } else { px(9.0) })
-                        .border_1()
-                        .border_color(quiet)
-                        .bg(move || {
-                            if selected.get() {
-                                theme().primary
-                            } else {
-                                theme().background
-                            }
-                        }),
+                        .flex_row()
+                        .items_start()
+                        .gap(GROUP)
+                        .child(controls::mark(kind, move || selected.get()))
+                        .child(
+                            view()
+                                .flex_1()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_x(SIBLING)
+                                        .gap_y(PART)
+                                        .child(controls::row_title(item.label).flex_shrink_1())
+                                        .children(suggested.then(|| note("Suggested"))),
+                                )
+                                .children(item.description.map(|words| note(words).pt(PART))),
+                        ),
                 )
-                .child(row)
                 .on_press(move || {
                     if too_soon() {
                         return;
                     }
                     if !q.multiple {
-                        own.set(String::new());
+                        own.value.set(String::new());
                     }
                     picks.update(|p| {
                         if let Some(index) = p.iter().position(|v| v == &item.value) {
@@ -685,20 +859,22 @@ fn question_view(
         );
     }
     if q.takes_text {
-        body = body.child(editor(
-            "Your answer".into(),
-            own,
-            false,
-            leaving,
-            move || {
-                if !q.multiple {
-                    picks.set(Vec::new())
-                }
-            },
-        ));
+        let field = own.field("Your answer".into(), false, move || {
+            if !q.multiple {
+                picks.set(Vec::new());
+            }
+        });
+        let above = if listed {
+            ROW - controls::ANSWER_PAD
+        } else {
+            ROW
+        };
+        return body.child(view().pt(above).child(field));
     }
-    body
+    // The last answer's own room isn't part of the gap under it.
+    body.mb(-controls::ANSWER_PAD)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,7 +1017,8 @@ mod tests {
             app.set_viewport(size(px(390.), height))?;
             let field = app.screen().layout("id:answer-field")?.unwrap().bounds;
             let deny = app.screen().layout("label:Deny")?.unwrap().bounds;
-            assert!(deny.left() >= field.right() && deny.top() == field.top());
+            assert!(deny.left() >= field.right());
+            assert_eq!(deny.center().y, field.center().y);
             let card = app.screen().layout("id:request")?.unwrap().bounds;
             assert!(
                 deny.size.height >= px(48.)
@@ -883,7 +1060,8 @@ mod tests {
         app.press("id:resolve")?;
         app.wait(DOUBLE_TAP)?;
         app.press("label:Here")?;
-        assert!(app.press("label:Send").is_err());
+        app.press("label:Send")?;
+        app.wait_for("text:Choose or type an answer")?;
         app.press("label:Here")?;
         app.type_text("id:answer-field", "there")?;
         app.press("label:Send")?;

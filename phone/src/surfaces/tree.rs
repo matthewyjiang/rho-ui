@@ -159,7 +159,7 @@ fn note(label: String) -> AnyElement {
         .into_element()
 }
 
-fn glyph(name: Option<&str>) -> Icon {
+pub(super) fn glyph(name: Option<&str>) -> Icon {
     match name.unwrap_or_default() {
         "check" | "checkCircle" | "done" => Icon::Check,
         "close" | "cancel" | "error" => Icon::Failed,

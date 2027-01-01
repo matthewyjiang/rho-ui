@@ -23,6 +23,11 @@ pub(crate) const PART: Points = px(4.0);
 pub(crate) const SIBLING: Points = px(8.0);
 /// Between a row's text and its trailing actions, rho-ui's `space::GROUP`.
 pub(crate) const GROUP: Points = px(12.0);
+/// Between the rows of a form or a request: answers, fields, buttons.
+pub(crate) const ROW: Points = px(16.0);
+/// Between its blocks: one question and the next, or the last row and the
+/// buttons that end it.
+pub(crate) const BLOCK: Points = px(24.0);
 /// A work line's icon column and least height, rho-ui's `ICON_REMS`.
 pub(crate) const ICON_COLUMN: Points = px(24.0);
 /// The session column's greatest width, rho-ui's `CONTENT_WIDTH`.
@@ -114,6 +119,28 @@ pub(crate) fn main_button(
     glyph: Option<nsh_core::element::ImageSrc>,
 ) -> nsh_base::ButtonElement {
     wide_button(label, glyph, || nsh_base::theme().primary, on_primary)
+}
+
+/// A button beside or below a [`main_button`]: the same shape, in outline.
+pub(crate) fn outline_button(label: String) -> nsh_base::ButtonElement {
+    nsh_base::button()
+        .accessibility_label(label.clone())
+        .min_h(px(48.))
+        .py(px(12.))
+        .justify_center()
+        .items_center()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(|| quiet().opacity(0.6))
+        .active(|s| s.opacity(0.65))
+        .child(
+            text(label)
+                .text_size(BODY)
+                .line_height(px(22.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .text_center(),
+        )
 }
 
 /// The shape of [`main_button`], in other colors.
