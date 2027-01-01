@@ -193,7 +193,22 @@ impl HistorySurface {
 
     /// Opens row `id`, or closes it if it was open; a row on the current
     /// path also scrolls the transcript to its prompt, `message`.
-    fn toggle(&mut self, id: &TreeNodeId, message: Option<&str>, cx: &mut Context<'_, Self>) {
+    fn toggle(
+        &mut self,
+        id: &TreeNodeId,
+        message: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Keep Escape with the session while it can undo an edit.
+        let editing = self
+            .view
+            .upgrade()
+            .is_some_and(|view| view.read(cx).edit_untouched(cx));
+        if !editing {
+            window.focus(&self.focus, cx);
+        }
+
         self.remeasure_open();
         if self.open.as_ref() == Some(id) {
             self.open = None;
@@ -393,15 +408,7 @@ impl HistorySurface {
             .selected(open)
             .on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
-                    // Keep Escape with the session while it can undo an edit.
-                    let editing = this
-                        .view
-                        .upgrade()
-                        .is_some_and(|view| view.read(cx).edit_untouched(cx));
-                    if !editing {
-                        window.focus(&this.focus, cx);
-                    }
-                    this.toggle(&id, message.as_deref(), cx);
+                    this.toggle(&id, message.as_deref(), window, cx);
                 });
             })
             .child(
