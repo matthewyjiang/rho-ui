@@ -1366,7 +1366,7 @@ fn bot_actions_follow_the_chosen_post() {
             matches!(entry, Entry::User(user) if rho_ui_core::chat::is_reaction(user.about()))
         })
     });
-    ui.wait_until("the mark", |w, _, _| is_visible(w, "reaction-1"));
+    assert!(shows(&mut ui, "reaction-1"));
     assert!(!shows(&mut ui, "reaction-2"));
 }
 
