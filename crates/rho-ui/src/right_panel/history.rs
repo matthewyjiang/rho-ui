@@ -30,7 +30,7 @@ use rho_ui_core::{
     HandoffMove, SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind,
 };
 
-use super::{message, message_with_action};
+use super::{failed_read, message, message_with_action};
 use crate::design::space;
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
@@ -354,12 +354,12 @@ impl HistorySurface {
             this.render_line(at, cx)
         });
         let list = if self.lines.is_empty() {
-            let label = if self.query.is_empty() {
-                "No history yet"
-            } else {
-                "No matches"
-            };
-            empty(message(label, None))
+            match self.text {
+                Text::Failed => div().into_any_element(),
+                Text::Reading { .. } => empty(Spinner::new().into_any_element()),
+                _ if self.query.is_empty() => empty(message("No history yet", None)),
+                _ => empty(message("No matches", None)),
+            }
         } else {
             div()
                 .id("history-page")
@@ -377,13 +377,16 @@ impl HistorySurface {
             .size_full()
             .child(field)
             .when(matches!(self.text, Text::Failed), |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child("Couldn't read history."),
-                )
+                this.child(failed_read(
+                    "history",
+                    "Couldn't read history.".into(),
+                    |retry| {
+                        retry.on_click(cx.listener(|this, _, _, cx| {
+                            this.text = Text::Summary;
+                            cx.notify();
+                        }))
+                    },
+                ))
             })
             .child(list)
             .into_any_element()
@@ -425,19 +428,18 @@ impl HistorySurface {
 
     fn render_fold(
         &self,
-        group: &Group,
+        group: Group,
         label: &str,
         indent: usize,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let surface = cx.weak_entity();
-        let (kind, id) = match group {
+        let (kind, id) = match &group {
             Group::Branch(id) => ("branch", id),
             Group::Messages(id) => ("group", id),
         };
         let key = SharedString::from(format!("history-{kind}-{id}"));
-        let group = group.clone();
         let open = self.expanded.contains(&group) || !self.query.is_empty();
         let row = ListItem::new(key)
             .w_full()
@@ -478,6 +480,24 @@ impl HistorySurface {
         v_flex().w_full().px_2().child(row).into_any_element()
     }
 
+    fn render_branch(
+        &self,
+        first: TreeRow<'_>,
+        indent: usize,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let name = match first.handoff() {
+            Some((moves, _)) => self.handoff_label(&moves, cx).to_string(),
+            None => title(first).to_string(),
+        };
+        self.render_fold(
+            Group::Branch(first.id().clone()),
+            &format!("Other branch · {name}"),
+            indent,
+            cx,
+        )
+    }
+
     fn render_line(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
         let content = self.render_content(at, cx);
         if let Some([current, next]) = self.lines.get(at..=at + 1) {
@@ -498,18 +518,17 @@ impl HistorySurface {
         let surface = cx.weak_entity();
         let (id, indent) = match line {
             Line::Day(day, indent) => return day_heading(*day, *indent, cx),
-            Line::Fold {
-                group,
-                label,
-                indent,
-            } => {
-                return self.render_fold(group, label, *indent, cx);
+            Line::Messages { id, label, indent } => {
+                return self.render_fold(Group::Messages(id.clone()), label, *indent, cx);
             }
-            Line::Entry { id, indent } => (id, *indent),
+            Line::Branch { id, indent } | Line::Entry { id, indent } => (id, *indent),
         };
         let Some(row) = tree.row(id) else {
             return div().into_any_element();
         };
+        if matches!(line, Line::Branch { .. }) {
+            return self.render_branch(row, indent, cx);
+        }
         let clock = outline::time(row).map(|at| at.format("%-I:%M %p").to_string());
         if let Some((moves, _)) = row.handoff() {
             return h_flex()

@@ -14,8 +14,12 @@ pub(super) enum Group {
 
 pub(super) enum Line {
     Day(NaiveDate, usize),
-    Fold {
-        group: Group,
+    Branch {
+        id: TreeNodeId,
+        indent: usize,
+    },
+    Messages {
+        id: TreeNodeId,
         label: String,
         indent: usize,
     },
@@ -28,9 +32,10 @@ pub(super) enum Line {
 impl Line {
     pub(super) fn indent(&self) -> usize {
         match self {
-            Self::Day(_, indent) | Self::Fold { indent, .. } | Self::Entry { indent, .. } => {
-                *indent
-            }
+            Self::Day(_, indent)
+            | Self::Branch { indent, .. }
+            | Self::Messages { indent, .. }
+            | Self::Entry { indent, .. } => *indent,
         }
     }
 
@@ -127,16 +132,15 @@ pub(super) fn lines(tree: &SessionTree, expanded: &HashSet<Group>, query: &str) 
                         group.push(next.row);
                     }
                     if group.len() > 1 {
-                        let key =
-                            Group::Messages(group.last().expect("nonempty group").id().clone());
+                        let id = group.last().expect("nonempty group").id();
                         let label = if kind == TreePromptSource::Automatic {
                             counted(group.len(), "automatic message")
                         } else {
                             format!("{} messages from other agents", group.len())
                         };
-                        let open = expanded.contains(&key);
-                        result.push(Line::Fold {
-                            group: key,
+                        let open = expanded.contains(&Group::Messages(id.clone()));
+                        result.push(Line::Messages {
+                            id: id.clone(),
                             label,
                             indent,
                         });
@@ -163,12 +167,10 @@ pub(super) fn lines(tree: &SessionTree, expanded: &HashSet<Group>, query: &str) 
                 if !searching && !expanded.contains(&group) {
                     result.clear();
                 }
-                let label = format!("Other branch · {}", super::title(first.row));
                 result.insert(
                     0,
-                    Line::Fold {
-                        group,
-                        label,
+                    Line::Branch {
+                        id: first.row.id().clone(),
                         indent: indent.saturating_sub(1),
                     },
                 );
@@ -186,11 +188,7 @@ fn with_days(tree: &SessionTree, rows: Vec<Line>) -> Vec<Line> {
     let mut day = None;
     for row in rows {
         let id = match &row {
-            Line::Entry { id, .. }
-            | Line::Fold {
-                group: Group::Messages(id),
-                ..
-            } => Some(id),
+            Line::Entry { id, .. } | Line::Messages { id, .. } => Some(id),
             _ => None,
         };
         if let Some(date) = id
