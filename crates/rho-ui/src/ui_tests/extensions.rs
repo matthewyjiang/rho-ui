@@ -1,0 +1,88 @@
+//! Permission reviews and settings must be scoped to the exact listing a person saw.
+use super::*;
+use rho_ui_core::{
+    ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting,
+    ExtensionSettingValue as Value, ExtensionSettings, ExtensionStatus,
+};
+
+fn changed() -> ExtensionEntry {
+    let mut build = ExtensionEntry::new(
+        "project/build".into(),
+        "build".into(),
+        ExtensionOrigin::Project,
+        ExtensionStatus::PermissionsChanged {
+            runs: vec!["cargo".into()],
+            writes: vec![],
+        },
+    );
+    build.revision = Some("reviewed".into());
+    build.definition = Some(ExtensionDefinition::new(
+        "Build".into(),
+        "Sums up build failures".into(),
+        "0.1.1".into(),
+        "experimental-1".into(),
+        vec!["make".into()],
+        vec![],
+    ));
+    build.path = Some("/w/a/.rho/extensions/build.star".into());
+    build.settings = Some(ExtensionSettings::new(
+        "/home/ada/.rho/extension-settings/project/a/build.toml".into(),
+        "settings".into(),
+        vec![ExtensionSetting::new(
+            "show_note".into(),
+            "Add a note".into(),
+            Value::Bool(true),
+            vec![],
+        )],
+    ));
+    build
+}
+
+/// A stale confirmation cannot enable a changed script, and correcting a setting
+/// after revoking the old approval must not turn it back on.
+#[test]
+fn review_and_setting_edits_are_independent() {
+    let mut ui = super::configured::open_with_s1("extension-review", Script::default());
+    let mut build = changed();
+    ui.fake().set_extensions(vec![build.clone()]);
+    ui.wait_until("ready to refresh", |w, _, _| {
+        is_usable(w, "configured-refresh")
+    });
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    let review = "extension-review-project/build";
+    ui.wait_until("review", |w, _, _| is_usable(w, review));
+    ui.click(review);
+    ui.wait_for_label("confirm-ok", "Turn on the new version");
+    build.revision = Some("later".into());
+    ui.fake().set_extensions(vec![build.clone()]);
+    ui.click("confirm-ok");
+    ui.wait_until("stale review refused", |w, _, _| {
+        is_visible(w, "extension-error") && is_usable(w, review)
+    });
+    assert_eq!(ui.fake().extensions(), [build]);
+    ui.click(review);
+    ui.wait_for_label("confirm-other", "Turn off");
+    ui.click("confirm-other");
+    ui.wait_for_label("extension-open-project/build", "Configure…");
+    ui.click("extension-open-project/build");
+    let note = "extension-project/build-show_note";
+    ui.wait_until("note", |w, _, _| is_usable(w, note));
+    ui.click(note);
+    ui.wait_until("overridden", |w, _, _| {
+        w.find(note).checked() == Some(false)
+    });
+    let entries = ui.fake().extensions();
+    assert_eq!(entries[0].status, ExtensionStatus::Disabled);
+    assert_eq!(
+        entries[0].settings.as_ref().unwrap().fields[0].value,
+        Some(Value::Bool(false))
+    );
+    ui.click("extension-toggle-project/build");
+    ui.wait_for_label("confirm-ok", "Turn on");
+    ui.click("confirm-ok");
+    ui.wait_until("approved", |w, _, _| {
+        w.find("extension-toggle-project/build").checked() == Some(true)
+    });
+    assert_eq!(ui.fake().extensions()[0].status, ExtensionStatus::Enabled);
+}

@@ -228,7 +228,7 @@ impl Editor {
                 .child(
                     Input::new(&input)
                         .id(id.clone())
-                        .accessibility_label(label.clone())
+                        .aria_label(label.clone())
                         .with_size(FIELD)
                         .disabled(editor.target.busy),
                 )

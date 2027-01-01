@@ -7,12 +7,14 @@ use crate::{
     configured::{Answer, Configured, ExtensionChange, ExtensionWrite},
     design::{space, TOOL},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, clipboard::Clipboard, h_flex, setting::SettingItem, switch::Switch, v_flex,
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, WeakEntity,
+    div, App, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
@@ -130,14 +132,17 @@ impl SettingsView {
 fn message(text: SharedString, error: bool) -> SettingItem {
     let keyword = text.clone();
     SettingItem::render(move |_, _, cx| {
-        div()
-            .text_sm()
-            .text_color(if error {
-                cx.theme().danger
-            } else {
-                cx.theme().muted_foreground
-            })
-            .child(text.clone())
+        let line = div().text_sm().child(text.clone());
+        if error {
+            line.id("extension-error")
+                .test_support()
+                .aria_label(text.clone())
+                .text_color(cx.theme().danger)
+                .into_any_element()
+        } else {
+            line.text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        }
     })
     .keywords([keyword])
 }
