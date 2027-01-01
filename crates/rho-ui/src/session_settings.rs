@@ -290,11 +290,7 @@ pub(crate) struct SessionSettings {
     /// The models they list, which a handoff's notice names its sides by
     /// ([`Self::listed_names`]): read again only with them.
     listed_names: Rc<[ModelChoice]>,
-    /// The latest `rho/runtime/list` request in flight, if any.
-    runtimes_task: Option<Task<()>>,
-    /// Whether the panel opened during that request, whose answer may say
-    /// what was so before: they are listed again once it lands.
-    picker_queued: bool,
+    runtime_read: Option<RuntimeRead>,
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
@@ -384,6 +380,15 @@ pub(crate) enum Fetched {
     Failed(DaemonError),
 }
 
+struct RuntimeRead {
+    _task: Task<()>,
+    /// One follow-up covers every refresh since this read started. Only a
+    /// picker open can request discovery; a passive refresh can't undo it.
+    next: Option<ListFor>,
+    /// Their post-install rows are newer than this read.
+    installed: Vec<Runtime>,
+}
+
 enum ListFor {
     Background,
     PickerOpen,
@@ -448,8 +453,7 @@ impl SessionSettings {
             scope,
             runtimes: RuntimeList::Listing,
             listed_names: Rc::from([]),
-            runtimes_task: None,
-            picker_queued: false,
+            runtime_read: None,
             installs,
             _installs: changed,
             started_install: InstallFocus::new(cx),
@@ -487,21 +491,41 @@ impl SessionSettings {
     /// fails does too until the panel opens again, and a later one keeps
     /// the runtimes listed before.
     fn list_runtimes(&mut self, reason: ListFor, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(read) = &mut self.runtime_read {
+            if !matches!(read.next, Some(ListFor::PickerOpen)) {
+                read.next = Some(reason);
+            }
+            return;
+        }
         let daemon = self.daemon.clone();
-        self.picker_queued = false;
-        self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let fetched = Fetched::read(&daemon, reason).await;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut fetched = Fetched::read(&daemon, reason).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.runtimes_task = None;
+                let Some(read) = this.runtime_read.take() else {
+                    return;
+                };
+                if let Fetched::Listed(runtimes, _) = &mut fetched {
+                    for runtime in read.installed {
+                        let old = runtimes.iter_mut().find(|info| info.runtime() == runtime);
+                        if let (Some(old), Some(newer)) = (old, this.runtime_info(runtime)) {
+                            old.clone_from(newer);
+                        }
+                    }
+                }
                 this.show_runtimes(fetched, window, cx);
-                if this.picker_queued {
-                    this.list_runtimes(ListFor::PickerOpen, window, cx);
+                if let Some(next) = read.next {
+                    this.list_runtimes(next, window, cx);
                 } else {
                     this.ask_models(window, cx);
                 }
                 this.check_sign_ins(cx);
             });
-        }));
+        });
+        self.runtime_read = Some(RuntimeRead {
+            _task: task,
+            next: None,
+            installed: Vec::new(),
+        });
     }
 
     /// Asks whether the agents the open panel lists are signed in: it says
@@ -563,7 +587,9 @@ impl SessionSettings {
             return;
         }
         if let Some(listed) = &event.listed {
-            self.runtimes_task = None;
+            if let Some(read) = &mut self.runtime_read {
+                read.installed.push(event.runtime);
+            }
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
             self.check_sign_ins(cx);
@@ -637,7 +663,7 @@ impl SessionSettings {
             && own == Runtime::Rho
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
-            && self.runtimes_task.is_none()
+            && self.runtime_read.is_none()
             && matches!(self.others(cx), Others::Switch(_));
         if !wanted {
             return;
@@ -1360,8 +1386,7 @@ impl SessionSettings {
             return;
         }
         self.daemon = daemon;
-        self.runtimes_task = None;
-        self.picker_queued = false;
+        self.runtime_read = None;
         // Antigravity's models are asked for once per connection.
         self.asked_models = ModelAsk::Unasked;
         if self.runtimes == RuntimeList::Unsupported {
@@ -1573,7 +1598,9 @@ impl SessionSettings {
             let done = ModelRefresh::finish(daemon.refresh_models()).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 set_refresh(&list, refresh(done), cx);
-                this.list_runtimes(ListFor::Background, window, cx);
+                if daemon.is_same_connection(&this.daemon) {
+                    this.list_runtimes(ListFor::Background, window, cx);
+                }
             });
         })
         .detach();
@@ -1738,9 +1765,7 @@ impl SessionSettings {
             return;
         }
         self.open = Some(place);
-        if self.runtimes_task.is_some() {
-            self.picker_queued = true;
-        } else if self.runtimes != RuntimeList::Unsupported {
+        if self.runtimes != RuntimeList::Unsupported {
             self.list_runtimes(ListFor::PickerOpen, window, cx);
         }
         if let (Scope::Lead, Some(config)) = (self.scope, &self.config) {

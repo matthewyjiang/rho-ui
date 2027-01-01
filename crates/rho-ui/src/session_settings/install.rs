@@ -105,6 +105,7 @@ impl Global for Shared {}
 
 /// An install on `on` started or ended.
 pub(crate) struct InstallChanged {
+    pub(super) runtime: Runtime,
     pub(crate) on: Connection,
     /// The runtimes as listed after an install that worked.
     pub(crate) listed: Option<Fetched>,
@@ -161,6 +162,7 @@ impl RuntimeInstalls {
             }),
         }
         cx.emit(InstallChanged {
+            runtime,
             on: daemon.connection(),
             listed: None,
         });
@@ -190,6 +192,7 @@ impl RuntimeInstalls {
                     }
                 };
                 cx.emit(InstallChanged {
+                    runtime,
                     on: daemon.connection(),
                     listed,
                 });
