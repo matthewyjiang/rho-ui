@@ -46,7 +46,7 @@ impl Permission {
             label,
             value: permissions(now),
             before: before
-                .filter(|old| *old != now)
+                .filter(|old| !old.is_empty() && *old != now)
                 .map(|old| format!("was {}", permissions(old))),
         }
     }
@@ -282,7 +282,7 @@ fn declaration(preview: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> 
 
 fn transition(previous: Option<&str>, now: &str) -> String {
     previous
-        .filter(|old| *old != now)
+        .filter(|old| !old.is_empty() && *old != now)
         .map_or_else(|| now.to_owned(), |old| format!("{old} → {now}"))
 }
 

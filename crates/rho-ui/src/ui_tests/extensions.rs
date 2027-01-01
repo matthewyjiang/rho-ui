@@ -1,5 +1,6 @@
 //! Permission reviews and settings must be scoped to the exact listing a person saw.
 use super::*;
+use rho_ui_core::fake_daemon::Answers;
 use rho_ui_core::{
     ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting,
     ExtensionSettingValue as Value, ExtensionSettings, ExtensionStatus,
@@ -101,7 +102,6 @@ fn review_and_setting_edits_are_independent() {
 /// swallow the subsequent confirmation while that save is in flight.
 #[test]
 fn approving_an_extension_while_the_last_field_saves() {
-    use rho_ui_core::fake_daemon::Answers;
     let mut build = changed();
     build.status = ExtensionStatus::Disabled;
     build.settings.as_mut().unwrap().fields = vec![ExtensionSetting::new(
@@ -214,16 +214,17 @@ fn add_a_project_extension_from_a_repository() {
     ui.click("extension-continue");
     ui.wait_for_label("confirm-ok", "Add");
     assert_eq!(ui.fake().extensions(), []);
-    use rho_ui_core::fake_daemon::Answers;
     ui.fake().hold(Answers::EntryWrites);
     ui.click("confirm-ok");
     ui.wait_for_daemon("applying the reviewed copy", |fake| {
         fake.waiting(Answers::EntryWrites) == 1
     });
-    ui.wait_until("refresh while adding", |w, _, _| {
-        is_usable(w, "configured-refresh")
-    });
+    ui.settle();
+    let before = ui.fake().configured_reads().len();
     ui.click("configured-refresh");
+    ui.wait_for_daemon("refresh during apply", |fake| {
+        fake.configured_reads().len() > before
+    });
     ui.wait_until("refresh complete", |w, _, _| {
         is_usable(w, "configured-refresh")
     });

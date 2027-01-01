@@ -4,6 +4,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     collapsible::Collapsible,
     dialog::{DialogEntrance, DialogFooter, DialogId},
+    form::{field, v_form},
     h_flex,
     input::{Input, InputEvent, InputState},
     radio::{Radio, RadioGroup},
@@ -43,10 +44,11 @@ enum Step {
 }
 
 pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window, cx: &mut App) {
-    let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-    let source = input("rtk, owner/repo, Git URL, or ./file.star");
-    let path = input("Optional");
-    let git_ref = input("Optional");
+    let source = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("rtk, owner/repo, Git URL, or ./file.star")
+    });
+    let path = cx.new(|cx| InputState::new(window, cx));
+    let git_ref = cx.new(|cx| InputState::new(window, cx));
     let view = cx.new(|cx| Add {
         target,
         dialog: None,
@@ -173,8 +175,8 @@ impl Add {
 
     fn fields(&self, cx: &Context<'_, Self>) -> gpui_kit::Div {
         let busy = matches!(self.step, Step::Preparing);
-        let field = |input: &Entity<InputState>, id: &'static str, label: &'static str| {
-            v_flex().gap(space::PART).child(label).child(
+        let text = |input: &Entity<InputState>, id: &'static str, label: &'static str| {
+            field().label(label).child(
                 Input::new(input)
                     .id(id)
                     .aria_label(label)
@@ -182,14 +184,11 @@ impl Add {
                     .disabled(busy),
             )
         };
-        let mut body =
-            v_flex()
-                .gap(space::GROUP)
-                .child(field(&self.source, "extension-source", "Source"));
+        let mut main = v_form().child(text(&self.source, "extension-source", "Source"));
         if let Some(project) = &self.project {
             let view = cx.weak_entity();
-            body = body.child(
-                v_flex().gap(space::PART).child("Applies to").child(
+            main = main.child(
+                field().label("Applies to").child(
                     RadioGroup::vertical("extension-origin")
                         .selected_index(Some(usize::from(self.origin == Origin::Project)))
                         .disabled(busy)
@@ -218,6 +217,7 @@ impl Add {
                 ),
             );
         }
+        let mut body = v_flex().gap(space::GROUP).child(main);
         if !self.local(cx) {
             let filled = [&self.path, &self.git_ref]
                 .iter()
@@ -245,14 +245,13 @@ impl Add {
                     .open(open)
                     .child(h_flex().child(toggle))
                     .content(
-                        v_flex()
-                            .gap(space::GROUP)
-                            .child(field(
+                        v_form()
+                            .child(text(
                                 &self.git_ref,
                                 "extension-ref",
                                 "Branch, tag, or commit",
                             ))
-                            .child(field(&self.path, "extension-path", "Path in repository")),
+                            .child(text(&self.path, "extension-path", "Path in repository")),
                     ),
             );
         }
