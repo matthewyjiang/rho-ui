@@ -296,7 +296,7 @@ impl HistorySurface {
         }
         let height = self.list.viewport_bounds().size.height;
         match event.keystroke.key.as_str() {
-            "home" => self.list.scroll_to(Default::default()),
+            "home" => self.list.scroll_to(gpui_kit::ListOffset::default()),
             "end" => self.list.scroll_to_end(),
             "pageup" => self
                 .list
