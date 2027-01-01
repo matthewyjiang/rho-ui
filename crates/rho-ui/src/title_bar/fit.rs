@@ -21,8 +21,7 @@ pub(crate) enum Step {
     Compact,
     /// The title gives up its least, down to a few characters.
     Tight,
-    /// The projects, the path and the title go, but for the title of a
-    /// phone's page; the controls stay.
+    /// Only the title and controls stay.
     Bare,
 }
 
@@ -40,7 +39,7 @@ impl Step {
         matches!(self, Self::Whole | Self::Compact)
     }
 
-    /// Whether the bar shows the projects, the path and the title.
+    /// Whether the bar shows the path before the title.
     pub(crate) fn shows_path(self) -> bool {
         self != Self::Bare
     }
