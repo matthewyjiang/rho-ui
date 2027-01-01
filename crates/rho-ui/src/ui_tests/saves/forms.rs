@@ -398,6 +398,7 @@ fn a_lost_save_of_a_server_is_settled() {
 
     // It lands after all, once the page looked: the next save doesn't go on
     // without the key that one had.
+    click_label(&mut ui, "MCP");
     paste_server(&mut ui, "late", &keyed);
     SERVER.lose(&mut ui, |_| {});
     back(&mut ui);
@@ -486,6 +487,7 @@ fn a_closed_forms_notice_says_only_what_is_known() {
     ui.fake().release(WRITES);
 
     back(&mut ui);
+    click_label(&mut ui, "MCP");
     paste_server(&mut ui, "late", &json!({"url": "https://a.test/mcp"}));
     leave(&mut ui, SERVER);
     ui.fake().crash();

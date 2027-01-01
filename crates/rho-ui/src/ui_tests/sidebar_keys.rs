@@ -212,7 +212,7 @@ fn the_list_is_one_tab_stop() {
     assert_eq!(highlighted(&mut ui), None, "one Tab leaves the list");
     press(&mut ui, "enter");
     ui.wait_until("the footer's first button to open", |window, _, _| {
-        window.try_find_by_label("Appearance").is_some()
+        is_visible(window, "settings-view")
     });
     press(&mut ui, "escape");
     press(&mut ui, "secondary-p");
