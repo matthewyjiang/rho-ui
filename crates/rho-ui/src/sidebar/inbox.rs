@@ -153,11 +153,16 @@ impl SidebarView {
         open.0 < rail::DEFAULT_OPEN_REMS
     }
 
-    /// `row`'s pull request, once its checks failed.
+    /// A bot can watch many PRs, none the PR of its chat or channel.
+    pub(super) fn row_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
+        if row.bot.is_some() || row.in_channel {
+            return None;
+        }
+        self.prs.read(cx).card_mark(&row.id)
+    }
+
     fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
-        self.prs
-            .read(cx)
-            .card_mark(&row.id)
+        self.row_pr(row, cx)
             .filter(|pr| Check::of(pr) == Some(Check::Failing))
     }
 
