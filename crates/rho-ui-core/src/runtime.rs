@@ -9,10 +9,13 @@
 //! [`Runtime::name`] is rho-ui's own. Whether a runtime ships as a preview
 //! is the daemon's to say ([`RuntimeInfo::preview`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
-use rho_protocol::{AgentRuntime, RpcError, SessionCapability, SessionCapabilityStatus};
+use rho_protocol::{
+    AgentRuntime, DaemonFeature, RpcError, RuntimeListResponse, SessionCapability,
+    SessionCapabilityStatus,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{ModelChoice, ModelRef, PermissionMode};
@@ -204,14 +207,31 @@ impl RuntimeInfo {
         &self.options
     }
 
+    pub(crate) fn from_list(
+        list: &RuntimeListResponse,
+        features: &BTreeSet<DaemonFeature>,
+    ) -> Vec<Self> {
+        let defaults = features.contains(&DaemonFeature::RuntimeDefaults);
+        let listed = if features.contains(&DaemonFeature::PersonRuntimeOptions) {
+            OptionsListed::ForPeople
+        } else {
+            OptionsListed::Every
+        };
+        list.runtimes
+            .iter()
+            .filter_map(|info| {
+                let mut runtime = Self::from_wire(info, listed)?;
+                runtime.defaults &= defaults;
+                Some(runtime)
+            })
+            .collect()
+    }
+
     /// `None` for a runtime a newer daemon added. Models a newer daemon
     /// lists in a way this build can't read are read as unlisted, as rho's
     /// protocol says, so the runtime still offers its default. Its options
     /// are read only where `listed` says the daemon lists a person's alone.
-    pub(crate) fn from_wire(
-        info: &rho_protocol::RuntimeInfo,
-        listed: OptionsListed,
-    ) -> Option<Self> {
+    fn from_wire(info: &rho_protocol::RuntimeInfo, listed: OptionsListed) -> Option<Self> {
         let runtime = Runtime::from_wire(info.runtime)?;
         let models = match &info.models {
             rho_protocol::RuntimeModels::ModelList => RuntimeModels::Session,
@@ -254,7 +274,7 @@ impl RuntimeInfo {
 
 /// Which options a daemon's `rho/runtime/list` lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OptionsListed {
+enum OptionsListed {
     /// Only those a person chooses (`person_runtime_options`, rho 3.19).
     ForPeople,
     /// Every option the agent offered, rho's to set among them.

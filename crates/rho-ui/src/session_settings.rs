@@ -76,8 +76,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText,
-    Subscription, Task, WeakEntity, Window,
+    ParentElement as _, SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
@@ -113,6 +113,7 @@ pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use install::{InstallFocus, Offer};
 use install_notice::InstallRow;
 pub(crate) use install_notice::{failure_buttons, InstallNotice, Installed};
+use model_list::selection::{select_checked, set_catalog};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -289,11 +290,7 @@ pub(crate) struct SessionSettings {
     /// The models they list, which a handoff's notice names its sides by
     /// ([`Self::listed_names`]): read again only with them.
     listed_names: Rc<[ModelChoice]>,
-    /// The latest `rho/runtime/list` request in flight, if any.
-    runtimes_task: Option<Task<()>>,
-    /// Whether the panel opened during that request, whose answer may say
-    /// what was so before: they are listed again once it lands.
-    list_again: bool,
+    runtime_read: Option<RuntimeRead>,
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
@@ -383,9 +380,27 @@ pub(crate) enum Fetched {
     Failed(DaemonError),
 }
 
+struct RuntimeRead {
+    _task: Task<()>,
+    /// One follow-up covers every refresh since this read started. Only a
+    /// picker open can request discovery; a passive refresh can't undo it.
+    next: Option<ListFor>,
+    /// Their post-install rows are newer than this read.
+    installed: Vec<Runtime>,
+}
+
+enum ListFor {
+    Background,
+    PickerOpen,
+}
+
 impl Fetched {
-    async fn read(daemon: &Daemon) -> Self {
-        match daemon.list_runtimes().await {
+    async fn read(daemon: &Daemon, reason: ListFor) -> Self {
+        let listed = match reason {
+            ListFor::Background => daemon.list_runtimes().await,
+            ListFor::PickerOpen => daemon.discover_runtimes().await,
+        };
+        match listed {
             Ok(Some(runtimes)) => Self::Listed(runtimes, daemon.list_models().await.ok()),
             Ok(None) => Self::Unsupported,
             Err(error) => Self::Failed(error),
@@ -438,8 +453,7 @@ impl SessionSettings {
             scope,
             runtimes: RuntimeList::Listing,
             listed_names: Rc::from([]),
-            runtimes_task: None,
-            list_again: false,
+            runtime_read: None,
             installs,
             _installs: changed,
             started_install: InstallFocus::new(cx),
@@ -467,7 +481,7 @@ impl SessionSettings {
             level_cut: Cut::default(),
         };
         settings.sync(options, window, cx);
-        settings.list_runtimes(window, cx);
+        settings.list_runtimes(ListFor::Background, window, cx);
         settings
     }
 
@@ -476,22 +490,42 @@ impl SessionSettings {
     /// picker keeps the session's own models alone; a first list that
     /// fails does too until the panel opens again, and a later one keeps
     /// the runtimes listed before.
-    fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn list_runtimes(&mut self, reason: ListFor, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(read) = &mut self.runtime_read {
+            if !matches!(read.next, Some(ListFor::PickerOpen)) {
+                read.next = Some(reason);
+            }
+            return;
+        }
         let daemon = self.daemon.clone();
-        self.list_again = false;
-        self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let fetched = Fetched::read(&daemon).await;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut fetched = Fetched::read(&daemon, reason).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.runtimes_task = None;
+                let Some(read) = this.runtime_read.take() else {
+                    return;
+                };
+                if let Fetched::Listed(runtimes, _) = &mut fetched {
+                    for runtime in read.installed {
+                        let old = runtimes.iter_mut().find(|info| info.runtime() == runtime);
+                        if let (Some(old), Some(newer)) = (old, this.runtime_info(runtime)) {
+                            old.clone_from(newer);
+                        }
+                    }
+                }
                 this.show_runtimes(fetched, window, cx);
-                if this.list_again {
-                    this.list_runtimes(window, cx);
+                if let Some(next) = read.next {
+                    this.list_runtimes(next, window, cx);
                 } else {
                     this.ask_models(window, cx);
                 }
                 this.check_sign_ins(cx);
             });
-        }));
+        });
+        self.runtime_read = Some(RuntimeRead {
+            _task: task,
+            next: None,
+            installed: Vec::new(),
+        });
     }
 
     /// Asks whether the agents the open panel lists are signed in: it says
@@ -553,7 +587,9 @@ impl SessionSettings {
             return;
         }
         if let Some(listed) = &event.listed {
-            self.runtimes_task = None;
+            if let Some(read) = &mut self.runtime_read {
+                read.installed.push(event.runtime);
+            }
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
             self.check_sign_ins(cx);
@@ -627,7 +663,7 @@ impl SessionSettings {
             && own == Runtime::Rho
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
-            && self.runtimes_task.is_none()
+            && self.runtime_read.is_none()
             && matches!(self.others(cx), Others::Switch(_));
         if !wanted {
             return;
@@ -636,7 +672,7 @@ impl SessionSettings {
         let task = cx.spawn_in(window, async move |this, cx| {
             // A refresh refused leaves them unlisted, as a failed probe does.
             let _ = daemon.refresh_models().await;
-            let fetched = Fetched::read(&daemon).await;
+            let fetched = Fetched::read(&daemon, ListFor::Background).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asked_models = ModelAsk::Asked;
                 this.show_runtimes(fetched, window, cx);
@@ -1350,7 +1386,7 @@ impl SessionSettings {
             return;
         }
         self.daemon = daemon;
-        self.runtimes_task = None;
+        self.runtime_read = None;
         // Antigravity's models are asked for once per connection.
         self.asked_models = ModelAsk::Unasked;
         if self.runtimes == RuntimeList::Unsupported {
@@ -1360,7 +1396,7 @@ impl SessionSettings {
         self.show_catalog(window, cx);
         // An open panel hears what is so now; a closed one asks as it opens.
         if self.open.is_some() {
-            self.list_runtimes(window, cx);
+            self.list_runtimes(ListFor::Background, window, cx);
         }
     }
 
@@ -1562,7 +1598,9 @@ impl SessionSettings {
             let done = ModelRefresh::finish(daemon.refresh_models()).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 set_refresh(&list, refresh(done), cx);
-                this.list_runtimes(window, cx);
+                if daemon.is_same_connection(&this.daemon) {
+                    this.list_runtimes(ListFor::Background, window, cx);
+                }
             });
         })
         .detach();
@@ -1727,10 +1765,8 @@ impl SessionSettings {
             return;
         }
         self.open = Some(place);
-        if self.runtimes_task.is_some() {
-            self.list_again = true;
-        } else if self.runtimes != RuntimeList::Unsupported {
-            self.list_runtimes(window, cx);
+        if self.runtimes != RuntimeList::Unsupported {
+            self.list_runtimes(ListFor::PickerOpen, window, cx);
         }
         if let (Scope::Lead, Some(config)) = (self.scope, &self.config) {
             (config.settings).update(cx, |settings, cx| settings.read_leads(&config.machine, cx));
@@ -2382,66 +2418,4 @@ fn new_model_picker(
         _subscription: subscription,
         _groups: groups,
     }
-}
-
-/// Lists `catalog` in place of the picker's, if it differs, searched again
-/// for what was typed, with the keyboard on the choice in effect. A search
-/// that leaves that choice out keeps its own first match. A row that
-/// installs keeps the keyboard while it shows, and never leaves it on the
-/// model that takes its place; from its buttons, the search takes it.
-fn set_catalog(
-    list: &Entity<ListState<ModelList>>,
-    catalog: Catalog,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let shown = list.read(cx);
-    let before = shown.delegate().install_row();
-    let selected = before.is_some() && shown.selected_index() == before;
-    let on_button = shown.delegate().install_focused(window, cx);
-    let changed = list.update(cx, |list, cx| {
-        list.delegate_mut().set_catalog(catalog, window, cx)
-    });
-    if !changed {
-        return;
-    }
-    if selected || on_button {
-        let Some(row) = list.read(cx).delegate().install_row() else {
-            select_checked(list, window, cx);
-            if on_button {
-                list.update(cx, |list, cx| list.focus(window, cx));
-            }
-            return;
-        };
-        list.update(cx, |list, cx| {
-            if on_button {
-                list.delegate().keep_install_focus(window, cx);
-            }
-            // Why it failed goes in over the row, and may push it out.
-            if before != Some(row) {
-                list.scroll_to_item(row, ScrollStrategy::Nearest, window, cx);
-            }
-            if selected {
-                list.set_selected_index(Some(row), window, cx);
-                cx.notify();
-            }
-        });
-        if selected {
-            return;
-        }
-    }
-    let delegate = list.read(cx).delegate();
-    if delegate.query.is_empty() || delegate.checked_row().is_some() {
-        select_checked(list, window, cx);
-    }
-}
-
-/// Moves the keyboard selection to the choice in effect, so arrows start
-/// from there.
-fn select_checked(list: &Entity<ListState<ModelList>>, window: &mut Window, cx: &mut App) {
-    list.update(cx, |list, cx| {
-        let row = list.delegate().checked_row();
-        list.set_selected_index(row, window, cx);
-        cx.notify();
-    });
 }

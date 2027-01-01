@@ -80,7 +80,7 @@ use crate::{
         StartedReasoning, StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
-    runtime::{ModeUnsupported, OptionsListed, Runtime, RuntimeInfo},
+    runtime::{ModeUnsupported, Runtime, RuntimeInfo},
     server::{self, LinkedTarget, ServerLink, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
@@ -2032,34 +2032,30 @@ impl Daemon {
     ///
     /// Fails if the daemon refuses the request or the connection is gone.
     pub async fn list_runtimes(&self) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
-        let params =
-            rho_protocol::RuntimeListParams::new(ClientEnvironment::clone(&self.environment));
+        self.request_runtimes(self.runtime_list_params()).await
+    }
+
+    /// Like [`Self::list_runtimes`], but only for a person opening the picker:
+    /// Rho may check the machine's current PATH for a missing program.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::list_runtimes`].
+    pub async fn discover_runtimes(&self) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
+        self.request_runtimes(self.runtime_list_params().with_path_refresh())
+            .await
+    }
+
+    fn runtime_list_params(&self) -> rho_protocol::RuntimeListParams {
+        rho_protocol::RuntimeListParams::new(ClientEnvironment::clone(&self.environment))
+    }
+
+    async fn request_runtimes(
+        &self,
+        params: rho_protocol::RuntimeListParams,
+    ) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
         match self.client.request::<methods::RuntimeList>(&params).await {
-            Ok(list) => {
-                let defaults = self
-                    .info()
-                    .features
-                    .contains(&DaemonFeature::RuntimeDefaults);
-                let listed = if self
-                    .info()
-                    .features
-                    .contains(&DaemonFeature::PersonRuntimeOptions)
-                {
-                    OptionsListed::ForPeople
-                } else {
-                    OptionsListed::Every
-                };
-                Ok(Some(
-                    list.runtimes
-                        .iter()
-                        .filter_map(|info| RuntimeInfo::from_wire(info, listed))
-                        .map(|mut info| {
-                            info.defaults &= defaults;
-                            info
-                        })
-                        .collect(),
-                ))
-            }
+            Ok(list) => Ok(Some(RuntimeInfo::from_list(&list, &self.info().features))),
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }

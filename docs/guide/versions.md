@@ -14,7 +14,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.25 | [Conversation exports](./sessions#conversation-exports). |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |
 | 3.27 | [Guest links](./guest-links) hosted by the session machine. |
-| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system no longer keeps the machine's other projects from showing their names, branches and icons. [Copying settings](./machines#copying-settings) copies an MCP server's stored secrets. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
+| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. Projects keep their names, branches and icons alongside projects from other systems. [Copying settings](./machines#copying-settings) copies an MCP server's stored secrets. [Notifications](./notifications) only for turns you wait on. Previously, all main turns and no child turns. |
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Git → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Agents → Prompts**, for your [global instructions and prompt templates](./prompts), which [copying settings](./machines#copying-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → Agents → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
@@ -32,6 +32,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.43 | Switching an open [lead](./leads#on-claude-code) to Claude Code, and [sessions on Claude Code back to Rho](./switching-models#switching-to-claude-code-or-antigravity). |
 | 3.44 | Names and live output for [background work](./background-work). Whether an [MCP key](./mcp-keys) is stored. [Limits](./limits) in a paired browser. [Forms](./replies) kept after reconnecting. |
 | 3.45 | [Per-runtime defaults](./runtimes#starting-with-an-agent). Claude Code [account status and sign-out](./runtimes). [Extensions](./project-trust#extensions). |
+| 3.46 | [Agent discovery](./runtimes) after `PATH` changes. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 

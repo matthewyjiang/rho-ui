@@ -57,12 +57,8 @@ pub(super) fn draft_on_claude(ui: &mut Harness, name: &str) {
     wait_for_draft_on(ui, Runtime::ClaudeCode, Some(&claude(name)));
 }
 
-/// A picker opened while the runtimes are still being listed shows what is
-/// so as it opens, not what that earlier list read: here Claude Code's
-/// adapter went between the two.
-#[test]
-fn a_picker_opened_during_a_list_shows_what_changed_since() {
-    let mut ui = Harness::start("runtime-picker-late-list", Script::default());
+fn draft_with_pending_list(name: &'static str) -> Harness {
+    let mut ui = Harness::start(name, Script::default());
     ui.wait_for_daemon("the connection's list", |fake| fake.runtime_lists() == 1);
     ui.fake().hold(Answers::RuntimeLists);
     ui.open_draft();
@@ -71,11 +67,55 @@ fn a_picker_opened_during_a_list_shows_what_changed_since() {
     });
     ui.fake()
         .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    assert_eq!(ui.fake().path_refreshes(), 0);
+    ui
+}
+
+/// A full model refresh finishing before the draft's first runtime list
+/// must not replace a queued picker open with a passive list.
+#[test]
+fn a_model_refresh_keeps_the_pending_picker_open() {
+    let mut ui = draft_with_pending_list("runtime-picker-refresh");
     ui.click("config-panel");
+    ui.act(|window, cx| window.input("no-such-model", cx));
+    ui.wait_until("no match", |window, _, _| {
+        is_usable(window, "model-refresh")
+    });
+    ui.click("model-refresh");
+    ui.wait_until("refreshed", |window, _, _| {
+        is_visible(window, "model-refresh-note")
+    });
+    ui.fake().release(Answers::RuntimeLists);
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.input("claude code", cx);
+    });
+    ui.wait_until("Claude Code gone", |window, _, _| {
+        is_visible(window, "model-reason-claude-code")
+    });
+    assert_eq!(ui.fake().path_refreshes(), 1);
+    assert_eq!(ui.fake().runtime_lists(), 3);
+}
+
+/// A picker opened while the runtimes are still being listed shows what is
+/// so as it opens, not what that earlier list read: here Claude Code's
+/// adapter went between the two. Only the open asks for a fresh PATH,
+/// and the answer must not move the keyboard back to the active model.
+#[test]
+fn a_picker_opened_during_a_list_shows_what_changed_since() {
+    let mut ui = draft_with_pending_list("runtime-picker-late-list");
+    ui.click("config-panel");
+    ui.wait_until("the known models", |window, _, _| {
+        is_usable(window, "model-fake/large")
+    });
+    ui.act(|window, cx| window.press("down", cx));
     ui.fake().release(Answers::RuntimeLists);
     ui.wait_until("Claude Code gone", |window, _, _| {
         is_visible(window, "model-reason-claude-code")
     });
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_for_draft_on(&mut ui, Runtime::Rho, Some(&ModelRef::new("fake", "large")));
+    assert_eq!(ui.fake().path_refreshes(), 1);
 }
 
 /// Checks that the menu of message `prompt` has a Copy that works, and its

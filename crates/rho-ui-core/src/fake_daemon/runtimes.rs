@@ -1024,6 +1024,11 @@ impl FakeDaemon {
         self.service.lock().runtime_lists
     }
 
+    /// How many runtime lists asked to refresh the machine's search path.
+    pub fn path_refreshes(&self) -> usize {
+        self.service.lock().path_refreshes
+    }
+
     /// What runs session `id`'s turns.
     pub fn engine(&self, id: &str) -> Option<Runtime> {
         Runtime::from_wire(self.service.lock().sessions.get(id)?.engine())

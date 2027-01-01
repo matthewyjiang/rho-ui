@@ -2982,6 +2982,7 @@ impl Service for Fake {
     ) -> Result<RuntimeListResponse, RpcError> {
         let (listed, wait) = {
             let mut state = self.lock();
+            state.path_refreshes += usize::from(params.refresh_path);
             let listed = state.list_runtimes(&params.environment);
             let wait = state.answer_holds.of(Answers::RuntimeLists).arrive();
             (listed, wait)

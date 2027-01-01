@@ -4756,6 +4756,7 @@ struct State {
     started_inheritance: StartedInheritance,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
+    path_refreshes: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
     asked_runtime: Option<AgentRuntime>,
     /// The runtime the subagents it starts run on, if not rho's own loop.
@@ -5034,6 +5035,7 @@ impl State {
             started_runtimes: script.started_runtimes,
             started_inheritance: script.started_inheritance,
             runtime_lists: 0,
+            path_refreshes: 0,
             asked_runtime: None,
             subagent_engine: None,
             new_sessions: 0,
