@@ -22,7 +22,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    notification::Notification,
     setting::{RenderOptions, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -189,7 +188,7 @@ pub(crate) fn new_bot(
         Adding::Update(id) => update_for_bot(&id),
         Adding::Offline => "Not connected".to_owned(),
     };
-    window.push_notification(Notification::warning(why), cx);
+    crate::failure::explain(why, window, cx);
 }
 
 impl SettingsView {
