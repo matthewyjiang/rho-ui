@@ -2,8 +2,8 @@ use crate::{
     composer::DOUBLE_TAP,
     controls::{self, Mark},
     design::{
-        BLOCK, BODY, GROUP, PART, REPLY_RISE, ROW, SIBLING, SMALL, SMALL_LINE, SWAP_MS, chat_fill,
-        ink, main_button, outline_button, quiet,
+        BLOCK, BODY, GROUP, PART, REPLY_RISE, ROW, SIBLING, SMALL, SWAP_MS, chat_fill, ink,
+        main_button, outline_button, quiet,
     },
     session::Open,
 };
@@ -187,12 +187,6 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     body = body.child(
                         if matches!(prompt.form, InputForm::Choices { plan: true, .. }) {
                             crate::transcript::reply(description).into_element()
-                        } else if approval {
-                            text(description)
-                                .text_size(SMALL)
-                                .line_height(move || SMALL_LINE * font_scale())
-                                .text_color(quiet)
-                                .into_element()
                         } else {
                             note(description).into_element()
                         },
