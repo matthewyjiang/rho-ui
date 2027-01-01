@@ -72,8 +72,10 @@ rust-version = "1.100"
 # pinned sessions and bots. 1.39 gives each question with its answer
 # and keeps steers until the agent reads them. 1.40 saves bot looks and
 # reactions, and keeps the names of uploaded files. 1.42 says a switch of
-# runtime keeps the session's agent (`switch_keeps_agent`).
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "b93c04dabadcdc5af48991523d7fc6dc55865c5a" }
+# runtime keeps the session's agent (`switch_keeps_agent`). 1.43 names
+# background commands and sends their last line, lets paired apps read
+# usage limits, and says whether an MCP server's key is stored.
+rho-protocol = "1.43.0"
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has
 # ours, and says why. Cargo.lock keeps the GPUI Fast that Kit was released with;

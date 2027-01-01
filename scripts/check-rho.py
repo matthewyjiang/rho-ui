@@ -70,7 +70,17 @@ core = read("crates/rho-ui-core/Cargo.toml")["dependencies"]
 protocol = check("rho-protocol", workspace, "rho-protocol", packages, release)
 check("rho-a2ui", core, "a2ui", packages, release)
 
-major, minor, _ = protocol.split(".", 2)
-expected = f"{int(major) + 2}.{minor}"
-if not re.fullmatch(re.escape(expected) + r"\.(0|[1-9][0-9]*)", Path("needs-rho").read_text().strip()):
-    raise SystemExit(f"Set needs-rho to {expected}.x for rho-protocol {protocol}")
+# The two version lines don't move together, so the release itself says which
+# protocol it has. Before one, the protocol built against may not be out yet.
+needs = Path("needs-rho").read_text().strip()
+if not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", needs):
+    raise SystemExit(f"needs-rho must name a Rho release, not {needs!r}")
+if release:
+    url = f"https://raw.githubusercontent.com/matthewyjiang/rho/rho-coding-agent-v{needs}/crates/rho-protocol/Cargo.toml"
+    try:
+        with urlopen(url) as response:
+            released = tomllib.loads(response.read().decode())["package"]["version"]
+    except OSError as error:
+        raise SystemExit(f"Could not read the rho-protocol of Rho {needs}: {error}")
+    if released != protocol:
+        raise SystemExit(f"Rho {needs} in needs-rho has rho-protocol {released}, but rho-ui is built with {protocol}")

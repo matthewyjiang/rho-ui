@@ -7,7 +7,7 @@ use rho_ui_core::DaemonInfo;
 use semver::Version;
 
 /// The Rho that released the `rho-protocol` this rho-ui is built with
-/// (`needs-rho`, which a test in rho-ui-core's `release.rs` keeps in step):
+/// (`needs-rho`, which `scripts/check-rho.py` checks before a release):
 /// the oldest that takes every request rho-ui makes.
 static NEEDED: LazyLock<Version> = LazyLock::new(|| {
     include_str!("../../../../needs-rho")
