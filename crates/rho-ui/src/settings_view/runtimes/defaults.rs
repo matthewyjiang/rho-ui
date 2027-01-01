@@ -1,9 +1,7 @@
 //! The selected runtime's defaults. Opening another detail drops the old
 //! editor; an in-flight save still completes on the machine it started on.
-use super::super::{
-    described, nothing,
-    rho::choices::{self, Choice, Layout},
-};
+mod picker;
+use super::super::{described, nothing};
 use super::{Agent, Presence, Section, SettingsView};
 use gpui_kit::component::{
     button::Button,
@@ -11,7 +9,8 @@ use gpui_kit::component::{
     Sizable as _,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
-use rho_ui_core::{Daemon, Runtime, RuntimeDefaults, RuntimeModels};
+use picker::Choice;
+use rho_ui_core::{Daemon, ModelRef, Runtime, RuntimeDefaults, RuntimeModels};
 
 pub(in crate::settings_view) struct Detail {
     pub(in crate::settings_view) runtime: Runtime,
@@ -71,10 +70,19 @@ enum State {
     Failed(String),
 }
 
-#[derive(Clone)]
-enum Field {
-    Model,
-    Option(String),
+#[derive(Clone, PartialEq)]
+enum Pick {
+    Model(Option<ModelRef>),
+    Option(String, Option<String>),
+}
+
+impl Pick {
+    fn id(&self) -> SharedString {
+        match self {
+            Self::Model(_) => "runtime-default-model".into(),
+            Self::Option(id, _) => format!("runtime-default-option-{id}").into(),
+        }
+    }
 }
 
 impl Editor {
@@ -102,31 +110,19 @@ impl Editor {
         cx.notify();
     }
 
-    fn pick(&mut self, field: &Field, value: &str, cx: &mut Context<'_, Self>) {
+    fn pick(&mut self, pick: &Pick, cx: &mut Context<'_, Self>) {
         let State::Ready(read) = &self.state else {
             return;
         };
         let mut model = read.model().cloned();
         let mut options = read.options().clone();
-        match field {
-            Field::Model if value.is_empty() => model = None,
-            Field::Model => {
-                let RuntimeModels::Listed { models, .. } = read.info.models() else {
-                    return;
-                };
-                let Some(choice) = models
-                    .iter()
-                    .find(|choice| choice.model().to_string() == value)
-                else {
-                    return;
-                };
-                model = Some(choice.model().clone());
-            }
-            Field::Option(id) if value.is_empty() => {
+        match pick {
+            Pick::Model(choice) => model.clone_from(choice),
+            Pick::Option(id, None) => {
                 options.remove(id);
             }
-            Field::Option(id) => {
-                options.insert(id.clone(), value.to_owned());
+            Pick::Option(id, Some(value)) => {
+                options.insert(id.clone(), value.clone());
             }
         }
         if read.model() == model.as_ref() && read.options() == &options {
@@ -166,49 +162,58 @@ impl Editor {
         };
         let mut rows = Vec::new();
         let listed = read.info.models();
-        if let RuntimeModels::Listed { models, .. } = listed {
-            let items = models
-                .iter()
-                .filter(|choice| choice.model().model() != "default")
-                .map(|choice| Choice {
-                    value: choice.model().to_string().into(),
-                    label: choice.label().to_owned().into(),
-                })
-                .collect();
+        if let RuntimeModels::Listed { models, default } = listed {
+            let vendor = models.iter().find(|choice| choice.model() == default);
+            let alias = vendor
+                .filter(|choice| choice.label() == "Default")
+                .map(|choice| choice.model());
+            let mut items = vec![Choice::default_for(
+                Pick::Model(None),
+                vendor.map(rho_ui_core::ModelChoice::label),
+            )];
+            items.extend(
+                models
+                    .iter()
+                    .filter(|choice| Some(choice.model()) != alias)
+                    .map(|choice| {
+                        Choice::new(Pick::Model(Some(choice.model().clone())), choice.label())
+                    }),
+            );
+            let saved = read.model().filter(|model| Some(*model) != alias);
             rows.push(row(
                 editor,
                 name,
-                Field::Model,
                 "Model",
-                read.model()
-                    .filter(|model| model.model() != "default")
-                    .map(ToString::to_string),
+                Pick::Model(saved.cloned()),
                 items,
             ));
         } else if let Some(saved) = read.model() {
-            rows.push(saved_row(editor, Field::Model, "Model", saved.model()));
+            rows.push(saved_row(editor, Pick::Model(None), "Model", saved.model()));
         }
         for option in read.info.options() {
-            let items = option
-                .values
-                .iter()
-                .map(|v| Choice {
-                    value: v.value.clone().into(),
-                    label: v.name.clone().into(),
-                })
-                .collect();
+            let pick = |choice| Pick::Option(option.id.clone(), choice);
+            let vendor = option.values.iter().find(|v| v.value == option.default);
+            let mut items = vec![Choice::default_for(
+                pick(None),
+                vendor.map(|v| v.name.as_str()),
+            )];
+            items.extend(
+                option
+                    .values
+                    .iter()
+                    .map(|v| Choice::new(pick(Some(v.value.clone())), &v.name)),
+            );
             rows.push(row(
                 editor,
                 name,
-                Field::Option(option.id.clone()),
                 &option.name,
-                read.options().get(&option.id).cloned(),
+                pick(read.options().get(&option.id).cloned()),
                 items,
             ));
         }
         for (id, value) in read.options() {
             if !read.info.options().iter().any(|option| option.id == *id) {
-                rows.push(saved_row(editor, Field::Option(id.clone()), id, value));
+                rows.push(saved_row(editor, Pick::Option(id.clone(), None), id, value));
             }
         }
         if rows.is_empty() {
@@ -228,7 +233,7 @@ impl Editor {
     }
 }
 
-fn saved_row(editor: &Entity<Editor>, field: Field, label: &str, saved: &str) -> SettingItem {
+fn saved_row(editor: &Entity<Editor>, field: Pick, label: &str, saved: &str) -> SettingItem {
     let weak = editor.downgrade();
     let reset = SettingField::<SharedString>::render(move |options, _, _| {
         let weak = weak.clone();
@@ -238,52 +243,34 @@ fn saved_row(editor: &Entity<Editor>, field: Field, label: &str, saved: &str) ->
             .label("Reset")
             .with_size(options.size())
             .on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |editor, cx| editor.pick(&field, "", cx));
+                let _ = weak.update(cx, |editor, cx| editor.pick(&field, cx));
             })
     });
     SettingItem::new(label.to_owned(), reset).description(saved.to_owned())
 }
 
-impl Field {
-    fn id(&self) -> SharedString {
-        match self {
-            Self::Model => "runtime-default-model".into(),
-            Self::Option(id) => format!("runtime-default-option-{id}").into(),
-        }
-    }
-}
-
 fn row(
     editor: &Entity<Editor>,
     name: &str,
-    field: Field,
     label: &str,
-    saved: Option<String>,
-    mut items: Vec<Choice>,
+    saved: Pick,
+    items: Vec<Choice>,
 ) -> SettingItem {
-    let mut current: SharedString = saved.unwrap_or_default().into();
-    items.insert(
-        0,
-        Choice {
-            value: "".into(),
-            label: format!("{name} default").into(),
-        },
-    );
-    let note = (!items.iter().any(|item| item.value == current)).then(|| {
-        let note = format!("{current} is no longer available. New sessions use {name}'s default.");
-        current = "".into();
-        note
-    });
-    let weak = editor.downgrade();
-    let picker = choices::field(
-        field.id(),
+    let selected = items.iter().position(|item| item.pick == saved);
+    let stale = match &saved {
+        Pick::Model(Some(model)) => Some(model.model()),
+        Pick::Option(_, Some(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let note = stale
+        .filter(|_| selected.is_none())
+        .map(|old| format!("{old} is no longer available. New sessions use {name}'s default."));
+    let picker = picker::field(
+        editor,
+        saved.id(),
         label.to_owned().into(),
-        &editor.entity_id(),
         items,
-        Some((current, Layout::Search)),
-        move |value, _, cx| {
-            let _ = weak.update(cx, |editor, cx| editor.pick(&field, value, cx));
-        },
+        selected.unwrap_or_default(),
     );
     described(SettingItem::new(label.to_owned(), picker), note)
 }

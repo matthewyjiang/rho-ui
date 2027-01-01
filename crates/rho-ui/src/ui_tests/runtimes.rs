@@ -674,9 +674,7 @@ fn runtime_defaults_edit_one_choice_and_keep_the_others() {
     });
     ui.click("runtime-default-option-platform");
     ui.settle();
-    ui.act(|window, cx| window.input("macos", cx));
-    ui.settle();
-    ui.act(|window, cx| window.press("enter", cx));
+    click_label(&mut ui, "macos");
     ui.wait_for_daemon("the platform saved with the model", |fake| {
         fake.config_table_entry(table, "devin")
             == Some(json!({"model":model,"options":{"platform":"macos"}}))

@@ -301,6 +301,9 @@ impl SettingsView {
                     ),
                 )
             }
+            Presence::Found if agent.defaults && !auths.read(cx).signs_in(&machine, runtime) => {
+                return Destination::new()
+            }
             Presence::Found if !auths.read(cx).signs_in(&machine, runtime) => {
                 super::nothing("Installed")
             }
