@@ -617,6 +617,22 @@ impl Onboarding {
         let machines: Vec<MachineId> = self.journeys.iter().map(|u| u.machine.clone()).collect();
         for machine in &machines {
             self.send(machine, Event::FactsChanged, window, cx);
+            if let Some(Step::Restoring { provider, .. }) = self.journey(machine).map(Journey::step)
+            {
+                let fresh = match self.auths.read(cx).profiles(machine) {
+                    None | Some(Profiles::Reading) => continue,
+                    Some(Profiles::Failed(_)) => None,
+                    Some(Profiles::Ready(_)) => match self.providers(machine, cx) {
+                        Listing::Reading => continue,
+                        Listing::Failed(_) => None,
+                        Listing::Ready(choices) => choices
+                            .into_iter()
+                            .map(|c| c.provider)
+                            .find(|p| p.id == *provider),
+                    },
+                };
+                self.send(machine, Event::ProviderRead(fresh), window, cx);
+            }
         }
         let mut known: Vec<MachineId> = self.rho_settings.read(cx).machines().cloned().collect();
         known.extend(self.installs.read(cx).offered_installs(cx));
@@ -717,11 +733,14 @@ impl Onboarding {
                 ..
             } => return,
             AuthsEvent::Disconnected { machine } => {
-                // A replacement connection can arrive before the next facts read.
-                self.journeys.retain(|under| {
-                    under.machine != machine || !matches!(under.journey.step(), Step::SignIn { .. })
-                });
-                cx.notify();
+                if let Some(journey) = self.journey(&machine).and_then(Journey::replacement) {
+                    self.journeys.retain(|under| under.machine != machine);
+                    // A takeover installs the new connection in the same update as forget.
+                    if self.auths.read(cx).daemon(&machine).is_some() {
+                        self.begin(machine, journey, None, window, cx);
+                    }
+                    cx.notify();
+                }
                 return;
             }
         };

@@ -631,6 +631,38 @@ fn dots_count_the_path_taken() {
     }
 }
 
+#[test]
+fn a_replacement_uses_the_new_endpoint_or_returns_to_providers() {
+    let mut facts = fresh(Place::Local);
+    let mut journey = start(&facts).expect("local onboarding");
+    journey.step = reaching(ollama_key(), Connect::Connecting);
+    let restoring = journey.replacement().expect("restoring").step;
+    let mut server = ollama();
+    server.others.clear();
+    assert_eq!(
+        next(
+            restoring.clone(),
+            Event::ProviderRead(Some(server.clone())),
+            &facts
+        ),
+        (Some(providers()), None)
+    );
+    let mut updated = ollama_key();
+    updated.kind = MethodKind::Endpoint {
+        key: true,
+        default: Some("http://new.example".into()),
+    };
+    server.others.push(updated);
+    let (step, effect) = next(restoring.clone(), Event::ProviderRead(Some(server)), &facts);
+    assert_eq!(
+        step.expect("endpoint").address_for(),
+        Some("http://new.example")
+    );
+    assert_eq!(effect, None);
+    facts.connected = false;
+    assert_eq!(next(restoring, Event::FactsChanged, &facts), (None, None));
+}
+
 /// A key: the provider picked under More stays picked, another profile's
 /// answer is ignored, a refusal keeps
 /// the box with why, a saved one lists the provider's models with its

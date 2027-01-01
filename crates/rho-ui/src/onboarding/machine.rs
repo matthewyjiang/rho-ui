@@ -297,6 +297,11 @@ pub(crate) enum Step {
     /// Signing an agent in, which its view keeps
     /// ([`crate::agent_sign_in::AgentSignIn`]).
     AgentSignIn(Runtime),
+    /// Only the IDs survive a connection takeover, never the old form or endpoint.
+    Restoring {
+        provider: String,
+        auth: String,
+    },
     SignIn {
         provider: Provider,
         method: Method,
@@ -568,6 +573,7 @@ pub(crate) enum Event {
     ToggleMore,
     PickAgent(Runtime),
     PickProvider(Provider),
+    ProviderRead(Option<Provider>),
     PickMethod(Method),
     PickModel(ModelRef),
     StoreRefused {
@@ -658,7 +664,7 @@ impl Path {
             Step::Welcome => 0,
             Step::Install(_) => usize::from(self.welcome),
             Step::Provider { .. } => before,
-            Step::AgentSignIn(_) | Step::SignIn { .. } => before + 1,
+            Step::AgentSignIn(_) | Step::SignIn { .. } | Step::Restoring { .. } => before + 1,
             Step::Model { .. } => before + 2,
             Step::Ready { .. } => before + 3,
         };
@@ -676,6 +682,23 @@ pub(crate) struct Journey {
 impl Journey {
     pub(crate) fn step(&self) -> &Step {
         &self.step
+    }
+
+    pub(super) fn replacement(&self) -> Option<Self> {
+        let step = match &self.step {
+            Step::SignIn {
+                provider, method, ..
+            } => Step::Restoring {
+                provider: provider.id.clone(),
+                auth: method.auth.clone(),
+            },
+            Step::Restoring { .. } => self.step.clone(),
+            _ => return None,
+        };
+        Some(Self {
+            step,
+            path: self.path,
+        })
     }
 
     pub(crate) fn path(&self) -> Path {
@@ -1009,6 +1032,19 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (Step::Provider { .. }, Event::Back) if facts.reopened => (None, None),
         (Step::Provider { .. }, Event::Back) if facts.place == Place::Local => to(Step::Welcome),
 
+        (Step::Restoring { auth, .. }, Event::ProviderRead(provider)) => {
+            let Some(provider) = provider else {
+                return to(Step::providers(None));
+            };
+            let Some(method) = provider.methods().find(|m| m.auth == auth).cloned() else {
+                return to(Step::providers(None));
+            };
+            if let Some(landed) = provider.signed_in(facts).cloned() {
+                to(signed_in(provider, landed, facts))
+            } else {
+                to(sign_in(provider, method, Entry::First))
+            }
+        }
         (Step::AgentSignIn(runtime), Event::AgentSignedIn) => {
             (None, Some(Effect::UseAgent(runtime)))
         }

@@ -41,9 +41,28 @@ impl Ui {
                 "Rho couldn't check where keys are saved right now. Try again to recheck, or go back.".to_owned(),
             ),
         };
-        let error = match auths.store_issue(machine) {
+        let issue = auths.store_issue(machine);
+        let uncertain = match issue {
+            Some(StoreProblem::Selection(error)) => !matches!(
+                error,
+                DaemonError::StoreUnavailable(_) | DaemonError::StoreOverridden(_)
+            ),
+            Some(StoreProblem::Unreachable | StoreProblem::Unread) => {
+                failure == StoreFailure::Unreachable && !store.unavailable()
+            }
+            None => false,
+        };
+        let title = if uncertain {
+            "Couldn't confirm your choice"
+        } else {
+            title
+        };
+        let error = match issue {
             Some(StoreProblem::Unreachable) if store.unavailable() => {
                 Some("Checked again. The password store still isn't available.")
+            }
+            Some(StoreProblem::Unreachable) if store.unreachable && store.kind == Some(CredentialStoreKind::File) => {
+                Some("Checked again. Rho still can't use the key file.")
             }
             Some(StoreProblem::Selection(DaemonError::StoreUnavailable(_))) if store.changeable => {
                 Some("Rho couldn't save keys there, so try again or choose the other option.")

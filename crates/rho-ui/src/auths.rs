@@ -337,6 +337,8 @@ struct MachineAuths {
     /// Moves on as a choice of store is sent and as it is answered, so a
     /// read begun before either is known to be old.
     store_choices: u64,
+    /// A recheck supersedes only the status part of an older profile read.
+    store_checks: u64,
     login: Option<Login>,
     /// What is known of the agents' own sign-ins.
     agents: HashMap<Runtime, agents::AgentAuth>,
@@ -479,6 +481,7 @@ impl Auths {
             providers: Providers::Reading,
             store: None,
             store_choices: 0,
+            store_checks: 0,
             login: None,
             agents: HashMap::new(),
             busy: Vec::new(),
@@ -613,6 +616,7 @@ impl Auths {
         };
         let daemon = entry.daemon.clone();
         let choices = entry.store_choices;
+        let checks = entry.store_checks;
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let profiles = daemon.auths().await;
@@ -626,6 +630,9 @@ impl Auths {
                 if entry.store_choices != choices {
                     return false;
                 }
+                let store = store.ok().filter(|_| {
+                    entry.store_checks == checks && entry.store_write != Some(StoreWrite::Check)
+                });
                 let mut profiles = Profiles::of(profiles);
                 match unsettled {
                     None => entry.bedrock = bedrock,
@@ -635,12 +642,12 @@ impl Auths {
                     && (entry.profiles != profiles
                         || store
                             .as_ref()
-                            .is_ok_and(|s| Some(s) != entry.store.as_ref()))
+                            .is_some_and(|s| Some(s) != entry.store.as_ref()))
                 {
                     entry.credential_revision += 1;
                 }
                 entry.profiles = profiles;
-                if let Ok(store) = store {
+                if let Some(store) = store {
                     entry.store = Some(store);
                 }
                 cx.notify();
@@ -1134,11 +1141,11 @@ impl Auths {
             return;
         }
         entry.store_write = Some(if choice.is_some() {
+            entry.store_choices += 1;
             StoreWrite::Selection
         } else {
             StoreWrite::Check
         });
-        entry.store_choices += 1;
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
@@ -1151,17 +1158,30 @@ impl Auths {
                     return;
                 };
                 entry.store_write = None;
-                entry.store_choices += 1;
+                if choice.is_some() {
+                    entry.store_choices += 1;
+                } else {
+                    entry.store_checks += 1;
+                }
                 entry.store_problem = match chosen {
                     Ok(status) => {
-                        let unavailable = status.unreachable.is_some();
-                        entry.store = Some(status);
-                        if !unavailable {
+                        let effective = daemon.client_store().unwrap_or(status.store);
+                        let problem = if effective != status.store
+                            || !matches!(
+                                effective,
+                                CredentialStoreKind::File | CredentialStoreKind::Os
+                            ) {
+                            Some(StoreProblem::Unread)
+                        } else if status.unreachable.is_some() {
+                            Some(StoreProblem::Unreachable)
+                        } else {
                             cx.emit(AuthsEvent::StoreReady {
                                 machine: id.clone(),
                             });
-                        }
-                        unavailable.then_some(StoreProblem::Unreachable)
+                            None
+                        };
+                        entry.store = Some(status);
+                        problem
                     }
                     Err(error) if choice.is_some() => Some(StoreProblem::Selection(error)),
                     Err(_) => Some(StoreProblem::Unread),

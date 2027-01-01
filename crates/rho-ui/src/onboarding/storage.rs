@@ -10,7 +10,7 @@ pub(super) struct Store {
     pub(super) kind: Option<CredentialStoreKind>,
     pub(super) pinned: bool,
     pub(super) changeable: bool,
-    unreachable: bool,
+    pub(super) unreachable: bool,
 }
 
 impl Store {

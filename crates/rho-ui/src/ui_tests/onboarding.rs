@@ -209,9 +209,26 @@ fn a_profile_read_survives_a_recheck_but_not_a_store_change() {
             fake.waiting(Answers::AuthLists) > 0
         });
         ui.click(action);
+        if accepted {
+            ui.wait_until("the recheck finished", |window, _, _| {
+                is_visible(window, "onboarding-problem")
+            });
+            // The overlapping read will now return a different store status.
+            ui.fake().use_default_store();
+        }
         ui.fake().release(Answers::AuthLists);
         ui.wait_until("profiles returned", |_, _, _| result.get().is_some());
         assert_eq!(result.get(), Some(accepted), "{action}");
+        if accepted {
+            ui.cx.update(|cx| {
+                assert!(app
+                    .read(cx)
+                    .auths()
+                    .read(cx)
+                    .store(&local)
+                    .is_some_and(|s| s.unreachable.is_some()));
+            });
+        }
     }
 }
 

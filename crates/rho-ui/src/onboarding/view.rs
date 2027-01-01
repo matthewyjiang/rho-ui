@@ -65,6 +65,7 @@ pub(crate) fn render(
     let step = journey.step().clone();
     let dots = journey.path().dots(&step);
     let ui = Ui {
+        form: state.key(machine)?.entity_id(),
         onboarding: onboarding.clone(),
         machine: machine.clone(),
     };
@@ -75,6 +76,7 @@ pub(crate) fn render(
             && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
+        Step::Restoring { .. } => pending(None, cx),
         Step::Install(install) => ui.install(install, cx),
         Step::Provider {
             more,
@@ -183,6 +185,7 @@ type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What each control of one machine's step sends to.
 struct Ui {
+    form: gpui_kit::EntityId,
     onboarding: Entity<Onboarding>,
     machine: MachineId,
 }
@@ -196,12 +199,23 @@ impl Ui {
 
     /// Sends `event`.
     fn send(&self, event: Event) -> Pick {
-        let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
-        Rc::new(move |window, cx| {
+        let dispatch = self.dispatch();
+        Rc::new(move |window, cx| dispatch(event.clone(), window, cx))
+    }
+
+    fn dispatch(&self) -> impl Fn(Event, &mut Window, &mut App) + 'static {
+        let (onboarding, machine, form) =
+            (self.onboarding.clone(), self.machine.clone(), self.form);
+        move |event, window, cx| {
             onboarding.update(cx, |onboarding, cx| {
-                onboarding.send(&machine, event.clone(), window, cx);
+                if onboarding
+                    .key(&machine)
+                    .is_some_and(|key| key.entity_id() == form)
+                {
+                    onboarding.send(&machine, event, window, cx);
+                }
             });
-        })
+        }
     }
 
     /// The step's primary button, enabled while it moves the journey.
@@ -526,17 +540,14 @@ impl Ui {
     /// for a provider with one.
     fn method_choice(&self, provider: &Provider, method: &Method) -> Option<impl IntoElement> {
         (provider.methods().count() > 1).then(|| {
-            let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
+            let dispatch = self.dispatch();
             segmented::choices(
                 "onboarding-method",
                 "Sign in with",
                 (provider.methods()).map(|method| (method.clone(), method.label.clone())),
                 method,
                 move |method, window, cx| {
-                    let event = Event::PickMethod(method.clone());
-                    onboarding.update(cx, |onboarding, cx| {
-                        onboarding.send(&machine, event, window, cx);
-                    });
+                    dispatch(Event::PickMethod(method.clone()), window, cx);
                 },
             )
         })
