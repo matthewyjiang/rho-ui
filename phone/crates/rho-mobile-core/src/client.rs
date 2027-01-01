@@ -910,7 +910,7 @@ impl Client {
         self.daemon(machine)
             .is_ok_and(|daemon| daemon.info().keeps_steers())
             && !self
-                .session_settings(machine, session)
+                .sending_settings(machine, session)
                 .is_some_and(|s| s.waiting)
     }
 
@@ -953,7 +953,7 @@ impl Client {
         let turn = turn.as_ref().map(|key| &key.0);
         let followed = link.state().writable(session)?;
         let switching = self
-            .session_settings(machine, session)
+            .sending_settings(machine, session)
             .is_some_and(|s| s.waiting);
         let sent = link
             .send_with_retry(machine, session, followed, |daemon| {
