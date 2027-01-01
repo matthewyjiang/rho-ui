@@ -705,13 +705,7 @@ fn jump(
     open.menu
         .fade(view())
         .absolute()
-        .bottom(move || {
-            if state.get() == Jump::Away && !open.writable() {
-                GROUP + (safe_area().bottom - keyboard_height()).max(px(0.))
-            } else {
-                GROUP
-            }
-        })
+        .bottom(GROUP)
         .left(px(0.))
         .right(px(0.))
         .items_center()
