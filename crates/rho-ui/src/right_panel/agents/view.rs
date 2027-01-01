@@ -1,14 +1,15 @@
 //! The Agents surface's view: it reads the sidebar's rows and the PRs each
 //! time it draws, and keeps its folded part's state.
 
+mod board;
+mod controls;
 mod keys;
-mod lead;
 
 use self::keys::RowId;
 use super::parts::{ask_row, header_type, part, part_header, part_rows, row};
 use super::{Agent, OpenWork, Part, Stage};
-use crate::right_panel::{message, Surface};
-use rho_ui_core::{Kind, PullRequestId};
+use crate::right_panel::{message, Family, Surface};
+use rho_ui_core::PullRequestId;
 use std::collections::HashSet;
 
 use crate::{
@@ -40,8 +41,8 @@ use gpui_kit::{
 struct Item {
     /// What the row is, and its accessible name.
     row: Option<(RowId, SharedString)>,
-    /// Whether it sits in under the row above it.
-    nested: bool,
+    /// How many levels it sits in under its ancestors.
+    depth: usize,
     element: AnyElement,
 }
 
@@ -49,7 +50,7 @@ impl Item {
     fn row(id: RowId, name: SharedString, element: impl IntoElement) -> Self {
         Self {
             row: Some((id, name)),
-            nested: false,
+            depth: 0,
             element: element.into_any_element(),
         }
     }
@@ -57,17 +58,26 @@ impl Item {
     fn line(element: impl IntoElement) -> Self {
         Self {
             row: None,
-            nested: false,
+            depth: 0,
             element: element.into_any_element(),
         }
     }
 
     fn nested(self) -> Self {
         Self {
-            nested: true,
+            depth: self.depth + 1,
             ..self
         }
     }
+}
+
+/// These rows cannot open. Looking them up one by one would scan the
+/// entire sidebar for each card, even those outside the viewport.
+fn heard_only(list: &SessionList) -> HashSet<&SessionKey> {
+    list.rows()
+        .filter(|row| row.only_heard())
+        .map(|row| &row.id)
+        .collect()
 }
 
 /// Each part's rows, from the session's children as they are now.
@@ -76,7 +86,7 @@ struct Rows {
     needs_you: Vec<Item>,
     workstreams: Vec<Item>,
     in_progress: Vec<Item>,
-    /// The leads a lead started, which are no agents of its own.
+    /// Started leads, with their trees in a bot's list.
     leads: Vec<Item>,
     /// A bot's channels, which are never finished.
     channels: Vec<Item>,
@@ -89,10 +99,7 @@ impl Rows {
     /// The parts that hold any, in the order they show. The keyboard passes
     /// by a session only another machine's daemon lists, which can't open.
     fn parts(self, list: &SessionList) -> Vec<(Part, Vec<Item>)> {
-        let opens = |id: &RowId| {
-            let row = id.session().and_then(|id| list.row(id));
-            !row.is_some_and(Row::only_heard)
-        };
+        let heard = heard_only(list);
         let mut parts = [
             (Part::NeedsYou, self.needs_you),
             (Part::Workstreams, self.workstreams),
@@ -102,7 +109,8 @@ impl Rows {
             (Part::Finished, self.finished),
         ];
         for item in parts.iter_mut().flat_map(|(_, items)| items) {
-            item.row.take_if(|(id, _)| !opens(id));
+            item.row
+                .take_if(|(id, _)| id.session().is_some_and(|id| heard.contains(id)));
         }
         let shown = parts.into_iter().filter(|(_, items)| !items.is_empty());
         shown.collect()
@@ -124,7 +132,7 @@ impl Rows {
 pub(in crate::right_panel) struct AgentsSurface {
     session: SessionKey,
     /// The session's kind: a lead's surface lists its tree.
-    kind: Kind,
+    kind: Family,
     /// Lists the session's children, and opens them.
     sidebar: Entity<SidebarView>,
     prs: Entity<PullRequests>,
@@ -132,8 +140,8 @@ pub(in crate::right_panel) struct AgentsSurface {
     /// tab: the panel keeps a session's tabs while the app runs, unless the
     /// user closes one.
     finished: Disclosure,
-    filters: lead::Filters,
-    board: bool,
+    filters: controls::Filters,
+    board: Option<board::Board>,
     /// Kept here, as Kit's own scroll area forgets where it was while
     /// another session's panel shows.
     scroll: InView<RowId>,
@@ -147,7 +155,7 @@ pub(in crate::right_panel) struct AgentsSurface {
 impl AgentsSurface {
     pub(in crate::right_panel) fn new(
         session: SessionKey,
-        kind: Kind,
+        kind: Family,
         sidebar: Entity<SidebarView>,
         prs: Entity<PullRequests>,
         cx: &mut Context<'_, Self>,
@@ -162,8 +170,8 @@ impl AgentsSurface {
             sidebar,
             prs,
             finished: Disclosure::Folded,
-            filters: lead::Filters::default(),
-            board: false,
+            filters: controls::Filters::default(),
+            board: None,
             scroll: InView::default(),
             cursor: RowCursor::new(cx),
             walked: Vec::new(),
@@ -173,7 +181,7 @@ impl AgentsSurface {
 
     pub(in crate::right_panel) fn needs_you(&self, cx: &App) -> bool {
         let list = self.sidebar.read(cx).list();
-        if self.kind == Kind::Lead {
+        if self.kind == Family::Lead {
             return list
                 .lead_tree(&self.session)
                 .is_some_and(|tree| !tree.waiting.is_empty());
@@ -184,8 +192,12 @@ impl AgentsSurface {
 
     /// The session's kind is decided as `kind`, after this tab opened
     /// taking it for a plain session.
-    pub(in crate::right_panel) fn set_kind(&mut self, kind: Kind, cx: &mut Context<'_, Self>) {
+    pub(in crate::right_panel) fn set_kind(&mut self, kind: Family, cx: &mut Context<'_, Self>) {
         self.kind = kind;
+        if !kind.controls() {
+            self.board = None;
+            self.filters = controls::Filters::default();
+        }
         cx.notify();
     }
 
@@ -258,63 +270,34 @@ impl AgentsSurface {
 }
 
 impl AgentsSurface {
-    /// Each part's rows. A lead's surface lists its tree: the requests
-    /// under it that wait on the person, its workstreams, and its own
-    /// subagents by stage. Its board has a card for each session instead,
-    /// which holds its requests, down to its workstreams' workers, and for any
-    /// under those that waits on the person. Another session's lists its
-    /// children by stage.
+    /// A lead groups work by stream. A bot groups its own work by stage,
+    /// keeping channels separate and each lead's work under that lead.
     fn rows(&self, cx: &Context<'_, Self>) -> Rows {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
         let open = OpenWork::of(list, prs);
         let mut rows = Rows::default();
-        let lead = self.kind == Kind::Lead;
-        let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
+        let tree = self.tree(list);
         if let Some(tree) = &tree {
-            let streams = tree.active.iter().chain(&tree.done);
-            if self.board {
-                let mut carded = HashSet::new();
-                let family = streams.flat_map(|stream| {
-                    let workers = stream.workers.iter().copied();
-                    std::iter::once(stream.row).chain(workers)
-                });
-                // One too deep in the tree for these still waits for the person.
-                for ix in family.chain(tree.waiting.iter().copied()) {
-                    if !carded.insert(ix) {
-                        continue;
-                    }
-                    let row = list.row_at(ix);
-                    if let Some(agent) = Agent::of(list, row, prs, &open)
-                        .filter(|agent| self.filters.matches(agent, prs))
-                    {
-                        // The lead's own don't say that they are under it.
-                        let parent = row.folds_under().filter(|id| **id != self.session);
-                        let parent = parent.and_then(|id| list.row(id));
-                        rows.push(agent.stage(), self.card(&agent, row, parent, cx));
-                    }
-                }
-            } else {
-                let asks = tree.asks.iter().filter(|line| {
-                    !self.filters.active()
-                        || Agent::of(list, list.row_at(line.row), prs, &open)
-                            .is_some_and(|agent| self.filters.matches(&agent, prs))
-                });
-                rows.needs_you
-                    .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
-                for stream in streams {
-                    let head = list.row_at(stream.row);
-                    let items = self.stream_rows(list, stream, prs, &open, cx);
-                    if head.finished()
-                        && !open.is_under(&head.id)
-                        && !items.is_empty()
-                        && !self.filters.active()
-                    {
-                        rows.finished_count += 1;
-                        rows.finished.extend(items);
-                    } else {
-                        rows.workstreams.extend(items);
-                    }
+            let asks = tree.asks.iter().filter(|line| {
+                !self.filters.active()
+                    || Agent::of(list, list.row_at(line.row), prs, &open)
+                        .is_some_and(|agent| self.filters.matches(&agent, prs))
+            });
+            rows.needs_you
+                .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
+            for stream in tree.active.iter().chain(&tree.done) {
+                let head = list.row_at(stream.row);
+                let items = self.stream_rows(list, stream, prs, &open, cx);
+                if head.finished()
+                    && !open.is_under(&head.id)
+                    && !items.is_empty()
+                    && !self.filters.active()
+                {
+                    rows.finished_count += 1;
+                    rows.finished.extend(items);
+                } else {
+                    rows.workstreams.extend(items);
                 }
             }
         }
@@ -322,28 +305,44 @@ impl AgentsSurface {
             if tree.is_some() && !row.is_delegated() {
                 continue;
             }
-            if let Some(agent) = Agent::of(list, row, prs, &open)
-                .filter(|agent| !lead || self.filters.matches(agent, prs))
+            if let Some(agent) =
+                Agent::of(list, row, prs, &open).filter(|agent| self.filters.matches(agent, prs))
             {
-                let item = if lead && self.board {
-                    self.card(&agent, row, None, cx)
-                } else {
-                    self.render_agent(&agent, cx)
-                };
+                let item = self.render_agent(&agent, cx);
                 match agent.stage() {
                     Stage::InProgress | Stage::Finished if row.is_channels() => {
-                        rows.channels.push(item);
+                        rows.channels.push(item)
                     }
                     stage => rows.push(stage, item),
                 }
             }
         }
-        if lead && !self.board && !self.filters.active() {
-            let leads = list.leads_started_by(&self.session);
-            rows.leads
-                .extend(leads.map(|row| self.lead_row(list, row, prs, cx)));
+        if self.kind.controls() {
+            for lead in list.leads_started_by(&self.session) {
+                let mut items = Vec::new();
+                if self.kind == Family::Bot {
+                    if let Some(tree) = list.lead_tree(&lead.id) {
+                        for stream in tree.active.iter().chain(&tree.done) {
+                            items.extend(self.stream_rows(list, stream, prs, &open, cx));
+                        }
+                    }
+                }
+                if !self.filters.active() || !items.is_empty() {
+                    rows.leads.push(self.lead_row(list, lead, prs, cx));
+                    rows.leads.extend(items.into_iter().map(Item::nested));
+                }
+            }
         }
         rows
+    }
+
+    fn tree<'a>(
+        &self,
+        list: &'a SessionList,
+    ) -> Option<std::borrow::Cow<'a, crate::session_list::LeadTree>> {
+        (self.kind == Family::Lead)
+            .then(|| list.lead_tree(&self.session))
+            .flatten()
     }
 
     /// The row of `lead`, which this lead started: its title and what it
@@ -521,17 +520,16 @@ impl AgentsSurface {
 
 impl AgentsSurface {
     /// The parts that hold any rows, and the header the finished one folds
-    /// under. A filter and the board show it whole, with none.
+    /// under. A filter shows it whole, with none.
     fn parts(&self, cx: &Context<'_, Self>) -> (Vec<(Part, Vec<Item>)>, Option<Item>) {
         let rows = self.rows(cx);
-        let whole = self.kind == Kind::Lead && (self.filters.active() || self.board);
+        let whole = self.filters.active();
         let folds = rows.finished_count > 0 && !whole;
         let fold = folds.then(|| self.render_fold(rows.finished_count, cx));
         (rows.parts(self.sidebar.read(cx).list()), fold)
     }
 
-    fn content(&mut self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
-        self.follow_keyboard(window);
+    fn list(&mut self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let was = self.cursor.at().cloned();
         let (mut parts, mut fold) = self.parts(cx);
         self.follow_rows(&parts, fold.as_ref());
@@ -540,25 +538,11 @@ impl AgentsSurface {
             // stop its pull request's number is.
             (parts, fold) = self.parts(cx);
         }
-        let lead = self.kind == Kind::Lead;
         if parts.is_empty() {
-            return message(
-                if lead && self.filters.active() {
-                    "No matching agents"
-                } else {
-                    "No agents yet"
-                },
-                None,
-            );
+            return self.empty();
         }
         let parts = parts.into_iter().map(|(shown, items)| {
-            let items = items.into_iter().map(|item| self.draw(item, cx));
-            (shown, items.collect::<Vec<_>>())
-        });
-        if lead && self.board {
-            return self.scrolled(lead::board(parts, cx), window, cx);
-        }
-        let parts = parts.map(|(shown, rows)| {
+            let rows = items.into_iter().map(|item| self.draw(item, cx)).collect();
             let id = shown.id();
             if let Some(header) = fold.take_if(|_| shown == Part::Finished) {
                 let rows = part_rows(id, self.finished, |_, _| rows);
@@ -578,6 +562,17 @@ impl AgentsSurface {
             .py_3()
             .children(parts);
         self.scrolled(list, window, cx)
+    }
+
+    fn empty(&self) -> AnyElement {
+        message(
+            if self.filters.active() {
+                "No matching agents"
+            } else {
+                "No agents yet"
+            },
+            None,
+        )
     }
 
     /// `item` as its part shows it: a row the keyboard goes to says where
@@ -601,11 +596,9 @@ impl AgentsSurface {
             }
             None => item.element,
         };
-        if item.nested {
-            div().pl(rems(NEST_REMS)).child(element).into_any_element()
-        } else {
-            element
-        }
+        (0..item.depth).fold(element, |child, _| {
+            div().pl(rems(NEST_REMS)).child(child).into_any_element()
+        })
     }
 
     /// `list`, which the keyboard walks, scrolling under Kit's scrollbar: its
@@ -639,13 +632,18 @@ impl AgentsSurface {
 
 impl Render for AgentsSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let content = self.content(window, cx);
-        if self.kind != Kind::Lead {
+        self.follow_keyboard(window);
+        let content = if self.board.is_some() {
+            self.board(window, cx)
+        } else {
+            self.list(window, cx)
+        };
+        if !self.kind.controls() {
             return content;
         }
         v_flex()
             .size_full()
-            .child(self.controls(cx))
+            .child(self.toolbar(window, cx))
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }

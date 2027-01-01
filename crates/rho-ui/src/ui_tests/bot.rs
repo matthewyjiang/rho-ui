@@ -1146,11 +1146,16 @@ fn the_private_chat_shows_only_what_was_said() {
     show_details(&mut ui);
     ui.act(|window, _| assert_eq!(has_details(window), (true, true)));
     ui.toggle_pane("toggle-right-panel");
+    ui.click("panel-surfaces");
+    ui.wait_until("the bot’s work surfaces", |window, _, _| {
+        !menu_labels(window).is_empty()
+    });
     ui.act(|window, _| {
-        let offered = |id| is_visible(window, id);
-        assert!(offered("open-surface-context") && offered("open-surface-files"));
+        let labels = menu_labels(window);
+        let offered = |name: &str| labels.iter().any(|label| label == name);
+        assert!(offered("Context") && offered("Files"));
         // It is the bot's only conversation, and its folder no repository.
-        assert!(!offered("open-surface-side-chat") && !offered("open-surface-diff"));
+        assert!(!offered("Side chat") && !offered("Changes"));
     });
 }
 
@@ -2158,6 +2163,74 @@ fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
     });
 }
 
+/// A bot's panel opens before it has work. Its list includes its channel
+/// and a started lead's tree; the board filters work, never channels.
+#[test]
+fn a_bot_has_agents_beside_memory() {
+    let mut ui = open_bot("bot-agents", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the channel", |w, _, _| is_visible(w, "title-bot"));
+    let channel = ui.session().id().clone();
+    ui.click("title-back");
+    ui.wait_for_session("the chat", |session| {
+        *session.id() != channel && !session.is_replaying()
+    });
+    let bot = ui.session().id().clone();
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_until("the bot's tabs", |window, cx, app| {
+        is_visible(window, "panel-tab-agents")
+            && app.panel_tabs(cx) == [Surface::Memory, Surface::Agents]
+    });
+    ui.click("panel-tab-agents");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.fake()
+        .start_session(bot.as_str(), "docs", "Update the guide", Started::Idle);
+    ui.fake().start_session(
+        bot.as_str(),
+        "review",
+        "Review the parser",
+        Started::Working,
+    );
+    ui.fake()
+        .start_session(bot.as_str(), "lead", "Parser release", Started::Working);
+    ui.fake().set_agent("lead", LEAD_AGENT);
+    ui.fake()
+        .start_session("lead", "lexer", "Check the lexer", Started::Working);
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.wait_for_label("agents-leads", "Leads");
+    ui.act(|window, _| assert!(is_visible(window, "agents-item-local-lexer")));
+    ui.shot("list");
+    ui.click("agents-layout");
+    ui.wait_for_label("agents-in-progress", "In progress · 2");
+    ui.act(|window, _| {
+        assert!(window
+            .try_find(format!("agents-item-local-{channel}"))
+            .is_none())
+    });
+    ui.shot("board");
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Finished");
+    ui.wait_for_label("agents-item-local-docs", "Update the guide");
+    ui.act(|window, _| assert!(window.try_find("agents-in-progress").is_none()));
+    ui.click("agents-clear-stage");
+    ui.wait_for_label("agents-in-progress", "In progress · 2");
+    ui.act(|window, cx| window.hover("panel-tab-agents", cx));
+    ui.click("close-panel-tab-agents");
+    ui.click("panel-surfaces");
+    click_menu_item(&mut ui, "Agents");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.toggle_pane("toggle-right-panel");
+    assert!(!agents_tab::header_menu(&mut ui)
+        .iter()
+        .any(|label| label == "Agents"));
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.shot("phone");
+}
+
 /// The bot keeps one memory, which the person opens from any of its chats,
 /// with how full it is.
 #[test]
@@ -2185,7 +2258,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         ui.settle();
         ui.toggle_pane("toggle-right-panel");
         ui.settle();
-        ui.click("open-surface-memory");
+        ui.wait_for_label("panel-tab-memory", "Memory");
         ui.wait_until("what it noted", |_, cx, app| {
             app.note_text(cx).as_deref() == Some(noted)
         });

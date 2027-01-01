@@ -23,13 +23,11 @@
 //! time the browser runs ([`RightPanel::offer_browser`]). Hooks shows the hooks
 //! the session runs and reloads them. History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
-//! work surfaces (Files, Browser, Changes, Terminal, Side chat), under a
-//! lead's own Agents and Brief, and + in the header offers those not open;
-//! the title bar's ⋯ menu opens the rest but Context ([`Surface::in_menu`]). Each
-//! session has its own tabs ([`TabSet`]): switching sessions switches
-//! tabs, and a session's first time on screen it has none, but a lead's
-//! has Agents and Brief, Agents showing. Any other session's Agents opens
-//! by itself once the session has an agent ([`TabSet::agents_offered`]). The
+//! work surfaces under the owner's defaults. The + menu offers closed tabs;
+//! the title bar's ⋯ menu opens the rest but Context ([`Surface::in_menu`]).
+//! Each session has its own tabs ([`TabSet`]). A lead starts with Agents
+//! and Brief, a bot with Memory and Agents. Other sessions get Agents with
+//! their first child ([`TabSet::agents_offered`]). The
 //! tab that shows comes back in the next run ([`last_tab`]).
 //!
 //! Ghostty's shortcuts for tabs and splits ([`TerminalShortcut`]) act on
@@ -204,11 +202,11 @@ pub(crate) enum Surface {
 
 impl Surface {
     /// Every surface of Rho UI's, in the order the panel and the ⋯ menu list
-    /// them: a lead's own, then the work surfaces, then the rest.
+    /// them: the owner's defaults, then the work surfaces, then the rest.
     const ALL: [Surface; 13] = [
+        Surface::Memory,
         Surface::Agents,
         Surface::Brief,
-        Surface::Memory,
         Surface::Files,
         Surface::Browser,
         Surface::Diff,
@@ -227,8 +225,9 @@ impl Surface {
     /// session has few surfaces, and lists that one too.
     fn home(self, owner: Owner) -> Option<Home> {
         match (self, owner) {
-            (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead)) => Some(Home::Lead),
-            (Surface::Memory | Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
+            (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead))
+            | (Surface::Memory | Surface::Agents, Owner::Bot { .. }) => Some(Home::Own),
+            (Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
             (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
             | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
             | (Surface::Brief | Surface::Memory | Surface::Context | Surface::Custom, _) => None,
@@ -349,16 +348,30 @@ impl Surface {
 pub(crate) enum Owner {
     /// The person's own, of this kind.
     Session(Kind),
-    /// The machine's bot's: whether its folder is of a repository. No
-    /// surface opens there by itself.
+    /// The machine's bot's: whether its folder is of a repository.
     Bot { versioned: bool },
+}
+
+/// The family Agents lists. A bot runs as an ordinary agent, but owns
+/// channels and has the same controls as a lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    Session,
+    Lead,
+    Bot,
+}
+
+impl Family {
+    fn controls(self) -> bool {
+        matches!(self, Self::Lead | Self::Bot)
+    }
 }
 
 /// Where a session offers a surface ([`Surface::home`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Home {
-    /// A lead's own, listed in the panel above the work surfaces.
-    Lead,
+    /// The owner's defaults, listed above the work surfaces.
+    Own,
     /// Listed in the panel, and offered by + while it has no tab.
     Work,
     /// Opened from the title bar's ⋯ menu.
@@ -992,55 +1005,59 @@ impl RightPanel {
         cx.notify();
     }
 
-    /// Decides `session`'s kind ([`TabSet::kind`]) if its view now knows
-    /// it. Its Agents, if open already, shows what that kind shows; a lead
-    /// opens Agents and Brief, and any other session Agents once it has an
-    /// agent ([`Self::offer_agents`]).
+    /// The agent and the bot's chats can become known in either order. Offer
+    /// the owner's tabs once, even if the user later closes one.
     fn decide_kind(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
         let Some(set) = self.sets.get_mut(session) else {
             return;
         };
-        if set.kind.is_some() {
-            return;
-        }
         let Some(kind) = set.known_kind(cx) else {
             return;
         };
+        if set.kind == Some(kind) {
+            return;
+        }
         set.kind = Some(kind);
         if let Some(Tab::Agents(agents)) = set.tab(TabKey::of(Surface::Agents)) {
             agents.update(cx, |agents, cx| agents.set_kind(kind, cx));
+        }
+        if kind == Family::Bot && set.tab(TabKey::of(Surface::Memory)).is_none() {
+            let place = set.place.clone();
+            let memory = self.note_tab(session, Note::Memory, place, cx);
+            if let Some(set) = self.sets.get_mut(session) {
+                if set.active.is_none() || set.agents_offered == tabs::AgentsOffer::Automatic {
+                    set.active = Some(memory.key());
+                }
+                set.tabs.insert(0, memory);
+            }
         }
         self.offer_agents(cx);
         let Some(set) = self.sets.get_mut(session) else {
             return;
         };
-        if kind == Kind::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
-            let (workspaces, place) = (self.workspaces.clone(), set.place.clone());
-            let links = TabLinks::new(cx.weak_entity(), session.clone());
-            let brief = Tab::Brief(
-                cx.new(|cx| NoteSurface::new(Note::Brief, workspaces, place, links, cx)),
-            );
+        if kind == Family::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
+            let place = set.place.clone();
+            let brief = self.note_tab(session, Note::Brief, place, cx);
+            let Some(set) = self.sets.get_mut(session) else {
+                return;
+            };
             set.active = set.active.or(Some(brief.key()));
             set.push(brief);
-            self.sync_shown(cx);
-            cx.notify();
         }
+        self.sync_shown(cx);
+        cx.notify();
     }
 
-    /// Opens Agents, showing unless another tab is, for each session that
-    /// never had it once it is a lead or the sidebar lists a child of it,
-    /// whether or not its kind is known: one whose daemon never says its
-    /// agent is a plain session. Once opened, a tab the user closes stays
-    /// closed.
+    /// Leads and bots start with Agents. Other sessions get it once the
+    /// sidebar lists their first child, even before their agent is known.
     fn offer_agents(&mut self, cx: &mut Context<'_, Self>) {
         let sidebar = self.sidebar.read(cx);
-        let due: Vec<(SessionKey, Kind)> = self
+        let due: Vec<_> = self
             .sets
             .iter()
-            .filter(|(_, set)| !set.agents_offered)
-            .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
-            .filter(|(key, kind)| *kind == Kind::Lead || sidebar.list().has_children(key))
-            .filter(|(key, _)| !self.sets[key].is_bots(cx))
+            .filter(|(_, set)| set.agents_offered == tabs::AgentsOffer::Pending)
+            .map(|(key, set)| (key, set.kind.unwrap_or(Family::Session)))
+            .filter(|(key, kind)| *kind != Family::Session || sidebar.list().has_children(key))
             .map(|(key, kind)| (key.clone(), kind))
             .collect();
         if due.is_empty() {
@@ -1051,6 +1068,9 @@ impl RightPanel {
             if let Some(set) = self.sets.get_mut(&key) {
                 set.active = set.active.or(Some(tab.key()));
                 set.push(tab);
+                if set.active == Some(TabKey::of(Surface::Agents)) {
+                    set.agents_offered = tabs::AgentsOffer::Automatic;
+                }
             }
         }
         self.sync_shown(cx);
@@ -1449,18 +1469,30 @@ impl RightPanel {
             Surface::Agents => {
                 // A session's kind until it is decided, which corrects it.
                 let kind = self.sets.get(session).and_then(|set| set.kind);
-                self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
+                self.agents_tab(session, kind.unwrap_or(Family::Session), cx)
             }
-            Surface::Brief => {
-                Tab::Brief(cx.new(|cx| NoteSurface::new(Note::Brief, workspaces, place, links, cx)))
-            }
-            Surface::Memory => {
-                let bots = self.bots_folder(session, place, cx);
-                let new = |cx: &mut Context<'_, _>| {
-                    NoteSurface::new(Note::Memory, workspaces, bots, links, cx)
-                };
-                Tab::Memory(cx.new(new))
-            }
+            Surface::Brief => self.note_tab(session, Note::Brief, place, cx),
+            Surface::Memory => self.note_tab(session, Note::Memory, place, cx),
+        }
+    }
+
+    fn note_tab(
+        &self,
+        session: &SessionKey,
+        note: Note,
+        place: Place,
+        cx: &mut Context<'_, Self>,
+    ) -> Tab {
+        let workspaces = self.workspaces.clone();
+        let links = TabLinks::new(cx.weak_entity(), session.clone());
+        let place = match note {
+            Note::Brief => place,
+            Note::Memory => self.bots_folder(session, place, cx),
+        };
+        let view = cx.new(|cx| NoteSurface::new(note, workspaces, place, links, cx));
+        match note {
+            Note::Brief => Tab::Brief(view),
+            Note::Memory => Tab::Memory(view),
         }
     }
 
@@ -1482,7 +1514,7 @@ impl RightPanel {
     /// A new Agents tab of `session`, of `kind`. It needs no window: it
     /// opens as the session's kind is decided, or as it starts an agent,
     /// where there is none.
-    fn agents_tab(&self, session: &SessionKey, kind: Kind, cx: &mut Context<'_, Self>) -> Tab {
+    fn agents_tab(&self, session: &SessionKey, kind: Family, cx: &mut Context<'_, Self>) -> Tab {
         let (sidebar, prs) = (self.sidebar.clone(), self.prs.clone());
         let session = session.clone();
         Tab::Agents(cx.new(|cx| AgentsSurface::new(session, kind, sidebar, prs, cx)))
@@ -2301,10 +2333,10 @@ impl RightPanel {
 }
 
 /// Whether the work surfaces start at `ix` of `openable`, a session of
-/// `owner`'s, after a lead's own, where a line parts the two.
+/// `owner`'s, after the owner's defaults, where a line parts the two.
 fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, owner: Owner) -> bool {
-    let lead = |ix: usize| openable[ix].0.home(owner) == Some(Home::Lead);
-    ix > 0 && lead(ix - 1) && !lead(ix)
+    let own = |ix: usize| openable[ix].0.home(owner) == Some(Home::Own);
+    ix > 0 && own(ix - 1) && !own(ix)
 }
 
 /// The daemon `view` follows its session on now, and the session: one view

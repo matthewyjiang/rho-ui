@@ -14,9 +14,10 @@
 //! started is a main session with a family of its own: it has one
 //! row, which no count, filter or board takes in. A bot's channels have a
 //! part of their own, which one leaves only while it needs the user. A
+//! bot also lists the trees of leads it started. A
 //! row opens its session, as a sidebar row does, and the pull request
-//! number in it opens the session with that pull request showing. A lead
-//! can also filter individual agents or group them by stage on a board,
+//! number in it opens the session with that pull request showing. Leads and bots
+//! can filter individual agents or group them by stage on a board,
 //! where a waiting agent's card holds its questions. It redraws as the
 //! sidebar's list and the PRs change.
 

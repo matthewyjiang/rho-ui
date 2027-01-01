@@ -69,7 +69,11 @@ impl AgentsSurface {
     /// Scrolls the highlighted row into view.
     fn reveal_highlight(&self) {
         if let Some(at) = self.cursor.at() {
-            self.scroll.reveal(at);
+            if let Some(board) = &self.board {
+                board.reveal(at);
+            } else {
+                self.scroll.reveal(at);
+            }
         }
     }
 
