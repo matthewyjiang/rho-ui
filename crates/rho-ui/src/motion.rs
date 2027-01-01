@@ -454,10 +454,12 @@ impl Progress {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        // The first theme beat opens the outline, the second fades in
-        // the whole text. Both keep travelling until the bubble lands.
-        let open = (self.through * 2.).min(1.);
-        let shown = relative(theme.motion_tokens().easing_move.sample(open).clamp(0., 1.));
+        // Grow with the outline’s fade. Once it encloses every glyph,
+        // reveal the text while the bubble is still travelling.
+        let tokens = theme.motion_tokens();
+        let open = (self.through * 3.).min(1.);
+        let shown = relative(tokens.easing_move.sample(open).clamp(0., 1.));
+        let fade = ((self.through - 1. / 3.) * 2.).clamp(0., 1.);
         let outline = div()
             .absolute()
             .left_0()
@@ -470,7 +472,7 @@ impl Progress {
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .opacity((self.through * 3.).min(1.));
+            .opacity(open);
         // Preserve Kit’s border inset around the text, not the moving
         // outline: it should meet the resting border on its last frame.
         let content = BubbleContent::new().bg(theme.transparent).border_0();
@@ -478,18 +480,13 @@ impl Progress {
         let bubble = bubble
             .content(content)
             .child(outline)
-            .child(text.opacity(self.reply_text()));
+            .child(text.opacity(tokens.easing_move.sample(fade).clamp(0., 1.)));
         Travel {
             child: Some(bubble.into_any_element()),
             from: FromPlace::Dots(from),
             progress: self,
         }
         .into_any_element()
-    }
-
-    fn reply_text(self) -> f32 {
-        let fade = (self.through * 2. - 1.).max(0.);
-        fade * fade * (3. - 2. * fade)
     }
 
     fn sent(
