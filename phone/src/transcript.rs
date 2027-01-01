@@ -28,6 +28,8 @@ const FOLLOW: Points = px(40.0);
 pub(crate) struct Arrivals {
     jump: Jump,
     pub pending: Vec<u32>,
+    /// The pending post that the bot was seen typing.
+    typed: Option<u32>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -92,6 +94,7 @@ impl Arrivals {
                 BotChatRow::Person { entry, .. } => Some(*entry),
                 _ => None,
             });
+            let before_these = self.pending.len();
             for row in &chat.rows {
                 if let BotChatRow::Person { entry, .. } = row
                     && Some(*entry) > last_person
@@ -103,6 +106,14 @@ impl Arrivals {
                     self.arrived(entry, false);
                 }
             }
+            // The dots stood for one post, not for several at once.
+            self.typed = match self.pending.get(before_these..) {
+                Some([entry]) if old.activity == Some(rho_mobile_core::BotChatActivity::Typing) => {
+                    Some(*entry)
+                }
+                None | Some([]) => self.typed,
+                _ => None,
+            };
         } else if direct && before.bot_chat.is_none() {
             let added = before.rows.len().saturating_sub(change.rows_from as usize);
             for (entry, sent) in change.rows.iter().skip(added).filter_map(message) {
@@ -469,11 +480,13 @@ fn messages(
         });
         dynamic(move || {
             let mut entrance = None;
+            let mut typed = false;
             if let Some((entry, sent)) = identity.get() {
                 open.arrivals.update(|a| {
                     if let Some(index) = a.pending.iter().position(|id| *id == entry) {
                         a.pending.swap_remove(index);
                         entrance = Some(sent);
+                        typed = !sent && a.typed == Some(entry);
                     }
                 });
             }
@@ -498,15 +511,9 @@ fn messages(
                 };
                 open.leaving.arrive(&text, look)
             });
+            let target = target.or_else(|| typed.then(|| open.leaving.receive()).flatten());
             if let Some(target) = target {
                 provide_context(target);
-                cell = cell.opacity(move || {
-                    if open.leaving.sees(target.trip) {
-                        1.0_f32
-                    } else {
-                        0.0_f32
-                    }
-                });
             } else if let Some(sent) = entrance
                 && !reduce_motion()
             {
@@ -632,6 +639,7 @@ fn messages(
                                 .overflow_hidden()
                         },
                     )
+                    .style_when(move || !open.leaving.sees(target.trip), |s| s.opacity(0.))
                     .child(
                         view()
                             .element_ref(&target.row)
@@ -643,6 +651,7 @@ fn messages(
                     .into_element(),
                 None => content.into_element(),
             })
+            .children(target.and_then(|target| sending::dots(open, target)))
         })
     })
     .element_ref(&handle)

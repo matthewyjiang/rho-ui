@@ -5,20 +5,29 @@
 //! NSH doesn't draw one that only looks as if it were still on screen. A copy
 //! above the list, which would cut it off at its edge, moves from the words in
 //! the box to where the row will be.
+//!
+//! A bot's reply comes out of its typing dots in the same way. Its row starts
+//! right where they were and as tall, so it needs no copy.
 
 use super::{bubble_frame, personal};
 use crate::{
+    bot_chat::indicator_of,
     bubble::chat_frame,
     design::{BODY, SIBLING, ink},
     session::Open,
 };
-use nsh_core::{animation::Easing, prelude::*};
+use nsh_core::{ClipInset, animation::Easing, prelude::*};
+use rho_mobile_core::BotChatActivity;
 
 /// How long it takes, as on the desktop.
 const TRAVEL_MS: f32 = 360.0;
 /// How long lines broken as in the box take to become those of the bubble, and
 /// what is below the message to go and to come back.
 const FADE_MS: f32 = 120.0;
+/// The width of the typing dots, and their height.
+const DOTS: Points = px(26.);
+/// How long a reply takes to show its words, once its bubble is open.
+const SAY_MS: f32 = 180.0;
 /// The part of its way after which the copy is out of the message box.
 const AWAY: f32 = 0.5;
 
@@ -113,6 +122,16 @@ pub(super) struct Target {
     pub trip: u32,
     /// Which row of the trip it is: the list may draw the row anew.
     turn: u32,
+    /// Of a bot's reply.
+    fades: Option<Fades>,
+}
+
+/// How much is seen of the dots a reply comes from, and of its words. Each
+/// reply has its own, as the earlier ones stay as they are.
+#[derive(Clone, Copy)]
+struct Fades {
+    dots: AnimatedValue,
+    words: AnimatedValue,
 }
 
 /// A message on its way.
@@ -138,11 +157,11 @@ struct Room {
     below: Points,
 }
 
-/// From where a new row grows, and to where; what was below it gives way.
+/// From where a new row grows, and to where; what is below it does as well.
 struct Grows {
     from: Points,
     row: Points,
-    kept: Points,
+    below: Points,
 }
 
 /// Where the bubble will be once its row has all its height.
@@ -167,6 +186,68 @@ pub(crate) fn aimed(bubble: View) -> View {
         Some(target) => bubble.element_ref(&target.bubble),
         None => bubble,
     }
+}
+
+/// How far the bubble of a bot's reply is.
+#[derive(Clone, Copy, PartialEq)]
+enum Growth {
+    /// As large as the dots.
+    Dots,
+    Open,
+}
+
+/// The bubble of a bot's reply. If the bot was seen typing it, it opens from
+/// the size of the dots, and its words come in the lines they keep.
+pub(crate) fn grown(open: Open, bubble: View, words: View) -> View {
+    let target = use_context::<Target>();
+    let Some((target, fades)) = target.and_then(|target| Some((target, target.fades?))) else {
+        return bubble.child(words);
+    };
+    let sending = open.leaving;
+    let whole = ClipInset::new().corner_radii(Corners {
+        bottom_left: px(6.),
+        ..Corners::all(px(20.))
+    });
+    // The right and bottom edges, this far from the left and top ones.
+    let mut dots = whole;
+    (dots.fractions.right, dots.fractions.bottom) = (Percentage(1.), Percentage(1.));
+    (dots.offsets.right, dots.offsets.bottom) = (-DOTS, -DOTS);
+    let is = move |growth| move || sending.growth(target) == Some(growth);
+    bubble
+        .transition_clip_path()
+        .duration(FADE_MS)
+        .ease_in_out()
+        .style_when(is(Growth::Dots), |s| s.clip_path(dots))
+        .style_when(is(Growth::Open), |s| s.clip_path(whole))
+        .child(words.bind_opacity(&fades.words))
+}
+
+/// The dots a bot's reply comes from, where they were below the last message.
+pub(super) fn dots(open: Open, target: Target) -> Option<impl IntoElement> {
+    let sending = open.leaving;
+    let fades = target.fades?;
+    Some(when(
+        move || sending.growth(target).is_some(),
+        move || {
+            view()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(16.))
+                .items_center()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .bind_opacity(&fades.dots)
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(super::CONTENT_WIDTH)
+                        .child(indicator_of(open, BotChatActivity::Typing)),
+                )
+        },
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +286,10 @@ pub(crate) struct Sending {
     /// The words in the lines of the box, and in those of the bubble.
     boxed: AnimatedValue,
     words: AnimatedValue,
+    /// The trip that is a bot's reply, and how far its bubble is.
+    growth: Signal<Option<(u32, Growth)>>,
+    /// Its fades.
+    fades: Signal<Option<Fades>>,
 }
 
 fn to(value: &AnimatedValue, to: f32, ms: f32) -> Animation {
@@ -234,6 +319,8 @@ impl Sending {
             fill: animated_value(0.),
             boxed: animated_value(1.),
             words: animated_value(0.),
+            growth: signal(None),
+            fades: signal_with(None, SignalEquals::Never),
         }
     }
 
@@ -455,7 +542,11 @@ impl Sending {
                 to(&self.words, 1., FADE_MS),
                 to(&self.rest, 0., FADE_MS),
             ];
-            let grows = Grows { from, row, kept };
+            let grows = Grows {
+                from,
+                row,
+                below: kept,
+            };
             self.fly(trip, grows, moves).await;
         });
     }
@@ -471,7 +562,7 @@ impl Sending {
             self.room.set(Some(Room {
                 trip,
                 row: way(grows.from, grows.row),
-                below: way(grows.kept, self.height.get_untracked()),
+                below: way(grows.below, self.height.get_untracked()),
             }));
             if part >= 1. {
                 break;
@@ -487,6 +578,90 @@ impl Sending {
             self.rest.set(0.);
             let _ = to(&self.rest, 1., FADE_MS).start().await;
         }
+    }
+
+    /// The reply that the bot was seen typing is being drawn: it comes from the
+    /// dots, unless a message of the person is on its way.
+    pub(super) fn receive(self) -> Option<Target> {
+        let busy = self.left.with_untracked(Option::is_some)
+            || self.flight.with_untracked(Option::is_some);
+        if busy || reduce_motion() {
+            return None;
+        }
+        let kept = self.height.get_untracked();
+        self.land();
+        let trip = self.trip.get_untracked();
+        let fades = Fades {
+            dots: animated_value(1.),
+            words: animated_value(0.),
+        };
+        self.fades.set(Some(fades));
+        cleanup(move || {
+            if self.trip.get_untracked() == trip {
+                self.land();
+            }
+        });
+        let target = Target {
+            bubble: element_ref(),
+            row: element_ref(),
+            trip,
+            turn: 0,
+            fades: Some(fades),
+        };
+        // The row has the place of the dots until it grows.
+        self.room.set(Some(Room {
+            trip,
+            row: kept,
+            below: px(0.),
+        }));
+        self.unseen.set(Some(trip));
+        self.growth.set(Some((trip, Growth::Dots)));
+        self.rest.set(0.);
+        self.spawn(async move {
+            let (row, below) = (target.row.measure(), self.below.measure());
+            let (row, below) = (row.await, below.await);
+            if self.trip.get_untracked() != trip {
+                return;
+            }
+            let Some(row) = row else {
+                self.land();
+                return;
+            };
+            let (shown, content) = self.list.get_untracked();
+            let row = row.frame.size.height;
+            let all = row + below.map_or(px(0.), |below| below.frame.size.height);
+            let end = |content: Points| (content - shown).max(px(0.));
+            // All but what the rows above move up by is there from the start.
+            let start = all - (end(content - kept + all) - end(content));
+            let from = start.min(row);
+            let grows = Grows {
+                from,
+                row,
+                below: start - from,
+            };
+            self.unseen.set(None);
+            // The bubble shows as large as the dots before it opens.
+            let _ = next_frame().await;
+            if self.trip.get_untracked() != trip {
+                return;
+            }
+            self.growth.set(Some((trip, Growth::Open)));
+            let say = Timing {
+                delay_ms: FADE_MS,
+                ..Timing::new(SAY_MS, Easing::EaseInOut)
+            };
+            let moves = [
+                to(&fades.dots, 0., FADE_MS),
+                Animation::timing(&fades.words, 1., say),
+            ];
+            self.fly(trip, grows, moves).await;
+        });
+        Some(target)
+    }
+
+    fn growth(self, target: Target) -> Option<Growth> {
+        let (trip, growth) = self.growth.get()?;
+        (trip == target.trip).then_some(growth)
     }
 
     /// The corner of the layer in the page, and the bubble's place in it.
@@ -551,6 +726,7 @@ impl Sending {
             row: element_ref(),
             trip,
             turn,
+            fades: None,
         }
     }
 
@@ -598,6 +774,11 @@ impl Sending {
         self.start.set(Point::default());
         self.part.set(0.);
         self.unseen.set(None);
+        self.growth.set(None);
+        if let Some(fades) = self.fades.get_untracked() {
+            fades.words.set(1.);
+            self.fades.set(None);
+        }
         for value in [self.grown, self.fill, self.words] {
             value.set(0.);
         }
@@ -701,17 +882,24 @@ pub(crate) fn layer(open: Open) -> impl IntoElement {
 mod tests {
     use super::*;
     use nsh_base::button;
-    use nsh_core::time::Clock;
+    use nsh_core::{
+        MountItem,
+        animation::{AnimationOp, AnimationProp},
+        time::Clock,
+    };
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{DragOptions, Headless};
     use rho_mobile_core::{Client, ClientError, FakeMachine};
+    use rho_ui_core::{Bot, BotFace, SessionId, ToolStatus, fake_daemon::StreamPart};
     use std::{
+        collections::{HashMap, HashSet},
         rc::Rc,
-        sync::Arc,
+        sync::{Arc, Mutex},
         time::{Duration, SystemTime},
     };
 
     const COPY: &str = "id:sent-copy";
+    const DOTS_SHOWN: &str = "label:Typing";
 
     fn send(app: &mut Headless, text: &str) -> Result<(), String> {
         app.type_text("id:composer", text)?;
@@ -890,6 +1078,110 @@ mod tests {
         let mut app = on_its_way()?;
         app.press("id:fail")?;
         assert!(!app.screen().matches(COPY)?);
+        Ok(())
+    }
+
+    /// A bot that typed and posted `text`, seen from its chat.
+    fn posts(app: &mut Headless, machine: &FakeMachine, text: &str) -> Result<(), String> {
+        let (shells, chat) = (machine.shells(), SessionId::from("pine"));
+        machine.begin("pine", "How is the trail?");
+        shells.stream(&chat, StreamPart::Post(ToolStatus::Pending, None));
+        app.wait_for(DOTS_SHOWN)?;
+        shells.stream(&chat, StreamPart::Post(ToolStatus::Done, Some(text)));
+        app.wait_for(&format!("text:{text}"))
+    }
+
+    fn bot_chat(machine: &FakeMachine) -> Result<Headless, String> {
+        machine.save_session("pine", "Trails");
+        let shells = machine.shells();
+        shells.edit_bot(|bot| *bot = Some(Bot::new("Pine", BotFace::Cat, None, None)));
+        shells.set_bot_chat("pine");
+        let mut config = crate::tests::phone_config(machine, None);
+        config.clock = Clock::manual(SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Pine")?;
+        app.press("label:Pine")?;
+        app.wait_for("id:composer")?;
+        Ok(app)
+    }
+
+    /// Tells whether `text` waits to fade in.
+    fn unseen(app: &mut Headless) -> impl Fn(&Headless, &str) -> Result<bool, String> + use<> {
+        let state = Arc::new(Mutex::new((HashMap::new(), HashSet::new())));
+        let seen = state.clone();
+        app.observe(move |_, batch| {
+            let (fades, out) = &mut *seen.lock().unwrap();
+            for item in &batch.items {
+                match item {
+                    MountItem::AnimationBindings { id, bindings } => {
+                        let mut bound = bindings.iter();
+                        let fade = bound.find(|(what, _)| *what == AnimationProp::Opacity);
+                        fades.insert(*id, fade.map(|(_, node)| *node));
+                    }
+                    MountItem::Animation(
+                        AnimationOp::CreateValue { node, value } | AnimationOp::Set { node, value },
+                    ) => {
+                        if *value == 0. {
+                            out.insert(*node);
+                        } else {
+                            out.remove(node);
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        });
+        move |app, text| {
+            let (fades, out) = &*state.lock().unwrap();
+            let nodes = app.screen().layout_nodes();
+            let mut at = app.screen().id(&format!("text:{text}"))?;
+            while let Some(node) = nodes.iter().find(|node| node.id == at) {
+                if (fades.get(&at).copied().flatten()).is_some_and(|fade| out.contains(&fade)) {
+                    return Ok(true);
+                }
+                at = node.parent;
+            }
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn a_typed_reply_comes_from_the_dots_and_leaves_earlier_ones_alone() -> Result<(), String> {
+        let machine = FakeMachine::start_with_bot();
+        let mut app = bot_chat(&machine)?;
+        let unseen = unseen(&mut app);
+        let done = |app: &mut Headless| {
+            let shells = machine.shells();
+            // Shown once the reply has landed above it.
+            app.wait_for("label:Working")?;
+            shells.stream(&SessionId::from("pine"), StreamPart::Done(""));
+            app.wait_for_gone("label:Working", Duration::from_secs(5))
+        };
+        app.pause_clock()?;
+        posts(&mut app, &machine, "Dry")?;
+        assert!(app.screen().matches(DOTS_SHOWN)?);
+        assert!(unseen(&app, "Dry")?);
+        app.resume_clock()?;
+        app.wait_for_gone(DOTS_SHOWN, Duration::from_secs(1))?;
+        assert!(!unseen(&app, "Dry")?);
+        done(&mut app)?;
+
+        app.pause_clock()?;
+        posts(&mut app, &machine, "Muddy")?;
+        assert!(unseen(&app, "Muddy")?);
+        assert!(!unseen(&app, "Dry")?, "the earlier reply fades again");
+        app.set_environment("text size", |e| e.font_scale = 1.2)?;
+        assert!(!app.screen().matches(DOTS_SHOWN)?, "new text size");
+        assert!(!unseen(&app, "Muddy")?, "new text size");
+        done(&mut app)?;
+
+        machine.post("pine", "Foggy");
+        app.wait_for("text:Foggy")?;
+        assert!(!app.screen().matches(DOTS_SHOWN)?, "not seen typing");
+
+        app.set_environment("still", |e| e.reduce_motion = true)?;
+        posts(&mut app, &machine, "Closed")?;
+        assert!(!app.screen().matches(DOTS_SHOWN)?, "Reduce Motion");
         Ok(())
     }
 }
