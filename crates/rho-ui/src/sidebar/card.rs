@@ -295,7 +295,7 @@ impl SidebarView {
         let projects = self.row_projects(row, cx);
         let branch = (row.own_project()).and_then(|ix| workspaces.get(ix).branch.as_ref());
         card.place(&projects, branch, muted);
-        if let Some(mark) = self.prs.read(cx).card_mark(&row.id) {
+        if let Some(mark) = self.row_pr(row, cx) {
             let (state, icon, color) = state_shown(mark.state, theme);
             let note = Standing::of(Some(mark), None).note;
             let mut text = format!("#{} · {state}", mark.id.number);
@@ -334,7 +334,8 @@ impl SidebarView {
             row.status_for_starter()
         } else {
             row.status()
-        };
+        }
+        .filter(|status| *status != Status::Watching || Self::shows_pr(row));
         match status {
             Some(status) => {
                 let (icon, color) = status_icon(status, theme);

@@ -114,11 +114,15 @@ impl Transcript {
             .child(
                 h_flex()
                     .min_w_0()
-                    .gap(space::SIBLING)
                     .text_xs()
                     .when(posts.failed, |line| line.text_color(cx.theme().danger))
-                    .child(Icon::new(Lucide::Send).xsmall().flex_shrink_0())
-                    .child(verb)
+                    .child(
+                        Icon::new(Lucide::Send)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .mr(space::SIBLING),
+                    )
+                    .child(format!("{verb} "))
                     .child(div().min_w_0().truncate().child(name)),
             )
             .on_click(move |_, window, cx| open(&Link::Posts(ix), window, cx));

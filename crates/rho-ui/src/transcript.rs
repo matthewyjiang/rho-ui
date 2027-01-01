@@ -1835,7 +1835,7 @@ impl Transcript {
             // Sets its turn apart from the last. The first has it too, as
             // older turns may come above it.
             .when(opened.is_some() && row_content.is_some(), |this| {
-                this.pt(self.prompt_gap(row, entries))
+                this.pt(self.prompt_gap(item, row, entries))
             })
             .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
@@ -1851,7 +1851,10 @@ impl Transcript {
     }
 
     /// How far the prompt or wake at `row` is from what is above it.
-    fn prompt_gap(&self, row: usize, entries: &[Entry]) -> Rems {
+    fn prompt_gap(&self, item: usize, row: usize, entries: &[Entry]) -> Rems {
+        if self.is_plain_chat() && (self.is_told(row, entries) || self.after_told(item, entries)) {
+            return Rems(0.);
+        }
         let stood = match self.timeline.rows().get(row) {
             Some(Row::Message(entry)) => match &entries[*entry] {
                 Entry::User(message) => self.stood.get(message.id()),

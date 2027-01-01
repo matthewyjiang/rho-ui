@@ -105,11 +105,16 @@ fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
     for (size, name) in SIZES {
         scale_window(ui, 100, size);
         ui.settle();
-        ui.click(lines[1]);
-        ui.wait_until("whom", |window, _, _| is_visible(window, "messaged-to-2"));
-        ui.settle();
-        ui.shot(&format!("list-{name}"));
-        ui.click("messaged-to-0");
+        match sender {
+            Sender::Bot => click_label(ui, SCROLL.1),
+            Sender::Session => {
+                ui.click(lines[1]);
+                ui.wait_until("whom", |window, _, _| is_visible(window, "messaged-to-2"));
+                ui.settle();
+                ui.shot(&format!("list-{name}"));
+                ui.click("messaged-to-0");
+            }
+        }
         ui.wait_until("the conversation", |window, _, _| {
             is_usable(window, "messages-close")
         });
