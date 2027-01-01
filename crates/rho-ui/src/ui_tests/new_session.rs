@@ -19,7 +19,7 @@ fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("ns-way-out", daemon.target(), Some(daemon), machines);
-    ui.click("new-session");
+    ui.choose_new("Session");
     pick_project(&mut ui, "project-local:/w/a");
     ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
 
@@ -64,7 +64,7 @@ fn new_session_leaves_a_phones_keyboard_down() {
     let projects = Projects::of(["/w/a", "/w/b"]);
     let mut ui = Harness::open("ns-phone", daemon.target(), Some(daemon), projects);
     ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    history::tap(&mut ui, &"new-session".into());
+    history::tap(&mut ui, &"empty-new-session".into());
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-local:/w/b")
     });
@@ -96,7 +96,7 @@ fn a_half_typed_key_goes_on_in_no_message() {
     let mut ui = Harness::open("ns-key", daemon.target(), Some(daemon), projects);
     // GPUI tells of a focus that moves only in the active window.
     ui.act(|window, _| window.activate_window());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-local:/w/a")
     });
@@ -211,7 +211,8 @@ fn a_pick_beside_a_half_typed_key_starts_no_message() {
             ui.cx
                 .update(|cx| draft.read(cx).composer_prompt(cx).text().to_owned())
         };
-        press(&mut ui, "new-session");
+        press(&mut ui, "new");
+        click_menu_item(&mut ui, "Session");
         press(&mut ui, "project-local:/w/a");
 
         press(&mut ui, "sign-in-key");
@@ -341,7 +342,7 @@ fn no_project_stays_in_sight_under_a_long_list() {
         Some(daemon),
         Projects::of(paths.iter().map(String::as_str)),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-picker")
     });
@@ -391,7 +392,7 @@ fn with_no_dir_and_no_project_new_session_starts_in_no_project() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("ns-first-run", daemon.target(), Some(daemon), machines);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the page's offer", |window, _, _| {
         is_visible(window, "draft-add-project")
     });
@@ -422,7 +423,7 @@ fn with_no_dir_and_no_project_new_session_starts_in_no_project() {
     // New session again keeps this empty draft and its session.
     let draft = |cx: &App| app.read(cx).draft().map(|draft| draft.entity_id());
     let before = ui.cx.update(|cx| draft(cx));
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.settle();
     assert_eq!(ui.cx.update(|cx| draft(cx)), before, "the same draft");
     assert_eq!(ui.fake().cwd("new-2"), None, "no second session");
@@ -450,7 +451,7 @@ fn with_a_dir_and_no_project_new_session_starts_in_it() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("ns-first-dir", daemon.target(), Some(daemon), machines);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft's session in DIR", |_, cx, app| {
         app.draft().is_some_and(|draft| {
             let draft = draft.read(cx);
@@ -490,7 +491,7 @@ fn the_sidebar_filtered_to_one_project_skips_the_window() {
     ui.click("filter-project-local:/w/b");
     ui.act(|window, cx| window.press("escape", cx));
     ui.settle();
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
     ui.act(|window, _| {
         assert!(!is_visible(window, "project-picker"), "no window");
@@ -534,7 +535,7 @@ fn a_project_on_a_machine_rho_ui_cant_reach_cant_be_picked() {
     let mut projects = Projects::of(["/w/a"]);
     projects.add(Place::new(MachineId::remote("gone"), "/srv/far"));
     let mut ui = open_with_gone("ns-unreachable", projects);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the far project", |window, _, _| {
         is_visible(window, "project-gone:/srv/far")
     });
@@ -569,7 +570,7 @@ fn a_draft_on_a_machine_rho_ui_cant_reach_says_why_and_offers_a_reachable_checko
     let mut projects = Projects::of(["/w/far"]);
     projects.add(gone.clone());
     let mut ui = open_with_gone("ns-unreachable-draft", projects);
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     let app = ui.app.clone();
     ui.act(|window, cx| {
@@ -610,7 +611,7 @@ fn the_window_opens_with_no_search_on_the_drafts_project() {
         Some(daemon),
         Projects::of(["/w/a", "/w/b"]),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     pick_project(&mut ui, "project-local:/w/a");
     ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
     open_project_window(&mut ui);
@@ -669,7 +670,7 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
     ui.wait_until("the workstation's session", |window, _, _| {
         is_visible(window, "session-workstation-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     pick_project(&mut ui, "project-workstation:/srv/app");
     ui.wait_until(
         "the draft on the workstation",
@@ -813,7 +814,7 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
         },
         db,
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the mac's project, asleep", |window, _, _| {
         label_of(window, "machine-tag-mac").as_deref() == Some("mac, asleep")
     });
@@ -848,7 +849,7 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     pick_project(&mut ui, "project-local:/w/a");
     ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
     open_project_window(&mut ui);
@@ -911,7 +912,7 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
     ui.wait_until("the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     open_project_window(&mut ui);
     let url = format!("file://{}/nothing-here", dir.path().display());
     ui.act(|window, cx| window.input(&url, cx));
@@ -1031,7 +1032,7 @@ fn space_checks_several_projects_for_one_session() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     pick_project(&mut ui, "project-local:/w/a");
     ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
     open_project_window(&mut ui);
@@ -1190,7 +1191,7 @@ fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
         Projects::of([foreign.into(), good.clone()]),
     );
     // The window lists the projects, which has them read.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the good project's icon", |_, cx, app| {
         app.project_icon(&Place::local(good.clone()), cx).is_some()
     });
@@ -1232,7 +1233,7 @@ fn tab_out_of_the_project_search_clears_its_highlight() {
     let mut ui = Harness::open("ns-blur", daemon.target(), Some(daemon), projects);
     // GPUI tells of focus moving only in the active window, as the user's is.
     ui.act(|window, _| window.activate_window());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-local:/w/b")
     });

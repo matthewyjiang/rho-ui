@@ -139,7 +139,7 @@ fn a_finger_hits_a_phones_answers_footer_and_top_row() {
     for phone in PHONES {
         let mut ui = start("touch-sizes", phone);
         ui.toggle_pane("toggle-sidebar");
-        ui.click("new-session");
+        ui.choose_new("Session");
         ui.wait_until("the draft's settings", |window, _, _| {
             is_visible(window, "config-panel")
         });

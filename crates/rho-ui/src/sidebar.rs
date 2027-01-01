@@ -354,9 +354,6 @@ pub(crate) enum SidebarEvent {
         id: SessionKey,
         pr: PullRequestId,
     },
-    NewSession,
-    /// Show a draft for a new lead.
-    NewLead,
     /// Show a listed draft.
     OpenDraft(EntityId),
     /// Show the project window with the clone that this project picker
@@ -2430,7 +2427,7 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// The toggle, and New session at the far end; on macOS, the traffic
+    /// The toggle, and New at the far end; on macOS, the traffic
     /// lights first. The space between moves the window, as a title does.
     fn render_header(window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let row = h_flex()
@@ -2451,13 +2448,7 @@ impl SidebarView {
                 .h_full()
                 .moves_window(window, cx),
         )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .gap(space::PART)
-                .child(new_lead_button(cx))
-                .child(new_session_button(cx)),
-        )
+        .child(crate::new_menu::button())
     }
 
     /// Keeps the rows in view where they are as others come and go above
@@ -3054,7 +3045,7 @@ impl SidebarView {
         let search = search_field(&self.search, cx);
         // Tab goes in the order things are drawn. The search is drawn after
         // what is beside and under it, so that Tab goes from it to the list.
-        // The header's inset, so the filter lines up under New session.
+        // The header's inset, so the filter lines up under New.
         let search_row = h_flex()
             .flex_row_reverse()
             .flex_shrink_0()
@@ -3087,16 +3078,6 @@ impl SidebarView {
             .child(self.render_list(window, cx))
             .child(self.render_footer(window, cx))
     }
-}
-
-fn new_session_button(cx: &Context<'_, SidebarView>) -> Button {
-    Button::new("new-session")
-        .ghost()
-        .with_size(CHROME)
-        .icon(Lucide::SquarePen)
-        .accessibility_label("New session")
-        .tooltip_with_action("New session", &crate::NewSession, Some("RhoApp"))
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewSession)))
 }
 
 /// Hands the filter's `query` on to Search conversations, as the sidebar's
@@ -3185,16 +3166,6 @@ fn header_slot(header: impl IntoElement) -> AnyElement {
         .py(rems(GUTTER_REMS))
         .child(header)
         .into_any_element()
-}
-
-fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
-    Button::new("new-lead")
-        .ghost()
-        .with_size(CHROME)
-        .icon(LEAD_ICON)
-        .accessibility_label("New lead")
-        .tooltip("New lead")
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewLead)))
 }
 
 fn commands_button() -> Button {

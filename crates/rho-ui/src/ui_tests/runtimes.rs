@@ -552,8 +552,8 @@ fn lead_on_rho_alone(daemon: FakeDaemon) {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("lead-runtimes", daemon.target(), Some(daemon), machines);
-    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
-    ui.click("new-lead");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Lead");
     ui.wait_until("the lead's draft", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())

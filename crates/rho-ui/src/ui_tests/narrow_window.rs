@@ -22,11 +22,11 @@ fn start(name: &'static str) -> Harness {
 }
 
 /// Opens the sidebar with the button on the page, which has nothing under
-/// it: the page's own first control or text, `first`, starts right of it.
+/// it: the page's first control or text starts beside or below it.
 fn open_sidebar_from(ui: &mut Harness, first: &'static str) {
     let (button, first) = (ui.bounds_of("toggle-sidebar"), ui.bounds_of(first));
     assert_eq!((button.left(), button.right()), (px(8.), px(52.)));
-    assert!(button.right() < first.left(), "{button:?} on {first:?}");
+    assert!(!button.intersects(&first), "{button:?} on {first:?}");
     ui.toggle_pane("toggle-sidebar");
     assert!(shows(ui, "sidebar") && shows(ui, BESIDE));
 }
@@ -191,8 +191,11 @@ fn every_narrow_page_opens_the_sidebar() {
     let mut ui = start("narrow-pages");
     scale_window(&mut ui, 100, (320., 568.));
     open_sidebar_from(&mut ui, "empty-new-session");
+    ui.choose_new("Session");
+    ui.settle();
+    shots(&mut ui, "draft");
+    open_sidebar_from(&mut ui, "title-project");
     for (open, first, name) in [
-        ("new-session", "title-project", "draft"),
         ("open-limits", "limits-back", "limits"),
         (ROW, "title-project", "session"),
     ] {

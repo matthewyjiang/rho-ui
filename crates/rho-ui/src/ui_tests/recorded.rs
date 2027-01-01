@@ -294,10 +294,8 @@ fn record_the_docs_session() {
         ..Machines::default()
     };
     let mut ui = Harness::open_on("record", target, None, machines, StateDb::in_memory());
-    ui.wait_within(TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-session")
-    });
-    ui.click("new-session");
+    ui.wait_within(TURN, "the daemon", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Session");
     ui.wait_within(TURN, "the draft's session", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())

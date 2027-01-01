@@ -77,7 +77,7 @@ fn a_turns_work_opens_from_the_keyboard() {
 #[test]
 fn the_highlight_goes_to_the_header_its_step_folds_behind() {
     let mut ui = Harness::start("transcript-keys-fold", Script::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the process to run", |session| {

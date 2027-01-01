@@ -43,12 +43,10 @@ fn live_daemon() {
     const TURN: Duration = Duration::from_secs(180);
 
     let mut ui = Harness::open("live", live_daemon_target(), None, Projects::default());
-    ui.wait_within(TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-session")
-    });
+    ui.wait_within(TURN, "the daemon", |window, _, _| is_visible(window, "new"));
     ui.shot("connected");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_within(TURN, "the draft's settings", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "config-panel")
     });
@@ -161,9 +159,9 @@ fn prompts(session: &Session) -> usize {
 /// approving whatever it asks. Returns the row of `sleep 600`.
 fn start_two_processes(ui: &mut Harness) -> usize {
     ui.wait_within(BACKGROUND_TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-session")
+        is_visible(window, "new")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_within(BACKGROUND_TURN, "the draft's settings", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "config-panel")
     });
@@ -342,9 +340,9 @@ fn live_lead() {
     let repo = std::env::var("RHO_UI_LIVE_REPO").expect("RHO_UI_LIVE_REPO names a git repository");
     let mut ui = Harness::open("live-lead", target, None, Projects::default());
     ui.wait_within(LEAD_TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-lead")
+        is_visible(window, "new")
     });
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     ui.wait_within(LEAD_TURN, "the lead's draft", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())
@@ -489,9 +487,9 @@ fn fixture_daemon(root: &std::path::Path, behavior: &str) -> (DaemonTarget, Path
 #[cfg(unix)]
 fn run_sessions_batch(ui: &mut Harness) -> (usize, rho_ui_core::SessionId) {
     ui.wait_within(SESSIONS_TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-session")
+        is_visible(window, "new")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
         is_visible(window, "draft-view")
     });
@@ -592,9 +590,9 @@ fn live_agents() {
     let _stops = StopsDaemon(rho);
     let mut ui = Harness::open("live-agents", target, None, Projects::default());
     ui.wait_within(SESSIONS_TURN, "the daemon", |window, _, _| {
-        is_visible(window, "new-session")
+        is_visible(window, "new")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
         is_visible(window, "draft-view")
     });

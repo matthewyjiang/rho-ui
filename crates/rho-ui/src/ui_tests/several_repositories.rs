@@ -47,7 +47,7 @@ fn open(name: &'static str, folder: &Path) -> Harness {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |_| true);

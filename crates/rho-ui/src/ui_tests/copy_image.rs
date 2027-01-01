@@ -104,7 +104,7 @@ fn a_picture_copies_from_the_lightbox_and_its_menu() {
 #[test]
 fn a_diagram_copies_on_its_background() {
     let mut ui = Harness::start("copy-diagram", Script::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("figures");
     ui.wait_for_session("the reply", |session| {
@@ -139,7 +139,7 @@ fn a_picture_that_does_not_decode_says_it_was_not_copied() {
     let mut cut = crate::attachments::png(640, 320, RED);
     cut.truncate(cut.len() / 2);
     let mut ui = Harness::start("copy-cut-short", Script::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.paste(gpui_kit::Image::from_bytes(ImageFormat::Png, cut));
     ui.wait_until("the attachment", |window, _, _| {

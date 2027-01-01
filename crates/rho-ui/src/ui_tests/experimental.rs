@@ -196,7 +196,7 @@ fn setup_offers_a_preview_only_while_switched_on() {
 
     // Another app opens with every switch off.
     let mut ui = ui.reopen("experimental-setup-again");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_draft(&mut ui, &local, Runtime::Kiro);
     let (setup, remembered) = ui.cx.update(|cx| {
         let app = ui.app.read(cx);

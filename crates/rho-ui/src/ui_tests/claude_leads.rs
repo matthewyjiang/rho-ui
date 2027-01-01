@@ -49,8 +49,8 @@ fn machine_at(script: Script) -> (FakeDaemon, PathBuf) {
 /// Clicks New lead and waits for its draft's session, with the project
 /// window over it.
 fn new_lead(ui: &mut Harness) {
-    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
-    ui.click("new-lead");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Lead");
     ui.wait_until("the lead's draft", |_, cx, app| {
         app.draft().is_some_and(|draft| {
             let draft = draft.read(cx);
@@ -207,7 +207,7 @@ fn stuck_lead(daemon: FakeDaemon, agent: Runtime, rho_home: &Path) -> Harness {
     next(&mut ui);
     wait_for_draft(&mut ui, &MachineId::local(), agent);
     close_project_window(&mut ui);
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     close_project_window(&mut ui);
     ui.wait_until("the lead refused", |window, _, _| {
         is_visible(window, "draft-open-setup")
@@ -387,7 +387,7 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     ui.click("start-fresh");
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
     assert_eq!(continued(&mut ui), Some(folder.clone()));
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     ui.wait_until("another draft", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).continued_folder().is_none())

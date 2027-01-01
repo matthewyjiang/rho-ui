@@ -148,7 +148,8 @@ def type_on_a_phone(page, look, window, typing):
     for a secret, find, and a long message."""
     page.resize(*window)
     page.click("toggle-sidebar")
-    page.click("new-session")
+    page.click("new")
+    page.click("Session")
     page.wait("the sidebar to go", lambda: not page.find("sidebar"))
     page.click("input-state")
     # Only the page that began a session is asked for its secrets.

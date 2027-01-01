@@ -219,7 +219,7 @@ fn a_draft_opened_before_the_settings_are_read_trusts_as_they_say() {
         Some(daemon),
         Projects::default(),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_for_daemon("the first read", |fake| {
         fake.waiting(Answers::ConfigReads) == 1
     });

@@ -181,7 +181,7 @@ fn check_again_finds_a_sign_in_done_by_hand() {
         machines,
     );
     ui.click("session-workstation-s1");
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("Continue anyway", |window, _, _| {
         is_usable(window, "onboarding-anyway")
     });
@@ -245,7 +245,7 @@ fn a_check_that_ends_off_screen_opens_nothing() {
         machines,
     );
     ui.click("session-workstation-s1");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_row(&mut ui, CLAUDE, Row::Picked);
     ui.click(ANTIGRAVITY);
     remote.hold(Answers::AgentSignIns);

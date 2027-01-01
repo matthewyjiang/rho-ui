@@ -14,7 +14,7 @@ use super::{is_visible, scale_window, shots, Harness};
 #[test]
 fn a_wide_diagram_opens_larger() {
     let mut ui = Harness::start("diagram-viewer", Script::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("figures");
     ui.wait_for_session("the reply", |session| {

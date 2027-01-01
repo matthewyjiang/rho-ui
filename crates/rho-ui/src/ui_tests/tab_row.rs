@@ -48,7 +48,7 @@ fn the_selected_tab_stays_in_view() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("links: where did the fold fix land?");
     ui.wait_for_session("the reply", |session| {
