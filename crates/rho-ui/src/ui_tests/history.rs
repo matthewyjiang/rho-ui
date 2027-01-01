@@ -812,7 +812,8 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
 
     ui.click("history-row-u0");
     click(&mut ui, "history-continue-u0".into());
-    wait_for_changes(&mut ui, &[select("u2b"), select("u0")]);
+    // Continue keeps the model switch that preceded the next prompt.
+    wait_for_changes(&mut ui, &[select("u2b"), select("switch")]);
 }
 
 /// A wheel fling must reach prompts that have never been drawn. Otherwise
