@@ -2628,3 +2628,61 @@ fn a_link_in_the_private_chat_opens_a_pr_nobody_has() {
     ui.settle();
     assert_eq!(ui.fake().pull_requests_read().len(), read);
 }
+/// A second click reverses the badge and its space from what was on screen,
+/// even if Rho has already confirmed the click or the window changes width.
+#[test]
+fn a_reaction_reverses_in_place() {
+    let (mut ui, id) = open_chat("reaction-motion");
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Ready?"),
+            Delivered::Post("", "Yes.", Ok(())),
+        ],
+        "",
+    );
+    ui.wait_for_session("the post", |s| {
+        s.entries().len() >= 2 && !s.state().is_busy()
+    });
+    ui.settle();
+    let toggle = |ui: &mut Harness| {
+        hover(ui, "post-1".into());
+        ui.click("React-1");
+        ui.click("🎉");
+        ui.frame();
+    };
+    let sample = |ui: &mut Harness, ms| {
+        ui.cx.advance_clock(Duration::from_millis(ms));
+        ui.frame();
+        (
+            ui.bounds_of("reaction-1").size.width,
+            ui.bounds_of("post-1-text").top(),
+        )
+    };
+    let before = ui.bounds_of("post-1-text").top();
+    toggle(&mut ui);
+    let growing = sample(&mut ui, 80);
+    assert!(
+        growing.1 > before && growing.1 < before + px(11.),
+        "{growing:?}"
+    );
+    toggle(&mut ui);
+    assert_eq!(sample(&mut ui, 0), growing);
+    let shrinking = sample(&mut ui, 80);
+    assert!(shrinking.0 < growing.0 && shrinking.1 < growing.1);
+    toggle(&mut ui);
+    assert_eq!(sample(&mut ui, 0), shrinking);
+    ui.act(|w, cx| {
+        w.resize(size(px(920.), px(740.)));
+        w.bounds_changed(cx);
+    });
+    assert_eq!(sample(&mut ui, 0).0, shrinking.0);
+    ui.settle();
+    let full = sample(&mut ui, 0);
+    assert!(full.0 > growing.0);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    toggle(&mut ui);
+    assert!(!shows(&mut ui, "reaction-1"));
+    toggle(&mut ui);
+    assert_eq!(sample(&mut ui, 0), full);
+}
