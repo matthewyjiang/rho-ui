@@ -14,6 +14,7 @@ from pathlib import Path
 WORDS = {
     "machine-node-state-local",
     "project-card-#-place",
+    "Add MCP server on this machine",
     "Add trigger on this machine",
     "Add panel on this machine",
 }
