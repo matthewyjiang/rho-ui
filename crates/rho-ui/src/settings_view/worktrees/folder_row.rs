@@ -219,7 +219,7 @@ impl FolderRow {
         let delete = self.controls.map(|controls| {
             let (view, name) = (view.clone(), self.name.clone());
             Button::new(id("delete"))
-                .ghost()
+                .outline()
                 .with_size(options.size())
                 .flex_shrink_0()
                 .label("Delete…")

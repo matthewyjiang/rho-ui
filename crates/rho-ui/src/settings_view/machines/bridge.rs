@@ -825,7 +825,7 @@ fn save_button(id: &MachineId, view: &WeakEntity<SettingsView>) -> Button {
 fn cancel_button(id: &MachineId, view: &WeakEntity<SettingsView>) -> Button {
     let (cancel_id, view) = (id.clone(), view.clone());
     Button::new(SharedString::from(format!("machine-token-cancel-{id}")))
-        .ghost()
+        .outline()
         .label("Cancel")
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| this.cancel_token(&cancel_id, window, cx));

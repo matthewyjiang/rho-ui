@@ -417,7 +417,7 @@ impl Action {
     fn clear(&self) -> Button {
         let view = self.view.clone();
         Button::new("worktrees-clear")
-            .ghost()
+            .outline()
             .with_size(TOOL)
             .label("Clear")
             .on_click(move |_, _, cx| {

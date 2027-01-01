@@ -201,7 +201,7 @@ impl SettingsView {
         let install =
             SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
         let rows = other.into_iter().map(|forge| other_forge(forge, &target));
-        page.group(Section::named("Other forges").item(install).items(rows))
+        page.group(Section::named("Not installed").item(install).items(rows))
     }
 
     /// Where the page's dialogs write.

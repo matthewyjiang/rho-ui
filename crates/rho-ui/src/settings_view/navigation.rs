@@ -206,6 +206,8 @@ fn heading(
     SettingItem::render(move |_, window, cx| {
         h_flex()
             .w_full()
+            .min_h_6()
+            .mb_neg_1()
             .gap(space::SIBLING)
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)

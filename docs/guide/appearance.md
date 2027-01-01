@@ -2,7 +2,7 @@
 title: Appearance
 ---
 
-Themes and fonts are in **Settings → Appearance**. Output streaming, sending, smooth scrolling and turn ticks are in **Settings → General → Conversation**.
+Themes and fonts are in **Settings → Appearance**. Output streaming, sending, smooth scrolling and message markers are in **Settings → General → Conversation**.
 
 ## Window position
 

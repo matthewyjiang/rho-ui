@@ -222,7 +222,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
             ))
             .child(
                 Button::new("hooks-file-edit")
-                    .ghost()
+                    .outline()
                     .with_size(options.size())
                     .label("Edit file…")
                     .disabled(held)

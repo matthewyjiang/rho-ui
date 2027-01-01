@@ -183,7 +183,7 @@ impl Peer {
             Some(
                 Button::new(SharedString::from(id))
                     .small()
-                    .ghost()
+                    .outline()
                     .label("Details")
                     .accessibility_label(format!("Details for {name}"))
                     .on_click(move |_, _, cx| {

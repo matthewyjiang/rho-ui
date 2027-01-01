@@ -193,6 +193,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         let view = view.clone();
         let dialog = dialog
             .entrance(DialogEntrance::Fade)
+            .close_button(false)
             .centered()
             .w(dialog_size(window, cx).width + DIALOG_BORDER * 2.)
             .p_0();
@@ -1023,14 +1024,15 @@ impl SettingsView {
 /// The switch for the transcript's rail of turns.
 fn turn_ticks_item() -> SettingItem {
     SettingItem::new(
-        "Turn ticks",
+        "Message markers",
         SettingField::switch(
             |cx: &App| cx.global::<Settings>().turn_ticks,
             |shown: bool, cx: &mut App| update(cx, |settings| settings.turn_ticks = shown),
         )
         .default_value(true),
     )
-    .keywords(["turn_ticks"])
+    .description("Preview and jump to messages from the left edge")
+    .keywords(["turn_ticks", "Turn ticks"])
 }
 
 fn streaming_item(cx: &App) -> SettingItem {

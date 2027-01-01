@@ -255,6 +255,7 @@ fn menu(
     let (target, removal) = (target.clone(), removal.clone());
     button
         .icon(Lucide::Ellipsis)
+        .mr(-crate::settings_view::controls::DOTS_INSET)
         .accessibility_label(format!("{identity} actions"))
         .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {

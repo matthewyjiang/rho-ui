@@ -10,7 +10,7 @@ use gpui_kit::component::{
     Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Anchor, AnyElement, App, IntoElement as _, SharedString, Window};
+use gpui_kit::{Anchor, AnyElement, App, IntoElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::{takes_adapter, ForgeDraft, ForgeSource, ListedForge, TableEntry};
 
 use super::edit::{self, Where};
@@ -77,6 +77,7 @@ impl Offer {
                 .ghost()
                 .with_size(options.size())
                 .icon(Lucide::Ellipsis)
+                .mr(-crate::settings_view::controls::DOTS_INSET)
                 .accessibility_label(format!("{host} actions"))
                 .tooltip("More actions")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

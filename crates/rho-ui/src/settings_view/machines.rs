@@ -798,7 +798,7 @@ impl SettingsView {
         }
         let entity = entity.clone();
         let close = Button::new("machine-inspector-close")
-            .ghost()
+            .outline()
             .small()
             .label("Hide")
             .on_click(move |_, _, cx| {

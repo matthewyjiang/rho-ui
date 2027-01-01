@@ -703,7 +703,7 @@ fn signed_in(
     // It may have expired: rho can't tell.
     let again = is_aws_login(profile).then(|| {
         sign_in::login_button(ids, auths, machine, profile, cx)
-            .ghost()
+            .outline()
             .with_size(size)
     });
     let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
@@ -721,7 +721,7 @@ fn signed_in(
         .children(again)
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
-                .ghost()
+                .outline()
                 .with_size(size)
                 .label(if asks { "Sign out…" } else { "Sign out" })
                 .accessibility_label(label.clone())

@@ -264,6 +264,7 @@ fn controls(
             .ghost()
             .with_size(options.size())
             .icon(Lucide::Ellipsis)
+            .mr(-crate::settings_view::controls::DOTS_INSET)
             .accessibility_label(format!("{title} actions"))
             .tooltip("More actions")
             .disabled(busy)

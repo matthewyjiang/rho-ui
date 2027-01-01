@@ -540,6 +540,7 @@ fn row_controls(
                 .ghost()
                 .with_size(options.size())
                 .icon(Lucide::Ellipsis)
+                .mr(-crate::settings_view::controls::DOTS_INSET)
                 .accessibility_label(format!("{name} actions"))
                 .tooltip("More actions")
                 .disabled(still)

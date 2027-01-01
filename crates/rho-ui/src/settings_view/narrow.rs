@@ -9,13 +9,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     setting::{SettingGroup, SettingItem, SettingPage},
+    Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
     ParentElement as _, Pixels, Rems, Stateful, StyleRefinement, Styled, Window,
 };
 
-use super::{dialog_size, page_header, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
+use super::{dialog_size, page_header, space, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
 use crate::window_fit::Room;
 
 /// Room on the left of a page's title for the button back to the list.
@@ -137,13 +138,33 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> ObservedElement<Stateful<Div>> {
         // In a wide window too: it may have the keyboard as the window widens.
-        let view = view.track_focus(&self.narrow.focus);
+        // Kit’s default close button is anchored to the dialog padding, not
+        // the page header. Center both controls on the title’s two-rem line.
+        let top = if front == Front::List {
+            space::SIBLING
+        } else {
+            rems(PAGE_REMS)
+        };
+        let title_button = || h_flex().absolute().top(top).h_8();
+        let close = title_button().right_2().child(
+            Button::new("close")
+                .ghost()
+                .small()
+                .icon(Lucide::Close)
+                .accessibility_label("Close")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        );
+        let view = view
+            .track_focus(&self.narrow.focus)
+            .relative()
+            .overflow_hidden()
+            .child(close);
         if front == Front::Both {
             return view;
         }
         // The comparison of Sync settings has its own way back.
         let back = (front == Front::Page && !self.is_comparing()).then(|| {
-            div().absolute().top_3p5().left_2().child(
+            title_button().left_2().child(
                 Button::new("settings-back")
                     .ghost()
                     .icon(Lucide::ArrowLeft)
@@ -155,7 +176,7 @@ impl SettingsView {
                     })),
             )
         });
-        view.relative().overflow_hidden().children(back)
+        view.children(back)
     }
 }
 

@@ -286,7 +286,12 @@ impl SettingsView {
             .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx));
         let details = (detail.as_ref() != title).then(|| {
             fit_popover(Popover::new("machine-details"), window)
-                .trigger(Button::new("show-details").ghost().small().label("Details"))
+                .trigger(
+                    Button::new("show-details")
+                        .outline()
+                        .small()
+                        .label("Details"),
+                )
                 .content(move |_, _, _| {
                     scrolled(
                         div()
