@@ -15,8 +15,8 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | <kbd>Ctrl</kbd>+<kbd>I</kbd> | Show or close the project's branch, folder and repository |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New session |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
-| <kbd>Ctrl</kbd>+<kbd>B</kbd> | Collapse or open the sidebar |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> | Show or hide the right panel |
+| <kbd>Ctrl</kbd>+<kbd>B</kbd> | Toggle the sidebar |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> | Toggle the right panel |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
 
 ## Composer
@@ -30,8 +30,8 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
-| <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
-| <kbd>Escape</kbd> | Close the menu, cancel an unchanged edit, or stop the turn |
+| <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message) |
+| <kbd>Escape</kbd> | Close the menu, cancel an unchanged edit, or stop a turn or [model switch](./switching-models) during its summary |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | [Add the selection](./files-and-changes#add-to-prompt) |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
