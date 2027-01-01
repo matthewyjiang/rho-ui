@@ -96,3 +96,46 @@ fn review_and_setting_edits_are_independent() {
     });
     assert_eq!(ui.fake().extensions()[0].status, ExtensionStatus::Enabled);
 }
+
+/// Clicking the switch leaves the number input. Its blur-save must not
+/// swallow the subsequent confirmation while that save is in flight.
+#[test]
+fn approving_an_extension_while_the_last_field_saves() {
+    use rho_ui_core::fake_daemon::Answers;
+    let mut build = changed();
+    build.status = ExtensionStatus::Disabled;
+    build.settings.as_mut().unwrap().fields = vec![ExtensionSetting::new(
+        "lines".into(),
+        "Lines to keep".into(),
+        Value::Int(5),
+        vec![],
+    )];
+    let mut ui = super::configured::open_with_s1("extension-blur", Script::default());
+    ui.fake().set_extensions(vec![build]);
+    ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    ui.wait_for_label("extension-open-project/build", "Configure…");
+    ui.click("extension-open-project/build");
+    ui.wait_until("lines", |w, _, _| {
+        is_usable(w, "extension-project/build-lines")
+    });
+    ui.fake().hold(Answers::EntryWrites);
+    super::configured::retype(&mut ui, "extension-project/build-lines", "8");
+    ui.click("extension-toggle-project/build");
+    ui.wait_for_label("confirm-ok", "Turn on");
+    ui.wait_for_daemon("saving the field", |fake| {
+        fake.waiting(Answers::EntryWrites) == 1
+    });
+    ui.click("confirm-ok");
+    ui.fake().release(Answers::EntryWrites);
+    ui.wait_until("approved", |w, _, _| {
+        w.try_find("extension-toggle-project/build")
+            .is_some_and(|toggle| toggle.checked() == Some(true))
+    });
+    let entries = ui.fake().extensions();
+    assert_eq!(
+        entries[0].settings.as_ref().unwrap().fields[0].value,
+        Some(Value::Int(8))
+    );
+}

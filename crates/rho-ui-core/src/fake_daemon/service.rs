@@ -3550,6 +3550,7 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::ExtensionsSetSettingParams,
     ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        self.entry_write().await?;
         self.lock().extensions_set_setting(params)
     }
 
