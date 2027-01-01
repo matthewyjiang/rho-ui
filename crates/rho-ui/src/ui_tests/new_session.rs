@@ -1308,10 +1308,14 @@ fn check_closed_clone(name: &'static str, open: impl FnOnce(&mut Harness)) {
     ui.type_in("still ");
     ui.fake().release(Answers::Clones);
     let to = Place::local(path.join("clones/widgets"));
-    ui.wait_until("added with a notice", |w, cx, app| {
-        app.projects(cx).contains(&to) && is_visible(w, "notice-words")
+    ui.wait_until("the project added", |_, cx, app| {
+        app.projects(cx).contains(&to)
     });
+    // The notice slides in from outside the window on the test clock.
     ui.settle();
-    ui.act(|w, cx| w.input("here", cx));
+    ui.act(|w, cx| {
+        assert!(is_visible(w, "notice-words"));
+        w.input("here", cx);
+    });
     assert_eq!(ui.composer_text(), "still here");
 }
