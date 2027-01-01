@@ -213,6 +213,7 @@ pub(super) fn change(
             }
             body = body.child(metadata(&preview, stakes, window, cx));
             let outcome = if removing {
+                body = body.child("Removes this extension and revokes any approval.");
                 preview.settings_path.as_ref().map_or_else(
                     || "Settings are kept.".to_owned(),
                     |path| format!("Settings are kept at {}.", path.display()),
