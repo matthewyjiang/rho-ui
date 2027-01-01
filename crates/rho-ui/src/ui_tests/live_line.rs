@@ -177,7 +177,13 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     assert!(was[1] < was[0], "scrolled: {was:?}");
     end(&mut ui, StreamPart::Done(""));
     assert_eq!(place(&mut ui), was);
-    wheel(&mut ui, 1500.);
+    let row = ui.bounds_of("work-4");
+    let top = ui.bounds_of("transcript").top();
+    ui.act(|window, cx| {
+        let up = ScrollDelta::Pixels(point(px(0.), top - row.top()));
+        window.scroll("transcript", up, cx);
+    });
+    ui.settle();
     assert!(is_seen(&mut ui, "step-4"));
     assert!(!is_seen(&mut ui, "work-summary"));
 }
@@ -294,4 +300,39 @@ fn one_line_opens_work_across_an_update() {
         }
         assert!(!is_visible(window, "work-summary"));
     });
+}
+
+/// The turn line replaces the running summary without moving the answer or
+/// undoing the reader's choice to close the steps.
+#[test]
+fn the_turn_line_takes_over_the_running_fold() {
+    for open in [false, true] {
+        let mut ui = Harness::start("work-reading", Script::default());
+        new_session_with(&mut ui, "stream");
+        ui.wait_for_session("the turn", |session| session.state().is_busy());
+        let id = SessionId::from(SESSION);
+        ui.fake().work(SESSION, 1);
+        let answer = long("Answer");
+        ui.fake().stream(&id, StreamPart::Reply(&answer));
+        ui.wait_for_session("the answer", |session| {
+            matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text() == answer)
+        });
+        ui.settle();
+        super::surfaces::scroll(&mut ui, |list, cx| list.scroll_to_item(0, cx));
+        ui.settle();
+        ui.click("work-summary");
+        ui.settle();
+        if !open {
+            ui.click("work-summary");
+            ui.settle();
+        }
+        let was = ui.bounds_of("reply-6").top();
+        end(&mut ui, StreamPart::Done(&answer));
+        assert_eq!(ui.bounds_of("reply-6").top(), was);
+        assert!(is_seen(&mut ui, "worked-0"));
+        assert!(!is_seen(&mut ui, "work-summary"));
+        assert_eq!(is_seen(&mut ui, "step-1"), open);
+        ui.toggle_turn("worked-0");
+        assert_eq!(is_seen(&mut ui, "step-1"), !open);
+    }
 }

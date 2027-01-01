@@ -685,7 +685,9 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
     }
     let row = row.test_support();
     let Some(listed) = listed else {
-        return row.child(list(steps(), cx)).into_any_element();
+        return row
+            .child(Collapsible::new().open(true).content(list(steps(), cx)))
+            .into_any_element();
     };
 
     let summary = rho_ui_core::summary(entries);

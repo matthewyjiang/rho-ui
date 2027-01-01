@@ -164,11 +164,12 @@ impl Transcript {
             let mut after = prompt + 1..rows.end;
             let working = if !self.scroll.is_read(cx) {
                 Working::Folded
-            } else if self.timeline.working(turn) == Some(prompt + 1..prompt + 2)
-                && self.has_summary(prompt + 1)
-                && !self.steps[prompt + 1].is_open()
-            {
-                Working::Past
+            } else if self.lone_summary(turn) {
+                if !self.steps[prompt + 1].is_open() || !reads(prompt + 1) {
+                    Working::Past
+                } else {
+                    Working::Kept
+                }
             } else if reads(prompt) && after.clone().any(reads) {
                 Working::Unsaid
             } else if after.any(|row| reads(row) && self.folds(row, entries).is_some()) {
@@ -206,6 +207,13 @@ impl Transcript {
         }
     }
 
+    /// A turn line can replace a lone summary in place, open or closed.
+    pub(super) fn lone_summary(&self, turn: usize) -> bool {
+        self.timeline
+            .working(turn)
+            .is_some_and(|rows| rows.len() == 1 && self.has_summary(rows.start))
+    }
+
     /// A running row begins with a summary. Once that line belongs to the
     /// prompt instead, the same step is one line nearer the top of the row.
     fn keep_steps(&self, turn: usize, cx: &mut App) {
@@ -240,12 +248,12 @@ impl Transcript {
     }
 
     /// The turn line sits directly above its steps, like the running summary.
-    pub(super) fn leads_steps(&self, turn: Option<usize>, row: usize) -> bool {
-        turn.is_some_and(|turn| self.is_unfolded(turn)
-            && self.timeline.turns()[turn] == row
-            && matches!(self.timeline.rows().get(row + 1), Some(Row::Work(_)))
-            && self.step_fold(row + 1).is_none()
-            && self.worked[turn].is_said())
+    pub(super) fn leads_steps(&self, turn: usize) -> bool {
+        matches!(self.worked[turn], Working::Kept | Working::Open)
+            && matches!(
+                self.timeline.rows().get(self.timeline.turns()[turn] + 1),
+                Some(Row::Work(_))
+            )
     }
 
     /// Whether `turn` has a line that opens its working, or why it failed.

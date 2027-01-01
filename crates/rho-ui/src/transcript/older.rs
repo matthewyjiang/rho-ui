@@ -152,7 +152,9 @@ impl Transcript {
         // The page's last turn finished, and folds now that its prompt is
         // here: not under the user, who reads its working.
         if let (Some(turn), Some((_, _, true))) = (joined_turn, read) {
-            self.worked[turn] = Working::Kept;
+            if !self.lone_summary(turn) || self.steps[self.timeline.turns()[turn] + 1].is_open() {
+                self.worked[turn] = Working::Kept;
+            }
         }
         let counts: Vec<usize> = (0..front)
             .map(|row| self.item_count(row, entries))
