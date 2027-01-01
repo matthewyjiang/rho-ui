@@ -64,7 +64,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
-    Autocapitalize, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths,
+    Autocapitalize, Bounds, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     Keystroke, ParentElement as _, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, TextInputAction, Window,
@@ -188,9 +188,8 @@ pub(crate) struct ComposerState {
     attach_refused: Option<SharedString>,
     /// How many lines of text show before it scrolls.
     rows: usize,
-    /// Where the box's top was last drawn: the room over it is the most the
-    /// completion menu takes.
-    top: Option<Pixels>,
+    /// Last drawn box, for the completion menu and the suggestion above it.
+    bounds: Option<Bounds<Pixels>>,
 }
 
 /// What [`ComposerState::give_back`] put in the composer: not files picked
@@ -394,7 +393,7 @@ impl ComposerState {
             remote,
             attach_refused: None,
             rows: MAX_ROWS,
-            top: None,
+            bounds: None,
         }
     }
 
@@ -409,8 +408,12 @@ impl ComposerState {
 
     /// Takes where the box's `top` was drawn. If that moved under an open
     /// completion menu, draws the menu again to fit the room over it.
-    fn drew_at(&mut self, top: Pixels, cx: &mut Context<'_, Self>) {
-        if self.top.replace(top) == Some(top) {
+    fn drew_at(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<'_, Self>) {
+        if self
+            .bounds
+            .replace(bounds)
+            .is_some_and(|old| old.top() == bounds.top())
+        {
             return;
         }
         if let Some(menu) = &self.menu {
@@ -1897,8 +1900,8 @@ impl Composer {
         let rem = window.rem_size();
         let most = MENU_MOST.to_pixels(rem);
         // A gap over the menu, as under it.
-        let most = state.top.map_or(most, |top| {
-            let room = top - space::SIBLING.to_pixels(rem) * 2.;
+        let most = state.bounds.map_or(most, |bounds| {
+            let room = bounds.top() - space::SIBLING.to_pixels(rem) * 2.;
             most.min(room).max(Pixels::ZERO)
         });
         let rows: Vec<Row> = match &menu.choices {
@@ -2184,7 +2187,7 @@ impl RenderOnce for Composer {
             .on_prepaint({
                 let state = self.state.downgrade();
                 move |bounds, _, cx| {
-                    let _ = state.update(cx, |state, cx| state.drew_at(bounds.top(), cx));
+                    let _ = state.update(cx, |state, cx| state.drew_at(bounds, cx));
                 }
             })
             .children(menu)

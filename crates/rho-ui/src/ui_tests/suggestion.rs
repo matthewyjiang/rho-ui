@@ -1,6 +1,6 @@
 //! The session's suggested next message in the empty composer.
 
-use gpui_kit::{point, MouseButton};
+use gpui_kit::{point, InputEvent as _, MouseButton, ScrollDelta, ScrollEvent};
 
 use super::{history::tap_at, panel_focus::composer_focused, *};
 use crate::{keys::AsPage, window_fit::on_phone::OnPhone};
@@ -61,6 +61,28 @@ fn tab_takes_the_suggestion_once() {
     suggest(&mut ui, LONG);
     assert_eq!(ui.bounds_of("composer").size.height, height);
     shots(&mut ui, "long");
+    for (width, scale) in [(1200., 100), (390., 100), (1200., 150)] {
+        scale_window(&mut ui, scale, (width, 844.));
+        let key = ui.bounds_of(TAKE).center();
+        let text = point(ui.bounds_of("composer").center().x, key.y);
+        for (where_, at) in [("text", text), ("key", key)] {
+            ui.act(|window, cx| window.pointer_move(at, None, cx));
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.settle();
+            shots(&mut ui, &format!("long-{width}-{scale}-{where_}"));
+            assert_eq!(ui.label("suggestion-preview").as_deref(), Some(LONG));
+            let preview = ui.bounds_of("suggestion-preview");
+            let composer = ui.bounds_of("composer");
+            assert!(
+                preview.left() >= composer.left()
+                    && preview.right() <= composer.right()
+                    && preview.bottom() < composer.top(),
+                "{preview:?} above {composer:?}"
+            );
+            assert_eq!(ui.composer_text(), "");
+        }
+    }
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, cx| window.press("tab", cx));
     assert_eq!(ui.composer_text(), LONG);
     shots(&mut ui, "long-taken");
@@ -68,6 +90,42 @@ fn tab_takes_the_suggestion_once() {
     assert!(!composer_focused(&mut ui), "the next Tab moves on");
     assert_eq!(ui.composer_text(), LONG);
     assert_eq!(ui.fake().prompts(id.as_str()), sent, "nothing is sent");
+}
+
+/// Rho allows up to 200 characters. A short window at a large scale can
+/// fit only part of that above the composer.
+#[test]
+fn the_end_of_a_tall_preview_is_in_reach() {
+    let mut ui = Harness::start("suggestion-scroll", Script::default());
+    replied(&mut ui);
+    scale_window(&mut ui, 150, (390., 480.));
+    suggest(&mut ui, &"compare both plans, ".repeat(10));
+    let key = ui.bounds_of(TAKE).center();
+    ui.act(|window, cx| window.pointer_move(key, None, cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.settle();
+    ui.shot("start");
+    let preview = ui.bounds_of("suggestion-preview");
+    assert!(
+        preview.top() >= px(0.) && preview.bottom() < ui.bounds_of("composer").top(),
+        "{preview:?}"
+    );
+    let text = ui.bounds_of("suggestion-words");
+    assert!(text.bottom() > preview.bottom());
+    ui.act(|window, cx| {
+        // Straight up from the key, over the preview's Tab hint.
+        let position = point(key.x, preview.center().y);
+        window.pointer_move(position, None, cx);
+        let scroll = ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), -text.size.height)),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+    });
+    ui.settle();
+    ui.shot("end");
+    assert!(ui.bounds_of("suggestion-words").bottom() <= preview.bottom());
 }
 
 /// The key sits right after the suggestion's last letter, or after the "…"
@@ -169,6 +227,8 @@ fn a_tap_takes_the_suggestion_on_a_phone() {
     ui.wait_until("the session, open to change", |window, _, _| {
         is_usable(window, "config-panel")
     });
+    let id = ui.session().id().clone();
+    let prompts = ui.fake().prompts(id.as_str());
     // Upright, and what the keyboard leaves of one on its side, where the text
     // shares the row of the buttons.
     for (page, size) in [("", (390., 844.)), ("strip-", (667., 149.))] {
@@ -198,6 +258,7 @@ fn a_tap_takes_the_suggestion_on_a_phone() {
             );
             tap_at(&mut ui, point(key.center().x, reach.bottom() - px(1.)));
             assert_eq!(ui.composer_text(), text);
+            assert_eq!(ui.fake().prompts(id.as_str()), prompts);
             assert!(!composer_focused(&mut ui), "the keyboard stays down");
             shots(&mut ui, &format!("{name}-used"));
             ui.focus_composer();
