@@ -2362,6 +2362,60 @@ fn an_uploaded_prompt_shows_the_picked_name() {
     });
 }
 
+/// Right after a reconnect the machine's bots are still being read, and the
+/// composer stays open: a file sent then goes, like a text.
+#[test]
+fn an_upload_right_after_a_reconnect_goes_before_the_roster_is_read() {
+    use rho_mobile_core::{Messaging, UploadPart};
+
+    let machine = Machine1::start(Script {
+        bot: rho_ui_core::fake_daemon::BotMethods::Served,
+        ..Script::default()
+    });
+    machine.fake.enable_named_uploads();
+    let client = Client::new();
+    client.connect(&machine.machine(TOKEN)).unwrap();
+    block_on(async {
+        until_fact("first roster and list", || {
+            client.messaging("devbox", "s1") == Messaging::Direct
+        })
+        .await;
+        client.attach("devbox", "s1").await.unwrap();
+        replaced(&client, "s1").await;
+        client.begin_suspend();
+        client.suspend().await;
+        machine.fake.hold(Answers::BotCalls);
+        client.resume_now();
+        replaced(&client, "s1").await;
+        assert_eq!(client.messaging("devbox", "s1"), Messaging::Unknown);
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"fixture").unwrap();
+        let part = UploadPart::File {
+            path: file.path().to_owned(),
+            name: "notes.pdf".into(),
+        };
+        let sent = client
+            .upload(
+                "devbox",
+                "s1",
+                "report",
+                None,
+                vec![part],
+                None,
+                std::future::pending(),
+                |_| {},
+            )
+            .await;
+        if let Err(rho_mobile_core::UploadError::Refused(reason)) = &sent {
+            panic!("the upload was refused: {reason}");
+        }
+        assert!(sent.is_ok());
+        assert_eq!(client.messaging("devbox", "s1"), Messaging::Unknown);
+        machine.fake.release(Answers::BotCalls);
+    });
+}
+
 /// Lose the reply after Rho accepts the file and steer. Only a kept steer
 /// has a receipt; neither kind is safe to resend to find out.
 #[test]

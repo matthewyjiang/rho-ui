@@ -891,6 +891,10 @@ fn quoted_attachments_and_receipts() {
         send.await.unwrap();
         assert!(client.steer_known("devbox", &chat, &key).await.unwrap());
         assert_eq!(machine.prompts(&chat), 1);
+        // The upload below says that no turn runs.
+        while client.timeline("devbox", &chat).unwrap().state != rho_mobile_core::TurnState::Idle {
+            client.next_event().await;
+        }
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), b"chart").unwrap();
         let part = UploadPart::File {

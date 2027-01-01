@@ -125,7 +125,7 @@ impl Client {
         };
         let (daemon, _write) = link.daemon_for_write(machine).map_err(|_| changed())?;
         let settings = self
-            .session_settings(machine, session)
+            .sending_settings(machine, session)
             .ok_or_else(changed)?;
         if let Some(reply) = reply {
             self.check_reply(machine, session, reply)
@@ -142,7 +142,7 @@ impl Client {
         let check = || {
             if self.machine_pairing(machine) != Some(link.pairing)
                 || !self
-                    .session_settings(machine, session)
+                    .sending_settings(machine, session)
                     .is_some_and(|current| {
                         current.runtime == settings.runtime
                             && current.mode == settings.mode

@@ -298,8 +298,7 @@ fn unavailable() -> ClientError {
 impl Client {
     /// Read after a replay or a composing change. A session observed, not written, has none.
     pub fn session_settings(&self, machine: &str, session: &str) -> Option<SessionSettings> {
-        self.with_settings(machine, session, |_, _, _, _, _, settings| Ok(settings))
-            .ok()
+        self.read_settings(machine, session, Before::Refuse)
     }
 
     /// Apply one available choice. Returns the model to ask about before a handoff;
@@ -328,6 +327,7 @@ impl Client {
         self.with_settings(
             machine,
             session,
+            Before::Refuse,
             |link, events, open, generation, daemon, shown| {
                 let pending = &mut open.settings;
                 pending.next += 1;
@@ -409,6 +409,13 @@ pub enum Messaging {
     Unknown,
 }
 
+/// What to do before the machine said whose session it is.
+#[derive(Clone, Copy)]
+enum Before {
+    Allow,
+    Refuse,
+}
+
 impl super::Machines {
     fn messaging(&self, machine: &str, session: &str) -> Messaging {
         if let Some(crate::bot_chat::Seat::Channel(Some(header))) = self.bots.seat(machine, session)
@@ -436,10 +443,30 @@ impl Client {
         lock(&self.inner.machines).messaging(machine, session)
     }
 
+    /// The settings a message goes out under. Right after a reconnect the
+    /// bots and the list are still being read again, which holds back no
+    /// message: only a session known as a channel's has none.
+    pub(super) fn sending_settings(&self, machine: &str, session: &str) -> Option<SessionSettings> {
+        self.read_settings(machine, session, Before::Allow)
+    }
+
+    fn read_settings(
+        &self,
+        machine: &str,
+        session: &str,
+        before: Before,
+    ) -> Option<SessionSettings> {
+        self.with_settings(machine, session, before, |_, _, _, _, _, settings| {
+            Ok(settings)
+        })
+        .ok()
+    }
+
     fn with_settings<T>(
         &self,
         machine: &str,
         session: &str,
+        before: Before,
         f: impl FnOnce(
             &Arc<MachineLink>,
             &Events,
@@ -451,8 +478,11 @@ impl Client {
     ) -> Result<T, ClientError> {
         let link = self.inner.machine(machine)?;
         let machines = lock(&self.inner.machines);
-        if machines.messaging(machine, session) != Messaging::Direct {
-            return Err(unavailable());
+        match (machines.messaging(machine, session), before) {
+            (Messaging::Direct, _) | (Messaging::Unknown, Before::Allow) => {}
+            (Messaging::Channel(_), _) | (Messaging::Unknown, Before::Refuse) => {
+                return Err(unavailable());
+            }
         }
         let mut state = link.state();
         if state.gone || state.suspend_close_sent || state.detached.contains(session) {
