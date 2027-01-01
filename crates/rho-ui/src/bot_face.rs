@@ -14,6 +14,7 @@ use std::{
 use bot_mascot_core::{
     Animator, AnimatorInput, AvatarState, PreparedAvatar, RenderOptions, StateInput,
 };
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, img, App, Global, IntoElement, ParentElement as _, Pixels, Rems, RenderImage, Rgba,
@@ -244,6 +245,7 @@ struct Pose {
     face: f32,
     /// How much of the dots.
     dots: f32,
+    rim: Option<[u8; 3]>,
     /// Since the dots came, while they show.
     hopped: Duration,
 }
@@ -347,6 +349,7 @@ impl Mascot {
             time,
             face: self.much(BotDoes::Works, now),
             dots,
+            rim: None,
             hopped: if dots > 0. && motion == Motion::Moves {
                 self.age(now)
             } else {
@@ -365,7 +368,11 @@ impl Mascot {
         let (now, motion) = (last_tick(cx), Motion::of(window, cx));
         self.follow(motion, now);
         let drawn = portrait::side(size, window);
-        let pose = self.pose(drawn, motion, now);
+        let mut pose = self.pose(drawn, motion, now);
+        if pose.dots > 0. {
+            let [r, g, b, _] = bytes(cx.theme().background.into());
+            pose.rim = rho_ui_core::contrast::edge(pose.of.look().body, [r, g, b]);
+        }
         let rests = self.much(BotDoes::Rests, now);
         let margin = size.0 * (real(pose.margin()) / real(pose.side));
         let moving = match (self.face, motion) {
@@ -541,6 +548,9 @@ impl Pose {
     /// draws itself to whole pixels, and a hop is only a few high.
     fn paint_dots(&self, pixels: &mut image::RgbaImage, color: Rgba) {
         let side = real(self.side);
+        let rim = self
+            .rim
+            .map(|[r, g, b]| gpui_kit::rgb(u32::from_be_bytes([0, r, g, b])));
         let radius = side * 0.1 * (0.6 + 0.4 * self.dots);
         for (dot, at) in [-0.3, 0., 0.3].into_iter().zip([0., 1., 2.]) {
             let at = self.hopped.as_secs_f32() - at * APART;
@@ -559,6 +569,14 @@ impl Pose {
                 if over <= 0. {
                     continue;
                 }
+                // The outer coverage is unchanged. One pixel in, only the
+                // original body color contributes to the dot.
+                let color = rim.map_or(color, |rim| {
+                    rim.blend(Rgba {
+                        a: (edge - 1.).clamp(0., 1.),
+                        ..color
+                    })
+                });
                 let [blue, green, red, alpha] = dest.0.map(|part| f32::from(part) / 255.);
                 let under = alpha * (1. - over);
                 let mix = |new, old| (new * over + old * under) / (over + under);
@@ -583,6 +601,7 @@ fn working(of: BotFace, ticks: u32, side: u32) -> Pose {
         time: Some(TICK * ticks),
         face: 1.,
         dots: 0.,
+        rim: None,
         hopped: ROUND,
     }
 }
