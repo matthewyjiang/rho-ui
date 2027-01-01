@@ -376,8 +376,9 @@ pub struct Row {
     /// view last said, else as the daemon's list did. None for a session
     /// known only from the daemon's jobs, which don't say.
     pub added: Vec<usize>,
-    /// Last activity in Unix seconds; 0 when unknown.
-    pub updated: i64,
+    /// Last activity in Unix seconds; `None` when unknown, as for a bot
+    /// nobody has talked to.
+    pub updated: Option<i64>,
     /// What it is doing.
     pub activity: Activity,
     /// How the user marked it: as its daemon listed or last said, or as
@@ -500,6 +501,12 @@ pub struct Parent {
     pub child: Child,
 }
 
+/// When a daemon says something last changed, in Unix seconds: it says 0
+/// when it doesn't know.
+fn known(updated: i64) -> Option<i64> {
+    (updated != 0).then_some(updated)
+}
+
 impl Row {
     /// The row of a session only its `job` lists, under `parent`: idle
     /// until [`SessionList::set_jobs`] reads its activity.
@@ -511,7 +518,7 @@ impl Row {
             title: job.title,
             cwd: job.cwd,
             workspace: job.workspace,
-            updated: job.updated,
+            updated: known(job.updated),
             parent,
             kind: job.kind.unwrap_or(Kind::Session),
             runtime: job.runtime,
@@ -535,7 +542,7 @@ impl Row {
             cwd: PathBuf::new(),
             workspace: 0,
             added: Vec::new(),
-            updated: 0,
+            updated: None,
             activity: Activity::Idle,
             mark: None,
             place: None,
@@ -564,7 +571,7 @@ impl Row {
     /// have dated that end already, by a clock ahead of this one: the later
     /// date stands, or the row would drop until the next list.
     fn turn_ended(&mut self, now: i64) {
-        self.updated = self.updated.max(now);
+        self.updated = self.updated.max(Some(now));
     }
 
     /// Whether a saved list may have it: never a subagent's, nor a bot's in
@@ -1117,7 +1124,7 @@ impl SessionList {
                 added: open
                     .and_then(|open| open.added.clone())
                     .unwrap_or(session.added),
-                updated: session.updated,
+                updated: known(session.updated),
                 mark: session.mark,
                 place: session.place,
                 saved: true,
@@ -1252,7 +1259,7 @@ impl SessionList {
                 cwd: live.cwd,
                 workspace,
                 added: added.unwrap_or_default(),
-                updated: now,
+                updated: Some(now),
                 activity,
                 ..Row::bare(live.id, element_id)
             };

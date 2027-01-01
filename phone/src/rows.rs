@@ -47,7 +47,7 @@ impl Shown {
                 status: None,
                 wakes: None,
                 finished: false,
-                updated: 0,
+                updated: None,
                 moves: Vec::new(),
                 ..row.clone()
             }),
@@ -713,7 +713,7 @@ pub(crate) enum StatusPlace {
 
 pub(crate) fn status(
     mark: Option<&Mark>,
-    updated: i64,
+    updated: Option<i64>,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement {
     state(mark, updated, now, StatusPlace::Standard)
@@ -721,7 +721,7 @@ pub(crate) fn status(
 
 fn home_status(
     mark: Option<&Mark>,
-    updated: i64,
+    updated: Option<i64>,
     now: Signal<std::time::SystemTime>,
 ) -> impl IntoElement + use<> {
     state(mark, updated, now, StatusPlace::Home)
@@ -733,13 +733,16 @@ pub(crate) fn visible_mark(mark: Option<&Mark>) -> Option<&Mark> {
 
 pub(crate) fn state(
     mark: Option<&Mark>,
-    updated: i64,
+    updated: Option<i64>,
     now: Signal<std::time::SystemTime>,
     place: StatusPlace,
 ) -> impl IntoElement + use<> {
     if let Some(mark) = visible_mark(mark) {
         return mark_view(mark.kind, mark.word.clone(), place).into_element();
     }
+    let Some(updated) = updated else {
+        return view().into_element();
+    };
     let time = text(move || age(updated, now.get()))
         .text_size(SMALL)
         .text_color(quiet);

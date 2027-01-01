@@ -366,7 +366,7 @@ fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Ro
     Row {
         cwd: remote.cwd.clone(),
         workspace: remote.workspace,
-        updated: remote.updated,
+        updated: super::known(remote.updated),
         ..Row::bare(id, element_id)
     }
 }

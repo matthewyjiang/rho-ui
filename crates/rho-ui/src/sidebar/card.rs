@@ -327,8 +327,8 @@ impl SidebarView {
             ran.map_or_else(|| word.to_owned(), |ran| format!("{word} {ran}"))
         };
         let ago = |word: &str| match row.updated {
-            0 => word.to_owned(),
-            updated => format!("{word} {}", time::ago(clock.now - updated)),
+            None => word.to_owned(),
+            Some(updated) => format!("{word} {}", time::ago(clock.now - updated)),
         };
         let status = if row.is_started() {
             row.status_for_starter()

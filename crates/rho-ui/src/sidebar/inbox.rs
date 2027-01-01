@@ -444,7 +444,7 @@ impl SidebarView {
 fn headline_words(headline: Headline, row: &Row, clock: Clock) -> Option<SharedString> {
     match headline.word() {
         Some(word) => Some(word.into()),
-        None => (row.updated > 0).then(|| time::relative_age(clock.now - row.updated).into()),
+        None => (row.updated).map(|updated| time::relative_age(clock.now - updated).into()),
     }
 }
 

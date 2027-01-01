@@ -285,6 +285,7 @@ mod tests {
         let mut list = list(None);
         assert_eq!(shown(&list), ["helper", "a"]);
         assert_eq!(list.rows().filter(|row| row.bot.is_some()).count(), 0);
+        assert_eq!(list.row_at_first().updated, None, "nothing dates it yet");
         let seat = list.row_at_first().opens_through_bot();
         assert_eq!(
             seat,

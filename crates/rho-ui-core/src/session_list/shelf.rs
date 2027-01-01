@@ -37,8 +37,9 @@ pub enum Shelf {
 }
 
 /// Where a session with `mark` shows, given its last activity and the
-/// current time, all in Unix seconds.
-pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
+/// current time, all in Unix seconds. One whose activity is unknown counts
+/// as long quiet.
+pub fn shelf(mark: Option<SessionMark>, updated: Option<i64>, now: i64) -> Shelf {
     // When the session last mattered: its last activity, or the later
     // time the user's mark put it back.
     let touched = match mark {
@@ -46,11 +47,11 @@ pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
         Some(SessionMark::Snoozed { until }) if now < secs(until) => return Shelf::Snoozed,
         _ if marked_done(mark, updated) => return Shelf::Settled,
         Some(SessionMark::Snoozed { until: at } | SessionMark::Kept { at }) => {
-            updated.max(secs(at))
+            updated.max(Some(secs(at)))
         }
         Some(SessionMark::Done { .. }) | None => updated,
     };
-    if now.saturating_sub(touched) > QUIET_AFTER {
+    if touched.is_none_or(|touched| now.saturating_sub(touched) > QUIET_AFTER) {
         Shelf::Settled
     } else {
         Shelf::Active
@@ -59,8 +60,8 @@ pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
 
 /// Whether `mark` says the session is Done, rho's mark or the user's,
 /// with no activity since, given its last activity `updated`.
-pub fn marked_done(mark: Option<SessionMark>, updated: i64) -> bool {
-    matches!(mark, Some(SessionMark::Done { at }) if updated <= secs(at))
+pub fn marked_done(mark: Option<SessionMark>, updated: Option<i64>) -> bool {
+    matches!(mark, Some(SessionMark::Done { at }) if updated <= Some(secs(at)))
 }
 
 /// When a snoozed session wakes, or woke, in Unix seconds.
@@ -164,7 +165,7 @@ mod tests {
             ("pinned", pinned, 0, 1000 * DAY, Shelf::Active),
         ];
         for (why, mark, updated, now, expected) in cases {
-            assert_eq!(shelf(mark, updated, now), expected, "{why}");
+            assert_eq!(shelf(mark, Some(updated), now), expected, "{why}");
         }
     }
 }
