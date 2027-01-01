@@ -394,7 +394,6 @@ fn a_search_finds_the_skills_page() {
         ui.act(|window, cx| window.input(words, cx));
         ui.settle();
         // Panics when the page isn't listed.
-        open_settings_page(&mut ui, "Agents");
-        click_label(&mut ui, "Skills");
+        open_settings_page(&mut ui, "Skills");
     }
 }

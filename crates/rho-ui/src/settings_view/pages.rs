@@ -278,6 +278,7 @@ impl SettingsView {
                     .child(app)
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .px_2()
                             .mt_3()
                             .mb_1()

@@ -14,7 +14,7 @@ use crate::{
     themes::{self, custom::Problem, ServerFolder, ServerThemes, Themes},
     ui_tests::{
         configured::{scroll_page, End},
-        is_visible, open_settings, Harness, WAIT,
+        is_visible, open_settings, open_settings_page, Harness, WAIT,
     },
 };
 
@@ -96,6 +96,7 @@ fn custom_themes_read_and_reload() {
     let watched = folder.clone();
     ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
+    open_settings_page(&mut ui, "Appearance");
     scroll_page(&mut ui, End::Bottom);
     ui.wait_until("the empty state", |window, _, _| {
         is_visible(window, "no-custom-themes")
@@ -201,6 +202,7 @@ fn a_themes_folder_made_again_is_watched() {
     let watched = folder.clone();
     ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
+    open_settings_page(&mut ui, "Appearance");
     theme_file(&folder, "moss.json", MOSS);
     ui.poll(WAIT, "Moss", |ui| offers(ui, "Moss"), Harness::labels_seen);
 
@@ -265,6 +267,7 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
     let watched = folder.clone();
     ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
+    open_settings_page(&mut ui, "Appearance");
     scroll_page(&mut ui, End::Bottom);
     let open = |ui: &mut Harness| {
         ui.click("import-theme");
@@ -338,6 +341,7 @@ fn a_page_adds_a_pasted_theme_through_its_server() {
     let sent: Rc<RefCell<Vec<String>>> = Rc::default();
     ui.cx.update(|cx| cx.set_global(ServerThemes(None)));
     open_settings(&mut ui);
+    open_settings_page(&mut ui, "Appearance");
     scroll_page(&mut ui, End::Bottom);
     ui.act(|window, _| assert!(!is_visible(window, "import-theme")));
     ui.shot("old-server");

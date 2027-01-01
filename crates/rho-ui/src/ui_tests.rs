@@ -6061,7 +6061,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     assert_eq!(ui.fake().hellos(), hellos, "nothing connected by itself");
     assert_eq!(ui.fake().restarts(), 0, "nor restarted it");
 
-    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("close");
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the sidebar's Start", |window, _, _| {
         is_visible(window, "start-daemon-local")

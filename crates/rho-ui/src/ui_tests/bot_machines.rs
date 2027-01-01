@@ -74,9 +74,6 @@ pub(super) fn open_bots(
     };
     let mut ui = Harness::open_on(name, local.target(), None, machines, state);
     open_settings(&mut ui);
-    ui.wait_until("the page", |window, _, _| {
-        !window.find_all_by_label("Bot").is_empty()
-    });
     open_settings_page(&mut ui, "Bots");
     ui
 }

@@ -606,7 +606,8 @@ fn the_servers_restart_waits_for_text_that_is_no_message() {
     page.tells(Holds::default());
 
     open_settings(&mut page.ui);
-    open_settings_page(&mut page.ui, "Prompts");
+    open_settings_page(&mut page.ui, "Agents");
+    click_label(&mut page.ui, "Prompts");
     let file = "instructions-file-text";
     open_file(&mut page.ui, "instructions/open", "instructions-file");
     retype(&mut page.ui, file, "be brief");

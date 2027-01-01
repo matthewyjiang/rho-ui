@@ -120,8 +120,9 @@ const MIN_HEIGHT_REMS: f32 = 24.;
 /// The widest dialog, 1024 px at 100%: wider only spreads each label further
 /// from its control.
 const MAX_WIDTH_REMS: f32 = 64.;
-/// Room for “On this machine” and the machine name with its icon and caret.
-const PAGES_REMS: f32 = 14.;
+/// Preserve the width of the machine graph and its single-row toolbar
+/// at the smallest desktop window. The picker wraps under its caption.
+const PAGES_REMS: f32 = 12.;
 /// The border Kit's dialog draws inside its width, on each side.
 #[expect(
     clippy::disallowed_methods,
@@ -188,6 +189,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         }
         view
     });
+    let tapped = crate::keys::raises_keyboard(window, cx);
     let shown = view.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
@@ -199,7 +201,13 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
             .p_0();
         holding(dialog, move || view.clone())
     });
-    shown.update(cx, |view, cx| view.focus_view(window, cx));
+    shown.update(cx, |view, cx| {
+        if tapped {
+            view.focus_no_field(window, cx);
+        } else {
+            view.focus_view(window, cx);
+        }
+    });
     if let Start::AddForge(asked) = start {
         shown.update(cx, |view, cx| view.add_forge(&asked.host, window, cx));
     }
