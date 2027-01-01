@@ -227,6 +227,17 @@ impl McpServerDraft {
         self
     }
 
+    /// Keys this form introduces, not ones the server was already using.
+    pub fn new_keys(&self) -> impl Iterator<Item = &DraftValue> {
+        let known = self
+            .origin()
+            .map_or_default(|entry| stored_names(&entry.value));
+        self.values.iter().filter(move |value| {
+            matches!(value.source, DraftSource::Secret(_))
+                && !known.iter().any(|name| name == value.name.trim())
+        })
+    }
+
     /// What it lacks, `taken` saying whether another server has a name.
     pub fn problems(&self, taken: impl Fn(&str) -> bool) -> Vec<DraftProblem> {
         let identity = self.identity.trim();

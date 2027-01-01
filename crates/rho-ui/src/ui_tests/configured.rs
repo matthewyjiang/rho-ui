@@ -463,27 +463,88 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
     drop(remote);
 }
 
+fn paste_linear(ui: &mut Harness, value: &str) {
+    ui.click("mcp-paste-open");
+    ui.wait_until("the Paste dialog", |window, _, _| {
+        is_visible(window, "mcp-paste-text")
+    });
+    let pasted = serde_json::json!({"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp", "headers": {"Authorization": value}}}}).to_string();
+    ui.act(|window, cx| window.input(&pasted, cx));
+    ui.wait_until("Review server…", |window, _, _| {
+        window.find("mcp-paste-continue").disabled() != Some(true)
+    });
+    shot_dialog(ui, "Review server…", "mcp-paste");
+    ui.click("mcp-paste-continue");
+    wait_gone(ui, "mcp-paste");
+    ui.wait_until("Add server, filled in", |window, _, _| {
+        is_visible(window, "mcp-url")
+    });
+    shot_dialog(ui, "Add server", "mcp-add-pasted");
+}
+
+/// An unlisted key isn't sent to a new server, deleted or replaced without
+/// consent. Cancelling keeps the draft, including the typed replacement.
+#[test]
+fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
+    let mut ui = open_with_s1("configured-mcp-stored", Script::default());
+    ui.fake()
+        .store_secret("linear", "Authorization", Some("previous"));
+    paste_linear(&mut ui, "<YOUR_TOKEN>");
+    ui.click("mcp-test");
+    ui.wait_until("the blank key blocks the test", |window, _, _| {
+        is_visible(window, "mcp-value-stored-0")
+    });
+    assert_eq!(ui.fake().probes(), vec![]);
+    retype(&mut ui, "mcp-name", "another");
+    retype(&mut ui, "mcp-name", "linear");
+    ui.wait_until("the warning clears on edit", |window, _, _| {
+        window.try_find("mcp-value-stored-0").is_none()
+    });
+    ui.click("mcp-save");
+    ui.wait_until("the blank key blocks the save", |window, _, _| {
+        is_visible(window, "mcp-value-stored-0")
+    });
+    ui.shot("blank");
+    retype(&mut ui, "mcp-value-value-0", "replacement");
+    ui.fake().hold(Answers::McpKeyChecks);
+    ui.click("mcp-save");
+    ui.wait_for_daemon("checking stored keys", |fake| {
+        fake.waiting(Answers::McpKeyChecks) == 1
+    });
+    ui.wait_until("Save holds the fields during the check", |window, _, _| {
+        ["mcp-value-add", "mcp-value-remove-0", "mcp-test"]
+            .iter()
+            .all(|&id| window.find(id).disabled() == Some(true))
+    });
+    ui.fake().release(Answers::McpKeyChecks);
+    shot_dialog(&mut ui, "Replace and save", "after-wide");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("after-narrow");
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_gone(&mut ui, "confirm-ok");
+    assert!(ui.fake().mcp_server("linear").is_none());
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "previous"));
+    ui.click("mcp-save");
+    ui.wait_until("confirmation again", |window, _, _| {
+        is_visible(window, "confirm-ok")
+    });
+    ui.click("confirm-ok");
+    wait_gone(&mut ui, "mcp-form");
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "replacement"));
+}
+
 /// Paste config fills Add server… in, and its save names the header in
 /// `headers_from_secret` and stores its value, never in the file.
 #[test]
 fn a_pasted_server_is_saved_with_its_values_in_the_store() {
     let mut ui = open_with_s1("configured-mcp-add", Script::default());
-    ui.click("mcp-paste-open");
-    ui.wait_until("the Paste dialog", |window, _, _| {
-        is_visible(window, "mcp-paste-text")
-    });
-    let pasted = r#"{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer lin_api"}}}}"#;
-    ui.act(|window, cx| window.input(pasted, cx));
-    ui.wait_until("Review server…", |window, _, _| {
-        window.find("mcp-paste-continue").disabled() != Some(true)
-    });
-    shot_dialog(&mut ui, "Review server…", "mcp-paste");
-    ui.click("mcp-paste-continue");
-    wait_gone(&mut ui, "mcp-paste");
-    ui.wait_until("Add server, filled in", |window, _, _| {
-        is_visible(window, "mcp-url")
-    });
-    shot_dialog(&mut ui, "Add server", "mcp-add-pasted");
+    paste_linear(&mut ui, "Bearer lin_api");
     ui.click("mcp-save");
     wait_gone(&mut ui, "mcp-form");
     ui.wait_until("linear's row", |window, _, _| {
@@ -496,10 +557,10 @@ fn a_pasted_server_is_saved_with_its_values_in_the_store() {
         serde_json::json!(["Authorization"])
     );
     assert!(literals.is_empty(), "no value in config.toml");
-    assert_eq!(
-        ui.fake().asked_secret("linear", "Authorization").as_deref(),
-        Some("Bearer lin_api")
-    );
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "Bearer lin_api"));
 }
 
 /// Add key, on a server a session found waiting for a key, opens Edit…

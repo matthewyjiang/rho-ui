@@ -8,7 +8,7 @@ use rho_protocol::{
 };
 
 use super::{Daemon, DaemonError};
-use crate::mcp_draft::{DraftProblem, McpServerDraft};
+use crate::mcp_draft::{DraftProblem, DraftSource, McpServerDraft};
 
 /// Why a test didn't run.
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +19,9 @@ pub enum McpProbeError {
     /// The draft lacks something it needs to start; the form says what.
     #[error("the server lacks something: {0:?}")]
     Draft(Vec<DraftProblem>),
+    /// The draft would use stored keys its original entry never named.
+    #[error("enter a value for each unexpected stored key")]
+    StoredKeys(Vec<String>),
     /// The daemon refused it, or the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
@@ -49,10 +52,21 @@ impl Daemon {
                 .map(|it| it.identity)
                 .collect(),
         };
-        let draft = draft
+        let probe = draft
             .probe(|name| taken.iter().any(|it| it == name))
             .map_err(McpProbeError::Draft)?;
-        self.probe_mcp(McpProbeServer::Draft(draft)).await
+        if let Some(server) = &probe.identity {
+            let blank = draft
+                .new_keys()
+                .filter(|value| matches!(value.source, DraftSource::Secret(None)))
+                .map(|value| value.name.trim().to_owned())
+                .collect();
+            let stored = self.stored_mcp_keys(server, blank).await?;
+            if !stored.is_empty() {
+                return Err(McpProbeError::StoredKeys(stored));
+            }
+        }
+        self.probe_mcp(McpProbeServer::Draft(probe)).await
     }
 
     /// Starts server `identity` of `config.toml` as saved, with its stored

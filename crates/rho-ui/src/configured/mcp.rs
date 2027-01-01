@@ -90,22 +90,13 @@ impl Configured {
         entry.mcp_changes.state(identity, entry.latest())
     }
 
-    /// Tests `draft` on `machine` as it would be saved (`rho/mcp/probe`).
-    /// A test changes nothing, so it waits for no change and holds none
-    /// back. `None` once the machine is gone.
-    pub(crate) fn probe_mcp_draft(
-        &self,
-        machine: &MachineId,
-        draft: McpServerDraft,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Result<McpProbeOutcome, McpProbeError>>> {
-        let daemon = self.entry(machine)?.daemon.clone();
-        Some(cx.spawn(async move |_, _| daemon.probe_mcp_draft(&draft).await))
+    /// The connection the server form checks keys and tests its draft on.
+    pub(crate) fn mcp_daemon(&self, machine: &MachineId) -> Option<&Daemon> {
+        Some(&self.entry(machine)?.daemon)
     }
 
-    /// Tests server `identity` of `machine`'s `config.toml` as saved, as
-    /// [`Self::probe_mcp_draft`] tests a draft, marked as testing until it
-    /// answers ([`Self::mcp_testing`]). `None` once the machine is gone.
+    /// Tests server `identity` of `machine`'s `config.toml` as saved,
+    /// marked as testing until it answers.
     pub(crate) fn probe_mcp_server(
         &mut self,
         machine: &MachineId,

@@ -52,6 +52,34 @@ impl Daemon {
             .await?)
     }
 
+    /// Which of `names` already have values, even for a server missing from
+    /// the current config. Older Rho versions save without this check.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store or connection error rather than assuming a name is free.
+    pub async fn stored_mcp_keys(
+        &self,
+        server: &str,
+        names: Vec<String>,
+    ) -> Result<Vec<String>, DaemonError> {
+        let mut stored = Vec::new();
+        for name in names {
+            let params = rho_protocol::McpSecretStatusParams::new(server, name);
+            match self
+                .client
+                .request::<methods::McpSecretStatus>(&params)
+                .await
+            {
+                Ok(answer) if answer.stored => stored.push(params.name),
+                Ok(_) => {}
+                Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(stored)
+    }
+
     /// Stores `value` as the secret `name` that MCP server `server` reads,
     /// in the daemon's credential store, replacing any. The server reads it
     /// when it next starts, as a reload ([`Self::reload_mcp_servers`])

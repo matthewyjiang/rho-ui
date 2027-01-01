@@ -87,7 +87,7 @@ impl ServerForm {
 
     /// The name, and how it runs.
     fn head(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> [Field; 2] {
-        let saving = self.saves.is_busy();
+        let saving = self.busy();
         let editing = self.save == McpSave::Edit;
         let mut name = field().label("Name").child(
             Input::new(&self.name)
@@ -113,7 +113,7 @@ impl ServerForm {
 
     /// The command and its folder, or the URL.
     fn reach(&self, lines: &Lines<Spot>) -> Vec<Field> {
-        let saving = self.saves.is_busy();
+        let saving = self.busy();
         match self.runs {
             McpRuns::Command => {
                 let mut command = field()
@@ -141,14 +141,14 @@ impl ServerForm {
             McpRuns::Command => ("variable", "Environment"),
             McpRuns::Url => ("header", "Headers"),
         };
-        let rows = self.rows().render(noun, &self.saves, cx);
+        let rows = self.rows().render(noun, self, cx);
         let values = field().label(label).items_start().child(rows);
         lined(values, lines.at(Spot::Values), "mcp-values-line")
     }
 
     /// Test connection, Cancel and Save.
     fn footer(&self, cx: &mut Context<'_, Self>) -> DialogFooter {
-        let saving = self.saves.is_busy();
+        let saving = self.busy();
         let (cancel, submit, test) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),

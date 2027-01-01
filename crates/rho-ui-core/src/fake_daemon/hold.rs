@@ -57,6 +57,8 @@ pub enum Answers {
     /// `rho/mcp/probe`, answered once released, as a slow server's start
     /// is.
     McpProbes,
+    /// `rho/mcp/secret/status`, while a credential store takes time to answer.
+    McpKeyChecks,
     /// `rho/session/tool_output`, answered once released, as a big item
     /// comes late over a slow link.
     ToolOutputs,
