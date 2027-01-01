@@ -7,8 +7,8 @@ use super::{
 use crate::{
     controls::page_width,
     design::{
-        BODY, CONTENT_WIDTH, GROUP, Icon, PART, ROW, SIBLING, SMALL, added, chat_fill, icon, ink,
-        link, link_on, on_primary, quiet,
+        BODY, BODY_LINE, CONTENT_WIDTH, GROUP, Icon, PART, ROW, SIBLING, SMALL, SMALL_LINE, added,
+        chat_fill, icon, ink, link, link_on, on_primary, quiet,
     },
     transcript::{allowed_link, filled_markdown, filled_parts, markdown_view, still},
 };
@@ -144,7 +144,7 @@ pub(super) fn draw(live: &Live, node: &SurfaceNode, place: Place<'_>) -> AnyElem
             let which = glyph(name.as_deref());
             // As high as a line, so that it is level with words beside it.
             view()
-                .h(|| px(22.) * font_scale())
+                .h(|| BODY_LINE * font_scale())
                 .justify_center()
                 .child(icon(which, 18.0, move || {
                     if which == Icon::Check {
@@ -179,7 +179,7 @@ pub(super) fn draw(live: &Live, node: &SurfaceNode, place: Place<'_>) -> AnyElem
                     text(name.clone())
                         .text_color(move || if filled { link_on(chat_fill()) } else { link() })
                         .text_size(BODY)
-                        .line_height(px(22.))
+                        .line_height(BODY_LINE)
                         .underline(),
                 )
                 .into_element()
@@ -256,7 +256,7 @@ fn space(previous: &SurfaceNode, next: &SurfaceNode, place: Place<'_>) -> Points
 
 /// Whether `node` is as wide as its column, however that aligns the others.
 fn stretches(node: &SurfaceNode) -> bool {
-    actions(node)
+    matches!(node, SurfaceNode::Row { .. }) && actions(node)
         || matches!(
             node,
             SurfaceNode::Card { .. }
@@ -290,7 +290,7 @@ fn words(live: &Live, text: &str, caption: bool, title: bool, ground: Ground) ->
     .selectable(true)
     .gap(SIBLING)
     .text_size(if caption { SMALL } else { BODY })
-    .line_height(px(if caption { 20. } else { 22. }))
+    .line_height(if caption { SMALL_LINE } else { BODY_LINE })
     .when(title, |body| body.font_weight(FontWeight::SEMIBOLD))
     .text_color(move || if caption { quiet() } else { ink() })
     .into_element()
@@ -407,7 +407,7 @@ fn aligned(group: View, align: Align) -> View {
 fn note(label: String) -> Text {
     text(label)
         .text_size(SMALL)
-        .line_height(px(20.))
+        .line_height(SMALL_LINE)
         .text_color(quiet)
 }
 
@@ -469,7 +469,7 @@ fn action_button(
     let word = move |label: String| {
         text(label)
             .text_size(BODY)
-            .line_height(px(22.))
+            .line_height(BODY_LINE)
             .font_weight(weight)
             .text_color(color)
             .text_center()

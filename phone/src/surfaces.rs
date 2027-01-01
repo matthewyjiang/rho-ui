@@ -8,7 +8,9 @@ mod tree;
 
 use crate::{
     composer::DOUBLE_TAP,
-    design::{BODY, GROUP, Icon, SMALL, chat_fill, icon, ink, on_primary, quiet},
+    design::{
+        BODY, BODY_LINE, GROUP, Icon, SMALL, SMALL_LINE, chat_fill, icon, ink, on_primary, quiet,
+    },
     session::Open,
 };
 use nsh_base::{button, text_view::Parser, theme};
@@ -353,7 +355,7 @@ fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> imp
             text(title)
                 .flex_1()
                 .text_size(BODY)
-                .line_height(px(22.))
+                .line_height(BODY_LINE)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink)
                 .number_of_lines(1),
@@ -372,7 +374,7 @@ fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> imp
                 .child(
                     text(action)
                         .text_size(SMALL)
-                        .line_height(px(20.))
+                        .line_height(SMALL_LINE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(on_primary),
                 ),
@@ -385,7 +387,7 @@ fn ended(glyph: Icon, name: Option<String>, status: &'static str) -> impl IntoEl
     let words = |words: String| {
         text(words)
             .text_size(SMALL)
-            .line_height(px(20.))
+            .line_height(SMALL_LINE)
             .text_color(quiet)
             .number_of_lines(1)
     };

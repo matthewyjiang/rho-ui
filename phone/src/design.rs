@@ -32,10 +32,12 @@ pub(crate) const BLOCK: Points = px(24.0);
 pub(crate) const ICON_COLUMN: Points = px(24.0);
 /// The session column's greatest width, rho-ui's `CONTENT_WIDTH`.
 pub(crate) const CONTENT_WIDTH: Points = px(768.0);
-/// Reply text, rho-ui's 1 rem.
+/// Text and its line.
 pub(crate) const BODY: Points = px(16.0);
+pub(crate) const BODY_LINE: Points = px(22.0);
 /// Bubbles and work lines, rho-ui's `text_sm`.
 pub(crate) const SMALL: Points = px(14.0);
+pub(crate) const SMALL_LINE: Points = px(20.0);
 /// Commands and facts, rho-ui's `text_xs`.
 pub(crate) const XSMALL: Points = px(12.0);
 
