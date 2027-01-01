@@ -46,7 +46,7 @@ impl Permission {
             label,
             value: permissions(now),
             before: before
-                .filter(|old| !old.is_empty() && *old != now)
+                .filter(|old| *old != now)
                 .map(|old| format!("was {}", permissions(old))),
         }
     }
