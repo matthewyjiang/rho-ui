@@ -76,8 +76,8 @@ impl SessionView {
                 let withdrawable = self.holds() || self.joins_unasked();
                 (&message.prompt, why.into(), withdrawable)
             }
-            Outgoing::Sent(prompt) if connecting => (&**prompt, CONFIRMS.into(), false),
-            Outgoing::Sent(_) => return None,
+            Outgoing::Sent(prompt, _) if connecting => (&**prompt, CONFIRMS.into(), false),
+            Outgoing::Sent(..) => return None,
             Outgoing::Fork(prompt) => (&**prompt, "Sends once the side chat opens".into(), false),
             Outgoing::Upload(upload) => {
                 let (prompt, why) = self.uploading(upload, cx)?;
@@ -126,7 +126,7 @@ impl SessionView {
             SendRefusal::NeedsConnection => {
                 matches!(self.link, Link::Reconnecting | Link::Waiting(_))
             }
-            SendRefusal::Unanswered => matches!(self.outgoing, Some(Outgoing::Sent(_))),
+            SendRefusal::Unanswered => matches!(self.outgoing, Some(Outgoing::Sent(..))),
             SendRefusal::MidTurn(_) => self.is_busy(),
         };
         (holds && self.composer.read(cx).can_send(cx)).then(|| why.text())

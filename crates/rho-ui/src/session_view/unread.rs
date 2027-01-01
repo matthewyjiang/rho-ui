@@ -3,10 +3,7 @@
 //! go, each from the moment it is sent until its entry comes, whoever holds
 //! it meanwhile.
 
-use std::{
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use rho_ui_core::{During, Entry, Origin, Prompt, QueuedMessage, SteerId, TurnId, UserMessage};
@@ -28,9 +25,12 @@ pub(super) struct UnreadMessages {
     backs: Vec<Back>,
     /// The newest message of the conversation then, by its ID.
     newest: Option<String>,
-    /// The outgoing message, once rho's queue listed one with all it says,
-    /// though rho has yet to answer.
-    kept_by_rho: Weak<Prompt>,
+}
+
+/// Has the queue confirmed this send before its prompt answer arrived?
+pub(super) enum Receipt {
+    Pending,
+    Verified,
 }
 
 struct Early {
@@ -249,7 +249,7 @@ impl SessionView {
             Some(Outgoing::Waiting(message)) => {
                 message.tried && self.has_message(&message.prompt, message.after.as_deref())
             }
-            Some(Outgoing::Sent(sent)) => {
+            Some(Outgoing::Sent(sent, _)) => {
                 let mut early = self.unread.early.iter();
                 !early.any(|early| Rc::ptr_eq(&early.prompt, sent))
             }
@@ -261,20 +261,24 @@ impl SessionView {
     #[cfg(test)]
     pub(crate) fn sent_prompt(&self) -> Option<std::rc::Weak<Prompt>> {
         match &self.outgoing {
-            Some(Outgoing::Sent(prompt)) => Some(Rc::downgrade(prompt)),
+            Some(Outgoing::Sent(prompt, _)) => Some(Rc::downgrade(prompt)),
             _ => None,
         }
     }
 
     /// Whether `prompt` went as the outgoing message, unanswered yet.
-    fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
-        matches!(&self.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, prompt))
+    pub(super) fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
+        matches!(&self.outgoing, Some(Outgoing::Sent(sent, _)) if Rc::ptr_eq(sent, prompt))
     }
 
-    /// Whether rho has `prompt`, the outgoing message, though its answer is
-    /// yet to come.
-    pub(super) fn is_kept_by_rho(&self, prompt: &Rc<Prompt>) -> bool {
-        std::ptr::eq(self.unread.kept_by_rho.as_ptr(), Rc::as_ptr(prompt))
+    fn confirm_queued(&mut self, sent: &Rc<Prompt>, cx: &mut Context<'_, Self>) {
+        let Some(Outgoing::Sent(current, receipt)) = &mut self.outgoing else {
+            return;
+        };
+        if Rc::ptr_eq(current, sent) {
+            *receipt = Receipt::Verified;
+            cx.notify();
+        }
     }
 
     /// The message that waits as `turn`, if it is here whole.
@@ -410,8 +414,7 @@ impl SessionView {
             let turn = listed.turn;
             let _ = this.update(cx, |this, cx| {
                 if let Some(sent) = sent.filter(|sent| **sent == prompt) {
-                    this.unread.kept_by_rho = Rc::downgrade(&sent);
-                    cx.notify();
+                    this.confirm_queued(&sent, cx);
                 }
                 let queued = this.unread.queued.get_mut(&turn);
                 // Rho's answer to one sent here may have named it first.
@@ -540,7 +543,7 @@ impl SessionView {
 
     fn held_for(&self) -> &'static str {
         match self.outgoing {
-            Some(Outgoing::Sent(_) | Outgoing::Waiting(_)) => "Sends after the last message",
+            Some(Outgoing::Sent(..) | Outgoing::Waiting(_)) => "Sends after the last message",
             _ => WHEN_DONE,
         }
     }
