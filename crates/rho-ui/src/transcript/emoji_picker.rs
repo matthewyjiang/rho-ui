@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{design::touch_size, emoji, menus::fit_popover, window_fit::popup_room};
 
-use rho_ui_core::chat::QUICK;
+const QUICK: [&str; 5] = ["👍", "👀", "❤️", "😂", "🎉"];
 
 struct Picker {
     trigger: Bounds<Pixels>,
