@@ -386,6 +386,11 @@ fn a_program_cut_short_takes_its_children_with_it() {
 /// A repository is known again by whichever URL.
 #[test]
 fn one_repository_has_many_urls() {
+    use crate::cloning::repository;
+
+    let git = repository("https://forge.example/Team/App");
+    assert_eq!(git, repository("git@FORGE.EXAMPLE:Team/App.git"));
+    assert_ne!(git, repository("https://forge.example/team/app"));
     let same = [
         "https://github.com/me/build",
         "https://github.com/Me/Build.git",
@@ -396,19 +401,12 @@ fn one_repository_has_many_urls() {
         "ssh://git:word@github.com/me/build",
     ];
     for url in same {
-        assert_eq!(
-            crate::cloning::repository(url),
-            crate::cloning::repository(same[0]),
-            "{url}"
-        );
+        assert_eq!(repository(url), repository(same[0]), "{url}");
     }
     for other in [
         "https://github.com/you/build",
         "ssh://git@github.com:2222/me/build",
     ] {
-        assert_ne!(
-            crate::cloning::repository(other),
-            crate::cloning::repository(same[0])
-        );
+        assert_ne!(repository(other), repository(same[0]));
     }
 }

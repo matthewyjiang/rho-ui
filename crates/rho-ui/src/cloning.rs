@@ -108,8 +108,8 @@ impl Source {
 }
 
 /// What tells the repository at `url` from others, whichever way it is
-/// reached. A web address's case doesn't count, as on GitHub. A port of ssh's
-/// own does, as another server may answer there.
+/// reached. Only GitHub folds the path's case. A nonstandard SSH port
+/// matters, as another server may answer there.
 pub(crate) fn repository(url: &str) -> String {
     let at = url
         .strip_prefix("ssh://")
@@ -120,9 +120,15 @@ pub(crate) fn repository(url: &str) -> String {
         .filter(|port| *port != "22" && port.bytes().all(|byte| byte.is_ascii_digit()))
         .unwrap_or_default();
     match repo::web_url(url) {
-        Some(page) => page
-            .split_once("://")
-            .map_or_default(|(_, at)| format!("{}:{port}", at.to_lowercase())),
+        Some(page) => page.split_once("://").map_or_default(|(_, at)| {
+            let (host, path) = at.split_once('/').unwrap_or((at, ""));
+            let host = host.to_ascii_lowercase();
+            if host == "github.com" {
+                format!("{host}/{}:{port}", path.to_ascii_lowercase())
+            } else {
+                format!("{host}/{path}:{port}")
+            }
+        }),
         None => url
             .trim_end_matches('/')
             .trim_end_matches(".git")
