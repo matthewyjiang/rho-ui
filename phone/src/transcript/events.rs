@@ -239,22 +239,58 @@ pub(super) fn cards(open: Open, rows: Vec<TimelineRow>, reports: Reports) -> Any
                     reports,
                     (entry, run),
                 ));
-            } else if matches!(status, None | Some(ToolState::Running)) {
-                let questions = computed(move || {
-                    let id = session.as_deref()?;
-                    let live = use_context::<crate::live::Live>()?;
-                    live.sessions
-                        .with(|_| open.client.get().agent_questions(&open.target.get().0, id))
-                });
-                group = group.child(dynamic(move || {
-                    heading(label.clone(), status, questions.get()).py(GROUP)
-                }));
             } else {
-                group = group.child(heading(label, status, None).py(GROUP));
+                group = group.child(unanswered(open, label, status, session));
             }
         }
     }
     group.into_element()
+}
+
+/// An agent that has nothing to read here yet: its card opens its session.
+fn unanswered(
+    open: Open,
+    label: String,
+    status: Option<ToolState>,
+    session: Option<String>,
+) -> impl IntoElement {
+    let live = use_context::<crate::live::Live>();
+    let browser = use_context::<crate::agents::Browser>();
+    let child = session.clone();
+    let row = computed(move || {
+        let (machine, id) = open.target.get();
+        live?.sessions.with(|_| ());
+        let agents = open.client.get().agents(&machine, &id)?;
+        let mut rows = agents.rows.into_iter();
+        rows.find(|row| Some(&row.id) == child.as_ref() && !row.heard_only)
+    });
+    let questions = computed(move || {
+        if !matches!(status, None | Some(ToolState::Running)) {
+            return None;
+        }
+        live?.sessions.with(|_| ());
+        let (machine, _) = open.target.get();
+        open.client
+            .get()
+            .agent_questions(&machine, session.as_deref()?)
+    });
+    dynamic(move || {
+        let heading = heading(label.clone(), status, questions.get()).py(GROUP);
+        let (Some(browser), true) = (browser, row.with(Option::is_some)) else {
+            return heading.into_element();
+        };
+        button()
+            .test_id("child-card")
+            .min_h(px(44.))
+            .active(|s| s.opacity(0.65))
+            .on_press(move || {
+                if let Some(row) = row.get_untracked() {
+                    browser.visit(row);
+                }
+            })
+            .child(heading)
+            .into_element()
+    })
 }
 
 fn heading(label: String, status: Option<ToolState>, questions: Option<Vec<String>>) -> View {

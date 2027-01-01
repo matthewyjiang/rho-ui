@@ -31,7 +31,7 @@ impl Browser {
     pub fn dismiss(self) {
         self.target.set(None);
     }
-    fn visit(self, row: ListRow) {
+    pub fn visit(self, row: ListRow) {
         self.dismiss();
         self.open.with(|open| open(row));
     }
@@ -591,6 +591,28 @@ mod tests {
             app.screen().input_text("id:composer")?,
             Some("Remember the map key")
         );
+        Ok(())
+    }
+
+    // A running subagent has no report yet, so its card leads to its session.
+    #[test]
+    fn a_running_subagents_card_opens_it() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "subagent")?;
+        app.press("id:send")?;
+        app.wait_for("id:child-card")?;
+        app.press("id:child-card")?;
+        crate::tests::wait_for_followers(&mut app, &desk, "atlas", 0);
+        app.press("label:Back")?;
+        app.wait_for("id:child-card")?;
+        desk.finish_subagent("atlas");
+        app.wait_for("id:agent-card")?;
+        assert!(!app.screen().matches("id:child-card")?);
         Ok(())
     }
 }

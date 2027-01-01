@@ -1,14 +1,15 @@
 //! The transcript, as rho-ui's `transcript.rs` and `work.rs` draw it: the
 //! person's bubbles, runs of work that fold, and replies as Markdown.
 
+mod details;
 mod events;
 pub(crate) mod video;
 
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    BotChatRow, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact, ToolKind,
-    ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
+    BotChatRow, Lead, Origin, SessionTimeline, TimelineRow, ToolFact, ToolKind, ToolState,
+    ToolStep, TurnState, WorkRow, WorkStep, took_text,
 };
 
 use crate::design::{
@@ -16,6 +17,7 @@ use crate::design::{
     quiet, thought,
 };
 use crate::session::History;
+use details::Detail;
 
 mod conversation;
 
@@ -993,13 +995,34 @@ pub(crate) fn reply(markdown: String) -> impl IntoElement {
     answer(markdown_view(still(markdown)))
 }
 
+/// [`reply`] in a step's details, whose fill its code sits on with no box of
+/// its own.
+fn detail(markdown: String) -> impl IntoElement {
+    use nsh_core::element::{Style, StyleRefinement};
+
+    let style = |style: StyleRefinement| Some(Style::from(style).into());
+    let plain = StyleRefinement::default;
+    answer(markdown_view(still(markdown))).styles(nsh_base::TextViewStyles {
+        code_block: style(
+            plain()
+                .bg(nsh_core::Color::TRANSPARENT)
+                .rounded(px(0.))
+                .pr(px(44.)),
+        ),
+        // The scroll bar needs the room below.
+        code_block_code: style(plain().px(px(0.)).pt(px(0.)).pb(GROUP)),
+        code_block_header: style(plain().top(px(0.)).right(px(0.))),
+        ..Default::default()
+    })
+}
+
 pub(crate) fn bot_reply(markdown: String) -> impl IntoElement {
     video::reply(still(markdown), |text| {
         filled_markdown(text, design::bot_fill)
     })
 }
 
-fn answer(view: nsh_base::TextViewElement) -> impl IntoElement {
+fn answer(view: nsh_base::TextViewElement) -> nsh_base::TextViewElement {
     use nsh_core::element::{Style, StyleRefinement};
 
     view.on_link_press(|e: &nsh_base::TextViewLinkPressEvent| open_link(&e.url))
@@ -1081,58 +1104,48 @@ fn work_run(
 
 fn step(step: &WorkStep) -> AnyElement {
     let expanded = signal(false);
-    let (mark, color, label, body, facts) = match step {
-        WorkStep::Thought { line, text, .. } => (
-            Icon::Think,
-            thought as fn() -> AdaptiveColor,
-            line,
-            text.clone(),
-            &[][..],
-        ),
+    let (mark, color, label, facts) = match step {
+        WorkStep::Thought { line, .. } => {
+            (Icon::Think, thought as fn() -> AdaptiveColor, line, &[][..])
+        }
         WorkStep::Tool(tool) => {
             let (mark, color) = tool_icon(tool);
-            let mut details = Vec::new();
-            if let Some(title) = &tool.title {
-                details.push(title.clone());
-            }
-            for fact in &tool.facts {
-                if let ToolFact::Error(note) | ToolFact::Note(note) = fact {
-                    details.push(note.clone());
-                }
-            }
-            match &tool.body {
-                ToolBody::Text { text }
-                | ToolBody::Code { text, .. }
-                | ToolBody::Markdown { text } => details.push(text.clone()),
-                ToolBody::None | ToolBody::Search { .. } => {}
-            }
-            for diff in &tool.diffs {
-                details.push(diff.patch.clone());
-            }
-            (
-                mark,
-                color,
-                &tool.line,
-                details.join("\n"),
-                tool.facts.as_slice(),
-            )
+            (mark, color, &tool.line, tool.facts.as_slice())
         }
     };
+    let details = Detail::of(step);
     let line = view()
         .flex_row()
         .items_center()
         .gap(PART)
         .min_h(px(48.0))
+        // Keeps names of more than one line apart; one line fits the height above.
+        .py(|| PART * font_scale())
         .child(column(mark, color))
         .child(
-            text(label.clone())
-                .number_of_lines(if body.is_empty() { 0 } else { 1 })
-                .text_size(SMALL)
-                .text_color(ink)
-                .flex_1(),
-        )
-        .children(facts.iter().filter_map(fact));
-    if body.is_empty() {
+            // Facts go below a name that leaves them no room.
+            view()
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(SIBLING)
+                .child(
+                    text(label.clone())
+                        .number_of_lines(match details.is_empty() {
+                            true => 0,
+                            false if font_scale() > 1.3 => 2,
+                            false => 1,
+                        })
+                        .text_size(SMALL)
+                        .text_color(ink)
+                        .max_w_full()
+                        .flex_grow(1.),
+                )
+                .children(facts.iter().filter_map(fact)),
+        );
+    if details.is_empty() {
         return line.into_element();
     }
     view()
@@ -1143,34 +1156,34 @@ fn step(step: &WorkStep) -> AnyElement {
                 .on_press(move || expanded.update(|shown| *shown = !*shown))
                 .child(
                     line.child(
-                        when(expanded, || icon(Icon::Open, 18.0, quiet))
-                            .otherwise(|| icon(Icon::Folded, 18.0, quiet)),
+                        when(expanded, || icon(Icon::Open, 18.0 * font_scale(), quiet))
+                            .otherwise(|| icon(Icon::Folded, 18.0 * font_scale(), quiet)),
                     ),
                 ),
         )
         .child(when(expanded, move || {
             view()
-                .ml(ICON_COLUMN)
+                .ml(icon_column)
                 .p(SIBLING)
+                .gap(SIBLING)
                 .rounded(px(8.0))
                 .bg(move || theme().secondary)
-                .child(
-                    text(body.clone())
-                        .font_family("monospace")
-                        .text_size(SMALL)
-                        .text_color(ink)
-                        .select_text(),
-                )
+                .children(details.iter().cloned().map(Detail::draw))
         }))
         .into_element()
 }
 
+/// Grows with the icons, which grow with the text.
+fn icon_column() -> Points {
+    ICON_COLUMN.max(px(14.0) * font_scale() + PART)
+}
+
 fn column(which: Icon, color: fn() -> AdaptiveColor) -> impl IntoElement {
     view()
-        .w(ICON_COLUMN)
+        .w(icon_column)
         .items_center()
         .flex_shrink_0()
-        .child(icon(which, 14.0, color))
+        .child(icon(which, 14.0 * font_scale(), color))
 }
 
 /// A tool's kind, or how it ended if not well.
