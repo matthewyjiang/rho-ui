@@ -212,7 +212,11 @@ impl SurfacePanel {
                     .into_any_element()
             }
         };
-        self.changes.part(node, child, cx)
+        if canvas.in_dialog {
+            child
+        } else {
+            self.changes.part(node, child, cx)
+        }
     }
 
     fn render_text(&self, text: &Text, canvas: &Canvas<'_>, cx: &App) -> AnyElement {

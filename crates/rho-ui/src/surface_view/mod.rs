@@ -333,7 +333,7 @@ impl Render for SurfacePanel {
             .when(self.framed().is_none(), |panel| {
                 panel.children(self.status(cx))
             })
-            .map(|panel| self.changes.present(panel, self.framed().is_some(), cx))
+            .map(|panel| self.changes.present(panel, self.framed(), cx))
     }
 }
 

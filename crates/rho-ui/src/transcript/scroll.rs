@@ -367,14 +367,10 @@ impl Scroll {
         if self.changed.take() || resized || rewraps {
             self.keep_held(cx);
         }
-        if !rewraps {
-            if self.shift.borrow().is_some() {
-                window.request_animation_frame();
-            }
-            return;
+        if self.shift.borrow().is_some() {
+            window.request_animation_frame();
         }
-        self.stop_shift();
-        if self.wrap.replace(Some(wrap)).is_none() {
+        if !rewraps || self.wrap.replace(Some(wrap)).is_none() {
             return;
         }
         self.busy.set(true);

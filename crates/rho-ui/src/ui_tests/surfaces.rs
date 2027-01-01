@@ -1145,7 +1145,7 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
             .take_while(|(a, b)| a != b)
             .map(|(a, _)| *a)
             .collect::<Vec<_>>();
-        assert!(!edge.is_empty());
+        assert!(!edge.is_empty(), "missing outline at {card:?}");
         (
             card.top(),
             ui.bounds_of(picked.clone()).origin - card.origin,

@@ -158,7 +158,7 @@ impl Shown {
     }
 
     pub(super) fn locate(&self) -> impl FnOnce(Rect, &mut Window, &mut App) + use<> {
-        let origin = self.origin.clone();
+        let origin = Rc::clone(&self.origin);
         move |bounds, _, _| origin.set(Some(bounds.origin))
     }
 
@@ -200,7 +200,11 @@ impl Shown {
             let start = if same { part.opacity } else { 0. };
             start + (1. - start) * p.opacity()
         });
-        let (parts, origin, key) = (self.parts.clone(), self.origin.clone(), target.clone());
+        let (parts, origin, key) = (
+            Rc::clone(&self.parts),
+            Rc::clone(&self.origin),
+            target.clone(),
+        );
         let button = matches!(kind, Kind::Button(_));
         let child = div()
             .min_w_0()
@@ -232,7 +236,7 @@ impl Shown {
     pub(super) fn present(
         &self,
         panel: ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>,
-        framed: bool,
+        framed: Option<&Target>,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let height = self.height.clone();
@@ -251,7 +255,7 @@ impl Shown {
         .inset_0();
         let panel = panel
             .relative()
-            .when(framed, |panel| panel.child(frame))
+            .when(framed.is_some(), |panel| panel.child(frame))
             .when_some(self.entered.get().and_then(|t| t.sample(cx)), |panel, p| {
                 p.plain(panel, cx)
             });
