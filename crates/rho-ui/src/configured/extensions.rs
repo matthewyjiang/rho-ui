@@ -60,12 +60,9 @@ impl Configured {
                     ),
                 };
                 let Ok(Some(next)) = this.update(cx, |this, cx| {
-                    let Some(entry) = this
+                    let entry = this
                         .entry_mut(&machine)
-                        .filter(|entry| entry.daemon.is_same_connection(&daemon))
-                    else {
-                        return None;
-                    };
+                        .filter(|entry| entry.daemon.is_same_connection(&daemon))?;
                     if let ExtensionChange::Saving(next) = &mut entry.extension_change {
                         if result.is_ok() && !next.is_empty() {
                             return next.pop_front();
