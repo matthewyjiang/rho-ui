@@ -1121,22 +1121,29 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
             {"id":"bike","component":"Button","child":"ride","action":{"event":{"name":"cycle"}}},
             {"id":"ride","component":"Text","text":"Bicycle"}
         ]}}
-    })]));
-    let (first,picked)=(control("travel","rail"),control("travel","bike"));
-    ui.wait_until("the alternatives",|w,_,_|is_drawn(w,&picked));
+    )]));
+    let (first, picked) = (control("travel", "rail"), control("travel", "bike"));
+    ui.wait_until("the alternatives", |w, _, _| is_drawn(w, &picked));
     ui.settle();
-    let button=ui.bounds_of(picked.clone());
-    ui.act(|w,cx|w.click(picked.clone(),cx));
-    ui.wait_until("the receipt", |w,_,_|!is_drawn(w,&first)&& is_drawn(w,&picked));
+    let button = ui.bounds_of(picked.clone());
+    ui.act(|w, cx| w.click(picked.clone(), cx));
+    ui.wait_until("the receipt", |w, _, _| {
+        !is_drawn(w, &first) && is_drawn(w, &picked)
+    });
     ui.cx.advance_clock(Duration::from_millis(50));
-    let moving=ui.bounds_of(picked.clone());
+    let moving = ui.bounds_of(picked.clone());
     ui.settle();
-    let settled=ui.bounds_of(picked.clone());
-    assert!(button.left()>moving.left() && moving.left()>settled.left(),"{button:?} {moving:?} {settled:?}");
-    assert_eq!(moving.size,settled.size);
-    let sent=ui.fake().surface_actions(&session);
-    assert_eq!(sent.len(),1);
-    assert_eq!(sent[0].action["action"]["name"],"cycle");
-    ui.fake().stream(&session,StreamPart::Done(""));
-    ui.wait_until("unlocked",|w,_,_|is_drawn(w,&first)&&is_enabled(w,&picked));
+    let settled = ui.bounds_of(picked.clone());
+    assert!(
+        button.left() > moving.left() && moving.left() > settled.left(),
+        "{button:?} {moving:?} {settled:?}"
+    );
+    assert_eq!(moving.size, settled.size);
+    let sent = ui.fake().surface_actions(&session);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].action["action"]["name"], "cycle");
+    ui.fake().stream(&session, StreamPart::Done(""));
+    ui.wait_until("unlocked", |w, _, _| {
+        is_drawn(w, &first) && is_enabled(w, &picked)
+    });
 }

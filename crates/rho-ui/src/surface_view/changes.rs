@@ -9,8 +9,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Styled as _, Window,
+    canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text};
 use std::{
@@ -187,10 +187,10 @@ impl Changes {
             .child(child)
             .on_prepaint(move |bounds, _, _| {
                 parts.borrow_mut().insert(
-                    key.clone(),
+                    key,
                     Part {
                         bounds,
-                        label: label.clone(),
+                        label,
                         button,
                     },
                 );

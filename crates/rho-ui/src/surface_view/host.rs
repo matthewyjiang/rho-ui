@@ -210,12 +210,19 @@ impl Surfaces {
         self.release_answers(session, None, cx);
     }
 
-    fn release_answers(&mut self, session: &Session, live: Option<&crate::transcript::Transcript>, cx: &mut App) {
+    fn release_answers(
+        &mut self,
+        session: &Session,
+        live: Option<&crate::transcript::Transcript>,
+        cx: &mut App,
+    ) {
         if !session.is_replaying() {
             self.receipts.release(session, |surface| {
                 if let Some(drawn) = self.panels.get(surface) {
                     drawn.panel.update(cx, |panel, cx| {
-                        if let Some(transcript) = live {panel.change(transcript.surface_motion(cx));}
+                        if let Some(transcript) = live {
+                            panel.change(transcript.surface_motion(cx));
+                        }
                         cx.notify();
                     });
                 }
