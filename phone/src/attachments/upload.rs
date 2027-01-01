@@ -2,7 +2,9 @@ use super::{Attachments, Item};
 use crate::design::{SIBLING, SMALL, ink, quiet};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
-use rho_mobile_core::{Client, RunningTurn, UploadError, UploadPart, UploadTicket, byte_count};
+use rho_mobile_core::{
+    Client, PromptKey, RunningTurn, UploadError, UploadPart, UploadTicket, byte_count,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -97,6 +99,10 @@ impl Attachments {
             .set(vec![("Files".into(), "update Rho to upload".into())]);
         false
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one send with where it goes and what keeps its key"
+    )]
     pub async fn upload(
         self,
         client: &Client,
@@ -105,6 +111,7 @@ impl Attachments {
         text: &str,
         reply: Option<&rho_mobile_core::Reply>,
         turn: Option<RunningTurn>,
+        keep: impl FnOnce(PromptKey) -> bool,
     ) -> bool {
         let previous = self.transfer.get();
         if let State::Checking(ticket) = previous {
@@ -149,6 +156,7 @@ impl Attachments {
                                 cancel,
                             });
                         },
+                        keep,
                     )
                     .await
             }

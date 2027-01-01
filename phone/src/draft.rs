@@ -346,9 +346,18 @@ impl Draft {
             }
             self.pending.set(Some((opened.clone(), send.clone())));
             if self.attachments.has_files() {
+                let keep = |key| receipt.dispatching(send, &key).is_ok();
                 let sent = self
                     .attachments
-                    .upload(&client, machine, &opened.session, &send.text, None, None)
+                    .upload(
+                        &client,
+                        machine,
+                        &opened.session,
+                        &send.text,
+                        None,
+                        None,
+                        keep,
+                    )
                     .await;
                 if !self.attachments.uncertain() || sent {
                     match receipt.settle(send, sent) {

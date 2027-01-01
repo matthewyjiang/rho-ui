@@ -186,6 +186,17 @@ enum Request {
     Steer(SessionSteerQuery),
 }
 
+impl PreparedUpload {
+    /// What [`Daemon::prompt_known`] finds its message by. A steer that
+    /// goes straight to its turn has none to find.
+    pub fn key(&self) -> Option<PromptKey> {
+        match &self.request {
+            Request::Prompt(query) => query.params.idempotency_key.clone().map(PromptKey),
+            Request::Steer(_) => None,
+        }
+    }
+}
+
 impl fmt::Debug for PreparedUpload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedUpload").finish_non_exhaustive()

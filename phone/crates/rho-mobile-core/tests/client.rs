@@ -2353,6 +2353,7 @@ fn an_uploaded_prompt_shows_the_picked_name() {
                 None,
                 std::future::pending(),
                 |_| {},
+                |_| true,
             )
             .await;
         if let Err(rho_mobile_core::UploadError::Refused(reason)) = &sent {
@@ -2412,6 +2413,7 @@ fn an_upload_right_after_a_reconnect_goes_before_the_roster_is_read() {
                 None,
                 std::future::pending(),
                 |_| {},
+                |_| true,
             )
             .await;
         if let Err(rho_mobile_core::UploadError::Refused(reason)) = &sent {
@@ -2487,6 +2489,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
                 Some(turn),
                 std::future::pending(),
                 |_| {},
+                |_| true,
             );
             let cut = async {
                 until_fact("the reply is held", || machine.fake.waiting(answers) == 1).await;
@@ -2509,8 +2512,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             connected(&client).await;
             assert!(!client.upload_known("devbox", "wrong", &ticket).await);
             let known = client.upload_known("devbox", "s1", &ticket).await;
-            assert_eq!(known, kept);
-            assert_eq!(machine.fake.checked_prompt(), kept);
+            assert_eq!((known, machine.fake.checked_prompt()), (kept, kept));
             assert_eq!(machine.fake.upload_sessions().len(), 1);
             assert_eq!(machine.fake.uploaded().len(), 2);
             let received = machine.fake.steers("s1");
@@ -2559,6 +2561,7 @@ fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
                 None,
                 std::future::pending(),
                 |_| {},
+                |_| true,
             )
             .await;
         assert!(matches!(result, Err(UploadError::Refused(_))));

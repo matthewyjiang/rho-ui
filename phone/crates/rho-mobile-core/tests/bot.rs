@@ -966,6 +966,7 @@ fn quoted_attachments_and_receipts() {
                 None,
                 std::future::pending(),
                 |_| {},
+                |_| true,
             )
             .await;
         match uploaded {

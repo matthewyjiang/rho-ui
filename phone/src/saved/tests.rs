@@ -214,6 +214,163 @@ fn interrupted_first_upload_retains_text_until_matching_acknowledgement() {
     assert_eq!(restart().text(&target()), "Map");
 }
 
+/// Rho can have a file message that the app never heard back about. A new
+/// run asks by the key it went out with, and doesn't offer to send it again.
+#[test]
+fn restart_after_a_file_message_went_out_asks_what_became_of_it() {
+    use rho_mobile_core::{Answers, ClientEvent, FakeMachine, UploadPart};
+
+    // Rho took it; and the app closed before Rho got it.
+    for took in [true, false] {
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Map");
+        machine.enable_named_uploads();
+        machine.retain_prompt_receipts();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.bin");
+        // Not text, which would go inline.
+        fs::write(&path, vec![0; 100]).unwrap();
+        let restart = || Store::open(dir.path().join("drafts"));
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::new();
+                client.connect(&machine.machine("desk".into())).unwrap();
+                client.attach("desk", "atlas").await.unwrap();
+                while !matches!(
+                    client.next_event().await,
+                    ClientEvent::TimelineReplaced { .. }
+                ) {}
+                let send = crate::session::Submission::new("Read the map".into(), vec![], None);
+                let store = restart();
+                store.uploading(&target(), &send).unwrap();
+                machine.hold(Answers::PromptAnswers);
+                {
+                    let part = UploadPart::File {
+                        path,
+                        name: "map.bin".into(),
+                    };
+                    let mut upload = Box::pin(client.upload(
+                        "desk",
+                        "atlas",
+                        &send.text,
+                        None,
+                        vec![part],
+                        None,
+                        std::future::pending(),
+                        |_| {},
+                        |key| {
+                            store.dispatching(&target(), &send, &key).unwrap();
+                            took
+                        },
+                    ));
+                    std::future::poll_fn(|cx| {
+                        let sent = upload.as_mut().poll(cx);
+                        assert!(!took || sent.is_pending());
+                        if sent.is_ready() || machine.waiting(Answers::PromptAnswers) {
+                            return std::task::Poll::Ready(());
+                        }
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    })
+                    .await;
+                }
+                machine.release(Answers::PromptAnswers);
+
+                let store = restart();
+                assert_eq!(
+                    store.restore(&target()),
+                    ("Read the map".into(), true, None)
+                );
+                let draft = store.pending().pop().unwrap();
+                let left = store.check(&client, &draft).await;
+                assert_eq!(left.as_deref(), took.then_some(""), "took={took}");
+                let text = if took { "" } else { "Read the map" };
+                assert_eq!(restart().restore(&target()), (text.into(), !took, None));
+                assert_eq!(machine.shells().uploaded().len(), 1);
+                assert_eq!(machine.prompts("atlas"), u64::from(took));
+            });
+    }
+}
+
+/// A receipt settles only the file message it was asked for: a check that a
+/// disconnect cuts off settles nothing, and neither it nor an older upload
+/// touches what the person sends or types since.
+#[test]
+fn a_file_receipt_settles_only_its_own_message() {
+    use rho_mobile_core::{Answers, FakeMachine};
+
+    let machine = FakeMachine::start();
+    machine.save_session("atlas", "Map");
+    machine.retain_prompt_receipts();
+    let dir = tempfile::tempdir().unwrap();
+    let restart = || Store::open(dir.path().join("drafts"));
+    let upload = |text: &str| crate::session::Submission::new(text.into(), vec![], None);
+    let (old, key) = (upload("Read the map"), PromptKey::new());
+    let store = restart();
+    store.uploading(&target(), &old).unwrap();
+    store.dispatching(&target(), &old, &key).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new();
+            client.connect(&machine.machine("desk".into())).unwrap();
+            client
+                .prompt("desk", "atlas", "Read the map", vec![], &key)
+                .await
+                .unwrap();
+            let store = restart();
+            let draft = store.pending().pop().unwrap();
+            machine.hold(Answers::Receipts);
+            {
+                let mut check = Box::pin(store.check(&client, &draft));
+                std::future::poll_fn(|cx| {
+                    assert!(check.as_mut().poll(cx).is_pending());
+                    if machine.waiting(Answers::Receipts) {
+                        return std::task::Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                })
+                .await;
+                client.suspend_now();
+                assert!(check.await.is_none());
+            }
+            machine.release(Answers::Receipts);
+            assert_eq!(store.restore(&target()).0, "Read the map");
+            assert!(
+                store
+                    .pending()
+                    .iter()
+                    .all(|d| d.pending.as_ref().is_some_and(|p| !p.live))
+            );
+            client.resume_now();
+
+            // Another upload since, and then an edited draft without one.
+            let newer = upload("Read the chart");
+            store.uploading(&target(), &newer).unwrap();
+            store.dispatching(&target(), &old, &key).unwrap();
+            assert!(store.pending().is_empty());
+            store
+                .dispatching(&target(), &newer, &PromptKey::new())
+                .unwrap();
+            assert!(store.confirm(&draft).is_none());
+            store.settle(&target(), &old, true).unwrap();
+            assert_eq!(
+                restart().restore(&target()),
+                ("Read the chart".into(), true, None)
+            );
+            store.replace(&target(), "Read both").unwrap();
+            assert!(store.confirm(&draft).is_none());
+            assert_eq!(
+                restart().restore(&target()),
+                ("Read both".into(), false, None)
+            );
+        });
+}
+
 #[test]
 fn damaged_receipt_keeps_the_text() {
     let dir = tempfile::tempdir().unwrap();
@@ -478,6 +635,11 @@ pub(crate) fn store() -> Option<&'static Store> {
     STORE.get()
 }
 
+/// Gives this thread's app the draft file at `file`, as a start does.
+pub(crate) fn open(file: PathBuf) {
+    STORE.set(Some(Box::leak(Box::new(Store::open(file)))));
+}
+
 /// Stop, and the app closes before Rho's answer: the message it takes out of
 /// the queue is a saved draft by then, and nothing of it is sent.
 #[test]
@@ -576,7 +738,7 @@ fn opened(
     desk: &rho_mobile_core::FakeMachine,
     dir: &std::path::Path,
 ) -> Result<nsh_testing::Headless, String> {
-    STORE.set(Some(Box::leak(Box::new(Store::open(drafts(dir))))));
+    open(drafts(dir));
     let mut app = crate::tests::phone(desk, None);
     app.wait_for_within("label:Chart routes", LONG)?;
     app.press("label:Chart routes")?;
