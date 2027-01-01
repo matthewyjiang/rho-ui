@@ -1,6 +1,10 @@
 //! One upload, one dispatch. Only a receipt lookup may cross a reconnect.
 
-use std::{future::Future, path::PathBuf, sync::Weak};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 
 use futures::FutureExt;
 use rho_ui_core::{
@@ -8,7 +12,7 @@ use rho_ui_core::{
     SessionId, UploadAction,
 };
 
-use super::{Client, MachineLink};
+use super::{Client, MachineLink, PromptKey};
 use crate::{outgoing, OutgoingAttachment, RunningTurn};
 
 /// One attachment, in composer order.
@@ -96,6 +100,9 @@ impl Client {
     /// only uploaded files. `Some` gives the index and acknowledged bytes;
     /// `None` ends the cancellable transfer just before dispatch.
     /// Keep polling after cancellation: once dispatched, the reply decides.
+    /// `keep` gets the message's key just before that, to ask with
+    /// [`Client::steer_known`] if the app ends before the reply. If it can't
+    /// keep the key (`false`), nothing is sent.
     ///
     /// # Errors
     /// Returns cancellation, refusal or an uncertain receipt. Never resends.
@@ -113,6 +120,7 @@ impl Client {
         turn: Option<RunningTurn>,
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(Option<(u32, u64)>),
+        keep: impl FnOnce(PromptKey) -> bool,
     ) -> Result<(), UploadError> {
         let changed = || refused(&RemoteSendError::TargetChanged);
         let link = self.inner.machine(machine).map_err(|_| changed())?;
@@ -174,8 +182,7 @@ impl Client {
         };
         check()?;
         tokio::pin!(cancel);
-        let text = text.to_owned();
-        let about = reply.map(|r| r.about().clone());
+        let (text, about) = (text.to_owned(), reply.map(|r| r.about().clone()));
         let prompt = tokio::select! {
             biased;
             () = &mut cancel => return Err(UploadError::Cancelled),
@@ -185,7 +192,6 @@ impl Client {
         };
         check()?;
         let id = SessionId::from(session);
-        let queryable = matches!(action, UploadAction::Prompt(_));
         let prepared = daemon
             .prepare_remote(&id, &prompt, action, &mut cancel, |p| {
                 progress(Some((p.file, p.acknowledged)));
@@ -199,14 +205,18 @@ impl Client {
         if cancel.now_or_never().is_some() {
             return Err(UploadError::Cancelled);
         }
+        let key = prepared.key().map(|key| PromptKey(key, Arc::default()));
+        if key.is_some_and(|key| !keep(key)) {
+            return Err(UploadError::Refused("can’t save draft".into()));
+        }
         progress(None);
         match daemon.dispatch_upload(&id, &prepared).await {
             Ok(_) => Ok(()),
             Err(RemoteSendError::Uncertain) => Err(UploadError::Uncertain(UploadTicket {
-                pairing: std::sync::Arc::downgrade(&link),
+                pairing: Arc::downgrade(&link),
                 session: id,
+                queryable: prepared.key().is_some(),
                 prepared: Box::new(prepared),
-                queryable,
             })),
             Err(error) => Err(refused(&error)),
         }
@@ -225,7 +235,7 @@ impl Client {
         else {
             return false;
         };
-        if !std::sync::Arc::ptr_eq(&current, &link) {
+        if !Arc::ptr_eq(&current, &link) {
             return false;
         }
         matches!(

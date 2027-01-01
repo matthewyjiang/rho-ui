@@ -583,9 +583,17 @@ impl Open {
                 self.file_send.set(Some(send));
             }
             spawn(async move {
+                let target = crate::saved::BoxId::Session {
+                    machine: m.clone(),
+                    session: id.clone(),
+                };
+                let send = self.file_send.get();
+                let keep = |key| {
+                    (send.as_ref()).is_some_and(|send| target.dispatching(send, &key).is_ok())
+                };
                 let accepted = self
                     .attachments
-                    .upload(&client, &m, &id, &text, reply.as_ref(), turn)
+                    .upload(&client, &m, &id, &text, reply.as_ref(), turn, keep)
                     .await;
                 self.finish_upload(accepted);
                 self.busy.set(false);
@@ -656,6 +664,10 @@ impl Open {
             }
         }
         if !self.attachments.uncertain() {
+            // Refused, so a restart has nothing to ask about.
+            if !accepted && self.file_send.with(Option::is_some) {
+                self.save(&self.draft.get());
+            }
             self.file_send.set(None);
         }
     }
@@ -1008,6 +1020,47 @@ mod tests {
                 Some(replacement.unwrap_or_default())
             );
         }
+        Ok(())
+    }
+
+    #[component]
+    fn RefusedFile() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        open.edit("Map");
+        let send = Arc::new(Submission::new("Map".into(), vec![], None));
+        let target = crate::saved::BoxId::Session {
+            machine: "desk".into(),
+            session: "atlas".into(),
+        };
+        target.uploading(&send).unwrap();
+        target.dispatching(&send, &PromptKey::new()).unwrap();
+        open.file_send.set(Some(send));
+        open.finish_upload(false);
+        text("Refused")
+    }
+
+    /// Rho said no to a file message, so after a restart it can go out again
+    /// without asking what became of it.
+    #[test]
+    fn a_refused_file_message_is_an_ordinary_draft_after_a_restart() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let drafts = dir.path().join("drafts");
+        let file = drafts.clone();
+        let root = Root::new::<RefusedFile>(move || crate::saved::tests::open(file.clone()));
+        let mut app = Headless::start(EngineConfig::new(root)).unwrap();
+        app.wait_for("text:Refused")?;
+        drop(app);
+        crate::saved::tests::open(drafts);
+        let target = crate::saved::BoxId::Session {
+            machine: "desk".into(),
+            session: "atlas".into(),
+        };
+        assert!(!target.unconfirmed());
+        assert_eq!(target.restore().0, "Map");
         Ok(())
     }
 

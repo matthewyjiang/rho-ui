@@ -41,6 +41,16 @@ impl BoxId {
         store().map_or(Ok(()), |s| s.uploading(self, send))
     }
 
+    /// The upload of `send`, saved by [`Self::uploading`] or [`Self::first`],
+    /// goes out now as `key`: from here a restart has to ask what became of it.
+    pub fn dispatching(
+        &self,
+        send: &crate::session::Submission,
+        key: &PromptKey,
+    ) -> Result<(), ()> {
+        store().map_or(Ok(()), |s| s.dispatching(self, send, key))
+    }
+
     pub fn first(&self, send: &crate::session::Submission, upload: bool) -> Result<(), ()> {
         store().map_or(Ok(()), |s| s.first(self, send, upload))
     }
@@ -330,6 +340,29 @@ impl Store {
         })
     }
 
+    fn dispatching(
+        &self,
+        target: &BoxId,
+        send: &crate::session::Submission,
+        key: &PromptKey,
+    ) -> Result<(), ()> {
+        let key = serde_json::to_value(key).map_err(|_| ())?;
+        self.change(|drafts| {
+            if let Some(row) = drafts
+                .iter_mut()
+                .find(|d| &d.target == target && d.upload.as_ref() == Some(&send.key))
+            {
+                row.pending = Some(Pending {
+                    live: true,
+                    attached: std::mem::take(&mut row.attached),
+                    text: std::mem::take(&mut row.text),
+                    reply: row.reply.take(),
+                    key,
+                });
+            }
+        })
+    }
+
     fn first(
         &self,
         target: &BoxId,
@@ -381,7 +414,9 @@ impl Store {
                     drafts.push(Draft {
                         target: BoxId::New,
                         upload: None,
-                        attached: original.attached || !send.attachments.is_empty(),
+                        attached: original.attached
+                            || original.pending.is_some_and(|p| p.attached)
+                            || !send.attachments.is_empty(),
                         text: send.text.clone(),
                         reply: None,
                         pending: None,
