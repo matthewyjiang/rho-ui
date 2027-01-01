@@ -6,8 +6,7 @@
 //! something to learn, and stops when there isn't:
 //!
 //! - every [`LIST_POLL`] while the session's background list has a process
-//!   running, and once more after that list changes, so a row that ended
-//!   keeps how long it ran;
+//!   running and its rows are visible;
 //! - every [`OUTPUT_POLL`] while the followed process's output is on screen
 //!   and the process runs, and until its last output is read.
 //!
@@ -18,15 +17,25 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use gpui_kit::component::message_scroller::MessageScrollerState;
-use gpui_kit::{AppContext as _, Context, Entity, SharedString, Task};
+use gpui_kit::component::{message_scroller::MessageScrollerState, ActiveTheme as _};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Entity, Pixels, SharedString, Task, WeakEntity, Window,
+};
 use rho_ui_core::{
-    BackgroundKind, BackgroundStatus, BackgroundWork, Daemon, DaemonError, LogChange, ProcessLog,
-    ProcessOutput, ProcessOutputParams, SessionId, SessionProcess, SessionProcessesResponse,
+    BackgroundKind, BackgroundStatus, BackgroundWork, Daemon, DaemonError, ListedProcess,
+    LogChange, ProcessLog, ProcessOutput, ProcessOutputParams, SessionId, SessionProcessesAnswer,
 };
 
 use super::is_live;
-use crate::right_panel::Visibility;
+
+/// The fold is independent of which process is expanded. An expanded job
+/// stays visible even if it finishes while the user reads it.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum History {
+    #[default]
+    Folded,
+    Open,
+}
 
 /// How often the rows are read while a process runs: the daemon counts a
 /// process's time in whole seconds, as the rows show it, so reading more
@@ -37,6 +46,13 @@ const LIST_POLL: Duration = Duration::from_secs(1);
 /// terminal UI reads its process view every 500 ms (`RAIL_POLL` in rho's
 /// `tui/daemon_jobs.rs`), so output reads as live here as there.
 const OUTPUT_POLL: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+pub(super) enum Part {
+    Composer,
+    Panel,
+    Output,
+}
 
 /// The process whose output the user follows, and the scroll state of the
 /// list that shows its lines.
@@ -71,20 +87,18 @@ pub(crate) struct Processes {
     daemon: Daemon,
     session: SessionId,
     /// Each process the daemon listed, by ID, as it last said. Kept after
-    /// it leaves the list, so an ended row still says how long it ran; it
+    /// it leaves the list, so an ended row still has its name and command; it
     /// holds no more than the processes the session ran.
-    known: HashMap<String, SessionProcess>,
+    known: HashMap<String, ListedProcess>,
     /// The session's processes and their status, as its background list
     /// last had them.
     listed: Vec<(String, BackgroundStatus)>,
-    /// How many times `listed` changed, and how many of those changes the
-    /// newest answered read was sent after: a read is owed while they
-    /// differ. An answer to a read sent before a change doesn't pay it.
-    changes: u64,
-    seen: u64,
     followed: Option<Followed>,
-    /// Whether the followed output is on screen, as the right panel says.
-    shown: Visibility,
+    pub(super) history: History,
+    /// The window holds these only while drawing the list or the output.
+    composer: Option<WeakEntity<()>>,
+    panel: Option<WeakEntity<()>>,
+    output: Option<WeakEntity<()>>,
     /// Why the last read failed; reads wait until something changes.
     error: Option<SharedString>,
     /// The loop reading on while anything is wanted. It ends itself when
@@ -100,10 +114,11 @@ impl Processes {
             session,
             known: HashMap::new(),
             listed: Vec::new(),
-            changes: 0,
-            seen: 0,
             followed: None,
-            shown: Visibility::Hidden,
+            history: History::Folded,
+            composer: None,
+            panel: None,
+            output: None,
             error: None,
             poll: None,
             polling: false,
@@ -134,14 +149,13 @@ impl Processes {
             .collect();
         if listed != self.listed {
             self.listed = listed;
-            self.changes += 1;
             self.error = None;
         }
         self.kick(cx);
     }
 
     /// Process `id` as the daemon last read it, if it did.
-    pub(crate) fn process(&self, id: &str) -> Option<&SessionProcess> {
+    pub(crate) fn process(&self, id: &str) -> Option<&ListedProcess> {
         self.known.get(id)
     }
 
@@ -167,11 +181,15 @@ impl Processes {
         }
         self.followed = Some(Followed {
             log: ProcessLog::new(id.to_owned()),
-            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            // Output lines are one rem tall unless they wrap. The hint lets
+            // the scrollbar reach lines the virtual list hasn't drawn yet.
+            scroller: cx.new(|cx| {
+                MessageScrollerState::new(0, cx).with_uniform_item_height(cx.theme().font_size)
+            }),
             done: None,
         });
         self.error = None;
-        self.restart(cx);
+        self.output = None;
         cx.notify();
     }
 
@@ -182,14 +200,51 @@ impl Processes {
         }
     }
 
-    /// Notes whether the followed output is on screen: it is read only
-    /// then, and at once when it comes back.
-    pub(crate) fn set_shown(&mut self, shown: Visibility, cx: &mut Context<'_, Self>) {
-        if self.shown != shown {
-            self.shown = shown;
-            if shown == Visibility::Shown {
-                self.restart(cx);
-            }
+    pub(super) fn toggle_history(&mut self, cx: &mut Context<'_, Self>) {
+        self.history = match self.history {
+            History::Open => History::Folded,
+            History::Folded => History::Open,
+        };
+        cx.notify();
+    }
+
+    /// The window drops the token when this surface goes away. Prepaint
+    /// also catches a list or log that scrolled entirely out of sight.
+    pub(super) fn drawn(
+        entity: &Entity<Self>,
+        part: Part,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let key = match part {
+            Part::Composer => "composer-processes",
+            Part::Panel => "panel-processes",
+            Part::Output => "process-log",
+        };
+        let token = window
+            .use_keyed_state((key, entity.entity_id()), cx, |_, _| ())
+            .downgrade();
+        let entity = entity.clone();
+        move |bounds, window, cx| {
+            let visible =
+                window.is_window_active() && window.content_mask().bounds.intersects(&bounds);
+            entity.update(cx, |this, cx| {
+                let place = match part {
+                    Part::Composer => &mut this.composer,
+                    Part::Panel => &mut this.panel,
+                    Part::Output => &mut this.output,
+                };
+                let opening = matches!(part, Part::Output)
+                    && visible
+                    && place.as_ref().and_then(WeakEntity::upgrade).is_none();
+                *place = visible.then_some(token);
+                if opening && this.output_wanted().is_some() {
+                    // Don't wait for the next list tick to read a newly visible log.
+                    this.restart(cx);
+                } else {
+                    this.kick(cx);
+                }
+            });
         }
     }
 
@@ -198,7 +253,10 @@ impl Processes {
     fn output_wanted(&self) -> Option<ProcessOutputParams> {
         self.followed
             .as_ref()
-            .filter(|followed| self.shown == Visibility::Shown && followed.done.is_none())
+            .filter(|followed| {
+                self.output.as_ref().and_then(WeakEntity::upgrade).is_some()
+                    && followed.done.is_none()
+            })
             .map(|followed| followed.log.request())
     }
 
@@ -208,8 +266,10 @@ impl Processes {
             .listed
             .iter()
             .any(|(_, status)| *status == BackgroundStatus::Running);
-        let owed = self.seen < self.changes;
-        self.error.is_none() && (owed || running || self.output_wanted().is_some())
+        let visible = [&self.composer, &self.panel]
+            .into_iter()
+            .any(|part| part.as_ref().and_then(WeakEntity::upgrade).is_some());
+        self.error.is_none() && ((visible && running) || self.output_wanted().is_some())
     }
 
     /// Starts reading if anything is wanted and no read loop runs.
@@ -254,7 +314,6 @@ impl Processes {
             daemon: self.daemon.clone(),
             session: self.session.clone(),
             output: self.output_wanted(),
-            changes: self.changes,
         })
     }
 
@@ -263,10 +322,9 @@ impl Processes {
     fn answered(
         &mut self,
         read: Read,
-        answer: Result<SessionProcessesResponse, DaemonError>,
+        answer: Result<SessionProcessesAnswer, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) -> Duration {
-        self.seen = self.seen.max(read.changes);
         let mut changed = false;
         match answer {
             Ok(answer) => {
@@ -280,7 +338,7 @@ impl Processes {
                 if let Some(followed) = followed {
                     if let Some(output) = answer.output {
                         let process = output.process.clone();
-                        changed |= show(followed, output, cx);
+                        changed |= show(followed, output.into(), cx);
                         changed |= self.learn([process]);
                     } else {
                         followed.done = Some(Done::Gone);
@@ -305,11 +363,11 @@ impl Processes {
 
     /// Keeps what the daemon said of `processes`; returns whether it said
     /// anything new.
-    fn learn(&mut self, processes: impl IntoIterator<Item = SessionProcess>) -> bool {
+    fn learn(&mut self, processes: impl IntoIterator<Item = ListedProcess>) -> bool {
         let mut changed = false;
         for process in processes {
-            changed |= self.known.get(&process.id) != Some(&process);
-            self.known.insert(process.id.clone(), process);
+            changed |= self.known.get(&process.process.id) != Some(&process);
+            self.known.insert(process.process.id.clone(), process);
         }
         changed
     }
@@ -321,8 +379,6 @@ struct Read {
     session: SessionId,
     /// The output it asked for too, if any.
     output: Option<ProcessOutputParams>,
-    /// How many times the list had changed when it was sent.
-    changes: u64,
 }
 
 /// Adds `output` to what `followed` holds, and has its list show the lines

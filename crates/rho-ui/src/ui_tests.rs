@@ -7205,12 +7205,8 @@ fn copy_process_output(ui: &mut Harness) -> Option<String> {
     copied.and_then(|item| item.text())
 }
 
-/// A background process's row says how long it has run and been quiet,
-/// and opens its output in the right panel's Background surface, which
-/// reads on while the process runs: what it writes next shows, a line on
-/// stderr marked, and Copy takes it all. Once it ended and its last output
-/// is in, nothing is read again; Back shows the lists, whose ended row opens
-/// the output once more.
+/// Inline output follows the tail while the window is active. The process
+/// keeps its open log when it ends and moves under Finished.
 #[test]
 fn a_background_process_output_is_followed_until_it_ends() {
     let mut ui = Harness::start("process-output", Script::default());
@@ -7226,7 +7222,7 @@ fn a_background_process_output_is_followed_until_it_ends() {
     let session = SessionId::from("new-1");
     ui.fake()
         .write_process(&session, ProcessStream::Stdout, "Compiling rho-ui\nCompil");
-    // It ran a while, and has been quiet long enough for its row to say.
+    ui.act(|window, _| window.activate_window());
     ui.fake().age_process(
         &session,
         Duration::from_secs(4 * 60 + 12),
@@ -7239,10 +7235,7 @@ fn a_background_process_output_is_followed_until_it_ends() {
             ui.cx.advance_clock(Duration::from_secs(1));
             ui.frame();
             ui.label("background-0")
-                .is_some_and(|label| label.starts_with("sleep 30: Running · 4m 1"))
-                && ui
-                    .label("background-0")
-                    .is_some_and(|label| label.contains("· quiet 1m 3"))
+                .is_some_and(|label| label == "sleep 30: 4m")
         },
         |ui| format!("the row says {:?}", ui.label("background-0")),
     );
@@ -7279,7 +7272,12 @@ fn a_background_process_output_is_followed_until_it_ends() {
         |ui| format!("lines 1 and 2 say {:?}", lines(ui)),
     );
     ui.shot("following");
-
+    ui.blur();
+    pass_ten_seconds(&mut ui);
+    let paused = ui.fake().process_reads();
+    pass_ten_seconds(&mut ui);
+    assert_eq!(ui.fake().process_reads(), paused);
+    ui.act(|window, _| window.activate_window());
     ui.fake().finish_background(&session, 0);
     ui.poll(
         WAIT,
@@ -7287,31 +7285,37 @@ fn a_background_process_output_is_followed_until_it_ends() {
         |ui| {
             ui.cx.advance_clock(Duration::from_secs(1));
             ui.frame();
-            ui.label("process-output-status")
-                .is_some_and(|status| status.starts_with("Exited 0"))
+            ui.label("panel-ended-0")
+                .is_some_and(|status| status.ends_with("Done"))
         },
-        |ui| format!("it says {:?}", ui.label("process-output-status")),
+        |ui| format!("it says {:?}", ui.label("panel-ended-0")),
     );
     ui.shot("exited");
     let whole = "Compiling rho-ui\nCompiling rho-ui-core\nwarning: unused";
     assert_eq!(copy_process_output(&mut ui).as_deref(), Some(whole));
-    ui.click("process-output-back");
+    ui.click("panel-finished");
+    ui.act(|window, _| assert!(is_visible(window, "process-output")));
+    ui.click("panel-ended-0");
     ui.act(|window, _| {
         assert!(
             !is_visible(window, "process-output"),
-            "Back shows the lists"
+            "the second click closed the log"
         );
         assert!(is_visible(window, "panel-ended-0"));
     });
+    check_ended_log_reads(&mut ui);
+}
+
+fn check_ended_log_reads(ui: &mut Harness) {
     // Nothing runs and the last output is in: the clock moving on reads
     // nothing. Following it again reads once, and no more.
-    pass_ten_seconds(&mut ui);
+    pass_ten_seconds(ui);
     let reads = ui.fake().process_reads();
     ui.click("panel-ended-0");
     ui.wait_until("the output again", |window, _, _| {
         is_visible(window, process_line(2))
     });
-    pass_ten_seconds(&mut ui);
+    pass_ten_seconds(ui);
     assert_eq!(
         ui.fake().process_reads(),
         reads + 1,
@@ -7399,7 +7403,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
                 view.read(cx).session().background()[0].status() == BackgroundStatus::Cancelled
             });
             stopped
-                && is_visible(window, "panel-ended-0")
+                && is_visible(window, "panel-finished")
                 && !is_visible(window, "panel-background")
         },
     );
@@ -7421,7 +7425,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     let row = SharedString::from(format!("session-{key}"));
     ui.act(|window, cx| window.click(row, cx));
     ui.wait_until("the first session's tab again", |window, _, _| {
-        is_visible(window, "panel-tab-background") && is_visible(window, "panel-ended-0")
+        is_visible(window, "panel-tab-background") && is_visible(window, "panel-finished")
     });
 
     ui.act(|window, cx| window.hover("panel-tab-background", cx));

@@ -234,6 +234,7 @@ fn a_jobs_news_opens_its_output() {
     ui.settle();
     let first = ui.label("said-0").unwrap_or_default();
     assert!(first.contains(both.body), "{first}");
+    ui.act(|window, _| window.activate_window());
     ui.click_into_panel("messages-open-session");
     let line = process_line(0);
     ui.wait_until("its output", |window, _, _| {

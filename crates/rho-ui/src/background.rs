@@ -6,10 +6,7 @@
 //! subagent's row, in any of them, opens the subagent's own session once it
 //! has one.
 //!
-//! A process's row says how long it has run, and how long it has been
-//! quiet, as the daemon reads them now ([`processes`]), and opens its
-//! output in the Background surface ([`output`]), in place of the lists,
-//! as Files opens a file in place of its tree.
+//! Process rows share one snapshot. Only the expanded row reads output.
 //!
 //! The session's background list says only whether a subagent or workflow
 //! run is running or how it ended. The daemon's job list ([`Run`]) adds
@@ -20,7 +17,7 @@
 mod output;
 pub(crate) mod processes;
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
@@ -29,7 +26,9 @@ use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
     scroll::ScrollableElement as _,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    spinner::Spinner,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
+    StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -38,22 +37,15 @@ use gpui_kit::{
     Styled as _, Window,
 };
 use rho_ui_core::{
-    presentation, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ProcessState,
+    BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ListedProcess, ProcessState,
     Run, RunStatus, SessionId, SessionProcess,
 };
 
-pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
-use self::processes::Processes;
+use self::processes::{History, Part, Processes};
 use crate::design::{space, TOOL};
 use crate::session_list::Status;
 use crate::sidebar::status_icon;
-
-/// How long a running process must have written nothing before its status
-/// says how long it has been quiet: as rho's terminal UI does
-/// (`QUIET_LABEL_AFTER` in rho's `tui/process_panel.rs`), since a pause of
-/// seconds is ordinary.
-const QUIET_AFTER_SECONDS: u64 = 60;
 
 /// A top-level row's left edge: the surface's `px_4`.
 const INSET_REMS: f32 = 1.;
@@ -89,17 +81,17 @@ struct Row {
     kind: BackgroundKind,
     title: SharedString,
     status: SharedString,
-    /// The status as the sidebar marks it, if it wants the person.
-    presses: Option<Status>,
-    /// Whether it ended badly, which the status also says in words.
-    failed: bool,
-    /// Why it failed, when the daemon's job list says.
-    error: Option<SharedString>,
-    /// What a click on the row opens: a subagent's session, or a
-    /// process's output.
+    state: RowState,
     opens: Option<Opens>,
     /// The runs it started, which a nesting list shows under it.
     runs: Vec<Run>,
+}
+
+enum RowState {
+    Running { preview: Option<SharedString> },
+    Failed { reason: SharedString },
+    Finished,
+    Waiting(Status),
 }
 
 impl Row {
@@ -107,8 +99,12 @@ impl Row {
     /// says it can.
     fn new(listed: &Listed, output: OpensOutput, stop: Stop) -> Self {
         let Listed { work, run, process } = listed;
-        let (run, process) = (run.as_ref(), process.as_ref());
-        let title: SharedString = work.title().to_owned().into();
+        let run = run.as_ref();
+        let name = process
+            .as_ref()
+            .and_then(|p| p.title.as_deref())
+            .or(work.process_title());
+        let title: SharedString = name.unwrap_or(work.title()).to_owned().into();
         let opens = match (work.session(), work.id().key()) {
             (Some(session), _) => Some(Opens::Session {
                 session,
@@ -119,18 +115,40 @@ impl Row {
             }
             _ => None,
         };
-        let status = status_label(work, process, stop);
-        let status = match process.and_then(timing) {
-            Some(timing) => format!("{status} · {timing}"),
-            None => status,
+        let snapshot = process.as_ref().map(|p| &p.process);
+        let mut status = status_label(work, snapshot, stop);
+        let state = if work.status() == BackgroundStatus::Running {
+            if let Some(process) = snapshot.filter(|_| stop != Stop::Asked) {
+                status = crate::time::elapsed(process.elapsed_seconds)
+                    .unwrap_or_else(|| format!("{}s", process.elapsed_seconds));
+            }
+            RowState::Running {
+                preview: process
+                    .as_ref()
+                    .and_then(|p| p.preview.clone())
+                    .map(Into::into),
+            }
+        } else if failed(work) {
+            let reason = run
+                .and_then(|r| error(r.status()))
+                .unwrap_or_else(|| status.into());
+            status = work.ended_at().map_or_else(String::new, |at| {
+                let seconds = crate::time::now_unix() - at.timestamp();
+                if seconds < 60 {
+                    "just now".to_owned()
+                } else {
+                    format!("{} ago", crate::time::relative_age(seconds))
+                }
+            });
+            RowState::Failed { reason }
+        } else {
+            RowState::Finished
         };
         let row = Self {
             kind: work.kind(),
             title,
             status: status.into(),
-            presses: None,
-            failed: failed(work),
-            error: None,
+            state,
             opens,
             runs: run.map_or_else(Vec::new, |run| run.runs().to_vec()),
         };
@@ -147,12 +165,7 @@ impl Row {
             Some(status) => row.with_status(status),
             // Where the session's list says it failed, the job list may
             // say why.
-            None => Self {
-                error: run
-                    .filter(|_| row.failed)
-                    .and_then(|run| error(run.status())),
-                ..row
-            },
+            None => row,
         }
     }
 
@@ -163,9 +176,7 @@ impl Row {
             kind: BackgroundKind::Subagent,
             title,
             status: needs_you.word().into(),
-            presses: Some(needs_you),
-            failed: false,
-            error: None,
+            state: RowState::Waiting(needs_you),
             opens: Some(Opens::Waiting(session.clone())),
             runs: Vec::new(),
         }
@@ -181,9 +192,7 @@ impl Row {
             kind: run.kind(),
             title: title.to_owned().into(),
             status: SharedString::default(),
-            presses: None,
-            failed: false,
-            error: None,
+            state: RowState::Finished,
             opens: run.session().map(|session| Opens::Session {
                 session,
                 title: title.to_owned().into(),
@@ -197,8 +206,15 @@ impl Row {
     fn with_status(self, status: &RunStatus) -> Self {
         Self {
             status: run_label(status).into(),
-            failed: matches!(status, RunStatus::Failed { .. }),
-            error: error(status),
+            state: match status {
+                RunStatus::Failed { .. } => RowState::Failed {
+                    reason: error(status).unwrap_or_else(|| "Failed".into()),
+                },
+                RunStatus::Queued { .. } | RunStatus::Running => {
+                    RowState::Running { preview: None }
+                }
+                RunStatus::Completed | RunStatus::Cancelled => RowState::Finished,
+            },
             ..self
         }
     }
@@ -222,22 +238,6 @@ impl Row {
             .pr_4()
             .children(trailing)
             .into_any_element()];
-        if let Some(error) = self.error.clone() {
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("{id}-error")))
-                    .test_support()
-                    .aria_label(error.clone())
-                    // In line with the title, past the icon and the gap.
-                    .ml(indent)
-                    .pl(rems(STEP_REMS))
-                    .pr_4()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error)
-                    .into_any_element(),
-            );
-        }
         if nest == Nest::Runs {
             for (ix, run) in self.runs.iter().enumerate() {
                 let id = format!("{id}-run-{ix}");
@@ -257,11 +257,41 @@ impl Row {
     ) -> ObservedElement<Stateful<Div>> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let mark = self.presses.map(|status| status_icon(status, theme));
-        let status_color: Hsla = match mark {
-            Some((_, color)) => color,
-            None if self.failed => theme.danger,
-            None => muted,
+        let mark = match self.state {
+            RowState::Waiting(status) => Some(status_icon(status, theme)),
+            _ => None,
+        };
+        let status_color: Hsla = mark.map_or(muted, |(_, color)| color);
+        let icon = match self.state {
+            RowState::Running { .. } if self.kind == BackgroundKind::Process => Spinner::new()
+                .icon(Icon::new(Lucide::LoaderCircle))
+                .small()
+                .color(theme.success)
+                .into_any_element(),
+            RowState::Failed { .. } => Icon::new(Lucide::CircleX)
+                .small()
+                .text_color(theme.danger)
+                .into_any_element(),
+            _ => kind_icon(self.kind)
+                .small()
+                .text_color(muted)
+                .into_any_element(),
+        };
+        let preview = match &self.state {
+            RowState::Running { preview } => preview.clone(),
+            _ => None,
+        };
+        let error = match &self.state {
+            RowState::Failed { reason } => Some(
+                div()
+                    .id(SharedString::from(format!("{id}-error")))
+                    .test_support()
+                    .aria_label(reason.clone())
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(reason.clone()),
+            ),
+            _ => None,
         };
         let hover = theme.list_hover;
         h_flex()
@@ -280,28 +310,37 @@ impl Row {
                     .hover(move |style| style.bg(hover))
                     .on_click(move |_, window, cx| open(&opens, window, cx))
             })
-            .child(
-                kind_icon(self.kind)
-                    .xsmall()
-                    .flex_shrink_0()
-                    .text_color(muted),
-            )
+            .items_start()
             .child(
                 div()
+                    .h_6()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(icon),
+            )
+            .child(
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .when(self.kind == BackgroundKind::Process, |this| {
-                        this.font_family(theme.mono_font_family.clone())
-                    })
-                    .text_xs()
-                    .child(self.title.clone()),
+                    .child(
+                        div()
+                            .h_6()
+                            .line_height(rems(1.5))
+                            .truncate()
+                            .child(self.title.clone()),
+                    )
+                    .children(error)
+                    .when_some(preview, |this, preview| {
+                        this.child(div().truncate().text_xs().text_color(muted).child(preview))
+                    }),
             )
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .gap(space::PART)
                     .text_xs()
+                    .h_6()
                     .text_color(status_color)
                     .children(mark.map(|(icon, _)| Icon::new(icon).xsmall()))
                     .child(self.status.clone()),
@@ -342,6 +381,7 @@ pub(crate) struct Sources<'a> {
     pub(crate) runs: &'a [Run],
     /// The session's processes, as the daemon last read them.
     pub(crate) processes: &'a Processes,
+    pub(crate) entity: &'a Entity<Processes>,
     /// Whether a process's row opens its output.
     pub(crate) output: OpensOutput,
 }
@@ -367,7 +407,7 @@ impl Sources<'_> {
 struct Listed {
     work: BackgroundWork,
     run: Option<Run>,
-    process: Option<SessionProcess>,
+    process: Option<ListedProcess>,
 }
 
 /// The session's running background work, oldest first within each kind,
@@ -378,6 +418,7 @@ pub(crate) struct BackgroundList {
     put_off: Vec<Row>,
     /// The running work.
     running: Vec<Listed>,
+    processes: Entity<Processes>,
     /// Whether a process's row opens its output.
     output: OpensOutput,
     /// The work the user asked to stop, and how to ask; `None` where
@@ -409,6 +450,7 @@ impl BackgroundList {
         (!running.is_empty() || !put_off.is_empty()).then_some(Self {
             put_off,
             running,
+            processes: sources.entity.clone(),
             output: sources.output,
             stop: None,
             on_open,
@@ -435,7 +477,12 @@ impl BackgroundList {
 }
 
 impl RenderOnce for BackgroundList {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let part = match self.nest {
+            Nest::None => Part::Composer,
+            Nest::Runs => Part::Panel,
+        };
+        let drawn = Processes::drawn(&self.processes, part, window, cx);
         let (stop, on_open, ids) = (self.stop, self.on_open, self.ids);
         // Keeps the status in the lane of the rows that can stop: the size
         // of a TOOL icon button (Kit's small, `size_6`).
@@ -459,7 +506,13 @@ impl RenderOnce for BackgroundList {
                 }
                 None => lane(),
             };
-            let row = Row::new(listed, self.output, state);
+            let mut row = Row::new(listed, self.output, state);
+            let output = (self.nest == Nest::Runs)
+                .then(|| detail(&self.processes, work, cx))
+                .flatten();
+            if output.is_some() {
+                row.state = RowState::Running { preview: None };
+            }
             rows.extend(row.render_tree(
                 &format!("{ids}-{ix}"),
                 0,
@@ -468,72 +521,15 @@ impl RenderOnce for BackgroundList {
                 &on_open,
                 cx,
             ));
+            rows.extend(output);
         }
         v_flex()
             .id(ids)
             .test_support()
+            .on_prepaint(drawn)
             .w_full()
             .gap_1()
             .children(rows)
-    }
-}
-
-/// The rows of the ended work, newest first, and under them, when the
-/// daemon no longer keeps older pieces, a line that says so.
-struct EndedRows {
-    rows: Vec<Row>,
-    dropped: bool,
-}
-
-impl EndedRows {
-    /// `ended` with what `sources` say of it, after `dropped` older pieces
-    /// the daemon no longer keeps.
-    fn new(ended: &[BackgroundWork], dropped: u64, sources: &Sources<'_>) -> Self {
-        let rows = ended
-            .iter()
-            .rev()
-            .map(|work| Row::new(&sources.listed(work), sources.output, Stop::Never))
-            .collect();
-        Self {
-            rows,
-            dropped: dropped > 0,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// The rows, named `panel-ended-N`, each opening what it opens with `open`,
-    /// then the line, `panel-ended-dropped`: in line with the rows' titles, where
-    /// the older pieces would be, as the process output says it dropped
-    /// earlier output.
-    fn render(&self, open: &OpenHandler, cx: &App) -> Vec<AnyElement> {
-        let mut rows: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
-            .flat_map(|(ix, row)| {
-                row.render_tree(&format!("panel-ended-{ix}"), 0, None, Nest::Runs, open, cx)
-            })
-            .collect();
-        if self.dropped {
-            let note = "Older ended work is no longer kept.";
-            rows.push(
-                div()
-                    .id("panel-ended-dropped")
-                    .test_support()
-                    .aria_label(note)
-                    .pl(rems(INSET_REMS + STEP_REMS))
-                    .pr_4()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note)
-                    .into_any_element(),
-            );
-        }
-        rows
     }
 }
 
@@ -560,93 +556,122 @@ fn stop_button(
         })
 }
 
-/// The session's background work as a surface of the right panel: what
-/// runs, each with a button to stop it once [`Self::stoppable`], then what
-/// ended, newest first, with how it ended; or, in their place, the output
-/// of the process the user follows, as Files shows an open file in place
-/// of its tree.
+/// The session’s work, with one inline output and a separate history fold.
 #[derive(IntoElement)]
-pub(crate) struct BackgroundSurface(Shows);
+pub(crate) struct BackgroundSurface {
+    running: Option<BackgroundList>,
+    attention: Vec<Listed>,
+    finished_count: usize,
+    finished: Vec<Listed>,
+    dropped: u64,
+    processes: Entity<Processes>,
+    on_open: OpenHandler,
+}
 
-/// What the Background surface shows.
-enum Shows {
-    Lists {
-        running: Option<BackgroundList>,
-        ended: EndedRows,
-        on_open: OpenHandler,
-    },
-    /// Boxed: it holds the followed work whole.
-    Output(Box<OutputView>),
+fn expanded(processes: &Processes, work: &BackgroundWork) -> bool {
+    processes
+        .followed()
+        .is_some_and(|f| work.id().key() == Some((BackgroundKind::Process, f.log.id())))
+}
+
+fn detail(processes: &Entity<Processes>, work: &BackgroundWork, cx: &App) -> Option<AnyElement> {
+    expanded(processes.read(cx), work).then(|| {
+        OutputView {
+            processes: processes.clone(),
+            command: work
+                .id()
+                .key()
+                .and_then(|(_, id)| processes.read(cx).process(id))
+                .map_or_else(|| work.title().to_owned(), |p| p.process.command.clone())
+                .into(),
+        }
+        .into_any_element()
+    })
 }
 
 impl BackgroundSurface {
-    /// `work` is the daemon's list, of which the running work shows, and
-    /// `ended` the work seen to end, oldest first, each with what
-    /// `sources` say of it, after `dropped` older pieces the daemon no
-    /// longer keeps. Each row opens what it opens with `on_open`.
-    /// While `processes` follows a process's output, the surface shows it,
-    /// with Back, which `on_back` takes.
-    pub(crate) fn new(
+    pub(crate) fn new<'a>(
         work: &[BackgroundWork],
-        ended: &[BackgroundWork],
+        ended: impl DoubleEndedIterator<Item = &'a BackgroundWork>,
         dropped: u64,
         sources: &Sources<'_>,
-        processes: &Entity<Processes>,
         on_open: OpenHandler,
-        on_back: BackHandler,
     ) -> Self {
-        let followed = sources.processes.followed().and_then(|followed| {
-            let id = BackgroundId::process(followed.log.id().to_owned());
-            work.iter().chain(ended).find(|work| *work.id() == id)
-        });
-        if let Some(work) = followed {
-            let listed = sources.listed(work);
-            let view = OutputView::new(processes.clone(), listed, on_back);
-            return Self(Shows::Output(Box::new(view)));
+        let today = chrono::Local::now().date_naive();
+        let mut found_today = false;
+        let mut attention = Vec::new();
+        let mut finished = Vec::new();
+        let mut finished_count = 0;
+        for item in ended.rev() {
+            if failed(item) {
+                let ended_today = item
+                    .ended_at()
+                    .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == today);
+                let newest = ended_today && !found_today;
+                found_today |= ended_today;
+                let pending = work
+                    .iter()
+                    .any(|pending| pending.id() == item.id() && failed(pending));
+                if newest || pending {
+                    attention.push(sources.listed(item));
+                    continue;
+                }
+            }
+            finished_count += 1;
+            if sources.processes.history == History::Open || expanded(sources.processes, item) {
+                finished.push(sources.listed(item));
+            }
         }
-        Self(Shows::Lists {
+        Self {
             running: BackgroundList::new(work, &[], sources, Rc::clone(&on_open))
                 .map(|list| list.nested("panel-background")),
-            ended: EndedRows::new(ended, dropped, sources),
+            finished_count,
+            attention,
+            finished,
+            dropped,
+            processes: sources.entity.clone(),
             on_open,
-        })
+        }
     }
 
-    /// Offers to stop the running work; see [`BackgroundList::stoppable`].
-    pub(crate) fn stoppable(self, stopping: &[BackgroundId], on_stop: StopHandler) -> Self {
-        Self(match self.0 {
-            Shows::Lists {
-                running,
-                ended,
-                on_open,
-            } => Shows::Lists {
-                running: running.map(|list| list.stoppable(stopping, on_stop)),
-                ended,
-                on_open,
-            },
-            Shows::Output(view) => Shows::Output(Box::new(view.stoppable(stopping, on_stop))),
-        })
+    pub(crate) fn stoppable(mut self, stopping: &[BackgroundId], on_stop: StopHandler) -> Self {
+        self.running = self.running.map(|list| list.stoppable(stopping, on_stop));
+        self
+    }
+
+    fn rows(&self, items: &[Listed], ids: &str, cx: &App) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for (ix, listed) in items.iter().enumerate() {
+            let row = Row::new(listed, OpensOutput::Yes, Stop::Never);
+            rows.extend(row.render_tree(
+                &format!("{ids}-{ix}"),
+                0,
+                None,
+                Nest::Runs,
+                &self.on_open,
+                cx,
+            ));
+            rows.extend(detail(&self.processes, &listed.work, cx));
+        }
+        rows
     }
 }
 
 impl RenderOnce for BackgroundSurface {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (running, ended, on_open) = match self.0 {
-            Shows::Lists {
-                running,
-                ended,
-                on_open,
-            } => (running, ended, on_open),
-            Shows::Output(view) => return (*view).into_any_element(),
-        };
-        if running.is_none() && ended.is_empty() {
+        let open = self.processes.read(cx).history == History::Open;
+        let has_history = self.finished_count > 0 || self.dropped > 0;
+        if self.running.is_none() && self.attention.is_empty() && !has_history {
             return div()
                 .id("panel-background-surface")
                 .test_support()
                 .size_full()
-                .child(Empty::new().h_full().header(EmptyHeader::new().description(
-                    EmptyDescription::new().child("No background work in this session yet"),
-                )))
+                .child(
+                    Empty::new().h_full().header(
+                        EmptyHeader::new()
+                            .description(EmptyDescription::new().child("No background work yet")),
+                    ),
+                )
                 .into_any_element();
         }
         let muted = cx.theme().muted_foreground;
@@ -658,12 +683,15 @@ impl RenderOnce for BackgroundSurface {
                 .text_color(muted)
                 .child(text)
         };
+        let attention = self.rows(&self.attention, "panel-failed", cx);
+        let finished = self.rows(&self.finished, "panel-ended", cx);
+        let processes = self.processes;
         let lists = v_flex()
             .id("panel-background-surface")
             .test_support()
             .py_3()
-            .gap_4()
-            .when_some(running, |this, running| {
+            .gap_3()
+            .when_some(self.running, |this, running| {
                 this.child(
                     v_flex()
                         .gap(space::SIBLING)
@@ -671,17 +699,49 @@ impl RenderOnce for BackgroundSurface {
                         .child(running),
                 )
             })
-            .when(!ended.is_empty(), |this| {
+            .when(!attention.is_empty(), |this| {
                 this.child(
-                    v_flex().gap(space::SIBLING).child(heading("Ended")).child(
-                        v_flex()
-                            .gap(space::PART)
-                            .children(ended.render(&on_open, cx)),
-                    ),
+                    v_flex()
+                        .gap(space::SIBLING)
+                        .child(heading("Needs a look"))
+                        .children(attention),
+                )
+            })
+            .when(has_history, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex().px_2().child(
+                                Button::new("panel-finished")
+                                    .ghost()
+                                    .text_color(muted)
+                                    .small()
+                                    .icon(if open {
+                                        Lucide::ChevronDown
+                                    } else {
+                                        Lucide::ChevronRight
+                                    })
+                                    .label("Finished")
+                                    .on_click(move |_, _, cx| {
+                                        processes.update(cx, Processes::toggle_history);
+                                    }),
+                            ),
+                        )
+                        .children(finished)
+                        .when(open && self.dropped > 0, |this| {
+                            this.child(
+                                div()
+                                    .id("panel-ended-dropped")
+                                    .test_support()
+                                    .px_4()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("Older finished work is no longer kept."),
+                            )
+                        }),
                 )
             });
-        // Kit's scrollbar takes the scrolled element's ID: the surface's,
-        // which UI tests find, goes inside it.
         div()
             .size_full()
             .overflow_y_scrollbar()
@@ -690,9 +750,6 @@ impl RenderOnce for BackgroundSurface {
     }
 }
 
-/// How the work is doing, in words: "Running", "Exited 0", "Stopped".
-/// A process that failed says how, as the daemon's read of it, `process`,
-/// says.
 fn status_label(work: &BackgroundWork, process: Option<&SessionProcess>, stop: Stop) -> String {
     let failed_as = process.and_then(|process| match process.state {
         ProcessState::TimedOut => Some("Timed out"),
@@ -705,37 +762,16 @@ fn status_label(work: &BackgroundWork, process: Option<&SessionProcess>, stop: S
     match (work.status(), work.exit_code()) {
         (BackgroundStatus::Running, _) if stop == Stop::Asked => "Stopping…".to_owned(),
         (BackgroundStatus::Running, _) => "Running".to_owned(),
+        (BackgroundStatus::Completed, Some(0) | None) => "Done".to_owned(),
         (BackgroundStatus::Completed | BackgroundStatus::Failed, Some(code)) => {
             format!("Exited {code}")
         }
-        (BackgroundStatus::Completed, None) => "Done".to_owned(),
         (BackgroundStatus::Failed, None) => "Failed".to_owned(),
         (BackgroundStatus::Cancelled, _) => "Stopped".to_owned(),
         (BackgroundStatus::Ended, _) => "Ended".to_owned(),
     }
 }
 
-/// How long `process` has run, and while it runs and has been quiet a
-/// while, for how long: "1m 20s", "4m 2s · quiet 3m 10s". `None` for one
-/// that never started.
-fn timing(process: &SessionProcess) -> Option<String> {
-    if process.state == ProcessState::FailedToStart {
-        return None;
-    }
-    let elapsed = presentation::running(Duration::from_secs(process.elapsed_seconds));
-    let quiet = process
-        .quiet_seconds
-        .filter(|&quiet| is_live(process.state) && quiet >= QUIET_AFTER_SECONDS);
-    Some(match quiet {
-        Some(quiet) => format!(
-            "{elapsed} · quiet {}",
-            presentation::running(Duration::from_secs(quiet))
-        ),
-        None => elapsed,
-    })
-}
-
-/// Whether a process in `state` may still write.
 fn is_live(state: ProcessState) -> bool {
     matches!(state, ProcessState::Starting | ProcessState::Running)
 }

@@ -910,13 +910,6 @@ impl RightPanel {
                     panel && self.on_screen() == Some(key) && set.active == Some(active),
                 )
             };
-            if let Some(view) = set.view.upgrade() {
-                let background = set
-                    .active
-                    .filter(|active| active.surface == Surface::Background)
-                    .map_or(Visibility::Hidden, shown);
-                view.update(cx, |view, cx| view.set_output_shown(background, cx));
-            }
             for tab in &set.tabs {
                 let visibility = shown(tab.key());
                 match tab {

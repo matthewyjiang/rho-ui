@@ -5,9 +5,7 @@
 //! subscription: a client asks again to refresh, and a read changes
 //! nothing the session's model sees.
 
-use rho_protocol::{
-    methods, ProcessOutputParams, SessionProcessesParams, SessionProcessesResponse,
-};
+use rho_protocol::{methods, ProcessOutputParams, SessionProcessesAnswer, SessionProcessesParams};
 
 use super::{Daemon, DaemonError, SessionId};
 
@@ -24,14 +22,14 @@ impl Daemon {
         &self,
         id: &SessionId,
         output: Option<ProcessOutputParams>,
-    ) -> Result<SessionProcessesResponse, DaemonError> {
+    ) -> Result<SessionProcessesAnswer, DaemonError> {
         let params = SessionProcessesParams {
             session: id.to_wire(),
             output,
         };
         Ok(self
             .client
-            .request::<methods::SessionProcesses>(&params)
+            .request::<methods::SessionProcessesAnswered>(&params)
             .await?)
     }
 }

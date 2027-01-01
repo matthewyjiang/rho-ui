@@ -86,6 +86,8 @@ impl PartialEq for BackgroundId {
 pub struct BackgroundWork {
     id: BackgroundId,
     title: String,
+    pub(crate) process_title: Option<String>,
+    pub(crate) ended_at: Option<chrono::DateTime<chrono::Utc>>,
     status: BackgroundStatus,
     exit_code: Option<i32>,
 }
@@ -97,6 +99,8 @@ impl BackgroundWork {
         Self {
             id: BackgroundId(work.item),
             title: work.title,
+            process_title: None,
+            ended_at: None,
             status: match work.status {
                 Status::Completed => BackgroundStatus::Completed,
                 Status::Failed => BackgroundStatus::Failed,
@@ -139,6 +143,16 @@ impl BackgroundWork {
     /// subagent's task.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// An agent's name for the process, when the daemon retained one.
+    pub fn process_title(&self) -> Option<&str> {
+        self.process_title.as_deref()
+    }
+
+    /// When Rho saw this work end, if known.
+    pub fn ended_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.ended_at
     }
 
     /// Where it is.
