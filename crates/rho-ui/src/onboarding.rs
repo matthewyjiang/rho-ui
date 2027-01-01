@@ -733,11 +733,16 @@ impl Onboarding {
                 ..
             } => return,
             AuthsEvent::Disconnected { machine } => {
-                if let Some(journey) = self.journey(&machine).and_then(Journey::replacement) {
+                if let Some((journey, reopened)) = self.under(&machine).and_then(|under| {
+                    under
+                        .journey
+                        .replacement()
+                        .map(|journey| (journey, under.reopened))
+                }) {
                     self.journeys.retain(|under| under.machine != machine);
                     // A takeover installs the new connection in the same update as forget.
                     if self.auths.read(cx).daemon(&machine).is_some() {
-                        self.begin(machine, journey, None, window, cx);
+                        self.begin(machine, journey, reopened, window, cx);
                     }
                     cx.notify();
                 }

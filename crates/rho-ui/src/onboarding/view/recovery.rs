@@ -20,12 +20,22 @@ impl Ui {
         let name = machines::place(machine, &setup.machines.read(cx).spoken_label(machine));
         let auths = setup.auths.read(cx);
         let store = Store::read(auths, machine);
-        let pinned_os = failure == StoreFailure::Refused
+        let back_only = failure == StoreFailure::Refused
             && store.pinned
-            && store.kind == Some(CredentialStoreKind::Os);
+            && match store.kind {
+                Some(CredentialStoreKind::Os) => true,
+                Some(CredentialStoreKind::File) => auths
+                    .store(machine)
+                    .is_some_and(|s| s.store != CredentialStoreKind::File),
+                _ => false,
+            };
         let (title, body) = match (failure, store.kind) {
-            _ if pinned_os => (
-                "Couldn't save to the password store",
+            _ if back_only => (
+                if store.kind == Some(CredentialStoreKind::File) {
+                    "Couldn't save keys in the file"
+                } else {
+                    "Couldn't save to the password store"
+                },
                 "Your sign-in wasn't saved. Go back to sign in and try again.".to_owned(),
             ),
             (StoreFailure::Unreachable, _) | (_, Some(CredentialStoreKind::Os)) => (
@@ -81,7 +91,7 @@ impl Ui {
                     "RHO_CREDENTIAL_STORE sets where keys are saved, so you can't change it here.",
                 ))
             })
-            .when(!pinned_os, |this| {
+            .when(!back_only, |this| {
                 this.child(actions().child(self.store_button(StoreAction::Retry, cx).primary()))
             });
         v_flex()
