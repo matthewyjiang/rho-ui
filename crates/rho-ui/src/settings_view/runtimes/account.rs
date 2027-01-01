@@ -1,5 +1,5 @@
 //! The account belongs to the program on the selected machine, not to Rho.
-use super::{runtime_id, Agent, MachineId, SettingsView};
+use super::{runtime_id, space, Agent, MachineId, SettingsView};
 use crate::{
     auths::{agents::Status, Auths},
     confirm::{Confirmation, Stakes},
@@ -10,9 +10,9 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     setting::{SettingField, SettingItem},
-    Disableable as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
-use gpui_kit::{App, Entity, ParentElement as _, SharedString, Styled as _, Window};
+use gpui_kit::{div, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::{Daemon, Runtime};
 
 #[derive(Clone)]
@@ -83,7 +83,11 @@ impl SettingsView {
                     runtime,
                     account: label.clone(),
                 };
-                let field = SettingField::<SharedString>::render(move |options, _, _| {
+                let row = SettingItem::render(move |options, _, cx| {
+                    let address = div()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(sign_out.account.clone());
                     let sign_out = sign_out.clone();
                     let (name, place) = (name.clone(), place_name.clone());
                     let button = Button::new(format!("runtime-logout-{id}"))
@@ -93,9 +97,14 @@ impl SettingsView {
                         .loading(busy)
                         .disabled(busy)
                         .on_click(move |_, window, cx| sign_out.ask(&name, &place, window, cx));
-                    h_flex().w_full().justify_end().child(button)
+                    h_flex()
+                        .w_full()
+                        .gap(space::GROUP)
+                        .text_sm()
+                        .child(v_flex().flex_1().min_w_0().child("Account").child(address))
+                        .child(button.flex_shrink_0())
                 });
-                return Some(SettingItem::new("Account", field).description(label.clone()));
+                return Some(row.keywords(["Account", "Sign out"]));
             }
             Status::Changed => format!(
                 "The {name} account on {place_name} changed, so nothing was signed out. \
