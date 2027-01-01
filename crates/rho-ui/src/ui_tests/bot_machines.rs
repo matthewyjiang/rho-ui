@@ -239,9 +239,8 @@ fn a_ready_machine_does_not_hide_a_failed_bot_list() {
     );
     ui.wait_until("the failed list beside Add bot", |window, _, _| {
         is_usable(window, "bot-add")
-            && gpui_kit::base::test_support::texts(window)
-                .iter()
-                .any(|text| text.visible() && text.text().contains("Couldn't read:"))
+            && label_of(window, "bot-list-status")
+                .is_some_and(|why| why.contains("The bot's file can't be read."))
     });
     ui.click("bot-add");
     ui.wait_for_label("bot-machine", "workstation");

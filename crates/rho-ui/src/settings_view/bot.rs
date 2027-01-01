@@ -22,7 +22,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SettingItem},
+    setting::{RenderOptions, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
 };
@@ -35,8 +35,8 @@ use gpui_kit::{
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord};
 
 use super::{
-    controls::more_button, navigation::add_button, outdated_item, unreachable_section, value,
-    Destination, Section, SettingsView, Tone,
+    controls::more_button, navigation::add_button, outdated_item, unreachable_section, Destination,
+    Section, SettingsView, Tone,
 };
 use crate::{
     bot::{BotKey, Bots, KnownBot, Listing},
@@ -247,7 +247,19 @@ impl SettingsView {
                 page.group(Section::new().items(held))
             };
         }
-        let said = |text: String| SettingItem::new("Status", value(text, Tone::Muted));
+        let said = |text: String| {
+            let text = SharedString::from(text);
+            SettingItem::new(
+                "Status",
+                SettingField::render(move |_, _, cx| {
+                    Tone::Muted
+                        .text(text.clone(), cx)
+                        .id("bot-list-status")
+                        .test_support()
+                        .aria_label(text.clone())
+                }),
+            )
+        };
         let one = |item| Section::new().item(item);
         let reading = || one(said("Loading…".to_owned())).reading();
         let section = match status {
