@@ -224,6 +224,29 @@ fn new_bot_uses_a_ready_machine_while_another_reads_its_bots() {
     remote.release(Answers::BotCalls);
 }
 
+#[test]
+fn a_ready_machine_does_not_hide_a_failed_bot_list() {
+    let remote = FakeDaemon::start(Script {
+        bot: BotMethods::Refused,
+        ..Script::default()
+    });
+    let local = bot_peers::keeper();
+    let mut ui = open_bots(
+        "bot-list-refused",
+        &local,
+        &[("lab", Some(&remote))],
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the failed list beside Add bot", |window, _, _| {
+        is_usable(window, "bot-add")
+            && gpui_kit::base::test_support::texts(window)
+                .iter()
+                .any(|text| text.visible() && text.text().contains("Couldn't read:"))
+    });
+    ui.click("bot-add");
+    ui.wait_for_label("bot-machine", "workstation");
+}
+
 /// With several machines the dialog names the one that will keep the bot,
 /// and adds it to the one chosen. Another's shows below it.
 #[test]

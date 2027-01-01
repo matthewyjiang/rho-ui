@@ -121,17 +121,20 @@ fn bot_hosts(machines: &Machines, selected: Option<&MachineId>, cx: &App) -> Vec
     hosts.into_iter().map(|(id, _)| id).collect()
 }
 
-enum Adding {
-    Ready(Vec<MachineId>),
+enum RosterStatus {
     Loading,
     Failed(String),
-    Update(MachineId),
+    Listed(MachineId),
     Offline,
 }
 
 /// Older machines can only keep the first bot. Wait until we know there
 /// isn't already one elsewhere, including on a machine that's away.
-fn adding(bots: &Bots, machines: &Machines, hosts: &[MachineId]) -> Adding {
+fn availability(
+    bots: &Bots,
+    machines: &Machines,
+    hosts: &[MachineId],
+) -> (Vec<MachineId>, RosterStatus) {
     let ids = || hosts.iter().filter(|id| machines.get(id).is_some());
     let loading = ids().any(|id| match bots.listing(id) {
         Some(listing) => matches!(listing, Listing::Reading),
@@ -160,17 +163,16 @@ fn adding(bots: &Bots, machines: &Machines, hosts: &[MachineId]) -> Adding {
         })
         .cloned()
         .collect();
-    if !can.is_empty() {
-        Adding::Ready(can)
+    let status = if let Some(why) = failed {
+        RosterStatus::Failed(format!("Couldn't read: {why}"))
     } else if loading {
-        Adding::Loading
-    } else if let Some(why) = failed {
-        Adding::Failed(format!("Couldn't read: {why}"))
+        RosterStatus::Loading
     } else if let Some(id) = ids().find(|id| bots.listing(id).is_some()) {
-        Adding::Update(id.clone())
+        RosterStatus::Listed(id.clone())
     } else {
-        Adding::Offline
-    }
+        RosterStatus::Offline
+    };
+    (can, status)
 }
 
 pub(crate) fn new_bot(
@@ -181,12 +183,15 @@ pub(crate) fn new_bot(
 ) {
     let (known, hosts) = (bots.read(cx), machines.read(cx));
     let ids = bot_hosts(hosts, None, cx);
-    let why = match adding(known, hosts, &ids) {
-        Adding::Ready(can) => return add::open(bots, machines, &can, window, cx),
-        Adding::Loading => "Loading…".to_owned(),
-        Adding::Failed(why) => why,
-        Adding::Update(id) => update_for_bot(&id),
-        Adding::Offline => "Not connected".to_owned(),
+    let (can, status) = availability(known, hosts, &ids);
+    if !can.is_empty() {
+        return add::open(bots, machines, &can, window, cx);
+    }
+    let why = match status {
+        RosterStatus::Loading => "Loading…".to_owned(),
+        RosterStatus::Failed(why) => why,
+        RosterStatus::Listed(id) => update_for_bot(&id),
+        RosterStatus::Offline => "Not connected".to_owned(),
     };
     crate::failure::explain(why, window, cx);
 }
@@ -206,7 +211,11 @@ impl SettingsView {
         let ids = || hosts.iter().filter(|id| machines.get(id).is_some());
         let mut page = Destination::new();
         let mut held = Vec::new();
-        let adding = adding(bots, machines, &hosts);
+        let (can, status) = availability(bots, machines, &hosts);
+        let can_add = !can.is_empty();
+        if can_add {
+            page = page.action(&["Add a bot"], self.add_bot(can));
+        }
         for machine in ids() {
             let Some(Listing::Read(roster)) = bots.listing(machine) else {
                 continue;
@@ -232,9 +241,6 @@ impl SettingsView {
         }
         if !shown.is_empty() {
             page = shown.into_iter().fold(page, Destination::group);
-            if let Adding::Ready(can) = adding {
-                page = page.action(&["Add a bot"], self.add_bot(can));
-            }
             return if held.is_empty() {
                 page
             } else {
@@ -244,16 +250,14 @@ impl SettingsView {
         let said = |text: String| SettingItem::new("Status", value(text, Tone::Muted));
         let one = |item| Section::new().item(item);
         let reading = || one(said("Loading…".to_owned())).reading();
-        let section = match adding {
-            Adding::Loading => reading(),
-            Adding::Failed(why) => one(said(why)),
-            Adding::Ready(can) => {
-                page = page.action(&["Add a bot"], self.add_bot(can));
+        let section = match status {
+            RosterStatus::Loading => reading(),
+            RosterStatus::Failed(why) => one(said(why)),
+            RosterStatus::Listed(_) if can_add || !held.is_empty() => {
                 one(said("No bot".to_owned()))
             }
-            Adding::Update(_) if !held.is_empty() => one(said("No bot".to_owned())),
-            Adding::Update(machine) => one(too_old(&machine)),
-            Adding::Offline => ids()
+            RosterStatus::Listed(machine) => one(too_old(&machine)),
+            RosterStatus::Offline => ids()
                 .find_map(|id| unreachable_section(machines, id))
                 .unwrap_or_else(reading),
         };
