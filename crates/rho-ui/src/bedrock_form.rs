@@ -293,7 +293,7 @@ impl BedrockForm {
                     &key,
                     window,
                     cx,
-                )
+                );
             }))
             .into_any_element()
     }

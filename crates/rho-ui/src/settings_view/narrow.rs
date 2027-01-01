@@ -159,9 +159,17 @@ impl SettingsView {
     }
 }
 
+pub(super) enum Header {
+    Tabs,
+    TabsAndTools,
+}
+
 /// A page's header with room under the title for [`under_title`].
-pub(super) fn header_over_tools(front: Front, second_line: bool) -> StyleRefinement {
-    let mut header = page_header().pb(rems(if second_line { 5. } else { 2.5 }));
+pub(super) fn header_over_tools(front: Front, rows: Header) -> StyleRefinement {
+    let mut header = page_header().pb(rems(match rows {
+        Header::Tabs => 2.5,
+        Header::TabsAndTools => 5.,
+    }));
     if front == Front::Page {
         header = header.pl(rems(BACK_ROOM_REMS));
     }

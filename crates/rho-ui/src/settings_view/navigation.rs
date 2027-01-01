@@ -93,7 +93,7 @@ impl Section {
     }
 
     /// Kit virtualizes the groups. Count only the space known before drawing:
-    /// page.rs pads a group by one rem each way, group_box.rs spaces its
+    /// `page.rs` pads a group by one rem each way, `group_box.rs` spaces its
     /// children one rem apart, and each separator has a gap on both sides.
     fn minimum_height(&self) -> f32 {
         if self.items.is_empty() {
@@ -216,6 +216,63 @@ fn heading(
     .keywords(terms)
 }
 
+fn clear_section(
+    panel: &gpui_kit::Entity<super::SettingsState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Once Kit has scrolled to the group, highlight its destination
+    // again. There is no sidebar item for a local section.
+    let selected = panel.read(cx).selected_index();
+    if selected.group_ix.is_some() {
+        let panel = panel.clone();
+        window.defer(cx, move |_, cx| {
+            panel.update(cx, |state, cx| {
+                if state.selected_index() == selected {
+                    state.set_selected_index(
+                        SelectIndex {
+                            group_ix: None,
+                            ..selected
+                        },
+                        cx,
+                    );
+                }
+            });
+        });
+    }
+}
+
+fn jump_menu(
+    panel: gpui_kit::Entity<super::SettingsState>,
+    links: Vec<(usize, SharedString)>,
+) -> impl IntoElement {
+    // Kit caches an open menu by ID. A live refresh can move
+    // a section even when its label is unchanged.
+    Button::new(("page-sections", gpui_kit::hash(&links)))
+        .ghost()
+        .small()
+        .icon(IconName::ChevronDown)
+        .label("Jump to section")
+        .accessibility_label("Jump to section")
+        .dropdown_menu(move |menu, _, _| {
+            links
+                .iter()
+                .fold(menu.scrollable(true), |menu, (index, title)| {
+                    let panel = panel.clone();
+                    let group_ix = Some(*index);
+                    menu.item(
+                        PopupMenuItem::new(title.clone()).on_click(move |_, window, cx| {
+                            panel.update(cx, |state, cx| {
+                                state.set_query("", window, cx);
+                                let page_ix = state.selected_index().page_ix;
+                                state.set_selected_index(SelectIndex { page_ix, group_ix }, cx);
+                            });
+                        }),
+                    )
+                })
+        })
+}
+
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
 type Action = Box<dyn Fn(&Window, &App) -> AnyElement>;
 
@@ -329,7 +386,14 @@ impl Destination {
         let tabbed = tab.page().tabs.len() > 1;
         let below = self.tools.is_some() && front == Front::Page;
         if scoped || tabbed {
-            page = page.header_style(&narrow::header_over_tools(front, below));
+            page = page.header_style(&narrow::header_over_tools(
+                front,
+                if below {
+                    narrow::Header::TabsAndTools
+                } else {
+                    narrow::Header::Tabs
+                },
+            ));
         }
         self.terms.extend([name, tab.title()]);
         self.terms.extend(tab.aliases(query));
@@ -346,25 +410,7 @@ impl Destination {
         }
         let panel = panel.clone();
         let page = page.title_suffix(move |window, cx| {
-            // Once Kit has scrolled to the group, highlight its destination
-            // again. There is no sidebar item for a local section.
-            let selected = panel.read(cx).selected_index();
-            if selected.group_ix.is_some() {
-                let panel = panel.clone();
-                window.defer(cx, move |_, cx| {
-                    panel.update(cx, |state, cx| {
-                        if state.selected_index() == selected {
-                            state.set_selected_index(
-                                SelectIndex {
-                                    group_ix: None,
-                                    ..selected
-                                },
-                                cx,
-                            );
-                        }
-                    });
-                });
-            }
+            clear_section(&panel, window, cx);
             let mut row = h_flex()
                 .min_w_0()
                 .gap(space::SIBLING)
@@ -372,38 +418,7 @@ impl Destination {
                 .font_weight(FontWeight::NORMAL);
             let screen = dialog_size(window, cx).height / window.rem_size();
             if browsing && links.len() > 1 && height > 2. * screen {
-                let panel = panel.clone();
-                let links = links.clone();
-                row = row.child(
-                    // Kit caches an open menu by ID. A live refresh can move
-                    // a section even when its label is unchanged.
-                    Button::new(("page-sections", gpui_kit::hash(&links)))
-                        .ghost()
-                        .small()
-                        .icon(IconName::ChevronDown)
-                        .label("Jump to section")
-                        .accessibility_label("Jump to section")
-                        .dropdown_menu(move |menu, _, _| {
-                            links
-                                .iter()
-                                .fold(menu.scrollable(true), |menu, (index, title)| {
-                                    let panel = panel.clone();
-                                    let group_ix = Some(*index);
-                                    menu.item(PopupMenuItem::new(title.clone()).on_click(
-                                        move |_, window, cx| {
-                                            panel.update(cx, |state, cx| {
-                                                state.set_query("", window, cx);
-                                                let page_ix = state.selected_index().page_ix;
-                                                state.set_selected_index(
-                                                    SelectIndex { page_ix, group_ix },
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ))
-                                })
-                        }),
-                );
+                row = row.child(jump_menu(panel.clone(), links.clone()));
             }
             let mut beside = row;
             if let Some(tools) = &self.tools {

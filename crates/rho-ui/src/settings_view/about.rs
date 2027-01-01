@@ -41,6 +41,26 @@ struct DaemonButton {
     action: DaemonAction,
 }
 
+fn app_section(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> Section {
+    let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
+    let updates_item = updates_item(updates, machines, cx);
+    Section::named("About")
+        .about("Rho UI")
+        .items([version, updates_item].into_iter().chain([
+            SettingItem::new(
+                "Source",
+                SettingField::render(|options, _, _| {
+                    Button::new("about-source")
+                        .link()
+                        .with_size(options.size())
+                        .label(SOURCE.trim_start_matches("https://"))
+                        .on_click(|_, _, cx| cx.open_url(SOURCE))
+                }),
+            ),
+            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+        ]))
+}
+
 /// The About page: rho-ui, with how `updates` are doing under its
 /// version, then a row for each of `machines`, with an install of rho
 /// `installs` offers under it.
@@ -51,24 +71,7 @@ pub(super) fn about_page(
     cx: &App,
 ) -> Destination {
     let machines_read = machines.read(cx);
-    let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
-    let updates_item = updates_item(updates, machines, cx);
-    let app =
-        Section::named("About")
-            .about("Rho UI")
-            .items([version, updates_item].into_iter().chain([
-                SettingItem::new(
-                    "Source",
-                    SettingField::render(|options, _, _| {
-                        Button::new("about-source")
-                            .link()
-                            .with_size(options.size())
-                            .label(SOURCE.trim_start_matches("https://"))
-                            .on_click(|_, _, cx| cx.open_url(SOURCE))
-                    }),
-                ),
-                SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-            ]));
+    let app = app_section(updates, machines, cx);
     let show_warning = !cx.global::<Settings>().warn_other_builds
         || machines_read.iter().any(|machine| {
             matches!(

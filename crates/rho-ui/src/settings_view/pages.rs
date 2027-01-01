@@ -6,7 +6,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     input::Input,
     scroll::ScrollableElement as _,
-    setting::SelectIndex,
+    setting::{SelectIndex, SettingPage},
     sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem},
     tab::{Tab as TabItem, TabBar},
     v_flex,
@@ -401,11 +401,12 @@ impl SettingsView {
             Defaults | Behavior | WebSearch | Advanced => Destination::new(),
         }
     }
-}
-
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let front = self.front(window);
+    fn pages(
+        &mut self,
+        front: Front,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Vec<SettingPage>, Vec<Tab>) {
         self.sync_providers(cx);
         let mut schema = self.rho_groups(window, cx);
         let scope = self.rho_scope(cx);
@@ -472,6 +473,14 @@ impl Render for SettingsView {
             }
             content.push(page);
         }
+        (content, matches)
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let front = self.front(window);
+        let (content, matches) = self.pages(front, window, cx);
         self.keep_hooks_revealed(cx);
         self.keep_box_in_view(window, cx);
         let sidebar = (front != Front::Page).then(|| self.sidebar(front, &matches, window, cx));
@@ -512,7 +521,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(front == Front::List, |this| this.invisible())
+                    .when(front == Front::List, Styled::invisible)
                     .child(div().min_h_0().flex_1().child(panel)),
             );
         self.narrowed(view, front, cx)

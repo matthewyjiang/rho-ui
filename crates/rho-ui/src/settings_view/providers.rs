@@ -349,6 +349,7 @@ impl SettingsView {
         if setup.is_empty() && connected.is_empty() && editor.is_none() {
             page = page.group(status(format!("Rho on {label} has no providers.")));
         }
+        page = page.groups(editor);
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
         }
@@ -356,7 +357,6 @@ impl SettingsView {
             page = page.group(Section::new().items(setup));
         }
 
-        page = page.groups(editor);
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
@@ -466,6 +466,26 @@ impl SettingsView {
         )
     }
 
+    fn profile_inputs(
+        &self,
+        machine: &MachineId,
+        profile: &AuthSummary,
+    ) -> (Option<Entity<InputState>>, Option<Entity<FormState>>) {
+        let draft = self
+            .providers
+            .adding
+            .get(machine)
+            .into_iter()
+            .flatten()
+            .find(|adding| adding.auth == profile.auth)
+            .and_then(|adding| adding.draft.as_ref());
+        match draft.map(|draft| &draft.input) {
+            Some(InputDraft::Key(key)) => (Some(key.state.clone()), None),
+            Some(InputDraft::Bedrock(form)) => (None, Some(form.clone())),
+            None => (None, None),
+        }
+    }
+
     /// One listed profile: its label, provider and how it signs in, with
     /// Sign out once signed in, else the controls that sign it in and a
     /// button that takes it off the list. A login under way takes the
@@ -496,19 +516,7 @@ impl SettingsView {
             format!("{} · {}", profile.provider, how(profile.kind))
         };
         let title = SharedString::from(profile.label.clone());
-        let draft = self
-            .providers
-            .adding
-            .get(machine)
-            .into_iter()
-            .flatten()
-            .find(|adding| adding.auth == profile.auth)
-            .and_then(|adding| adding.draft.as_ref());
-        let (key, bedrock) = match draft.map(|draft| &draft.input) {
-            Some(InputDraft::Key(key)) => (Some(key.state.clone()), None),
-            Some(InputDraft::Bedrock(form)) => (None, Some(form.clone())),
-            None => (None, None),
-        };
+        let (key, bedrock) = self.profile_inputs(machine, profile);
         let full_width = logging_in || key.is_some() || asks_region(profile);
         // Sign in again beside Sign out takes more.
         let width = if is_aws_login(profile) {

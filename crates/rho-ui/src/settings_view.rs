@@ -365,6 +365,25 @@ struct SettingsView {
 }
 
 impl SettingsView {
+    fn search_field(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search_subscription = cx.subscribe_in(
+            &search,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value();
+                    this.panel
+                        .update(cx, |state, cx| state.set_query(query, window, cx));
+                }
+            },
+        );
+        (search, search_subscription)
+    }
+
     fn new(app: AppState, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let trigger_fields = TriggersFields::new(&app, cx);
         let AppState {
@@ -403,18 +422,7 @@ impl SettingsView {
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
         let panel = cx.new(|cx| SettingsState::new(window, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let search_subscription = cx.subscribe_in(
-            &search,
-            window,
-            |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = input.read(cx).value();
-                    this.panel
-                        .update(cx, |state, cx| state.set_query(query, window, cx));
-                }
-            },
-        );
+        let (search, search_subscription) = Self::search_field(window, cx);
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.panel_changed(window, cx);
         });

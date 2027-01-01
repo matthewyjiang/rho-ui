@@ -392,30 +392,23 @@ impl SettingsView {
         self.show_saved(|shown| shown == at, window, cx);
     }
 
-    /// Route the schema once, independent of the active tab: search needs the
-    /// same rows, including conflicts and machine-only settings, as browsing.
-    pub(super) fn rho_groups(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> HashMap<Tab, Vec<Section>> {
-        self.keep_open(cx);
-        let scope = self.rho_scope(cx);
-        if self.rho.controls_for.as_ref() != Some(&scope) {
-            self.sync_rho_controls(window, cx);
-        }
+    fn schema_and_notes<'a>(
+        &self,
+        scope: &Scope,
+        cx: &'a App,
+    ) -> Result<(&'a AgentSettings, Vec<Note>), HashMap<Tab, Vec<Section>>> {
         let machines = self.machine_list.read(cx);
         let shared = self.rho.shared.read(cx);
         let mut notes = Vec::new();
-        match &scope {
+        match scope {
             Scope::All => notes = self.sync_notes(cx),
             Scope::One(machine) => {
                 if super::unreachable_note(machines, machine).is_some() {
                     // Worktree management already reports this machine's status.
-                    return status_groups(|tab| match tab {
+                    return Err(status_groups(|tab| match tab {
                         Tab::Worktrees => None,
                         _ => unreachable_section(machines, machine),
-                    });
+                    }));
                 }
                 let label = machines.label(machine);
                 let reading = || Note::Reading(format!("Reading Rho's settings on {label}…"));
@@ -429,19 +422,39 @@ impl SettingsView {
                     Some(Loaded::Reading) | None => Some(reading()),
                 };
                 if let Some(status) = status {
-                    return status_groups(|_| header_group(vec![status.clone()]));
+                    return Err(status_groups(|_| header_group(vec![status.clone()])));
                 }
-                if shared.settings(&scope).is_some() {
+                if shared.settings(scope).is_some() {
                     notes.push(Note::Status(format!("Changes here apply to {label} only.")));
                 }
             }
         }
-        let Some(settings) = self.settings_of(&scope, cx) else {
-            return status_groups(|_| header_group(notes.clone()));
+        let Some(settings) = self.settings_of(scope, cx) else {
+            return Err(status_groups(|_| header_group(notes.clone())));
         };
-        if scope != Scope::All {
+        if *scope != Scope::All {
             notes.extend(file_notes(settings));
         }
+        Ok((settings, notes))
+    }
+
+    /// Route the schema once, independent of the active tab: search needs the
+    /// same rows, including conflicts and machine-only settings, as browsing.
+    pub(super) fn rho_groups(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> HashMap<Tab, Vec<Section>> {
+        self.keep_open(cx);
+        let scope = self.rho_scope(cx);
+        if self.rho.controls_for.as_ref() != Some(&scope) {
+            self.sync_rho_controls(window, cx);
+        }
+        let (settings, notes) = match self.schema_and_notes(&scope, cx) {
+            Ok(data) => data,
+            Err(status) => return status,
+        };
+        let shared = self.rho.shared.read(cx);
         let query = self.panel.read(cx).query(cx);
         let mut pages = HashMap::<Tab, SchemaPage>::new();
         let syncing = shared.settings(&scope).is_some();
@@ -482,55 +495,8 @@ impl SettingsView {
                     self.setting_item(spec, settings, setting, window, cx)
                         .map(|item| item.keywords(keywords(spec, &heading)))
                 };
-                if let Some(mut item) = item {
-                    if !query.is_empty()
-                        && spec.key.as_str() == "internal_agents.permission-classifier"
-                    {
-                        if let Some(mode) =
-                            settings.spec(&SettingKey::new("behavior.permission_mode"))
-                        {
-                            let (SettingItem::Item {
-                                keywords: terms, ..
-                            }
-                            | SettingItem::Element {
-                                keywords: terms, ..
-                            }) = &mut item;
-                            terms.extend(keywords(mode, &heading).map(SharedString::from));
-                            terms.push(mode.label.clone().into());
-                        }
-                    }
-                    if !query.is_empty()
-                        && matches!(
-                            spec.key.as_str(),
-                            "behavior.advisor_mode" | "behavior.permission_mode"
-                        )
-                    {
-                        let (SettingItem::Item { keywords, .. }
-                        | SettingItem::Element { keywords, .. }) = &mut item;
-                        for hidden in specs(settings)
-                            .filter(|hidden| inactive(hidden, settings) == Some(spec.key.as_str()))
-                        {
-                            keywords.push(hidden.label.clone().into());
-                            keywords.push(hidden.key.to_string().into());
-                        }
-                    }
-                    page.push(heading, item);
-                    if spec.key.as_str() == "behavior.advisor_mode"
-                        && !query.is_empty()
-                        && matches!(settings.value(&spec.key), Some(SettingValue::Bool(false)))
-                    {
-                        page.push(
-                            "Advisor".to_owned(),
-                            super::nothing(
-                                "Turn on Advisor mode to choose its model and reasoning.",
-                            )
-                            .keywords([
-                                "Advisor model",
-                                "Advisor reasoning",
-                                "internal_agents.advisor.reasoning",
-                            ]),
-                        );
-                    }
+                if let Some(item) = item {
+                    page.add(spec, settings, heading, item, &query);
                 }
             }
         }
@@ -538,7 +504,7 @@ impl SettingsView {
             if let Scope::One(machine) = &scope {
                 notes.push(Note::Status(format!(
                     "No supported settings on {}",
-                    machines.label(machine)
+                    self.machine_list.read(cx).label(machine)
                 )));
             }
             return status_groups(|_| header_group(notes.clone()));
@@ -1020,6 +986,60 @@ struct SchemaPage {
 }
 
 impl SchemaPage {
+    fn add(
+        &mut self,
+        spec: &SettingSpec,
+        settings: &AgentSettings,
+        heading: String,
+        mut item: SettingItem,
+        query: &str,
+    ) {
+        let searching = !query.is_empty();
+        if searching && spec.key.as_str() == "internal_agents.permission-classifier" {
+            if let Some(mode) = settings.spec(&SettingKey::new("behavior.permission_mode")) {
+                let (SettingItem::Item {
+                    keywords: terms, ..
+                }
+                | SettingItem::Element {
+                    keywords: terms, ..
+                }) = &mut item;
+                terms.extend(keywords(mode, &heading).map(SharedString::from));
+                terms.push(mode.label.clone().into());
+            }
+        }
+        if searching
+            && matches!(
+                spec.key.as_str(),
+                "behavior.advisor_mode" | "behavior.permission_mode"
+            )
+        {
+            let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) =
+                &mut item;
+            for hidden in specs(settings)
+                .filter(|hidden| inactive(hidden, settings) == Some(spec.key.as_str()))
+            {
+                keywords.push(hidden.label.clone().into());
+                keywords.push(hidden.key.to_string().into());
+            }
+        }
+        self.push(heading, item);
+        if spec.key.as_str() == "behavior.advisor_mode"
+            && searching
+            && matches!(settings.value(&spec.key), Some(SettingValue::Bool(false)))
+        {
+            self.push(
+                "Advisor".to_owned(),
+                super::nothing("Turn on Advisor mode to choose its model and reasoning.").keywords(
+                    [
+                        "Advisor model",
+                        "Advisor reasoning",
+                        "internal_agents.advisor.reasoning",
+                    ],
+                ),
+            );
+        }
+    }
+
     fn push(&mut self, heading: String, item: SettingItem) {
         match self.groups.iter_mut().find(|(name, _)| *name == heading) {
             Some((_, items)) => items.push(item),

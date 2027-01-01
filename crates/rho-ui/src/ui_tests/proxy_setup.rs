@@ -865,7 +865,7 @@ fn search_while_opening_providers() {
     ui.act(|w, cx| w.press("secondary-f", cx));
     ui.act(|w, cx| w.input("file", cx));
     ui.settle();
-    open_settings_page(&mut ui, "Models");
+    open_settings_page(&mut ui, "Providers");
     ui.wait_until("store stays selected", |w, _, _| {
         is_visible(w, "providers-store-os")
     });
