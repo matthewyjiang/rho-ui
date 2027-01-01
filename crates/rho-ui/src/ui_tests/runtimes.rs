@@ -59,7 +59,8 @@ pub(super) fn draft_on_claude(ui: &mut Harness, name: &str) {
 
 /// A picker opened while the runtimes are still being listed shows what is
 /// so as it opens, not what that earlier list read: here Claude Code's
-/// adapter went between the two.
+/// adapter went between the two. Only the open asks for a fresh PATH,
+/// and the answer must not move the keyboard back to the active model.
 #[test]
 fn a_picker_opened_during_a_list_shows_what_changed_since() {
     let mut ui = Harness::start("runtime-picker-late-list", Script::default());
@@ -71,11 +72,19 @@ fn a_picker_opened_during_a_list_shows_what_changed_since() {
     });
     ui.fake()
         .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    assert_eq!(ui.fake().path_refreshes(), 0);
     ui.click("config-panel");
+    ui.wait_until("the known models", |window, _, _| {
+        is_usable(window, "model-fake/large")
+    });
+    ui.act(|window, cx| window.press("down", cx));
     ui.fake().release(Answers::RuntimeLists);
     ui.wait_until("Claude Code gone", |window, _, _| {
         is_visible(window, "model-reason-claude-code")
     });
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_for_draft_on(&mut ui, Runtime::Rho, Some(&ModelRef::new("fake", "large")));
+    assert_eq!(ui.fake().path_refreshes(), 1);
 }
 
 /// Checks that the menu of message `prompt` has a Copy that works, and its
