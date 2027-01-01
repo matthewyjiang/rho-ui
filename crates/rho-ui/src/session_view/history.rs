@@ -797,7 +797,7 @@ impl SessionView {
 
     /// Whether an edit is open and its prompt still reads as Edit gave it:
     /// Escape cancels only that, so rewritten text never lands at the end.
-    pub(super) fn edit_untouched(&self, cx: &App) -> bool {
+    pub(crate) fn edit_untouched(&self, cx: &App) -> bool {
         self.history
             .notice
             .as_ref()

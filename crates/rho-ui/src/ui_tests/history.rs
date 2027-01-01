@@ -632,6 +632,8 @@ fn escape_as_another_turn_arrives(ui: &mut Harness) {
         );
     });
     ui.act(|window, cx| window.press("backspace", cx));
+    // Looking at another turn must leave Escape with the untouched edit.
+    ui.click("history-row-u1");
     ui.fake().hold(Answers::Attaches);
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("Undo is reattaching to the original branch", |fake| {

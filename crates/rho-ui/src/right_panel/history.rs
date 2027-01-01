@@ -393,7 +393,14 @@ impl HistorySurface {
             .selected(open)
             .on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
-                    window.focus(&this.focus, cx);
+                    // Keep Escape with the session while it can undo an edit.
+                    let editing = this
+                        .view
+                        .upgrade()
+                        .is_some_and(|view| view.read(cx).edit_untouched(cx));
+                    if !editing {
+                        window.focus(&this.focus, cx);
+                    }
                     this.toggle(&id, message.as_deref(), cx);
                 });
             })
