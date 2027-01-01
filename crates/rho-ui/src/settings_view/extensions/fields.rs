@@ -201,6 +201,15 @@ impl Editor {
             ),
             _ => return read_only(),
         };
+        self.with_reset(title, field, control)
+    }
+
+    fn with_reset(
+        &self,
+        title: SharedString,
+        field: &ExtensionSetting,
+        control: Control,
+    ) -> SettingItem {
         let editor = self.clone();
         let key = field.name.clone();
         let reset = field.value.is_some() || field.error.is_some();

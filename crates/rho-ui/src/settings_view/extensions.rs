@@ -210,7 +210,12 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
             .settings
             .as_ref()
             .is_some_and(|s| s.error.is_some() || s.fields.iter().any(|f| f.error.is_some()));
-        let mut end = h_flex().gap(space::SIBLING).flex_shrink_0();
+        let mut end = h_flex()
+            .gap(space::SIBLING)
+            .flex_wrap()
+            .max_w_full()
+            .justify_end()
+            .ml_auto();
         let mut under = v_flex().text_sm().text_color(theme.muted_foreground);
         if let Status::Invalid { error, .. } = &entry.status {
             under = under.child(div().text_color(theme.danger).child(error.clone()));
@@ -263,12 +268,18 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
         }
         let end = end.child(control(&entry, &target, cx));
         let text = v_flex()
-            .flex_1()
+            .flex_basis(gpui_kit::rems(super::CONTROL_REMS))
+            .flex_grow(1.)
             .min_w_0()
             .text_sm()
             .child(name.clone())
             .child(under);
-        h_flex().w_full().gap(space::SIBLING).child(text).child(end)
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .child(text)
+            .child(end)
     })
     .keywords(terms)
 }

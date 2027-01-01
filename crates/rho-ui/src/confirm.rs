@@ -415,23 +415,27 @@ fn ask(
     let id = window.open_alert_dialog(cx, move |alert, window, cx| {
         let confirmed = Rc::clone(&confirmed);
         let (answered, cancelled) = (Rc::clone(&open), Rc::clone(&open));
-        let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
+        let compact = matches!(question.about, About::Review { .. })
+            && crate::window_fit::Room::of(window) == crate::window_fit::Room::Page;
+        let button = |id: &'static str| {
+            Button::new(id).when(compact, |button| button.with_size(crate::design::TOOL))
+        };
+        let (color, ok) = (cx.theme(), button("confirm-ok"));
         let (color, ok) = match question.stakes {
             Stakes::Loss => (color.danger, ok.danger()),
             Stakes::Change => (color.primary, ok.primary()),
         };
         let ok = answers(ok.label(question.confirm.clone()), answered, confirmed);
         let other = other.as_ref().map(|other| {
-            let button = Button::new("confirm-other").label(other.label.clone());
+            let button = button("confirm-other").label(other.label.clone());
             answers(button, Rc::clone(&open), Rc::clone(&other.chosen))
         });
-        let cancel =
-            Button::new("confirm-cancel")
-                .label("Cancel")
-                .on_click(move |_, window, cx| {
-                    cancelled.set(false);
-                    window.close_dialog(cx);
-                });
+        let cancel = button("confirm-cancel")
+            .label("Cancel")
+            .on_click(move |_, window, cx| {
+                cancelled.set(false);
+                window.close_dialog(cx);
+            });
         // Kit cuts a description off where it has no room, and scrolls a child.
         let alert = match question.consequence.clone() {
             None => alert,
@@ -473,6 +477,7 @@ fn ask(
             .title(question.title.clone())
             .footer(
                 DialogFooter::new()
+                    .when(compact, |footer| footer.gap(space::PART))
                     .flex_wrap()
                     .child(opened_on(cancel, &opens_on, window, cx))
                     .children(other)
