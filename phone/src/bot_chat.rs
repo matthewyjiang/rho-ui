@@ -241,6 +241,8 @@ fn indicator(
         .label("Typing")
         .child(dynamic(move || {
             let t = f64::from(frame.get()) * 0.04;
+            let body = portrait().body();
+            let edge = rho_ui_core::contrast::edge(body, page());
             view()
                 .flex_row()
                 .h(px(26.))
@@ -255,12 +257,23 @@ fn indicator(
                     view()
                         .size(px(6.))
                         .rounded(px(3.))
-                        .bg(|| theme().primary)
+                        .bg(solid(body))
+                        .when_some(edge, |dot, edge| dot.border_1().border_color(solid(edge)))
                         .mb(px(lift))
                 }))
                 .into_element()
         }))
         .into_element()
+}
+
+fn solid([r, g, b]: [u8; 3]) -> AdaptiveColor {
+    let color = u32::from_be_bytes([0, r, g, b]);
+    AdaptiveColor::rgb(color, color)
+}
+
+fn page() -> [u8; 3] {
+    let page = color(theme().background).to_rgb();
+    [page.r, page.g, page.b].map(|part| (part * 255.).round() as u8)
 }
 
 fn files_row(files: Vec<String>) -> impl IntoElement {
@@ -789,6 +802,51 @@ pub(crate) mod tests {
             app.set_environment("motion", |e| e.reduce_motion = false)?;
             assert!(moves(&mut app)?, "{label} did not resume");
         }
+        Ok(())
+    }
+
+    #[component]
+    fn Typing() -> impl IntoElement {
+        use crate::portrait::Portrait;
+        use rho_mobile_core::{BotFace, BotLook};
+        let look = signal(None);
+        let recolor = move || {
+            look.set(Some(BotLook {
+                shape: "ghost".into(),
+                body: "#e5484d".into(),
+                eyes: "#ffffff".into(),
+                material: "flat".into(),
+                depth: 6,
+            }))
+        };
+        view()
+            .child(super::indicator(
+                super::Activity::Typing,
+                move || look.with(|look| Portrait::from_bot(BotFace::Cat, look.as_ref())),
+                || true,
+            ))
+            .child(text("Recolor").on_press(recolor))
+    }
+
+    /// A bot without a look of its own has its face's color, and a new look
+    /// reaches the dots of a post it is already typing.
+    #[test]
+    fn typing_dots_have_the_bots_color_as_it_changes() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Typing>())).unwrap();
+        let dots = |app: &Headless| -> Result<Vec<_>, String> {
+            let screen = app.screen();
+            let nodes = screen.layout_nodes();
+            let dots = nodes.iter().filter(|node| node.bounds.size.width == px(6.));
+            dots.map(|node| {
+                let style = screen.view_style(&format!("view:{}", node.id))?;
+                Ok(style.and_then(|style| style.background_color))
+            })
+            .collect()
+        };
+        app.wait_for("label:Typing")?;
+        assert_eq!(dots(&app)?, [Some(0xf8a0_1cff); 3], "the cat's");
+        app.press("text:Recolor")?;
+        assert_eq!(dots(&app)?, [Some(0xe548_4dff); 3], "the look's");
         Ok(())
     }
 

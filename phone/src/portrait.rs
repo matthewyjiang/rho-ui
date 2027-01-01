@@ -32,6 +32,11 @@ impl Portrait {
         }
     }
 
+    /// The color of the bot's body, as the desktop draws its typing dots.
+    pub(crate) fn body(self) -> [u8; 3] {
+        self.look.unwrap_or_else(|| original(self.face)).body
+    }
+
     async fn rest(self, layers: Layers, side: u32, working: bool) {
         let Some(look) = self.look else {
             let face = self.face;

@@ -11,6 +11,7 @@ pub mod chat;
 mod child;
 mod completion;
 mod connection;
+pub mod contrast;
 mod daemon;
 pub mod discord;
 mod exec;
