@@ -57,6 +57,52 @@ fn find_opens(ui: &mut Harness, summary_text: &'static str) {
     ui.act(|window, cx| window.press("escape", cx));
 }
 
+/// Stop cancels a switch while its summary is written, though no turn runs:
+/// the session keeps its model, and nothing says the switch failed, as the
+/// user stopped it. A draft typed meanwhile leaves Stop in reach and stays.
+/// The next switch goes ahead.
+#[test]
+fn stop_cancels_a_model_switch() {
+    let mut ui = Harness::start("handoff-stop", Script::default());
+    replied(&mut ui);
+    let key = active_key(&mut ui);
+    ui.fake().hand_off_model_changes(&key.id);
+
+    ui.fake().script_handoff(&key.id, NextHandoff::Holds);
+    pick(&mut ui, "large");
+    ui.wait_until("Stop while the summary is written", |window, _, _| {
+        is_usable(window, "composer-stop")
+    });
+    ui.type_in("and then the tests");
+    assert_eq!(ui.composer_text(), "and then the tests");
+    ui.wait_until("Stop beside the draft", |window, _, _| {
+        is_usable(window, "composer-stop")
+    });
+    ui.shot("stop");
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_eq!(ui.composer_text(), "");
+    ui.click("composer-stop");
+    assert_eq!(ui.composer_text(), "and then the tests");
+    assert!(matches!(
+        handoffs(&ui.session())[..],
+        [(_, HandoffState::Running)]
+    ));
+    ui.click("composer-stop");
+    ui.wait_for_session("the handoff to go", |session| handoffs(session).is_empty());
+    ui.wait_until("Send again, on the old model", |window, _, _| {
+        !is_visible(window, "composer-stop")
+            && label_of(window, "config-panel").is_some_and(|label| label.starts_with("Small"))
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "session-error")));
+    assert_eq!(ui.composer_text(), "and then the tests");
+    ui.shot("stopped");
+
+    pick(&mut ui, "large");
+    ui.wait_for_session("the next switch", |session| {
+        matches!(handoffs(session)[..], [(_, HandoffState::Done(_))]) && runs_on(session, "large")
+    });
+}
+
 /// A model switch hands off: the notice spins while the summary is
 /// written and the session stays on its model; once done it names the
 /// move and the context's size, and opens to the summary, as a match of

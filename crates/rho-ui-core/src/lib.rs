@@ -397,11 +397,12 @@ pub use server::{LinkedError, LinkedTarget, ServerLink, ServerTarget};
 pub use session::{
     said_about, said_with, speaks, AnswerText, Asked, Attached, CallLink, Checkout, ChildCall,
     ChildResult, Compaction, ContextSize, Continuity, Cursor, CutShort, Deferred, Delay, Earlier,
-    Entry, FetchedOutput, Handoff, HandoffAsk, HandoffMove, HandoffSide, HandoffState, HistoryPage,
-    Message, ModelChange, Notice, NoticeTone, Origin, OutputKind, OutputRef, PendingSteer,
-    PermissionModeChange, PlanItem, PlanStatus, Post, Recovery, RetryReason, RhoNotice, RunState,
-    Said, SentMessage, Session, SessionSetup, SessionUpdate, Side, SteerId, Switch, ToolCall,
-    ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
+    Entry, FetchedOutput, Handoff, HandoffAsk, HandoffId, HandoffMove, HandoffSide, HandoffState,
+    HistoryPage, Message, ModelChange, Notice, NoticeTone, Origin, OutputKind, OutputRef,
+    PendingSteer, PermissionModeChange, PlanItem, PlanStatus, Post, Recovery, RetryReason,
+    RhoNotice, RunState, Said, SentMessage, Session, SessionSetup, SessionUpdate, Side, SteerId,
+    Switch, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake,
+    Worktree,
 };
 pub use session_control::SessionControl;
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};

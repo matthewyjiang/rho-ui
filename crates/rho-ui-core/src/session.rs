@@ -70,7 +70,9 @@ use crate::{
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use ending::{CutShort, Recovery};
-pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
+pub use handoff::{
+    Handoff, HandoffId, HandoffMove, HandoffSide, HandoffState, PermissionModeChange,
+};
 pub use history::{Earlier, HistoryPage};
 pub use messages::{said_about, said_with, speaks, Said, Sent as SentMessage, Side};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};

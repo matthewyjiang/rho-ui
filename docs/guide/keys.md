@@ -31,7 +31,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
 | <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
-| <kbd>Escape</kbd> | Close the menu, cancel an unchanged edit, or stop the turn |
+| <kbd>Escape</kbd> | Close menu, cancel unchanged edit, stop turn or [model handoff](./switching-models) |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | [Add the selection](./files-and-changes#add-to-prompt) |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 

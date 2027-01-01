@@ -93,6 +93,10 @@ pub struct Handoff {
     compaction: CompactionId,
 }
 
+/// Which handoff of a session, as [`Session::running_handoff`] names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffId(CompactionId);
+
 /// How far a [`Handoff`] got. One that was cancelled, or ended as a newer
 /// daemon says, leaves no entry: the session stays as it was, as after any
 /// cancelled compaction.
@@ -110,6 +114,16 @@ pub enum HandoffState {
 }
 
 impl Session {
+    /// The handoff whose summary is being written, if any. A model change's
+    /// runs in no turn: a [`crate::Daemon::cancel`] that names none stops it.
+    pub fn running_handoff(&self) -> Option<HandoffId> {
+        let latest = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Handoff(handoff) => Some(handoff),
+            _ => None,
+        })?;
+        (latest.state == HandoffState::Running).then(|| HandoffId(latest.compaction.clone()))
+    }
+
     /// Puts the handoff a `handoff` event names in the transcript, running
     /// until its compaction ends, and returns its index. Sent again for a
     /// handoff already there, as with its summary, it replaces what that
