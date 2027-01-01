@@ -3661,8 +3661,7 @@ impl MachineLink {
                         inner,
                         session.as_str(),
                         Some(DetachReason::Failed {
-                            message: "The daemon stopped sending updates for this session."
-                                .to_owned(),
+                            message: "Rho stopped sending updates for this session.".to_owned(),
                         }),
                         None,
                     );

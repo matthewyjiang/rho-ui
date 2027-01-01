@@ -131,6 +131,11 @@ pub(crate) fn button_shape(button: nsh_base::ButtonElement) -> nsh_base::ButtonE
         .active(|s| s.opacity(0.65))
 }
 
+/// The height of an [`outline_button`] whose words take one line.
+pub(crate) fn outline_height() -> Points {
+    px(48.).max(px(22.) * font_scale() + px(26.))
+}
+
 /// A button beside or below a [`main_button`]: the same shape, in outline.
 pub(crate) fn outline_button(label: String) -> nsh_base::ButtonElement {
     button_shape(nsh_base::button())

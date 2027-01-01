@@ -6,6 +6,17 @@ use rho_mobile_core::{
 };
 use std::sync::Arc;
 
+/// How the page stands with its session's updates.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Following {
+    Yes,
+    /// Rho refused or stopped them. They can be asked for again.
+    Dropped,
+    Trying,
+    /// The session or its machine is gone.
+    Gone,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Submission {
     pub text: String,
@@ -118,7 +129,7 @@ pub struct Open {
     pub inputs: Signal<Vec<InputPrompt>>,
     pub error: Signal<String>,
     pub busy: Signal<bool>,
-    pub(crate) detached: Signal<bool>,
+    pub(crate) following: Signal<Following>,
     pub(crate) history: Signal<History>,
     pub arrivals: Signal<crate::transcript::Arrivals>,
     pub first: Signal<i64>,
@@ -173,7 +184,7 @@ impl Open {
             inputs: signal(Vec::new()),
             error: signal(String::new()),
             busy: signal(false),
-            detached: signal(false),
+            following: signal(Following::Yes),
             history: signal(History::Ready),
             arrivals: signal_with(Default::default(), SignalEquals::Never),
             first: signal(0),
@@ -197,9 +208,27 @@ impl Open {
     }
     pub(crate) async fn attach(self) {
         let (m, id) = self.target.get();
+        if self.following.get_untracked() == Following::Dropped {
+            self.following.set(Following::Trying);
+        }
         if let Err(e) = self.client.get().attach(&m, &id).await {
+            self.following.set(match e {
+                ClientError::UnknownMachine { .. } => Following::Gone,
+                _ => Following::Dropped,
+            });
             self.failed(e);
         }
+    }
+    /// Follows the session again, after the daemon refused to or stopped.
+    pub(crate) async fn reconnect(self) {
+        // An answer at once would hide that it tried, and take the second
+        // tap of two as another try.
+        timer(crate::composer::DOUBLE_TAP).await;
+        let (m, id) = self.target.get_untracked();
+        // The client still wants a session it was refused, and so wouldn't
+        // ask for it again.
+        self.client.get_untracked().end_follow(&m, &id).await;
+        self.attach().await;
     }
     pub(crate) async fn close(self) {
         let (m, id) = self.target.get();
@@ -228,7 +257,7 @@ impl Open {
         self.pictures.truncate(&(m, id), 0);
     }
     pub(crate) fn earlier(self) {
-        if self.detached.get() || self.history.get() != History::Ready {
+        if self.detached() || self.history.get() != History::Ready {
             return;
         }
         let Some(key) = self.timeline.with(|t| t.as_ref()?.earlier) else {
@@ -247,7 +276,7 @@ impl Open {
     }
     pub(crate) async fn answer(self, input: u64, reply: InputReply) -> Result<(), ClientError> {
         let (m, id) = self.target.get();
-        if self.detached.get() {
+        if self.detached() {
             return Err(ClientError::NotAttached { session: id });
         }
         self.client.get().answer(&m, &id, input, reply).await
@@ -282,9 +311,13 @@ impl Open {
             }
         }
     }
+    /// Whether what it shows gets no more updates.
+    pub(crate) fn detached(self) -> bool {
+        self.following.get() != Following::Yes
+    }
     pub(crate) fn writable(self) -> bool {
         self.messaging.get() == Messaging::Direct
-            && !self.detached.get()
+            && !self.detached()
             && self.timeline.with(|t| {
                 t.as_ref().is_some_and(|t| {
                     !matches!(t.state, TurnState::NotRestored { .. })
@@ -676,7 +709,7 @@ impl Open {
         }
         batch(|| match event {
             TimelineReplaced { timeline, .. } => {
-                self.detached.set(false);
+                self.following.set(Following::Yes);
                 self.history.set(History::Ready);
                 self.error.set(String::new());
                 let same = self.timeline.with(|old| Same::of(old.as_ref(), &timeline));
@@ -693,7 +726,10 @@ impl Open {
             }
             SessionDetached { reason, .. } => {
                 self.settings.set(None);
-                self.detached.set(true);
+                self.following.set(match reason {
+                    DetachReason::Deleted => Following::Gone,
+                    DetachReason::Failed { .. } => Following::Dropped,
+                });
                 self.inputs.set(Vec::new());
                 self.error.set(match reason {
                     DetachReason::Deleted => {

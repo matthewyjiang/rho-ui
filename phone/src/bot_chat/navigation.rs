@@ -66,7 +66,7 @@ impl Search {
             self.state.set(Some(Step::Measure { index, entry }));
             self.list
                 .scroll_to_index(index, percentage(0.5), px(0.), !reduce_motion());
-        } else if !earlier || open.detached.get() || open.history.get() == History::Failed {
+        } else if !earlier || open.detached() || open.history.get() == History::Failed {
             self.cancel();
         } else if open.history.get() == History::Ready {
             owner.run(|| untracked(|| open.earlier()));

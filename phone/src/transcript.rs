@@ -266,7 +266,7 @@ fn messages(
             })
     });
     let older = computed(move || {
-        if open.detached.get() || loading.get() {
+        if open.detached() || loading.get() {
             return None;
         }
         timeline.with(|t| {
@@ -615,7 +615,7 @@ fn messages(
         }
     })
     .header(dynamic(move || {
-        if open.detached.get() || (!loading.get() && older.get().is_none()) {
+        if open.detached() || (!loading.get() && older.get().is_none()) {
             return None;
         }
         let status = if open.history.get() == History::Failed {
