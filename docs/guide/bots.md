@@ -8,7 +8,7 @@ When someone asks in a channel, the bot can look things up in its whole Rho chat
 
 You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
-Each channel has its own model, and so does your Rho chat: changing one leaves the others as they are. Set a channel's in **Settings → Bots**, even before anyone writes there: nothing is posted to Discord. Until you do, a new channel starts on Rho's default. The list leaves out xAI's models, which can search X on their own.
+Each channel has its own model, and so does your Rho chat. Set a channel's in **Settings → Bots**, even before anyone writes there: nothing is posted to Discord. Until then, it uses Rho's default. The list leaves out xAI's models, which can search X on their own.
 
 In your Rho chat, a 👍 on “Should I do that?” counts as a yes. If Rho asks for permission or for confirmation before posting to Discord, a reaction can’t answer that prompt.
 
