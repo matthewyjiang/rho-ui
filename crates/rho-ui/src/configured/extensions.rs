@@ -3,11 +3,11 @@ use super::{Answer, Configured};
 use crate::machines::MachineId;
 use gpui_kit::{Context, SharedString};
 use rho_ui_core::{Daemon, ExtensionsSetEnabledParams, ExtensionsSetSettingParams};
-use std::path::PathBuf;
+use std::{collections::VecDeque, path::PathBuf};
 
 pub(crate) enum ExtensionChange {
     Idle,
-    Saving,
+    Saving(VecDeque<ExtensionWrite>),
     Failed(Option<PathBuf>, SharedString),
 }
 
@@ -35,54 +35,69 @@ impl Configured {
         else {
             return;
         };
-        if matches!(entry.extension_change, ExtensionChange::Saving) {
+        // Opening a review blurs a field. Finish its save before sending the
+        // confirmation, with exactly the revision the person reviewed.
+        if let ExtensionChange::Saving(next) = &mut entry.extension_change {
+            next.push_back(write);
             return;
         }
-        entry.extension_change = ExtensionChange::Saving;
+        entry.extension_change = ExtensionChange::Saving(VecDeque::new());
         let machine = machine.clone();
         let daemon = entry.daemon.clone();
         let before = entry.latest();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (workspace, result) = match write {
-                ExtensionWrite::Approval(params) => (
-                    params.workspace.clone(),
-                    daemon.set_extension_enabled(params).await,
-                ),
-                ExtensionWrite::Setting(params) => (
-                    params.workspace.clone(),
-                    daemon.set_extension_setting(params).await,
-                ),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this
-                    .entry_mut(&machine)
-                    .filter(|entry| entry.daemon.is_same_connection(&daemon))
-                else {
-                    return;
+            let mut write = write;
+            loop {
+                let (workspace, result) = match write {
+                    ExtensionWrite::Approval(params) => (
+                        params.workspace.clone(),
+                        daemon.set_extension_enabled(params).await,
+                    ),
+                    ExtensionWrite::Setting(params) => (
+                        params.workspace.clone(),
+                        daemon.set_extension_setting(params).await,
+                    ),
                 };
-                entry.extension_change = ExtensionChange::Idle;
-                match result {
-                    Ok(entries) if entry.asking.is_none() && entry.latest() == before => {
-                        if let Some(read) = entry
-                            .read
-                            .as_mut()
-                            .filter(|read| read.workspace == workspace)
-                        {
-                            read.extensions = Answer::Listed(entries);
-                            cx.notify();
-                            return;
+                let Ok(Some(next)) = this.update(cx, |this, cx| {
+                    let Some(entry) = this
+                        .entry_mut(&machine)
+                        .filter(|entry| entry.daemon.is_same_connection(&daemon))
+                    else {
+                        return None;
+                    };
+                    if let ExtensionChange::Saving(next) = &mut entry.extension_change {
+                        if result.is_ok() && !next.is_empty() {
+                            return next.pop_front();
                         }
                     }
-                    Err(error) => {
-                        entry.extension_change =
-                            ExtensionChange::Failed(workspace, error.to_string().into());
+                    entry.extension_change = ExtensionChange::Idle;
+                    match result {
+                        Ok(entries) if entry.asking.is_none() && entry.latest() == before => {
+                            if let Some(read) = entry
+                                .read
+                                .as_mut()
+                                .filter(|read| read.workspace == workspace)
+                            {
+                                read.extensions = Answer::Listed(entries);
+                                cx.notify();
+                                return None;
+                            }
+                        }
+                        Err(error) => {
+                            entry.extension_change =
+                                ExtensionChange::Failed(workspace, error.to_string().into());
+                        }
+                        Ok(_) => {}
                     }
-                    Ok(_) => {}
-                }
-                // Recover the latest revisions after a refusal or a concurrent project read.
-                this.reread(&machine, cx);
-            });
+                    // Recover the latest revisions after a refusal or a concurrent project read.
+                    this.reread(&machine, cx);
+                    None
+                }) else {
+                    break;
+                };
+                write = next;
+            }
         })
         .detach();
     }

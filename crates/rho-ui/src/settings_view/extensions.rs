@@ -110,7 +110,7 @@ impl SettingsView {
             daemon,
             spot: head.spot.clone(),
             read: head.reading.ask,
-            busy: matches!(change, ExtensionChange::Saving) || head.configured.asking(machine),
+            busy: matches!(change, ExtensionChange::Saving(_)) || head.configured.asking(machine),
         };
         let mut groups = Vec::new();
         if let ExtensionChange::Failed(workspace, error) = change {
