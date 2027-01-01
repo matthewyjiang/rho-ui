@@ -608,6 +608,7 @@ impl HistorySurface {
                 Button::new(SharedString::from(format!("history-switch-{id}")))
                     .label("Switch to this branch")
                     .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
                         let _ = view.update(cx, |view, cx| view.switch_branch(&node, window, cx));
                     }),
             );
@@ -619,6 +620,7 @@ impl HistorySurface {
                     kind,
                 };
                 move |_: &_, window: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
                     let _ = view.update(cx, |view, cx| view.take_move(&action, window, cx));
                 }
             };
