@@ -2106,7 +2106,8 @@ impl RightPanel {
                     .justify_center()
                     .child(lead),
             )
-            // A remote shell's title can run long.
+            // Match the icon slot: truncation clips descenders on Kit's shorter line.
+            .line_height(rems(1.25))
             .child(div().max_w(rems(10.)).truncate().child(label))
             .on_hover(move |&hovered, _, cx| {
                 let _ = view.update(cx, |this, cx| {
