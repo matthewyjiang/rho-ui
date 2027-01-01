@@ -23,12 +23,11 @@ use crate::work::{self, Disclosure, Height};
 pub(super) enum Working {
     /// Behind the turn's line.
     Folded,
-    /// The same, folded out of the person's sight.
+    /// Folded without motion, off screen or in place of a folded row.
     Past,
     /// The person opened it.
     Open,
-    /// The turn ended as the person read there: it stays as it was, under
-    /// its line.
+    /// The turn ended as the person read there: show its steps without motion.
     Kept,
     /// The same, with its prompt in view: the line waits, as it would push
     /// down what they read.
@@ -201,7 +200,9 @@ impl Transcript {
             if in_view && self.scroll.is_read(cx) {
                 continue;
             }
-            self.keep_steps(turn, cx);
+            if self.scroll.is_read(cx) {
+                self.keep_steps(turn, cx);
+            }
             self.worked[turn] = Working::Kept;
             self.remeasure(self.timeline.turn_rows(turn), cx);
         }

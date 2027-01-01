@@ -1687,8 +1687,7 @@ impl Transcript {
                 row,
                 fold: Fold::Steps,
             } => {
-                let steps = self.steps.get_mut(row)?;
-                steps.toggle();
+                self.steps.get_mut(row)?.toggle();
                 row..row + 1
             }
             Action::Fold {
