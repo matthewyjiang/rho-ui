@@ -152,7 +152,7 @@ impl SessionView {
             return Some(
                 Notice::new("turn-error", tone, text)
                     .ways(buttons)
-                    .ways([crate::design::details("turn", why.clone().into(), TOOL)]),
+                    .ways([crate::design::details("turn", why.clone().into())]),
             );
         }
         let (tone, text) = match agent {

@@ -723,7 +723,7 @@ impl FolderChooser {
                 .child(
                     Button::new("folder-crumbs-hidden")
                         .ghost()
-                        .xsmall()
+                        .with_size(crate::design::INLINE)
                         .label("…")
                         .accessibility_label("Folders above")
                         .tooltip("Folders above")

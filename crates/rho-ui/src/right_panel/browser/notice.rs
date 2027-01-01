@@ -138,10 +138,7 @@ impl BrowserSurface {
                 Some(notice("browser-down", mark, down.says(), None, cx))
             }
             (None, Some(why)) => {
-                let retry = Self::retry_button("browser-stopped-retry", cx)
-                    .xsmall()
-                    .h_6()
-                    .tooltip(why);
+                let retry = Self::retry_button("browser-stopped-retry", cx).tooltip(why);
                 Some(notice(
                     "browser-stopped",
                     problem(cx),

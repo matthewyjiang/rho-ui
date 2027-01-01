@@ -476,8 +476,8 @@ impl SignInSlot {
                 profile.auth.clone(),
             );
             Button::new("sign-in-dismiss")
-                .custom(ghost_on_secondary(cx))
-                .xsmall()
+                .outline()
+                .with_size(TOOL)
                 .label("Dismiss")
                 .on_click(move |_, _, cx| {
                     auths.update(cx, |auths, cx| auths.dismiss(&machine, &auth, cx));

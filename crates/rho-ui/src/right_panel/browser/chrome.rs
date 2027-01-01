@@ -105,9 +105,6 @@ struct Room {
 }
 
 impl Room {
-    /// The switch's padding and border beside its label.
-    const LABEL_EXTRA: Rems = Rems(1.125);
-
     /// What gives way for a mouse, in turn: the label, which its tooltip has.
     const FOR_MOUSE: [Self; 3] = [Self::labelled(0), Self::icon(0), Self::icon(2)];
     /// For a finger, the label goes last: no pointer rests on the icon to
@@ -134,11 +131,11 @@ impl Room {
     }
 
     /// The room a toolbar `width` wide has while `driver` drives with
-    /// `pointing`, its switch's label `label` wide, at `rem` pixels a rem.
+    /// `pointing`, its labelled switch `labelled` wide, at `rem` pixels a rem.
     fn of(
         width: Pixels,
         driver: Option<BrowserDriver>,
-        label: Pixels,
+        labelled: Pixels,
         pointing: Pointing,
         rem: Pixels,
     ) -> Self {
@@ -157,7 +154,7 @@ impl Room {
             let steps = if driving { &STEPS[room.in_menu..] } else { &[] };
             let steps = steps.iter().fold(Rems::ZERO, |width, _| width + each);
             let switch = if room.label {
-                Self::LABEL_EXTRA.to_pixels(rem) + label
+                labelled
             } else {
                 pointing.side().to_pixels(rem)
             };
@@ -171,8 +168,7 @@ impl Room {
     }
 }
 
-/// How wide `text` draws on the switch or a tab, at `text_xs`, an xsmall
-/// button's.
+/// How wide `text` draws on a tab, at `text_xs`.
 pub(super) fn text_width(text: &str, window: &Window) -> Pixels {
     design::text_width(text, rems(0.75), window)
 }
@@ -260,9 +256,15 @@ impl BrowserSurface {
         let switch = driver.map(Switch::of);
         let rem = window.rem_size();
         let pointing = Pointing::of(cx);
-        let label = switch.map_or(Pixels::ZERO, |switch| text_width(switch.label, window));
         let room = self.width.get().map_or(Room::FOR_MOUSE[0], |width| {
-            Room::of(width, driver, label, pointing, rem)
+            use gpui_kit::{size, AvailableSpace::MaxContent};
+            let labelled = switch.map_or(Pixels::ZERO, |switch| {
+                Self::driver_switch(switch, Room::labelled(0), pointing, cx)
+                    .into_any_element()
+                    .layout_as_root(size(MaxContent, MaxContent), window, cx)
+                    .width
+            });
+            Room::of(width, driver, labelled, pointing, rem)
         });
         // They act on a tab.
         let steps_act = tab.is_some() && connected;
@@ -280,12 +282,8 @@ impl BrowserSurface {
             })
             .collect::<Vec<_>>();
         let address = self.address_part(tab, driver, ground, line, window, cx);
-        let switch = switch.map(|switch| {
-            Self::driver_switch(switch, room, cx)
-                .h(pointing.side())
-                .min_w(pointing.side())
-                .disabled(!connected)
-        });
+        let switch = switch
+            .map(|switch| Self::driver_switch(switch, room, pointing, cx).disabled(!connected));
         let keyboard = (driving && pointing == Pointing::Finger)
             .then(|| self.keyboard_button(cx).disabled(!steps_act));
         // Nothing in it acts on a browser that isn't there.
@@ -530,13 +528,18 @@ impl BrowserSurface {
 
     /// `switch`, with its label if there is `room`, else its icon. Hand
     /// back is the toolbar's one color, the ring's: the person has the page.
-    fn driver_switch(switch: Switch, room: Room, cx: &Context<'_, Self>) -> Button {
+    fn driver_switch(
+        switch: Switch,
+        room: Room,
+        pointing: Pointing,
+        cx: &Context<'_, Self>,
+    ) -> Button {
         let button = Button::new(switch.id)
-            .xsmall()
+            .with_size(pointing.tool())
             .flex_none()
             .map(|button| {
                 if room.label {
-                    button.label(switch.label).px(space::SIBLING)
+                    button.label(switch.label)
                 } else {
                     button
                         .icon(switch.icon)

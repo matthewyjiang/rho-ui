@@ -61,7 +61,7 @@ use crate::{
 /// The window's width, in rems: as wide as Search across sessions' less a
 /// tenth, which holds a project's name, path, machine and age on one line.
 /// It measured 574 px at a 16 px rem, in rho-ui's narrowest window, 720 px.
-const WINDOW_REMS: f32 = 36.;
+pub(super) const WINDOW_REMS: f32 = 36.;
 /// Rows the window shows before it scrolls: about a week of projects for
 /// someone in a handful. At eight, with No project and Add project… under
 /// them, the window measured 369 px tall at a 16 px rem, and in rho-ui's
@@ -645,25 +645,16 @@ impl ProjectList {
             .collect()
     }
 
-    fn clone_here(&self, source: &Source) -> Button {
-        let picker = self.picker.clone();
-        let source = source.clone();
-        Button::new("clone-here")
-            .secondary()
-            .xsmall()
-            .icon(gpui_kit::assets::IconName::Download)
-            .label("Clone here")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                let _ = picker.update(cx, |view, cx| view.clone_repo(source.clone(), window, cx));
-            })
-    }
-
     /// A project's row in the window, of its checkout `ix`: its badge, name
     /// and path, then its machine's tag when that isn't the draft's, and
     /// its age, or under the mouse, Remove. One on another machine can be
-    /// cloned to the draft's from its right-click menu.
-    pub(super) fn line_item(&self, ix: usize, cx: &mut Context<'_, ListState<Self>>) -> ListItem {
+    /// cloned to the draft’s machine from its button or right-click menu.
+    pub(super) fn line_item(
+        &self,
+        ix: usize,
+        window: &Window,
+        cx: &mut Context<'_, ListState<Self>>,
+    ) -> ListItem {
         let hover = Self::track_hover(ix, cx);
         let workspace = self.workspaces.read(cx).get(ix);
         let held = workspace.machine().clone();
@@ -673,20 +664,17 @@ impl ProjectList {
         let elsewhere = held != *self.machine();
         let tag = elsewhere.then(|| self.machine_tag(&held, presence, cx));
         let trailing = self.age_or_remove(ix, &root, Size::XSmall, cx);
-        // Cloned to the draft's machine from its right-click menu: says so
-        // until the clone lands.
-        let cloning = workspace
-            .origin()
-            .filter(|origin| self.clones(origin, cx))
-            .map(|_| Self::cloning_tag(cx));
-        let unread = self.unread_mark(workspace, &element_id(&root), cx);
+        let row_id = element_id(&root);
+        let unread = self.unread_mark(workspace, &row_id, cx);
         let projects = self.projects.clone();
         let clone = elsewhere
             .then(|| workspace.origin().and_then(Source::new))
             .flatten()
             .map(|source| (source, self.machines.read(cx).label(self.machine())));
         let picker = self.picker.clone();
-        let here = clone.as_ref().map(|(source, _)| self.clone_here(source));
+        let here = clone
+            .as_ref()
+            .map(|(source, _)| self.clone_button(&row_id, source.clone(), window, cx));
         // In a lead's draft, or with projects checked, each row has its
         // checkbox, and one that can't join them is dimmed. Else the row is
         // checked for assistive technology and tests only; the window shows
@@ -728,13 +716,14 @@ impl ProjectList {
         } else {
             badge
         };
-        ListItem::new(element_id(&root))
+        ListItem::new(row_id)
             .accessibility_label(workspace.name.clone())
             .aria_toggled(toggled)
             .disabled(!pickable)
             .on_hover(hover)
             .child(
                 line(tile, workspace.name.clone(), workspace.path.clone(), cx)
+                    .when(here.is_some(), gpui_kit::Styled::py_0)
                     .when(!pickable, |this| this.opacity(super::UNAVAILABLE_OPACITY))
                     .child(
                         h_flex()
@@ -743,7 +732,6 @@ impl ProjectList {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .children(unread)
-                            .children(cloning)
                             .children(tag)
                             .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing))
                             .children(here),

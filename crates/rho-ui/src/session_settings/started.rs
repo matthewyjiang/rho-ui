@@ -26,7 +26,7 @@ use super::install_notice::InstallRow;
 use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings, SettingsEvent};
-use crate::design::{space, CHROME};
+use crate::design::{space, CHROME, TOOL};
 
 /// The first entry of the mode menu, and the mode's name while none is
 /// chosen: the sessions take the config's.
@@ -124,9 +124,8 @@ pub(super) fn source_row(
     let row = match shown.source.clone()? {
         Source::Overridden => row.justify_between().child(label("Overridden")).child(
             Button::new("config-started-inherit")
-                .ghost()
-                .xsmall()
-                .text_color(muted)
+                .outline()
+                .with_size(TOOL)
                 .flex_shrink_0()
                 .label("Remove override")
                 .disabled(availability == Availability::Disabled || shown.awaiting_override)

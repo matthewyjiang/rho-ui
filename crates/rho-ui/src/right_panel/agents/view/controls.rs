@@ -201,7 +201,7 @@ impl AgentsSurface {
         let buttons = stage.into_iter().chain(pr).map(|(id, label, next)| {
             Button::new(id)
                 .ghost()
-                .xsmall()
+                .with_size(crate::design::INLINE)
                 .pill(cx.theme())
                 .bg(cx.theme().secondary)
                 .touch_area(window)

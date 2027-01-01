@@ -20,6 +20,7 @@ use gpui_kit::{
 use rho_ui_core::{presentation, Deferred, OutputKind, OutputRef, ToolCall};
 
 use crate::{
+    design::TOOL,
     transcript::{Ix, IMAGE_HEIGHT},
     words::size,
 };
@@ -123,7 +124,7 @@ fn placeholder(
                 .child(
                     Button::new(SharedString::from(format!("{id}-retry")))
                         .label("Retry")
-                        .xsmall()
+                        .with_size(TOOL)
                         .outline()
                         .on_click(move |_, window, cx| retry(window, cx)),
                 );

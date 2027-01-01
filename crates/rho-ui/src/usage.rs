@@ -143,7 +143,7 @@ fn trigger(
     match on_click {
         Some(on_click) => Button::new("composer-usage")
             .custom(design::ghost_on_secondary(cx))
-            .xsmall()
+            .with_size(design::INLINE)
             .compact()
             .flex_shrink_0()
             .touch_area(window)

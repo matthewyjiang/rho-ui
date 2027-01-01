@@ -2593,7 +2593,7 @@ impl SidebarView {
                     &machine.id,
                     label.as_deref(),
                     &offer,
-                    Size::XSmall,
+                    TOOL,
                     cx,
                 )?;
                 Some(
@@ -2688,7 +2688,7 @@ impl SidebarView {
                 let why = self.machines.read(cx).unreached(machine, cx)?.why;
                 let text = format!("Can't reach Rho on {label}.");
                 let place = id("unreachable");
-                let details = crate::design::details(&place, why.into(), Size::XSmall);
+                let details = crate::design::details(&place, why.into());
                 footer_notice(
                     Notice::new(place, Tone::Error, text)
                         .ways([reconnect()])
@@ -2740,7 +2740,7 @@ impl SidebarView {
         let entity = self.machines.clone();
         Button::new(SharedString::from(format!("{id}-{machine}")))
             .outline()
-            .xsmall()
+            .with_size(TOOL)
             .icon(icon)
             .label(label)
             .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))

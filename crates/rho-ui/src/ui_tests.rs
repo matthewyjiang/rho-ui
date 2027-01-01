@@ -12002,6 +12002,14 @@ fn a_signed_out_session_signs_in_from_its_card() {
         is_visible(window, "sign-in-dismiss") && is_visible(window, "sign-in-note")
     });
     ui.shot("unchecked");
+    for percent in [100, 150] {
+        scale_window(&mut ui, percent, (1200., 800.));
+        assert_eq!(
+            ui.bounds_of("sign-in-dismiss").size.height,
+            ui.bounds_of("sign-in-save").size.height,
+            "the sign-in card's actions at {percent}%",
+        );
+    }
 
     ui.click("sign-in-dismiss");
     ui.wait_until("the card gone", |window, _, _| {

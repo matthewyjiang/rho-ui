@@ -617,7 +617,7 @@ impl SessionView {
             let url = tool.post_url()?.to_owned();
             let open = Button::new(SharedString::from(format!("said-{ix}-discord")))
                 .custom(design::quiet(cx))
-                .xsmall()
+                .with_size(crate::design::INLINE)
                 .label("Open in Discord")
                 .on_click(move |_, _, cx| cx.open_url(&url));
             Some(open.into_any_element())

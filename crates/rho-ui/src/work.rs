@@ -1209,7 +1209,7 @@ fn show_button(step: Step<'_>, state: StepState<'_>) -> Option<AnyElement> {
     Some(
         Button::new("browser-show")
             .ghost()
-            .xsmall()
+            .with_size(crate::design::INLINE)
             .icon(Lucide::PanelRight)
             .label("Show")
             .disabled(!listed)

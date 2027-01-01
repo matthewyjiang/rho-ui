@@ -38,7 +38,7 @@ use rho_ui_core::{
 use super::{
     centered_line, code_actions, message_style, rule_line, small_text, Action, ActionHandler, Ix,
 };
-use crate::design::space;
+use crate::design::{space, TOOL};
 use crate::previews::Previews;
 use crate::work::Disclosure;
 use crate::{link_menu, logos, path_links::PathLinks, usage, window_fit::Room};
@@ -521,7 +521,7 @@ impl Notice<'_> {
         let (act, entry) = (Rc::clone(self.act), self.ix.now);
         Button::new(SharedString::from(format!("{id}-summary")))
             .ghost()
-            .xsmall()
+            .with_size(crate::design::INLINE)
             .icon(if self.shows.is_open() {
                 Lucide::ChevronDown
             } else {
@@ -573,7 +573,7 @@ fn retry_button(id: &str, model: ModelRef, retry: &HandoffRetry) -> AnyElement {
     let retry = Rc::clone(retry);
     Button::new(SharedString::from(format!("{id}-retry")))
         .outline()
-        .xsmall()
+        .with_size(TOOL)
         .icon(Lucide::RotateCw)
         .label("Retry")
         .on_click(move |_, window, cx| retry(model.clone(), window, cx))

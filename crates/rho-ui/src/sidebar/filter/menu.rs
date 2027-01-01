@@ -246,7 +246,7 @@ impl Rows<'_> {
                 .child(
                     Button::new(row.only_id)
                         .ghost()
-                        .xsmall()
+                        .with_size(TOOL)
                         .label("Only")
                         .accessibility_label(format!("Only {}", row.name))
                         .on_click(only),
@@ -314,7 +314,7 @@ impl Rows<'_> {
                                     .child(sub)
                             })),
                     )
-                    .child(div().flex_shrink_0().child(trailing)),
+                    .child(h_flex().h_6().flex_shrink_0().child(trailing)),
             )
             .into_any_element()
     }
