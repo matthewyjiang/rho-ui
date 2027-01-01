@@ -263,8 +263,13 @@ impl Auths {
         let Some(agent) = entry.agents.get_mut(&runtime) else {
             return;
         };
-        if !matches!(&agent.state, Some(Status::Account { label, can_logout: true, .. }) if label == &expected)
-        {
+        let Some(Status::Account { label, can_logout }) = &agent.state else {
+            return;
+        };
+        if label != &expected || !can_logout {
+            agent.check = None;
+            agent.state = Some(Status::Changed);
+            cx.notify();
             return;
         }
         agent.check = None;
