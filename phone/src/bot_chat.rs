@@ -241,6 +241,8 @@ fn indicator(
         .label("Typing")
         .child(dynamic(move || {
             let t = f64::from(frame.get()) * 0.04;
+            let body = portrait().body();
+            let edge = rho_ui_core::contrast::edge(body, page());
             view()
                 .flex_row()
                 .h(px(26.))
@@ -255,12 +257,23 @@ fn indicator(
                     view()
                         .size(px(6.))
                         .rounded(px(3.))
-                        .bg(move || portrait().body())
+                        .bg(solid(body))
+                        .when_some(edge, |dot, edge| dot.border_1().border_color(solid(edge)))
                         .mb(px(lift))
                 }))
                 .into_element()
         }))
         .into_element()
+}
+
+fn solid([r, g, b]: [u8; 3]) -> AdaptiveColor {
+    let color = u32::from_be_bytes([0, r, g, b]);
+    AdaptiveColor::rgb(color, color)
+}
+
+fn page() -> [u8; 3] {
+    let page = color(theme().background).to_rgb();
+    [page.r, page.g, page.b].map(|part| (part * 255.).round() as u8)
 }
 
 fn files_row(files: Vec<String>) -> impl IntoElement {
