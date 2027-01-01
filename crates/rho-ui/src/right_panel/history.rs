@@ -214,14 +214,15 @@ impl HistorySurface {
         self.text = Text::Reading { _task: task };
     }
 
-    /// Has the list measure the open row again, as its height changes.
+    fn open_index(&self) -> Option<usize> {
+        let open = self.open.as_ref()?;
+        self.lines
+            .iter()
+            .position(|line| line.entry() == Some(open))
+    }
+
     fn remeasure_open(&self) {
-        let at = self.open.as_ref().and_then(|open| {
-            self.lines
-                .iter()
-                .position(|line| line.entry() == Some(open))
-        });
-        if let Some(at) = at {
+        if let Some(at) = self.open_index() {
             self.list.remeasure_items(at..at + 1);
         }
     }
@@ -251,9 +252,16 @@ impl HistorySurface {
         } else {
             self.open = Some(id.clone());
             self.remeasure_open();
-            if let Some(at) = self.lines.iter().position(|line| line.entry() == Some(id)) {
-                self.list.scroll_to_reveal_item(at);
-            }
+            // The extra lines and actions get their heights on this paint.
+            let surface = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = surface.update(cx, |this, cx| {
+                    if let Some(at) = this.open_index() {
+                        this.list.scroll_to_reveal_item(at);
+                        cx.notify();
+                    }
+                });
+            });
             if let (Some(message), Some(view)) = (message, self.view.upgrade()) {
                 view.update(cx, |view, cx| {
                     view.reveal_message(message, window, cx);
@@ -428,6 +436,8 @@ impl HistorySurface {
         let group = group.clone();
         let open = self.expanded.contains(&group) || !self.query.is_empty();
         let row = ListItem::new(key)
+            .w_full()
+            .min_w_0()
             .pl(inset(indent, 1.))
             .pr_4()
             .accessibility_label(label.to_owned())
@@ -435,7 +445,7 @@ impl HistorySurface {
                 h_flex()
                     .gap_1()
                     .min_w_0()
-                    .flex_1()
+                    .w_full()
                     .text_color(muted)
                     .text_xs()
                     .child(
@@ -448,7 +458,7 @@ impl HistorySurface {
                     )
                     .child(div().flex_1().min_w_0().truncate().child(label.to_owned())),
             );
-        row.when(self.query.is_empty(), |row| {
+        let row = row.when(self.query.is_empty(), |row| {
             row.on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
                     window.focus(&this.focus, cx);
@@ -459,8 +469,8 @@ impl HistorySurface {
                     cx.notify();
                 });
             })
-        })
-        .into_any_element()
+        });
+        v_flex().w_full().child(row).into_any_element()
     }
 
     fn render_line(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
