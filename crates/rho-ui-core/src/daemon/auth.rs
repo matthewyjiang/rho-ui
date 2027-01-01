@@ -196,6 +196,11 @@ impl Daemon {
             .await
             .map_err(|error| match error {
                 ClientError::Rpc { error, .. }
+                    if error.error_code() == Some(ErrorCode::CredentialStoreUnavailable) =>
+                {
+                    DaemonError::StoreUnavailable(error.message)
+                }
+                ClientError::Rpc { error, .. }
                     if error.error_code() == Some(ErrorCode::EnvironmentOverride) =>
                 {
                     DaemonError::StoreOverridden(error.message)

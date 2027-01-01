@@ -45,7 +45,7 @@ impl Ui {
             Some(StoreProblem::Unreachable) if store.unavailable() => {
                 Some("Checked again. The password store still isn't available.")
             }
-            Some(StoreProblem::Selection(DaemonError::Refused(_))) if store.changeable => {
+            Some(StoreProblem::Selection(DaemonError::StoreUnavailable(_))) if store.changeable => {
                 Some("Rho couldn't save keys there, so try again or choose the other option.")
             }
             Some(StoreProblem::Selection(DaemonError::Closed)) => {

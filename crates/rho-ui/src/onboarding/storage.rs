@@ -26,12 +26,13 @@ impl Store {
                 auths.store_problem(machine),
                 Some(DaemonError::StoreOverridden(_))
             );
-        // A lost answer may have committed the choice. Only a fresh status
-        // can authorize another change, not the previous selection.
+        // Only the failed probe precedes the config write. Even a generic
+        // refusal can mean the choice was saved but activation failed.
         let confirmed = matches!(
             auths.store_issue(machine),
             None | Some(
-                StoreProblem::Unreachable | StoreProblem::Selection(DaemonError::Refused(_))
+                StoreProblem::Unreachable
+                    | StoreProblem::Selection(DaemonError::StoreUnavailable(_))
             )
         );
         let changeable = confirmed
