@@ -276,13 +276,6 @@ pub(crate) fn icon(
 pub(crate) const COMPOSER_FOCUS: nsh_core::LayoutTransition =
     nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, SWAP_MS);
 
-pub(crate) fn sheet_body() -> View {
-    view().border_t_1().border_color(|| {
-        let border = nsh_base::theme().border;
-        AdaptiveColor::new(border.light, border.dark.blend(ink().dark.opacity(0.10)))
-    })
-}
-
 pub(crate) fn picked_emoji() -> AdaptiveColor {
     token("picked-emoji")
 }

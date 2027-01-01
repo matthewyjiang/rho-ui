@@ -771,49 +771,8 @@ fn panel(
             }
         })
         .child(
-            design::sheet_body()
-                .rounded_t(px(20.0))
-                .bg(move || theme().card)
-                .px_4()
-                .pt(SIBLING)
-                .pb(move || safe_area().bottom + SIBLING)
-                .child(
-                    view().items_center().child(
-                        view()
-                            .w(px(48.0))
-                            .h(px(4.0))
-                            .rounded(px(2.0))
-                            .bg(move || theme().input),
-                    ),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            text(title)
-                                .text_size(BODY)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ink)
-                                .flex_1(),
-                        )
-                        .child(
-                            button()
-                                .test_id("done")
-                                .min_w(px(48.0))
-                                .min_h(px(48.0))
-                                .justify_center()
-                                .on_press(move || showing.set(false))
-                                .child(
-                                    text("Done")
-                                        .text_size(BODY)
-                                        .text_color(move || theme().primary),
-                                ),
-                        ),
-                )
-                .child(content),
+            controls::sheet_panel(title, move || showing.set(false), content)
+                .pb(controls::sheet_bottom),
         )
 }
 

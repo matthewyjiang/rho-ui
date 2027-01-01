@@ -386,7 +386,7 @@ fn bot(
             view()
                 .size(px(48.0))
                 .flex_shrink_0()
-                .child(crate::portrait::still(144, face)),
+                .child(crate::portrait::still(FACE_PIXELS, face)),
         )
         .child(
             text(name)
@@ -415,6 +415,10 @@ fn bot(
             },
         ))
 }
+
+/// A face is drawn once at this size, for 48 points at three pixels each, and
+/// shared by every smaller place.
+const FACE_PIXELS: u32 = 144;
 
 struct Look {
     compact: bool,
@@ -449,7 +453,7 @@ fn session(
     let mark = row_mark(live, &fixed, true);
     let state = move || {
         let (status, updated) = current.read(|row| (row.status.clone(), row.updated));
-        home_status(status.as_ref(), updated, now)
+        self::status(status.as_ref(), updated, now)
     };
     if compact {
         let mounted = std::time::SystemTime::now();
@@ -632,6 +636,65 @@ pub(crate) fn project_mark(
     project_badge(false, live, name, project)
 }
 
+/// What leads a session's name in a line of text.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Lead {
+    Bot(crate::portrait::Portrait),
+    Channel,
+    Project {
+        machine: String,
+        name: String,
+        root: Option<String>,
+    },
+    Session,
+}
+
+impl Lead {
+    /// Of a session as Home lists it, if it does.
+    pub(crate) fn of(row: Option<&ListRow>) -> Self {
+        let Some(row) = row else {
+            return Self::Session;
+        };
+        match (&row.bot, row.projects.first()) {
+            (Some(ListBotKind::Chat { face, look, .. }), _) => {
+                Self::Bot(crate::portrait::Portrait::from_bot(*face, look.as_ref()))
+            }
+            (Some(ListBotKind::Channel { .. }), _) => Self::Channel,
+            (None, Some(name)) => Self::Project {
+                machine: row.machine.clone(),
+                name: name.clone(),
+                root: row.first_project_root.clone(),
+            },
+            (None, None) => Self::Session,
+        }
+    }
+
+    pub(crate) fn draw(self, live: Live) -> AnyElement {
+        let side = scale(px(18.));
+        let glyph = |which| icon(which, side.0, quiet).into_element();
+        match self {
+            Self::Bot(portrait) => view()
+                .size(side)
+                .flex_shrink_0()
+                .child(crate::portrait::still(FACE_PIXELS, move || portrait))
+                .into_element(),
+            Self::Channel => glyph(Icon::Hash),
+            Self::Session => glyph(Icon::Sessions),
+            Self::Project {
+                machine,
+                name,
+                root,
+            } => project_badge(
+                true,
+                live,
+                &name,
+                root.as_deref().map(|root| (machine.as_str(), root)),
+            )
+            .into_element(),
+        }
+    }
+}
+
 fn project_badge(
     home: bool,
     live: Live,
@@ -712,14 +775,6 @@ pub(crate) enum StatusPlace {
 }
 
 pub(crate) fn status(
-    mark: Option<&Mark>,
-    updated: Option<i64>,
-    now: Signal<std::time::SystemTime>,
-) -> impl IntoElement {
-    state(mark, updated, now, StatusPlace::Standard)
-}
-
-fn home_status(
     mark: Option<&Mark>,
     updated: Option<i64>,
     now: Signal<std::time::SystemTime>,

@@ -9,6 +9,7 @@ use rho_mobile_core::MessageActions;
 use rho_ui_core::chat::QUICK;
 
 use crate::{
+    controls,
     design::{self, Icon, icon, ink, quiet},
     session::Open,
 };
@@ -527,39 +528,9 @@ impl Menu {
             })
             .backdrop_style(|s| s.bg(design::backdrop))
             .child(
-                design::sheet_body()
-                    .rounded_t(px(20.))
-                    .bg(|| theme().background)
-                    .pl(|| safe_area().left + px(16.))
-                    .pr(|| safe_area().right + px(16.))
-                    .pt(px(8.))
-                    .pb(|| safe_area().bottom + px(8.))
-                    .h(|| window().height * 0.75)
-                    .child(
-                        view().items_center().child(
-                            view()
-                                .w(px(48.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(|| theme().input),
-                        ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .min_h(px(52.))
-                            .child(text(title).text_color(ink).flex_1())
-                            .child(
-                                button()
-                                    .min_h(px(44.))
-                                    .min_w(px(44.))
-                                    .justify_center()
-                                    .on_press(move || self.close())
-                                    .child(text("Done").text_color(|| theme().primary)),
-                            ),
-                    )
-                    .child(content),
+                controls::sheet_panel(title, move || self.close(), content)
+                    .pb(controls::sheet_bottom)
+                    .h(|| window().height * 0.75),
             )
     }
 }

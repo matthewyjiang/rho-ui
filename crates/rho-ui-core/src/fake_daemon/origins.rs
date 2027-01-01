@@ -26,6 +26,11 @@ pub enum Delivered<'a> {
     /// A `sessions` call with this action and message, to the session named
     /// by its id and title: taken, or refused with why.
     Tell(&'a str, (&'a str, &'a str), &'a str, Result<(), &'a str>),
+    /// A `sessions` prompt with this message that is still on its way to the
+    /// session named by its id and title.
+    Telling((&'a str, &'a str), &'a str),
+    /// One that was cancelled on its way.
+    Untold((&'a str, &'a str), &'a str),
     /// A command that ran.
     Tool(&'a str),
     /// A plain notice, not a card.
@@ -188,6 +193,12 @@ impl FakeSession {
                     // Rho saves each step of a turn.
                     self.save_and_mark();
                 }
+                Delivered::Telling(to, text) => {
+                    self.telling(&format!("t-{id}-{n}"), *to, text, ToolStatus::InProgress);
+                }
+                Delivered::Untold(to, text) => {
+                    self.telling(&format!("t-{id}-{n}"), *to, text, ToolStatus::Cancelled);
+                }
                 Delivered::Post(to, text, posted) => {
                     let input = if to.is_empty() {
                         serde_json::json!({ "text": text })
@@ -287,6 +298,24 @@ impl FakeSession {
                 "action": action, "session": to, "prompt": text,
             })),
             content: Some(content),
+            locations: None,
+            display: Some(card.into()),
+        }));
+    }
+
+    /// Call `id` of `sessions`, which hasn't said `text` to session `to`.
+    fn telling(&mut self, id: &str, (to, title): (&str, &str), text: &str, status: ToolStatus) {
+        let header = ToolHeader::status_first("prompted", title);
+        let card = super::card(status, ToolFamily::Default, header);
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: ToolCallId::new(id),
+            title: Some(format!("prompt {title}")),
+            kind: Some(ToolKind::Other),
+            status: Some(status),
+            raw_input: Some(serde_json::json!({
+                "action": "prompt", "session": to, "prompt": text,
+            })),
+            content: None,
             locations: None,
             display: Some(card.into()),
         }));

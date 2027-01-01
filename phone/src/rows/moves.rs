@@ -1,6 +1,7 @@
 //! The held row may move or be recycled while its sheet is open.
 use super::{Current, Live, session_mark};
-use crate::design::{BODY, GROUP, PART, SIBLING, SMALL, ink, quiet};
+use crate::controls;
+use crate::design::{BODY, GROUP, SIBLING, SMALL, chat_fill, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::{AccessibilityActionDef, prelude::*};
 use rho_mobile_core::{
@@ -206,11 +207,11 @@ impl Actions {
         let line = |glyph: ImageAsset, label: &'static str| {
             view()
                 .flex_row()
-                .min_h(px(56.))
+                .min_h(px(52.))
                 .items_center()
                 .gap(GROUP)
-                .child(image(glyph).size(px(21.)).tint_color(quiet))
-                .child(text(label).text_size(BODY).text_color(ink))
+                .child(image(glyph).size(px(20.)).tint_color(quiet))
+                .child(controls::row_title(label))
         };
         let mut items = view();
         for group in row
@@ -237,13 +238,14 @@ impl Actions {
                                 .min_h(px(44.))
                                 .justify_center()
                                 .items_center()
-                                .rounded(GROUP)
-                                .bg(|| theme().secondary)
+                                .rounded(px(14.))
+                                .bg(chat_fill)
                                 .child(
                                     text(words(duration).0)
                                         .text_size(SMALL)
+                                        .line_height(px(20.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(|| theme().primary),
+                                        .text_color(ink),
                                 ),
                         );
                     }
@@ -262,39 +264,14 @@ impl Actions {
             };
             items = items.child(choice(step).child(line(glyph, words(step).0)));
         }
-        crate::design::sheet_body()
-            .rounded_t(px(20.))
-            .bg(|| theme().background)
-            .px_4()
-            .pt(SIBLING)
-            .pb(|| safe_area().bottom + GROUP)
-            .max_h(|| window().height - safe_area().top - keyboard_height() - SIBLING)
+        controls::sheet_frame()
+            .pb(controls::sheet_bottom)
+            .max_h(controls::sheet_limit)
             .child(
-                view().items_center().child(
-                    view()
-                        .w(px(40.))
-                        .h(PART)
-                        .rounded(px(2.))
-                        .bg(|| theme().input),
-                ),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .min_h(px(64.))
-                    .border_b_1()
-                    .border_color(|| theme().border)
+                controls::sheet_title_row()
                     .gap(GROUP)
                     .children(mark)
-                    .child(
-                        text(row.title)
-                            .flex_1()
-                            .text_size(BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink)
-                            .truncate(),
-                    ),
+                    .child(controls::sheet_title(row.title).truncate()),
             )
             .child(scroll().min_h(px(0.)).flex_shrink_1().child(items))
     }

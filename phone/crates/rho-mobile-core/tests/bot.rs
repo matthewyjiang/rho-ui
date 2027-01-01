@@ -6,12 +6,12 @@ use std::{future::Future, time::Duration};
 use rho_mobile_core::{
     BotChange, BotChannelEdit, BotChatRow, BotConnectionState, BotEditor, BotFace, BotLevel,
     BotListing, BotLook, BotPartKind, BotSaveError, BotSaved, BotTarget, Client, ClientEvent,
-    FakeMachine, ListBotKind, ListItem, Machine, MachineBotEntry, MachineBots,
+    FakeMachine, ListBotKind, ListItem, Machine, MachineBotEntry, MachineBots, MarkKind,
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{Answers, BotMethods, Delivered, FakeDaemon, Script, REFUSED_BOT_TOKEN},
-    Asked, DiscordMessage, Origin, SessionId,
+    Asked, DiscordMessage, LinkedPullRequest, Origin, PullRequestLinkOrigin, SessionId,
 };
 use smol::block_on;
 
@@ -50,10 +50,17 @@ async fn wait_for_bots(
 }
 
 async fn connected_served(id: &str) -> (FakeDaemon, FakeBridge, Client) {
-    let daemon = FakeDaemon::start(Script {
+    connected(served(), id).await
+}
+
+fn served() -> FakeDaemon {
+    FakeDaemon::start(Script {
         bot: BotMethods::Served,
         ..Script::default()
-    });
+    })
+}
+
+async fn connected(daemon: FakeDaemon, id: &str) -> (FakeDaemon, FakeBridge, Client) {
     let bridge = FakeBridge::set_up(&daemon, TOKEN);
     let client = Client::new();
     client
@@ -257,6 +264,48 @@ fn bot_discord_channels_and_removal() {
             )
         })
         .await;
+    });
+}
+
+/// A bot watches for as long as it lives, in its chat and in its channels,
+/// so that its rows don't say it. A session's do.
+#[test]
+fn only_a_session_says_that_it_watches() {
+    block_on(async {
+        let daemon = served();
+        daemon.save_session("maps", &std::env::temp_dir(), "Ship offline maps");
+        let (daemon, _bridge, client) = connected(daemon, "devbox").await;
+        let agents = setup_discord_channel(&client).await;
+        let channel = client
+            .open_bot_channel("devbox", &agents, None)
+            .await
+            .expect("open_bot_channel");
+        let chat = client.open_bot("devbox", None).await.expect("open_bot");
+        for session in [chat.as_str(), &channel, "maps"] {
+            client.attach("devbox", session).await.expect("attaches");
+            replaced(&client, session).await;
+            let id = SessionId::from(session);
+            daemon.open_pull_request(&id, "https://example.invalid");
+            daemon.edit_pull_requests(&id, |set| {
+                let pr = set.branch_pull_request().expect("the PR").clone();
+                let mut link =
+                    LinkedPullRequest::new(pr.id, pr.url, PullRequestLinkOrigin::Agent, 1);
+                link.watched = true;
+                set.linked.push(link);
+            });
+        }
+        let kind = |id: &str| {
+            let list = client.sessions();
+            let row = list.rows.iter().find(|row| row.id == id)?;
+            row.status.as_ref().map(|mark| mark.kind)
+        };
+        within("the session watching", async {
+            while kind("maps") != Some(MarkKind::Watching) {
+                client.next_event().await;
+            }
+        })
+        .await;
+        assert_eq!((kind(&chat), kind(&channel)), (None, None));
     });
 }
 

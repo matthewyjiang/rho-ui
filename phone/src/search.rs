@@ -330,9 +330,7 @@ fn choices(filter: Signal<Option<Filter>>, showing: Signal<bool>) -> impl IntoEl
                             showing.set(false);
                         })
                         .child(text(name).flex_1().text_size(BODY).text_color(ink))
-                        .child(when(selected, || {
-                            text("✓").text_size(BODY).text_color(|| theme().primary)
-                        })),
+                        .child(when(selected, || icon(Icon::Check, 20., ink))),
                 );
             }
         }

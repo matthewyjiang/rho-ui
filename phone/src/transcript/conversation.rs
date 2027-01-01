@@ -8,8 +8,10 @@ use rho_mobile_core::{
 
 use crate::{
     bubble::{self, Side},
-    design::{self, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet},
+    controls,
+    design::{self, GROUP, Icon, PART, SIBLING, SMALL, icon, quiet},
     live::Live,
+    rows::Lead,
     session::Open,
 };
 
@@ -18,6 +20,38 @@ struct Selection {
     source: (String, String),
     replay: u64,
     contacts: Vec<MessageContact>,
+}
+
+/// How many sessions' marks a line shows, as on the desktop.
+const MARKS: usize = 3;
+
+/// What a line says around a session's name.
+#[derive(Clone, Copy)]
+struct Words {
+    before: &'static str,
+    /// Between a word and the name, when they are read out.
+    spoken: &'static str,
+    after: &'static str,
+    failed: bool,
+}
+
+impl Words {
+    fn before(before: &'static str) -> Self {
+        Self {
+            before,
+            spoken: " ",
+            after: "",
+            failed: false,
+        }
+    }
+
+    fn around(self, name: &str) -> String {
+        let parts = [self.before, name, self.after];
+        let said: Vec<_> = (parts.into_iter())
+            .filter(|part| !part.is_empty())
+            .collect();
+        said.join(self.spoken)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -75,45 +109,136 @@ impl Panel {
             .unwrap_or_else(|| "another session".into())
     }
 
-    /// Sessions change far more often than their titles: the text follows
-    /// them, not the row.
-    fn button(
-        self,
-        label: impl Fn() -> String + 'static,
-        contacts: Vec<MessageContact>,
-        failed: bool,
-    ) -> AnyElement {
-        let label = computed(label);
-        let color = if failed {
+    /// What leads the names of `contacts` on Home: one mark for those who
+    /// look the same there.
+    fn leads(self, contacts: &[MessageContact]) -> Vec<Lead> {
+        let (machine, _) = self.open.target.get();
+        let Some(live) = use_context::<Live>() else {
+            return Vec::new();
+        };
+        let mut leads = Vec::new();
+        live.sessions.with(|list| {
+            for contact in contacts {
+                let row =
+                    (list.rows.iter()).find(|row| row.machine == machine && row.id == contact.id);
+                let lead = Lead::of(row);
+                if !leads.contains(&lead) {
+                    leads.push(lead);
+                }
+            }
+        });
+        leads.truncate(MARKS);
+        leads
+    }
+
+    /// The name of the one in `contacts`, or how many they are.
+    fn name(self, contacts: &[MessageContact]) -> String {
+        match contacts {
+            [one] => self.title(one),
+            many => format!("{} sessions", many.len()),
+        }
+    }
+
+    /// The marks of `contacts`. Sessions change far more often than their
+    /// marks and titles: those follow them, not the row.
+    fn marks(self, contacts: Vec<MessageContact>) -> impl IntoElement {
+        let leads = computed(move || self.leads(&contacts));
+        dynamic(move || {
+            let live = use_context::<Live>()?;
+            let marks = leads.get().into_iter().map(|lead| lead.draw(live));
+            Some(view().flex_row().flex_shrink_0().gap(PART).children(marks))
+        })
+    }
+
+    fn show(self, contacts: Vec<MessageContact>) {
+        dismiss_keyboard();
+        self.selected.set(Some(Selection {
+            source: self.open.target.get(),
+            replay: self.open.replay.get(),
+            contacts,
+        }));
+    }
+
+    /// `words`, around the marks and name of `contacts`. It opens what was
+    /// said.
+    fn button(self, words: Words, contacts: Vec<MessageContact>) -> AnyElement {
+        let named = contacts.clone();
+        let name = computed(move || self.name(&named));
+        let color = if words.failed {
             design::removed as fn() -> AdaptiveColor
         } else {
             quiet
         };
-        button()
-            .min_h(px(44.))
-            .w_full()
+        let word = move |word: String| {
+            (!word.is_empty()).then(|| controls::row_detail(word).flex_shrink_0().text_color(color))
+        };
+        let who = view()
+            .flex_row()
+            .items_center()
+            .flex_shrink_1()
+            .min_w(px(0.))
+            .max_w_full()
+            .gap(SIBLING)
+            .child(self.marks(contacts.clone()))
+            .child(
+                controls::row_detail(move || name.get())
+                    .flex_shrink_1()
+                    .min_w(px(0.))
+                    .text_color(color)
+                    .truncate(),
+            );
+        let chevron = icon(Icon::Folded, 16., color);
+        let line = view()
             .flex_row()
             .items_center()
             .justify_center()
-            .gap(PART)
-            .accessibility_label(move || Some(SharedString::from(label.get())))
-            .active(|s| s.opacity(0.65))
-            .on_press(move || {
-                dismiss_keyboard();
-                self.selected.set(Some(Selection {
-                    source: self.open.target.get(),
-                    replay: self.open.replay.get(),
-                    contacts: contacts.clone(),
-                }));
+            .max_w_full()
+            .gap_x(SIBLING)
+            .children(word(words.before.into()));
+        // Very large words leave no room for the name beside them.
+        let line = if font_scale() > 1.3 {
+            line.flex_wrap()
+                .child(who.child(chevron))
+                .children(word(words.after.into()))
+        } else {
+            let after = match words.after {
+                "" => String::new(),
+                after => format!("· {after}"),
+            };
+            line.child(who).children(word(after)).child(chevron)
+        };
+        button()
+            .min_h(px(44.))
+            .w_full()
+            .items_center()
+            .justify_center()
+            .accessibility_label(move || {
+                let said = name.with(|name| words.around(name));
+                Some(SharedString::from(said))
             })
-            .child(
-                text(move || label.get())
-                    .text_size(SMALL)
-                    .text_color(color)
-                    .number_of_lines(2),
-            )
-            .child(icon(Icon::Folded, 16., color))
+            .active(|s| s.opacity(0.65))
+            .on_press(move || self.show(contacts.clone()))
+            .child(line)
             .into_element()
+    }
+
+    /// One of several that a line stands for, in their list.
+    fn recipient(self, who: MessageContact) -> impl IntoElement {
+        let contacts = vec![who];
+        let named = contacts.clone();
+        let name = computed(move || self.name(&named));
+        button()
+            .min_h(px(48.))
+            .py(px(9.))
+            .flex_row()
+            .items_center()
+            .gap(GROUP)
+            .accessibility_label(move || Some(SharedString::from(name.get())))
+            .active(|s| s.opacity(0.65))
+            .child(self.marks(contacts.clone()))
+            .child(controls::row_title(move || name.get()).flex_1().truncate())
+            .child(controls::row_chevron())
+            .on_press(move || self.show(contacts.clone()))
     }
 
     pub(super) fn lines(self, line: MessageLine) -> Option<AnyElement> {
@@ -122,31 +247,29 @@ impl Panel {
         }
         let mut rows = view();
         for (verb, contacts) in [("Messaged", line.to), ("Message from", line.from)] {
-            if contacts.is_empty() {
-                continue;
+            if !contacts.is_empty() {
+                rows = rows.child(self.button(Words::before(verb), contacts));
             }
-            let named = contacts.clone();
-            let label = move || match named.as_slice() {
-                [one] => format!("{verb} {}", self.title(one)),
-                many => format!("{verb} · {} sessions", many.len()),
-            };
-            rows = rows.child(self.button(label, contacts, false));
         }
         Some(rows.into_element())
     }
 
     pub(super) fn delivery(self, contact: MessageContact, status: ToolState) -> AnyElement {
-        let named = contact.clone();
-        let label = move || {
-            let name = self.title(&named);
-            match status {
-                ToolState::Pending | ToolState::Running => format!("Sending to {name}"),
-                ToolState::Cancelled => format!("Cancelled · {name}"),
-                ToolState::Failed => format!("{name} · not delivered"),
-                ToolState::Done => format!("Messaged {name}"),
-            }
+        let words = match status {
+            ToolState::Pending | ToolState::Running => Words::before("Sending to"),
+            ToolState::Cancelled => Words {
+                spoken: " · ",
+                ..Words::before("Cancelled")
+            },
+            ToolState::Failed => Words {
+                before: "",
+                spoken: " · ",
+                after: "not delivered",
+                failed: true,
+            },
+            ToolState::Done => Words::before("Messaged"),
         };
-        self.button(label, vec![contact], status == ToolState::Failed)
+        self.button(words, vec![contact])
     }
 
     pub(super) fn work(
@@ -240,41 +363,24 @@ impl Panel {
                     .estimated_item_size(px(80.));
                     (format!("{source} ↔ {name}"), rows.into_element())
                 } else {
-                    let rows = scroll()
-                        .flex_1()
-                        .children(selection.contacts.into_iter().map(|who| {
-                            let named = who.clone();
-                            self.button(move || self.title(&named), vec![who], false)
-                        }));
+                    let rows = scroll().flex_1().children(
+                        selection
+                            .contacts
+                            .into_iter()
+                            .map(|who| self.recipient(who)),
+                    );
                     ("Sessions".into(), rows.into_element())
                 };
                 Some(
-                    crate::design::sheet_body()
+                    controls::sheet_frame()
                         .h(move || window().height - safe_area().top)
-                        .bg(|| theme().background)
-                        .px_4()
                         .pb(move || safe_area().bottom)
                         .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(SIBLING)
-                                .child(
-                                    button()
-                                        .min_h(px(44.))
-                                        .min_w(px(44.))
-                                        .justify_center()
-                                        .accessibility_label("Back to session")
-                                        .on_press(move || self.selected.set(None))
-                                        .child(icon(Icon::Back, 23., ink)),
-                                )
-                                .child(
-                                    text(title)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ink)
-                                        .truncate()
-                                        .flex_1(),
-                                ),
+                            controls::sheet_title_row()
+                                .child(controls::sheet_back("Back to session", move || {
+                                    self.selected.set(None);
+                                }))
+                                .child(controls::sheet_title(title).truncate()),
                         )
                         .child(body),
                 )
@@ -402,5 +508,36 @@ mod tests {
         app.press("label:Back to session")?;
         app.wait_for("label:Message from Tests")?;
         Ok(())
+    }
+
+    /// A line names one session in full, and only counts several, whatever
+    /// became of its messages.
+    #[test]
+    fn a_line_says_what_became_of_its_messages() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        machine.save_session("release", "Release");
+        machine.save_session("checks", "Tests of the whole release on every device");
+        let mut app = crate::tests::phone(&machine, None);
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
+        app.wait_for("id:composer")?;
+        let checks = ("checks", "Tests");
+        machine.shells().start_messages(
+            &SessionId::from("release"),
+            &[
+                Delivered::Tell("prompt", checks, "Run the checks.", Ok(())),
+                Delivered::Tell("prompt", ("docs", "Manual"), "Write the notes.", Ok(())),
+                Delivered::Tool("git status"),
+                Delivered::Untold(("docs", "Manual"), "Stop."),
+                Delivered::Telling(checks, "Run them again."),
+            ],
+        );
+        app.wait_for("label:Messaged 2 sessions")?;
+        app.wait_for("label:Cancelled · Manual")?;
+        app.wait_for("label:Sending to Tests of the whole release on every device")?;
+        app.press("label:Messaged 2 sessions")?;
+        app.wait_for("label:Manual")?;
+        app.press("label:Tests of the whole release on every device")?;
+        app.wait_for("text:Run the checks.")
     }
 }
