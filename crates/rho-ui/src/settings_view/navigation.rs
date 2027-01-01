@@ -386,6 +386,7 @@ impl Destination {
         } else {
             page_header()
         };
+        let inset = detail.map_or(narrow::Heading::Page, |_| narrow::Heading::Detail);
         let mut page = front.page(SettingPage::new(name.clone()).header_style(&header));
         let panel = &view.panel;
         let handle = cx.weak_entity();
@@ -473,7 +474,8 @@ impl Destination {
             } else {
                 None
             };
-            narrow::title_line(name.clone(), beside, action, front, window, cx).children(under)
+            narrow::title_line(name.clone(), inset, beside, action, front, window, cx)
+                .children(under)
         });
         (page, found)
     }

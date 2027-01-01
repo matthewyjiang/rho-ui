@@ -63,8 +63,12 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
         facts = facts.items([
             fact("Runs", permissions(&d.runs)),
             fact("Writes to", permissions(&d.writes)),
-            fact("Version", d.version.clone()),
         ]);
+    }
+    groups.push(facts);
+    let mut facts = Section::named("About");
+    if let Some(d) = &entry.definition {
+        facts = facts.item(fact("Version", d.version.clone()));
     }
     for (name, path) in [
         ("File", entry.path.as_ref()),
@@ -124,7 +128,7 @@ impl Editor {
         let editor = self.clone();
         let value = field.value.as_ref().unwrap_or(&field.default);
         let read_only = || nothing(title.clone()).description("Read only");
-        if !matches!(status, Status::Enabled | Status::Disabled) {
+        if !matches!(status, Status::Enabled | Status::Disabled) && !super::needs_review(status) {
             return read_only();
         }
         let label = title.clone();

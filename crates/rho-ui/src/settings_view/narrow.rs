@@ -205,11 +205,18 @@ pub(super) fn header_over_tools(front: Front, rows: Header) -> StyleRefinement {
     header
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Heading {
+    Page,
+    Detail,
+}
+
 /// The line of a page's title, `name`, with `beside` right after it and
 /// `action`, if it has one, at its end. Kit gives what is beside a title no
 /// more room than it needs, so this lies over the title.
 pub(super) fn title_line(
     name: gpui_kit::SharedString,
+    heading: Heading,
     beside: Div,
     action: Option<Div>,
     front: Front,
@@ -217,6 +224,7 @@ pub(super) fn title_line(
     cx: &App,
 ) -> Div {
     let before = match front {
+        Front::Both if matches!(heading, Heading::Detail) => PAGES_REMS + BACK_ROOM_REMS,
         Front::Both => PAGES_REMS + PAGE_REMS,
         Front::List | Front::Page => BACK_ROOM_REMS,
     };

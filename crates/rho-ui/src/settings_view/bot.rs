@@ -869,21 +869,6 @@ fn head(mark: impl IntoElement, body: impl IntoElement, end: impl IntoElement) -
         .child(end)
 }
 
-pub(super) fn named_line(
-    mark: Option<AnyElement>,
-    name: impl IntoElement,
-    end: impl IntoElement,
-) -> Div {
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap(space::PART)
-        .text_sm()
-        .children(mark)
-        .child(h_flex().flex_1().min_w_0().min_h_6().child(name))
-        .child(end)
-}
-
 /// The row of a bot: its `name` whole beside the `end`, and what is `under`
 /// it across the row.
 fn bot_head(
@@ -892,12 +877,13 @@ fn bot_head(
     end: impl IntoElement,
     under: impl IntoIterator<Item = Option<AnyElement>>,
 ) -> Div {
+    let name = h_flex().flex_1().min_w_0().min_h_6().child(name);
     let mut under = under.into_iter().flatten().peekable();
     let some = under.peek().is_some();
     v_flex()
         .w_full()
         .gap(space::PART)
-        .child(named_line(Some(mark.into_any_element()), name, end))
+        .child(head(mark, name, end))
         .when(some, |row| {
             row.child(
                 v_flex()

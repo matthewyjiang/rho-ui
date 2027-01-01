@@ -53,7 +53,7 @@ fn review_and_setting_edits_are_independent() {
     let review = "extension-review-project/build";
     ui.wait_until("review", |w, _, _| is_usable(w, review));
     ui.click(review);
-    ui.wait_for_label("confirm-ok", "Turn on the new version");
+    ui.wait_for_label("confirm-ok", "Turn on");
     build.revision = Some("later".into());
     ui.fake().set_extensions(vec![build.clone()]);
     ui.click("confirm-ok");

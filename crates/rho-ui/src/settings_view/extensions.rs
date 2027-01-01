@@ -5,7 +5,7 @@ mod review;
 use super::{configured::Spot, nothing, Destination, Section, SettingsView, Tab};
 use crate::{
     configured::{Answer, Configured, ExtensionChange, ExtensionWrite},
-    design::{space, TOOL},
+    design::{space, FIELD, TOOL},
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -211,10 +211,7 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
             .as_ref()
             .is_some_and(|s| s.error.is_some() || s.fields.iter().any(|f| f.error.is_some()));
         let mut end = h_flex().gap(space::SIBLING).flex_shrink_0();
-        let mut under = v_flex()
-            .gap(space::PART)
-            .text_sm()
-            .text_color(theme.muted_foreground);
+        let mut under = v_flex().text_sm().text_color(theme.muted_foreground);
         if let Status::Invalid { error, .. } = &entry.status {
             under = under.child(div().text_color(theme.danger).child(error.clone()));
             if let Some(path) = &entry.path {
@@ -229,7 +226,9 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
         if invalid {
             under = under.child(div().text_color(theme.danger).child("Invalid"));
         }
-        if matches!(entry.status, Status::Disabled | Status::Enabled) {
+        if matches!(entry.status, Status::Disabled | Status::Enabled)
+            || (entry.settings.is_some() && needs_review(&entry.status))
+        {
             let (view, id, name, spot) = (
                 view.clone(),
                 entry.id.clone(),
@@ -263,13 +262,25 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
             );
         }
         let end = end.child(control(&entry, &target, cx));
-        v_flex()
-            .w_full()
-            .gap(space::PART)
-            .child(super::bot::named_line(None, name.clone(), end))
-            .child(under)
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .text_sm()
+            .child(name.clone())
+            .child(under);
+        h_flex().w_full().gap(space::SIBLING).child(text).child(end)
     })
     .keywords(terms)
+}
+
+fn needs_review(status: &Status) -> bool {
+    matches!(
+        status,
+        Status::NeedsApproval
+            | Status::PermissionsChanged { .. }
+            | Status::Changed
+            | Status::CodeChanged
+    )
 }
 
 fn control(entry: &ExtensionEntry, target: &Target, cx: &App) -> Div {
@@ -280,7 +291,7 @@ fn control(entry: &ExtensionEntry, target: &Target, cx: &App) -> Div {
     match entry.status {
         Status::Disabled | Status::Enabled => line.child(
             Switch::new(format!("extension-toggle-{id}"))
-                .with_size(TOOL)
+                .with_size(FIELD)
                 .accessibility_label(entry.display_name.clone())
                 .checked(entry.status == Status::Enabled)
                 .disabled(if entry.status == Status::Enabled {

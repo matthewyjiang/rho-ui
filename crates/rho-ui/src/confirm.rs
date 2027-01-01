@@ -291,6 +291,43 @@ impl ListedParts {
     }
 }
 
+/// A question whose contents, including the details being approved, scroll
+/// together while the answers stay visible.
+pub(crate) struct Review {
+    pub(crate) icon: Lucide,
+    pub(crate) title: SharedString,
+    pub(crate) confirm: SharedString,
+    pub(crate) other: Option<(SharedString, Chosen)>,
+}
+
+impl Review {
+    pub(crate) fn ask(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        contents: impl Fn(&Window, &App) -> gpui_kit::Div + 'static,
+        confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> DialogId {
+        let question = Question {
+            stakes: Stakes::Change,
+            title: self.title,
+            confirm: self.confirm,
+            consequence: None,
+            about: About::Review {
+                icon: self.icon,
+                contents: Box::new(contents),
+            },
+        };
+        let other = self.other.map(|(label, chosen)| Other {
+            label,
+            chosen: Rc::new(Cell::new(Some(chosen))),
+        });
+        ask(question, other, window, cx, confirmed)
+    }
+}
+
+type ReviewContents = Box<dyn Fn(&Window, &App) -> gpui_kit::Div>;
+
 /// What a dialog asks, however it shows what it asks about.
 struct Question {
     stakes: Stakes,
@@ -311,6 +348,10 @@ struct Other {
 pub(crate) type Chosen = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 enum About {
+    Review {
+        icon: Lucide,
+        contents: ReviewContents,
+    },
     Icon {
         icon: Lucide,
         warning: Option<SharedString>,
@@ -405,6 +446,9 @@ fn ask(
             Some(says) => alert.description(says),
         };
         let alert = match &question.about {
+            About::Review { icon, contents } => alert
+                .icon(Icon::new(*icon).text_color(color))
+                .child(contents(window, cx)),
             About::Icon { icon, warning } => alert
                 .icon(Icon::new(*icon).text_color(color))
                 .children(warning.clone().map(|warning| {
