@@ -1815,7 +1815,7 @@ impl SessionSettings {
                     .when(fast.is_some(), |this| this.icon(Lucide::Zap))
                     .when_some(tooltip, Button::tooltip)
                     .accessibility_label(whole)
-                    .child(panel_button_label(mark, name, reasoning, cx))
+                    .child(panel_button_label(mark, name, reasoning, fit, cx))
                     .pl_1p5()
                     .when(compact, gpui_kit::Styled::pl_0p5)
                     .pr_1()
@@ -1884,6 +1884,7 @@ fn panel_button_label(
     mark: Option<impl IntoElement>,
     name: Div,
     reasoning: Option<Div>,
+    fit: FooterFit,
     cx: &App,
 ) -> impl IntoElement {
     // Round the name's share of the shrink to zero until the level is gone.
@@ -1904,13 +1905,20 @@ fn panel_button_label(
                 .flex_shrink(GIVES_WAY_FIRST)
                 .text_color(cx.theme().muted_foreground)
         }))
-        .child(footer_caret(cx))
+        .child(footer_caret(fit, cx))
 }
 
-fn footer_caret(cx: &App) -> Div {
+fn footer_caret(fit: FooterFit, cx: &App) -> Div {
+    // The narrowest Side chat has 34px for a name. The two half gaps
+    // give back 4px so even a wider font can show “ink…”.
+    let gap = if fit == FooterFit::Compact {
+        space::PART / 2.
+    } else {
+        space::PART
+    };
     div()
         .flex_shrink_0()
-        .ml(space::PART)
+        .ml(gap)
         .child(Caret::new(CHROME).text_color(cx.theme().muted_foreground))
 }
 
@@ -2105,7 +2113,7 @@ fn mode_menu(
             h_flex()
                 .child(Icon::new(Lucide::Shield).with_size(CHROME))
                 .when(labeled, |row| row.child(div().ml(space::PART).child(name)))
-                .when(!disabled, |row| row.child(footer_caret(cx))),
+                .when(!disabled, |row| row.child(footer_caret(fit, cx))),
         );
     let button = if labeled {
         button
