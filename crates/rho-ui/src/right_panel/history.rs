@@ -337,11 +337,11 @@ impl HistorySurface {
         let field = div()
             .id("history-search")
             .test_support()
-            .p_3()
+            .px_4()
+            .pt_3()
             .flex_shrink_0()
             .child(
                 Input::new(&search.input)
-                    .small()
                     .aria_label("Search history")
                     .prefix(Icon::new(Lucide::Search).small())
                     .cleanable(true),
@@ -529,7 +529,7 @@ impl HistorySurface {
         let quiet = outline::quiet(row).is_some() || row.prompt().is_none();
         let header = h_flex()
             .items_start()
-            .gap_2()
+            .gap_3()
             .w_full()
             .text_xs()
             .text_color(muted)
