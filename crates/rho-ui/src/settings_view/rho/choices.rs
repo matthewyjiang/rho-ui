@@ -79,7 +79,7 @@ pub(in crate::settings_view) fn layout(items: &[Choice], window: &Window, cx: &A
 pub(in crate::settings_view) fn field(
     id: SharedString,
     label: SharedString,
-    machine: &crate::machines::MachineId,
+    machine: &impl std::fmt::Display,
     items: Vec<Choice>,
     selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,

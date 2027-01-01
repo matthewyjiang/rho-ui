@@ -651,3 +651,36 @@ fn a_session_shows_its_runtimes_mark() {
         assert!(!is_visible(window, "title-runtime"));
     });
 }
+
+#[test]
+fn runtime_defaults_edit_one_choice_and_keep_the_others() {
+    use rho_ui_core::ConfigTable;
+    use serde_json::json;
+    let mut ui = Harness::start("runtime-defaults", Script::default());
+    super::experimental::offer(&mut ui, Runtime::Devin);
+    let table = ConfigTable::RuntimeDefaults;
+    let model = json!({"provider":"devin","model":"devin-swe21-low"});
+    ui.fake()
+        .edit_config_table(table, "devin", Some(json!({"model":model})));
+    scale_window(&mut ui, 100, (1200., 1400.));
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Runtimes");
+    ui.wait_until("Devin available", |window, _, _| {
+        is_visible(window, "runtime-open-devin")
+    });
+    ui.click("runtime-open-devin");
+    ui.wait_until("Devin's platform", |window, _, _| {
+        is_visible(window, "runtime-default-option-platform")
+    });
+    ui.click("runtime-default-option-platform");
+    ui.settle();
+    ui.act(|window, cx| window.input("macos", cx));
+    ui.settle();
+    ui.act(|window, cx| window.press("enter", cx));
+    let fake = ui.fake().clone();
+    ui.wait_until("the platform saved with the model", move |window, _, _| {
+        is_visible(window, "runtime-default-option-platform")
+            && fake.config_table_entry(table, "devin")
+                == Some(json!({"model":model,"options":{"platform":"macos"}}))
+    });
+}

@@ -126,6 +126,8 @@ mod pull_requests;
 mod push;
 mod queue;
 mod reports;
+mod runtime_defaults;
+pub use runtime_defaults::RuntimeDefaults;
 mod runtime_sign_in;
 mod search;
 mod seen;
@@ -2029,6 +2031,10 @@ impl Daemon {
             rho_protocol::RuntimeListParams::new(ClientEnvironment::clone(&self.environment));
         match self.client.request::<methods::RuntimeList>(&params).await {
             Ok(list) => {
+                let defaults = self
+                    .info()
+                    .features
+                    .contains(&DaemonFeature::RuntimeDefaults);
                 let listed = if self
                     .info()
                     .features
@@ -2042,6 +2048,10 @@ impl Daemon {
                     list.runtimes
                         .iter()
                         .filter_map(|info| RuntimeInfo::from_wire(info, listed))
+                        .map(|mut info| {
+                            info.defaults &= defaults;
+                            info
+                        })
                         .collect(),
                 ))
             }

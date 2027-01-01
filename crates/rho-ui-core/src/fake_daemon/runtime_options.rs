@@ -105,6 +105,7 @@ impl DevinOptions {
     pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
         features.insert(DaemonFeature::RuntimeOptions);
         if self != Self::Rho318 {
+            features.insert(DaemonFeature::RuntimeDefaults);
             features.insert(DaemonFeature::PersonRuntimeOptions);
             features.insert(DaemonFeature::NewSessionPermissionMode);
         }

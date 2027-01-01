@@ -142,6 +142,12 @@ impl fmt::Display for ModeUnsupported {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeInfo {
     runtime: Runtime,
+    /// The daemon's name and publisher, absent on older versions.
+    pub name: Option<String>,
+    /// The company that supplies the runtime.
+    pub company: Option<String>,
+    /// Whether the daemon offers per-machine defaults for this runtime.
+    pub defaults: bool,
     unavailable: Option<String>,
     install: Option<String>,
     models: RuntimeModels,
@@ -225,6 +231,9 @@ impl RuntimeInfo {
         };
         Some(Self {
             runtime,
+            name: info.name.clone(),
+            company: info.company.clone(),
+            defaults: info.defaults,
             unavailable: info.unavailable.clone(),
             install: info.install.as_ref().map(|install| install.command.clone()),
             models,

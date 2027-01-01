@@ -62,7 +62,7 @@
   "settings-sync-settings": { "from": "settings-experimental", "open": ["experimental-sync"], "shows": "sync-settings-add-machine" },
   "settings-providers": { "from": "settings", "open": ["Models"], "shows": "providers-store-file" },
   "settings-runtimes": { "from": "settings-providers", "open": ["open-runtimes"], "shows": "runtime-choose-models" },
-  "settings-runtime-account": { "from": "settings-runtimes", "open": ["runtime-open-claude-code"], "shows": "runtime-login-claude-code" },
+  "settings-runtime-account": { "from": "settings-runtimes", "open": ["runtime-open-claude-code"], "shows": "runtime-default-model" },
   "settings-defaults": { "from": "settings-providers", "open": ["Defaults"], "shows": "setting-model" },
   "settings-lists": { "from": "settings-defaults", "open": ["Shown models"], "shows": "providers-refresh-models" },
   "settings-source-control": { "from": "settings-lists", "open": ["Git"], "shows": "source-control-github.com" },
