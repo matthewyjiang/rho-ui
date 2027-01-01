@@ -13,7 +13,6 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     kbd::Kbd,
-    tag::Tag,
     v_flex, ActiveTheme as _, IndexPath, ThemeMode, WindowExt as _,
 };
 use gpui_kit::{
@@ -23,7 +22,6 @@ use gpui_kit::{
 
 use super::appearance::swatches;
 use crate::{
-    design::Pill as _,
     settings::{update, Appearance, Settings},
     themes::{self, Offered, RecentThemes, Themes},
 };
@@ -154,15 +152,10 @@ impl ThemePicker {
         }
     }
 
-    /// `theme`'s row: its file's name where it's a custom theme, and
-    /// marked as in use when it's the saved one.
-    fn item(&self, theme: &Offered, cx: &App) -> CommandItem {
+    /// The theme's swatches and name, marked when it's the saved one.
+    fn item(&self, theme: &Offered) -> CommandItem {
         let in_use = theme.name() == self.saved.name();
         let (name, look) = (theme.name().clone(), theme.look);
-        let file: Option<SharedString> = cx
-            .global::<Themes>()
-            .file_of(name.as_ref())
-            .map(|file| file.to_owned().into());
         CommandItem::new().label(name.clone()).child(move |_, cx| {
             let muted = cx.theme().muted_foreground;
             h_flex()
@@ -170,10 +163,6 @@ impl ThemePicker {
                 .gap_2()
                 .child(swatches(look))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(
-                    file.clone()
-                        .map(|file| Tag::secondary().outline().pill(cx.theme()).child(file)),
-                )
                 .children(in_use.then(|| div().text_xs().text_color(muted).child("In use")))
         })
     }
@@ -208,7 +197,7 @@ impl Render for ThemePicker {
             .sections
             .iter()
             .map(|section| {
-                let items = section.themes.iter().map(|theme| self.item(theme, cx));
+                let items = section.themes.iter().map(|theme| self.item(theme));
                 CommandGroup::new()
                     .label(section.label.clone())
                     .items(items)
