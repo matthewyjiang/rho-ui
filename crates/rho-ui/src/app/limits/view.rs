@@ -9,7 +9,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     progress::Progress,
     scroll::ScrollableElement as _,
     separator::Separator,
@@ -283,7 +282,7 @@ impl Limits {
                     .fold(menu.scrollable(true), |menu, (id, name)| {
                         let (app, id) = (app.clone(), id.clone());
                         menu.item(
-                            PopupMenuItem::new(name.clone())
+                            crate::menus::choice(name.clone())
                                 .checked(id == chosen)
                                 .on_click(move |_, _, cx| {
                                     let _ = app.update(cx, |app, cx| {

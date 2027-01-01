@@ -25,7 +25,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SelectIndex, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -830,22 +829,20 @@ impl BotRow {
                 })
                 .when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
-                        PopupMenuItem::new("Add to server")
-                            .icon(Lucide::Plus)
+                        crate::menus::action("Add to server", Lucide::Plus)
                             .on_click(move |_, _, cx| cx.open_url(&invite)),
                     )
                     .item(
-                        PopupMenuItem::new("Replace token…")
-                            .icon(Lucide::KeyRound)
+                        crate::menus::action("Replace token…", Lucide::KeyRound)
                             .disabled(waits)
                             .on_click(move |_, window, cx| replace(window, cx)),
                     )
                     .item(
-                        PopupMenuItem::new("Disconnect Discord…")
-                            .icon(Lucide::Unlink)
-                            .on_click(move |_, window, cx| {
+                        crate::menus::action("Disconnect Discord…", Lucide::Unlink).on_click(
+                            move |_, window, cx| {
                                 disconnect(delete::Part::Discord, window, cx);
-                            }),
+                            },
+                        ),
                     )
                 })
                 .item(crate::menus::delete().on_click(move |_, window, cx| {

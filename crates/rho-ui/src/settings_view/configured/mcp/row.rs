@@ -7,7 +7,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -265,8 +264,7 @@ fn menu(
                 .read(cx)
                 .mcp_testing(&target.machine, &target.identity);
             let menu = menu.item(
-                PopupMenuItem::new("Test connection")
-                    .icon(Lucide::Plug)
+                crate::menus::action("Test connection", Lucide::Plug)
                     .disabled(testing)
                     .on_click(move |_, window, cx| tested.test(window, cx)),
             );

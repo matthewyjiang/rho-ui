@@ -49,11 +49,10 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     input::{Escape, InputEvent, InputState},
-    menu::PopupMenuItem,
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingField, SettingItem, SettingsState},
-    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -815,12 +814,11 @@ impl MachineDropdown {
             .accessibility_label(self.name.clone())
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let menu = menu.scrollable(true).check_side(Side::Right);
+                let menu = menu.scrollable(true);
                 let menu = match all.clone() {
                     None => menu,
                     Some((shown, pick)) => menu.item(
-                        PopupMenuItem::new(ALL_MACHINES)
-                            .icon(Lucide::Server)
+                        crate::menus::action(ALL_MACHINES, Lucide::Server)
                             .checked(shown)
                             .on_click(move |_, window, cx| pick(window, cx)),
                     ),
@@ -828,8 +826,7 @@ impl MachineDropdown {
                 choices.iter().fold(menu, |menu, (machine, label, icon)| {
                     let (machine, pick) = (machine.clone(), Rc::clone(&pick));
                     menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .icon(icon.clone())
+                        crate::menus::action(label.clone(), icon.clone())
                             .checked(shows_one && machine == shown)
                             .on_click(move |_, window, cx| pick(machine.clone(), window, cx)),
                     )

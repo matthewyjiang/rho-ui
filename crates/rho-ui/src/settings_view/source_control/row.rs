@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     setting::RenderOptions,
     Sizable as _,
 };
@@ -90,11 +90,9 @@ impl Offer {
     fn items(&self, menu: PopupMenu, host: &str, target: &Where) -> PopupMenu {
         let opens = |label: &'static str, draft: ForgeDraft| {
             let target = target.clone();
-            PopupMenuItem::new(label)
-                .icon(Lucide::Pencil)
-                .on_click(move |_, window, cx| {
-                    edit::open(target.clone(), draft.clone(), window, cx);
-                })
+            crate::menus::action(label, Lucide::Pencil).on_click(move |_, window, cx| {
+                edit::open(target.clone(), draft.clone(), window, cx);
+            })
         };
         let (entry, draft) = match self {
             Self::Change { entry, draft } => (entry.clone(), draft),

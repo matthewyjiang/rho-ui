@@ -8,9 +8,8 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{Popup, TestSupportExt as _};
 use gpui_kit::component::{
-    description_list::DescriptionList, h_flex, hover_card::HoverCard, menu::PopupMenu,
-    menu::PopupMenuItem, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-    ThemeStyled as _,
+    description_list::DescriptionList, h_flex, hover_card::HoverCard, menu::PopupMenu, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, EntityId, Hsla, InteractiveElement as _,
@@ -240,14 +239,14 @@ impl SidebarView {
             return menu;
         };
         let card = Rc::new(card);
-        let head = PopupMenuItem::element(move |_, cx| {
+        let head = crate::menus::note(move |_, cx| {
             div()
                 .py_2()
                 .text_color(cx.theme().popover_foreground)
                 .child(card.render(MENU_WIDTH_REMS))
         });
         // It does nothing, so the menu's keys pass it.
-        menu.item(head.disabled(true))
+        menu.item(head)
     }
 
     fn card(&self, row: &RowId, cx: &App) -> Option<Card> {

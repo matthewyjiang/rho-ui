@@ -71,7 +71,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     list::ListItem,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     resizable::{resize_handle, HandleEdge},
     separator::Separator,
     tooltip::Tooltip,
@@ -2016,8 +2016,7 @@ impl RightPanel {
             }
             let (surface, view) = (*surface, view.clone());
             menu = menu.item(
-                PopupMenuItem::new(surface.label())
-                    .icon(Icon::new(surface.icon()))
+                crate::menus::action(surface.label(), surface.icon())
                     .disabled(refused.is_some())
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.pick(surface, window, cx));
@@ -2028,11 +2027,11 @@ impl RightPanel {
             let (panel, view) = (panel.read(cx), view.clone());
             let name = panel.name().to_owned();
             menu = menu.item(
-                PopupMenuItem::new(panel.title())
-                    .icon(panel_icon(panel, cx))
-                    .on_click(move |_, window, cx| {
+                crate::menus::action(panel.title(), panel_icon(panel, cx)).on_click(
+                    move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.pick_panel(&name, window, cx));
-                    }),
+                    },
+                ),
             );
         }
         menu

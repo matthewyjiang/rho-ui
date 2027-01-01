@@ -80,7 +80,6 @@ use gpui_kit::component::{
     bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
@@ -401,19 +400,21 @@ fn more(
         .tooltip("More")
         .dropdown_menu(move |menu, _, _| {
             let copy_text = Rc::clone(&copy_text);
-            let copy = PopupMenuItem::new(if id.is_some() { "Copy text" } else { "Copy" })
-                .icon(Lucide::Copy)
-                .on_click(move |_, _, cx| {
-                    let text = copy_text(ix, cx);
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-                });
+            let copy = crate::menus::action(
+                if id.is_some() { "Copy text" } else { "Copy" },
+                Lucide::Copy,
+            )
+            .on_click(move |_, _, cx| {
+                let text = copy_text(ix, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            });
             let menu = menu.item(copy).when_some(id.clone(), |menu, id| {
                 menu.item(
-                    PopupMenuItem::new("Copy message ID")
-                        .icon(Lucide::Hash)
-                        .on_click(move |_, _, cx| {
+                    crate::menus::action("Copy message ID", Lucide::Hash).on_click(
+                        move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
-                        }),
+                        },
+                    ),
                 )
             });
             match &moves {

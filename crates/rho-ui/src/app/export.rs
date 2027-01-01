@@ -11,8 +11,8 @@ use std::{fmt::Display, future::Future, rc::Rc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     dialog::{DialogEntrance, DialogId},
-    menu::{PopupMenu, PopupMenuItem},
-    Icon, WindowExt as _,
+    menu::PopupMenu,
+    WindowExt as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ParentElement as _, Subscription, Task, WeakEntity,
@@ -92,9 +92,8 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
     };
     let binding = Rc::new(binding);
     menu.separator().item(
-        PopupMenuItem::new("Export conversation…")
-            .icon(Icon::new(IconName::Download))
-            .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        crate::menus::action("Export conversation…", IconName::Download).on_click(
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 if !binding.current(cx) || window.has_active_dialog(cx) {
                     return;
                 }
@@ -138,7 +137,8 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                         .child(content)
                 });
                 let _ = handle.update(cx, |form, _| form.dialog = Some(id));
-            }),
+            },
+        ),
     )
 }
 

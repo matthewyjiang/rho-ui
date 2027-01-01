@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     Icon, IconName, Selectable as _,
 };
 use gpui_kit::{Anchor, FocusHandle, WeakEntity};
@@ -121,10 +121,9 @@ impl Filters {
         agent: AgentLinks,
         cx: &App,
     ) -> PopupMenu {
-        menu = menu.check_side(gpui_kit::component::Side::Right);
-        let choice = |label: &'static str, next: Self| {
+        let choice = |label: &'static str, icon: Lucide, next: Self| {
             let view = view.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            crate::menus::action(label, icon).on_click(move |_, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if let Some(pr_list) = &mut this.pr_list {
                         pr_list.filters = next;
@@ -144,12 +143,12 @@ impl Filters {
                 menu = menu.item(
                     choice(
                         label,
+                        icon,
                         Self {
                             work: (!checked).then_some(stage),
                             ..self
                         },
                     )
-                    .icon(icon)
                     .checked(checked),
                 );
             }
@@ -162,19 +161,17 @@ impl Filters {
             menu = menu.item(
                 choice(
                     label,
+                    icon,
                     Self {
                         status: (!checked).then_some(status),
                         ..self
                     },
                 )
-                .icon(icon)
                 .checked(checked),
             );
         }
         menu.separator().item(
-            choice("Clear filters", Self::default())
-                .icon(Lucide::X)
-                .disabled(self == Self::default()),
+            choice("Clear filters", Lucide::X, Self::default()).disabled(self == Self::default()),
         )
     }
 }
@@ -264,27 +261,25 @@ impl ListPage {
                     ("Show as board", Lucide::Columns2)
                 };
                 let menu = filters.menu(menu, &view, agent, cx).separator().item(
-                    PopupMenuItem::new(layout)
-                        .icon(icon)
-                        .on_click(move |_, _, cx| {
-                            let _ = switched.update(cx, |this, cx| {
-                                if let Some(pr_list) = &mut this.pr_list {
-                                    pr_list.board = !board;
-                                    cx.notify();
-                                }
-                            });
-                        }),
+                    crate::menus::action(layout, icon).on_click(move |_, _, cx| {
+                        let _ = switched.update(cx, |this, cx| {
+                            if let Some(pr_list) = &mut this.pr_list {
+                                pr_list.board = !board;
+                                cx.notify();
+                            }
+                        });
+                    }),
                 );
                 if !links {
                     return menu;
                 }
                 let linked = view.clone();
                 menu.item(
-                    PopupMenuItem::new("Link a pull request")
-                        .icon(Lucide::Link)
-                        .on_click(move |_, window, cx| {
+                    crate::menus::action("Link a pull request", Lucide::Link).on_click(
+                        move |_, window, cx| {
                             let _ = linked.update(cx, |this, cx| this.start_linking(window, cx));
-                        }),
+                        },
+                    ),
                 )
             });
         v_flex()

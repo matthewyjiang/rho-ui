@@ -17,13 +17,12 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     switch::Switch,
     tag::Tag,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _,
-    StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -487,21 +486,19 @@ impl ChannelRow {
         .dropdown_caret(true)
         .disabled(asked.is_some())
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            set.iter()
-                .fold(menu.check_side(Side::Right), |menu, (name, means, set)| {
-                    let set = set.clone();
-                    let (name, means) = (*name, *means);
-                    menu.item(
-                        PopupMenuItem::element(move |_, cx| {
-                            let muted = cx.theme().muted_foreground;
-                            let means = div().text_xs().text_color(muted).child(means);
-                            v_flex().flex_grow_1().py_1().child(name).child(means)
-                        })
-                        .accessibility_label(format!("{name}: {means}"))
-                        .checked(name == level_name(level))
-                        .on_click(move |_, window, cx| set(window, cx)),
-                    )
-                })
+            set.iter().fold(menu, |menu, (name, means, set)| {
+                let set = set.clone();
+                let (name, means) = (*name, *means);
+                menu.item(
+                    crate::menus::choice_row(format!("{name}: {means}"), move |_, cx| {
+                        let muted = cx.theme().muted_foreground;
+                        let means = div().text_xs().text_color(muted).child(means);
+                        v_flex().flex_grow_1().py_1().child(name).child(means)
+                    })
+                    .checked(name == level_name(level))
+                    .on_click(move |_, window, cx| set(window, cx)),
+                )
+            })
         });
         column.child(button).into_any_element()
     }

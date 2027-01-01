@@ -4,7 +4,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     separator::Separator,
     tab::{Tab, TabBar},
@@ -280,7 +279,7 @@ fn picker<T: Clone + Eq + 'static>(
                 )
                 .fold(menu.scrollable(true), |menu, (key, name)| {
                     let app = app.clone();
-                    menu.item(PopupMenuItem::new(name).checked(key == chosen).on_click(
+                    menu.item(crate::menus::choice(name).checked(key == chosen).on_click(
                         move |_, _, cx| {
                             let _ = app.update(cx, |app, cx| {
                                 app.change_usage(cx, |usage| set(usage, key.clone()));

@@ -17,10 +17,7 @@ pub(crate) mod copy;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{
-    menu::{PopupMenu, PopupMenuItem},
-    Icon,
-};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
     App, ClickEvent, ClipboardItem, Entity, MouseButton, Pixels, Point, SharedString, Window,
 };
@@ -375,8 +372,7 @@ pub(crate) fn fill(menu: PopupMenu, entries: Vec<Entry>, on_pick: &PickHandler) 
         Entry::Item { label, icon, pick } => {
             let on_pick = Rc::clone(on_pick);
             menu.item(
-                PopupMenuItem::new(label)
-                    .icon(Icon::new(icon))
+                crate::menus::action(label, icon)
                     .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx)),
             )
         }

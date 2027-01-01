@@ -68,7 +68,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{ListEvent, ListState},
-    menu::PopupMenuItem,
     popover::Popover,
     select::Caret,
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
@@ -2257,7 +2256,7 @@ fn choice_menu(
                 let settings = settings.clone();
                 let change = choice.change.clone();
                 menu.item(
-                    PopupMenuItem::new(choice.label.clone())
+                    menus::choice(choice.label.clone())
                         .checked(choice.checked)
                         .on_click(move |_, window, cx| {
                             let _ = settings.update(cx, |this, cx| {

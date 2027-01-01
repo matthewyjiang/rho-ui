@@ -20,7 +20,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -182,8 +182,7 @@ impl MenuMoves {
                 kind,
             };
             menu.item(
-                PopupMenuItem::new(label)
-                    .icon(icon)
+                crate::menus::action(label, icon)
                     .disabled(self.refused.is_some())
                     .on_click(move |_, window, cx| on_move(action.clone(), window, cx)),
             )
@@ -192,7 +191,7 @@ impl MenuMoves {
             return menu;
         };
         let said = why.clone();
-        let why = PopupMenuItem::element(move |_, cx| {
+        let why = crate::menus::note(move |_, cx| {
             div()
                 .max_w(WHY_WIDTH)
                 .py_1()
@@ -200,7 +199,7 @@ impl MenuMoves {
                 .text_color(cx.theme().muted_foreground)
                 .child(why.clone())
         });
-        menu.item(why.accessibility_label(said).disabled(true))
+        menu.item(why.accessibility_label(said))
     }
 }
 

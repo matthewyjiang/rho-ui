@@ -23,7 +23,7 @@ use gpui_kit::component::{
         DiffState,
     },
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     tooltip::Tooltip,
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
@@ -98,7 +98,7 @@ impl Files {
             }
             Self::InPullRequest { .. } => {
                 let path = path.to_owned();
-                let copy = PopupMenuItem::new("Copy path").icon(Lucide::Copy);
+                let copy = crate::menus::action("Copy path", Lucide::Copy);
                 menu.item(copy.on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                 }))

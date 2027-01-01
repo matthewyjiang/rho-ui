@@ -891,7 +891,7 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
         }
         _ => presence.words().map(Into::into),
     };
-    PopupMenuItem::element(move |_, cx| {
+    crate::menus::choice_row(name, move |_, cx| {
         let color = presence.color(cx);
         let theme = cx.theme();
         let asleep = presence.is_asleep();
@@ -921,7 +921,6 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
                     })),
             )
     })
-    .accessibility_label(name)
 }
 
 #[cfg(test)]
@@ -1014,8 +1013,7 @@ fn with_remove(menu: PopupMenu, projects: &Entity<Projects>, root: &Place, cx: &
     }
     let (projects, root) = (projects.clone(), root.clone());
     menu.item(
-        PopupMenuItem::new("Remove from list")
-            .icon(Icon::new(IconName::Close))
+        crate::menus::action("Remove from list", IconName::Close)
             .on_click(move |_, _, cx| remove(&projects, &root, cx)),
     )
 }
