@@ -12,6 +12,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window,
@@ -241,6 +242,7 @@ impl Rows {
         &self,
         noun: &'static str,
         saves: &Saves<Sent, McpEditError>,
+        blocked: &[String],
         cx: &mut Context<'_, ServerForm>,
     ) -> AnyElement {
         let saving = saves.is_busy();
@@ -316,6 +318,9 @@ impl Rows {
                         ),
                 )
                 .children(warning)
+                .when(blocked.iter().any(|name| name == row.name.read(cx).value().trim()), |line| {
+                    line.child(crate::design::problem_line(id("stored"), "A key is already stored under this name. Enter a value to replace it, or use a different name.".into(), cx))
+                })
         });
         let add = view.clone();
         v_flex()

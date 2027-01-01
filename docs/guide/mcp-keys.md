@@ -10,6 +10,8 @@ Keys live on the session's machine, in Rho's credential store there: the OS keyr
 
 Each environment variable or header value you type for a server in Settings goes to that machine's credential store, and the server's entry names it in `env_from_secret` or `headers_from_secret`. Values never land in `config.toml`. A value written into `config.toml` by hand stays as it is until you type over it, which moves it to the store. **From env** reads a variable of the environment Rho runs in there instead. Removing a server deletes the values stored for it.
 
+Config files share keys by server and variable or header name, not address. Use a different server name to keep keys separate. Rho UI asks before replacing an unexpected key and won't use it for a blank field. Older Rho versions skip this check.
+
 When one save changes both a server and its key, the old key is deleted first, so it never goes to the new address. If the save is cut off, the server has no key until you type it again.
 
 ## When the agent asks for a key

@@ -141,20 +141,22 @@ impl ServerForm {
             McpRuns::Command => ("variable", "Environment"),
             McpRuns::Url => ("header", "Headers"),
         };
-        let rows = self.rows().render(noun, &self.saves, cx);
+        let rows = self.rows().render(noun, &self.saves, &self.blocked, cx);
         let values = field().label(label).items_start().child(rows);
         lined(values, lines.at(Spot::Values), "mcp-values-line")
     }
 
     /// Test connection, Cancel and Save.
     fn footer(&self, cx: &mut Context<'_, Self>) -> DialogFooter {
-        let saving = self.saves.is_busy();
+        let saving =
+            self.saves.is_busy() || matches!(self.checking, Some((super::keys::Action::Save, _)));
         let (cancel, submit, test) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),
             cx.entity().downgrade(),
         );
-        let testing = matches!(self.test, Test::Running { .. });
+        let testing = matches!(self.test, Test::Running { .. })
+            || matches!(self.checking, Some((super::keys::Action::Test, _)));
         let label = match self.save {
             McpSave::Edit if self.signs_in() => "Save and sign in",
             McpSave::Edit => "Save",
@@ -169,8 +171,8 @@ impl ServerForm {
                     .label("Test connection")
                     .loading(testing)
                     .disabled(saving || testing)
-                    .on_click(move |_, _, cx| {
-                        let _ = test.update(cx, ServerForm::test_connection);
+                    .on_click(move |_, window, cx| {
+                        let _ = test.update(cx, |this, cx| this.test_connection(window, cx));
                     }),
             )
             .child(div().flex_1())
@@ -187,7 +189,7 @@ impl ServerForm {
                     .primary()
                     .label(label)
                     .loading(saving)
-                    .disabled(saving)
+                    .disabled(saving || self.checking.is_some())
                     .on_click(move |_, window, cx| {
                         let _ = submit.update(cx, |this, cx| settle::save(this, window, cx));
                     }),

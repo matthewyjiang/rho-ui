@@ -11,6 +11,7 @@
 //! changes. A server it found needing an OAuth sign-in is saved, then
 //! signed in ([`crate::mcp_sign_in`]).
 
+mod keys;
 mod values;
 mod view;
 
@@ -125,6 +126,8 @@ pub(super) struct ServerForm {
     tried: Tried,
     exit: Exit,
     test: Test,
+    checking: Option<(keys::Action, Task<()>)>,
+    blocked: Vec<String>,
     _edits: Vec<Subscription>,
 }
 
@@ -157,6 +160,7 @@ impl Leaves for ServerForm {
     }
 
     fn stop(&mut self) {
+        self.checking = None;
         self.saves.stop();
     }
 }
@@ -232,6 +236,17 @@ impl Settles for ServerForm {
             cx.notify();
             return;
         }
+        self.check_keys(draft, keys::Action::Save, window, cx);
+    }
+}
+
+impl ServerForm {
+    fn save_checked(
+        &mut self,
+        draft: McpServerDraft,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let (machine, save) = (&self.target.machine, self.save);
         let sent = Sent {
             draft: draft.clone(),
@@ -272,9 +287,7 @@ impl Settles for ServerForm {
             },
         );
     }
-}
 
-impl ServerForm {
     fn new(target: Where, opened: Opened, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let (save, base, missing) = match opened {
             Opened::Add(draft) => (McpSave::Add, draft, Lacking::new()),
@@ -334,6 +347,8 @@ impl ServerForm {
             tried: Tried::Not,
             exit: Exit::default(),
             test: Test::Idle,
+            checking: None,
+            blocked: Vec::new(),
             _edits: edits,
         }
     }
@@ -366,6 +381,8 @@ impl ServerForm {
     /// applies.
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
         // A test's result is of what the fields held then.
+        self.checking = None;
+        self.blocked.clear();
         self.test = Test::Idle;
         self.saves.edited();
         cx.notify();
@@ -469,25 +486,25 @@ impl ServerForm {
     /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it
     /// lacks what it needs to start, which then shows by its fields. Its
     /// answer shows until a field changes.
-    fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
+    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let draft = self.draft(cx);
         if !draft.start_problems().is_empty() {
             self.tried = Tried::Yes;
             cx.notify();
             return;
         }
-        let machine = self.target.machine.clone();
-        let task = self.target.configured.update(cx, |configured, cx| {
-            configured.probe_mcp_draft(&machine, draft, cx)
-        });
+        self.check_keys(draft, keys::Action::Test, window, cx);
+    }
+
+    fn probe(
+        &mut self,
+        daemon: rho_ui_core::Daemon,
+        draft: McpServerDraft,
+        cx: &mut Context<'_, Self>,
+    ) {
         let place = self.target.place.clone();
-        let Some(task) = task else {
-            self.test = Test::Said(Tested::unreachable(&place));
-            cx.notify();
-            return;
-        };
         let task = cx.spawn(async move |this, cx| {
-            let answer = task.await;
+            let answer = daemon.probe_mcp_draft(&draft).await;
             let _ = this.update(cx, |this, cx| {
                 this.test = Test::Said(Tested::of(&answer, &this.target.machine, &place));
                 cx.notify();

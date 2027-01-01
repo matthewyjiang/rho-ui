@@ -62,6 +62,7 @@
   "settings-delete-worktree": { "from": "settings-worktrees", "open": ["worktree-delete-rho-tally"], "shows": "confirm-ok" },
   "settings-remove-worktrees": { "from": "settings-worktrees", "open": ["worktrees-remove"], "shows": "confirm-ok" },
   "settings-mcp-and-hooks": { "from": "settings-rho", "open": ["MCP & hooks"], "shows": "hooks-file-user" },
+  "settings-mcp-add": { "from": "settings-mcp-and-hooks", "open": ["mcp-add"], "shows": "mcp-name" },
   "settings-triggers": { "from": "settings-mcp-and-hooks", "open": ["Triggers"], "shows": "trigger-row-count-words" },
   "settings-trigger-add": { "from": "settings-triggers", "open": ["trigger-add", "trigger-form-advanced"], "shows": "trigger-form-mode" },
   "settings-trigger-menu": { "from": "settings-trigger-add", "open": ["trigger-form-cancel", "trigger-menu-count-words"], "shows": "popup-menu" },

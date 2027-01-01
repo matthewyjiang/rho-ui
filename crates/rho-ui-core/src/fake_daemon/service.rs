@@ -3610,6 +3610,18 @@ impl SettingsService for Fake {
         Ok(SyncDiscardResponse::default())
     }
 
+    async fn mcp_secret_status(
+        &self,
+        params: rho_protocol::McpSecretStatusParams,
+    ) -> Result<rho_protocol::McpSecretStatusResponse, RpcError> {
+        let stored = self
+            .lock()
+            .secrets
+            .stored
+            .contains_key(&(params.server, params.name));
+        Ok(rho_protocol::McpSecretStatusResponse::new(stored))
+    }
+
     async fn mcp_secret_set(
         &self,
         params: McpSecretSetParams,
