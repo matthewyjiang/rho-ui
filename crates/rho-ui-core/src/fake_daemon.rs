@@ -4863,7 +4863,7 @@ struct State {
     /// How history pages and deferred output are answered.
     on_demand: OnDemand,
     configured: FakeConfigured,
-    extensions: Vec<rho_protocol::ExtensionEntry>,
+    extensions: extensions::FakeExtensions,
     plugins: FakePlugins,
     agents: agents::FakeAgents,
     /// The prompt template files, and how a read of them is answered.
@@ -5091,7 +5091,7 @@ impl State {
             answer_holds: Holds::default(),
             on_demand: OnDemand::default(),
             configured: FakeConfigured::new(&script),
-            extensions: Vec::new(),
+            extensions: extensions::FakeExtensions::default(),
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
             commands: commands::FakeCommands::new(&script),

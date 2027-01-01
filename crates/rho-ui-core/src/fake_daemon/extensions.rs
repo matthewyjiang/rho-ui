@@ -1,26 +1,63 @@
 //! An in-memory inventory for the user and one project. Like Rho, a grant
 //! change invalidates both revisions; a setting change only its own.
 
+use std::collections::VecDeque;
 use std::path::Path;
 
 use rho_protocol::{
     ErrorCode, ExtensionEntry, ExtensionOrigin, ExtensionSettingValue, ExtensionStatus,
-    ExtensionsListParams, ExtensionsListResponse, ExtensionsSetEnabledParams,
-    ExtensionsSetSettingParams, RpcError, EXTENSIONS_LIST, EXTENSIONS_SET_ENABLED,
+    ExtensionsApplyParams, ExtensionsListParams, ExtensionsListResponse, ExtensionsPrepareParams,
+    ExtensionsPrepareResponse, ExtensionsSetEnabledParams, ExtensionsSetSettingParams, RpcError,
+    EXTENSIONS_APPLY, EXTENSIONS_LIST, EXTENSIONS_PREPARE, EXTENSIONS_SET_ENABLED,
     EXTENSIONS_SET_SETTING,
 };
 
 use super::{FakeDaemon, State};
 
+#[derive(Debug, Default)]
+pub(super) struct FakeExtensions {
+    entries: Vec<ExtensionEntry>,
+    expected: VecDeque<ExpectedChange>,
+    reviewed: Option<(ExtensionsApplyParams, Vec<ExtensionEntry>)>,
+}
+
+#[derive(Debug)]
+struct ExpectedChange {
+    request: ExtensionsPrepareParams,
+    response: ExtensionsPrepareResponse,
+    after: Vec<ExtensionEntry>,
+}
+
 impl FakeDaemon {
     /// Replaces the machine's extension inventory, including its project entries.
     pub fn set_extensions(&self, entries: Vec<ExtensionEntry>) {
-        self.service.lock().extensions = entries;
+        let mut state = self.service.lock();
+        state.extensions.entries = entries;
+        state.extensions.reviewed = None;
+    }
+
+    /// Scripts the next preview without fetching anything. Only confirming
+    /// a matching review replaces the machine's entire inventory with `after`.
+    pub fn expect_extension_change(
+        &self,
+        request: ExtensionsPrepareParams,
+        response: ExtensionsPrepareResponse,
+        after: Vec<ExtensionEntry>,
+    ) {
+        self.service
+            .lock()
+            .extensions
+            .expected
+            .push_back(ExpectedChange {
+                request,
+                response,
+                after,
+            });
     }
 
     /// All entries with their current approvals and overrides.
     pub fn extensions(&self) -> Vec<ExtensionEntry> {
-        self.service.lock().extensions.clone()
+        self.service.lock().extensions.entries.clone()
     }
 }
 
@@ -34,13 +71,16 @@ fn invalid(message: &str) -> RpcError {
 
 impl State {
     fn inventory(&self, workspace: Option<&Path>) -> ExtensionsListResponse {
-        ExtensionsListResponse::new(
+        let mut list = ExtensionsListResponse::new(
             self.extensions
+                .entries
                 .iter()
                 .filter(|entry| visible(entry, workspace))
                 .cloned()
                 .collect(),
-        )
+        );
+        list.project = workspace.map(Path::to_path_buf);
+        list
     }
 
     fn extension_mut(
@@ -49,6 +89,7 @@ impl State {
         id: &str,
     ) -> Result<&mut ExtensionEntry, RpcError> {
         self.extensions
+            .entries
             .iter_mut()
             .find(|entry| entry.id == id && visible(entry, workspace))
             .ok_or_else(|| invalid("unknown extension"))
@@ -60,6 +101,46 @@ impl State {
     ) -> Result<ExtensionsListResponse, RpcError> {
         self.configured.served(EXTENSIONS_LIST)?;
         Ok(self.inventory(params.workspace.as_deref()))
+    }
+
+    pub(super) fn extensions_prepare(
+        &mut self,
+        params: &ExtensionsPrepareParams,
+    ) -> Result<ExtensionsPrepareResponse, RpcError> {
+        self.configured.served(EXTENSIONS_PREPARE)?;
+        self.extensions.reviewed = None;
+        let change = self
+            .extensions
+            .expected
+            .pop_front()
+            .ok_or_else(|| invalid("unexpected extension preview"))?;
+        if change.request != *params {
+            return Err(invalid(
+                "extension request differs from the expected preview",
+            ));
+        }
+        if let ExtensionsPrepareResponse::Review { preview } = &change.response {
+            self.extensions.reviewed = Some((
+                ExtensionsApplyParams::new(change.request, preview.revision.clone()),
+                change.after,
+            ));
+        }
+        Ok(change.response)
+    }
+
+    pub(super) fn extensions_apply(
+        &mut self,
+        params: &ExtensionsApplyParams,
+    ) -> Result<ExtensionsListResponse, RpcError> {
+        self.configured.served(EXTENSIONS_APPLY)?;
+        let (_, after) = self
+            .extensions
+            .reviewed
+            .take()
+            .filter(|(review, _)| review == params)
+            .ok_or_else(|| invalid("review the extension change again"))?;
+        self.extensions.entries = after;
+        Ok(self.inventory(params.request.workspace.as_deref()))
     }
 
     pub(super) fn extensions_set_enabled(
@@ -90,6 +171,7 @@ impl State {
         if let Some(settings) = &mut entry.settings {
             settings.revision.push('+');
         }
+        self.extensions.reviewed = None;
         Ok(self.inventory(workspace))
     }
 
@@ -130,6 +212,7 @@ impl State {
         field.value = params.value.filter(|value| value != &field.default);
         field.error = None;
         settings.revision.push('+');
+        self.extensions.reviewed = None;
         Ok(self.inventory(workspace))
     }
 }
