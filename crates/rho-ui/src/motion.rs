@@ -24,9 +24,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, Animation, AnimationElement, AnimationExt as _, AnyElement, AnyView, App, Bounds,
-    Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
-    ParentElement as _, Pixels, Point, Rems, StyleRefinement, Styled, Window,
+    div, point, relative, Animation, AnimationElement, AnimationExt as _, AnyElement, AnyView, App,
+    Bounds, ContentMask, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, ParentElement as _, Pixels, Point, Rems, StyleRefinement, Styled,
+    Window,
 };
 
 /// Where a pane that opens and shuts is headed.
@@ -446,6 +447,48 @@ impl Progress {
         .into_any_element()
     }
 
+    pub(crate) fn reply(
+        self,
+        bubble: Bubble,
+        body: impl IntoElement + Styled + 'static,
+        from: Point<Pixels>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let shown = relative(1. - self.remaining);
+        let outline = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(shown)
+            .h(shown)
+            .min_w(crate::bot_face::BESIDE)
+            .min_h(crate::bot_face::BESIDE)
+            .rounded(theme.radius_2xl())
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .opacity((self.through * 3.).min(1.));
+        let content = BubbleContent::new()
+            .bg(theme.transparent)
+            .border_color(theme.transparent);
+        let bubble = bubble
+            .content(content)
+            .child(outline)
+            .child(body.opacity(self.reply_text()));
+        Travel {
+            child: Some(bubble.into_any_element()),
+            from: FromPlace::Dots(from),
+            progress: self,
+        }
+        .into_any_element()
+    }
+
+    fn reply_text(self) -> f32 {
+        let fade = ((self.through - 0.2) * 1.8).clamp(0., 1.);
+        fade * fade * (3. - 2. * fade)
+    }
+
     fn sent(
         self,
         bubble: Bubble,
@@ -473,6 +516,7 @@ impl Progress {
 }
 
 enum FromPlace {
+    Dots(Point<Pixels>),
     Row {
         top: Option<Pixels>,
         carry: Rc<Cell<Option<Pixels>>>,
@@ -542,6 +586,18 @@ impl Element for Travel {
                     window.with_element_offset(point(Pixels::ZERO, dy), |window| {
                         child.prepaint(window, cx)
                     });
+                }
+            }
+            FromPlace::Dots(origin) => {
+                let delta = (origin - bounds.origin).map(|n| n * left);
+                let side = crate::bot_face::BESIDE.to_pixels(window.rem_size());
+                let size = bounds.size.map(|n| (n * (1. - left)).max(side));
+                let mask = ContentMask {
+                    bounds: Bounds::new(bounds.origin + delta, size),
+                };
+                window.request_animation_frame();
+                if let Some(child) = self.child.take() {
+                    window.defer_draw(child, window.element_offset() + delta, 0, Some(mask));
                 }
             }
             FromPlace::Input(origin) => {

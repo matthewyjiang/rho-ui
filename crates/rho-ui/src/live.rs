@@ -43,7 +43,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
 /// The line, in the room the transcript has for it at its end ([`Foot`]).
 const LINE: Rems = Rems(1.25);
 /// From the transcript's last row to the line.
-const ABOVE_LINE: Rems = Rems(0.25);
+pub(crate) const ABOVE_LINE: Rems = Rems(0.25);
 /// The mark's column: a step's icon column, so its word stands under theirs.
 const MARK: Rems = Rems(1.25);
 /// How long a word stays at least: quick steps would flicker.

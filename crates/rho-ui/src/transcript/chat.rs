@@ -34,14 +34,17 @@ use rho_ui_core::{
 use super::{
     find::{CardPart, Field},
     finished::Cut,
-    message_style, message_text, more, reach_line, reason, small_text, Action, CopyText, Handlers,
-    Ix, Place, Transcript, MESSAGE_GROUP, REACH_LINE_IN_GAP,
+    message_style, message_text, more, reach_line, reason,
+    scroll::Rows,
+    small_text, Action, CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
+    REACH_LINE_IN_GAP,
 };
 use crate::{
     bot::Details,
     bot_face::{self, face},
     design::space,
     link::{Link, OpenHandler},
+    motion,
     on_reach::{OnReach, Reach},
     wide_tables,
     window_fit::Room,
@@ -73,6 +76,18 @@ pub(crate) struct Chat {
     /// The bot's person alone reads it: not a Discord channel's.
     pub(crate) private: bool,
     pub(crate) details: Details,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Delivery {
+    at: motion::Arrival,
+    typed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Dots {
+    progress: motion::Progress,
+    origin: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
 /// What a row of a chat is.
@@ -228,14 +243,22 @@ impl Transcript {
             ToolStatus::Done | ToolStatus::Failed | ToolStatus::Cancelled => {
                 // Before sync, a new call can arrive already complete. Updates
                 // to existing calls only arrive once, when they leave sending.
-                let new = self.sending.remove(tool.id()).is_some() || ix >= self.markdown.len();
-                if new && tool.status() == ToolStatus::Done && !cx.reduce_motion() {
-                    let now = cx.background_executor().now();
-                    self.arrivals.retain(|(_, at)| {
-                        now.saturating_duration_since(*at)
-                            < cx.theme().motion_tokens().duration_normal
-                    });
-                    self.arrivals.push((tool.id().to_owned(), now));
+                let typing = self.sending.remove(tool.id());
+                let new = typing.is_some() || ix >= self.markdown.len();
+                if new && tool.status() == ToolStatus::Done && self.scroll.follows(cx) {
+                    let Some(at) = motion::Arrival::now(cx) else {
+                        return;
+                    };
+                    let typed = typing == Some(true);
+                    let rows = if typed {
+                        Rows::Previous
+                    } else {
+                        Rows::Together
+                    };
+                    self.scroll.shift_rows(at, rows, cx);
+                    self.arrivals.retain(|_, post| post.at.sample(cx).is_some());
+                    self.arrivals
+                        .insert(tool.id().to_owned(), Delivery { at, typed });
                 }
             }
         }
@@ -821,38 +844,39 @@ impl Transcript {
                 let (ix, sent) = (self.ix(ix), tool.updated());
                 let controls = self.controls(ix, entries, handlers, Room::of(window));
                 let mark = self.render_reaction(ix.now, window, MessageAlignment::End, cx);
+                let delivery = self
+                    .arrivals
+                    .get(tool.id())
+                    .filter(|_| !self.scroll.reading_above())
+                    .copied();
+                let dots = delivery.filter(|post| post.typed).and_then(|post| {
+                    let progress = post.at.sample(cx)?;
+                    let foot = self.foot().at(window)?;
+                    let above = crate::live::ABOVE_LINE.to_pixels(window.rem_size());
+                    Some(Dots {
+                        progress,
+                        origin: gpui_kit::point(foot.left(), foot.top() + above),
+                    })
+                });
                 let bubble = Self::post_box(
                     ix,
-                    body,
-                    sent,
+                    (body, dots),
+                    (sent, delivery),
                     &handlers.copy_text,
                     (controls, mark),
                     window,
                     cx,
                 );
-                let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
-                    return bubble;
-                };
-                let tokens = theme.motion_tokens();
-                let elapsed = cx
-                    .background_executor()
-                    .now()
-                    .saturating_duration_since(*at);
-                if cx.reduce_motion() || elapsed >= tokens.duration_normal {
-                    return bubble;
+                if let Some(progress) = delivery
+                    .filter(|post| !post.typed)
+                    .and_then(|post| post.at.sample(cx))
+                {
+                    window.request_animation_frame();
+                    return progress
+                        .plain(div().w_full().child(bubble), cx)
+                        .into_any_element();
                 }
-                let progress = elapsed.as_secs_f32() / tokens.duration_normal.as_secs_f32();
-                let shown = tokens.easing_enter.sample(progress).clamp(0., 1.);
-                let offset = tokens.distance_short * (1. - shown);
-                window.request_animation_frame();
-                return div()
-                    .w_full()
-                    .child(bubble)
-                    .relative()
-                    .top(offset)
-                    .left(-offset * 0.5)
-                    .opacity(0.2 + 0.8 * shown)
-                    .into_any_element();
+                return bubble;
             }
             ToolStatus::Pending | ToolStatus::Running => {
                 ("Sending".to_owned(), theme.muted_foreground)
@@ -871,7 +895,7 @@ impl Transcript {
             .when(
                 tool.post()
                     .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
-                |line| line.child(Self::reply(body, None, None)),
+                |line| line.child(Self::reply(body, None, None, None, cx)),
             )
             .into_any_element()
     }
@@ -899,8 +923,8 @@ impl Transcript {
     /// phone's page on a line under it.
     fn post_box(
         ix: Ix,
-        body: impl IntoElement,
-        arrived: Option<DateTime<Utc>>,
+        (body, dots): (impl IntoElement, Option<Dots>),
+        (arrived, delivery): (Option<DateTime<Utc>>, Option<Delivery>),
         copy_text: &CopyText,
         (controls, mark): (
             Option<super::message_actions::Controls>,
@@ -915,7 +939,8 @@ impl Transcript {
             .id(SharedString::from(format!("{id}-text")))
             .test_support()
             .child(body);
-        let more = more(("post", controls), ix, &reach, copy_text, None, arrived, cx);
+        let more = more(("post", controls), ix, &reach, copy_text, None, arrived, cx)
+            .when_some(delivery, |more, post| more.after(post.at));
         let row = v_flex()
             .when(mark.is_some(), |row| row.mt(ABOVE))
             .id(id.clone())
@@ -923,9 +948,9 @@ impl Transcript {
             .w_full()
             .gap(space::PART);
         let row = match Room::of(window) {
-            Room::Sides => row.child(Self::reply(body, Some(more), mark)),
+            Room::Sides => row.child(Self::reply(body, Some(more), mark, dots, cx)),
             Room::Page => row
-                .child(Self::reply(body, None, mark))
+                .child(Self::reply(body, None, mark, dots, cx))
                 .mb(-REACH_LINE_IN_GAP)
                 .child(reach_line(more)),
         };
@@ -934,21 +959,26 @@ impl Transcript {
 
     /// `body` in the bot's bubble, and what is `beside` that.
     fn reply(
-        body: impl IntoElement,
+        body: impl IntoElement + gpui_kit::Styled + 'static,
         beside: Option<OnReach>,
         mark: Option<BubbleReactions>,
+        dots: Option<Dots>,
+        cx: &App,
     ) -> Message {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
-            .when_some(mark, Bubble::reactions)
-            .child(body);
+            .when_some(mark, Bubble::reactions);
+        let bubble = match dots {
+            Some(dots) => dots.progress.reply(bubble, body, dots.origin, cx),
+            None => bubble.child(body).into_any_element(),
+        };
         // Size the bubble across first. In a column its height can be set
         // before it shrinks to the longest line, making the reply wrap again.
         let row = MessageContent::new()
             .flex_row()
             .items_center()
             .gap(BESIDE)
-            .bubble(bubble)
+            .child(bubble)
             .children(beside);
         Message::new().content(row)
     }
