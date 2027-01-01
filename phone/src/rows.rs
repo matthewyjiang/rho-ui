@@ -10,6 +10,7 @@ use rho_mobile_core::{
     BridgeRefusal, ConnectionFailure, ConnectionState, ListBotKind, ListFold, ListItem, ListRow,
     ListToggle, Mark, MarkKind, SectionHeader,
 };
+use std::collections::HashMap;
 
 pub(crate) const WARNING: AdaptiveColor = AdaptiveColor::rgb(0xa35a00, 0xffbd68);
 
@@ -77,6 +78,14 @@ pub fn rows(
     let live = use_context::<Live>().unwrap();
     let folded = signal(false);
     let now = minute_clock();
+    let labels = computed(move || {
+        live.machines().with(|machines| {
+            machines
+                .iter()
+                .map(|machine| (machine.saved.id.clone(), machine.saved.label.clone()))
+                .collect::<HashMap<_, _>>()
+        })
+    });
     let lines = computed(move || {
         let filter = filter.get();
         let searching = !query.get().is_empty();
@@ -291,6 +300,7 @@ pub fn rows(
                         let look = Look {
                             compact,
                             agents: has_agents.then_some(agents),
+                            labels,
                         };
                         cell = session(row, live, *fixed, look, current, open, now);
                     }
@@ -300,7 +310,7 @@ pub fn rows(
             })
         },
     )
-    .keys(move || lines.with(|lines| lines.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()))
+    .key_at(move |i| lines.with(|lines| lines.get(i).map(|(id, _)| id.clone()).unwrap_or_default()))
     .estimated_item_size(scale(px(60.)))
     .content_padding_bottom(move || keyboard_height() + controls.get() + actions.height.get())
     .flex_1()
@@ -419,13 +429,18 @@ fn bot(
 struct Look {
     compact: bool,
     agents: Option<Agents>,
+    labels: Memo<HashMap<String, String>>,
 }
 
 fn session(
     row: View,
     live: Live,
     fixed: ListRow,
-    Look { compact, agents }: Look,
+    Look {
+        compact,
+        agents,
+        labels,
+    }: Look,
     current: Current,
     open: impl Fn(ListRow) + 'static,
     now: Signal<std::time::SystemTime>,
@@ -510,12 +525,8 @@ fn session(
     });
     let id = fixed.machine;
     let machine = move || {
-        live.machines()
-            .with(|m| {
-                m.iter()
-                    .find(|m| m.saved.id == id)
-                    .map(|m| m.saved.label.clone())
-            })
+        labels
+            .with(|labels| labels.get(&id).cloned())
             .unwrap_or_else(|| id.clone())
     };
     let project = !fixed.project_names.is_empty();

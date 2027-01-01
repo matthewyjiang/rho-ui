@@ -240,21 +240,49 @@ pub(super) fn cards(open: Open, rows: Vec<TimelineRow>, reports: Reports) -> Any
                     (entry, run),
                 ));
             } else if matches!(status, None | Some(ToolState::Running)) {
+                let asked = session.clone();
                 let questions = computed(move || {
-                    let id = session.as_deref()?;
+                    let id = asked.as_deref()?;
                     let live = use_context::<crate::live::Live>()?;
                     live.sessions
                         .with(|_| open.client.get().agent_questions(&open.target.get().0, id))
                 });
+                let open_id = session.clone();
+                let title = label.clone();
                 group = group.child(dynamic(move || {
-                    heading(label.clone(), status, questions.get()).py(GROUP)
+                    tappable_child(
+                        heading(label.clone(), status, questions.get()).py(GROUP),
+                        open_id.clone(),
+                        title.clone(),
+                    )
                 }));
             } else {
-                group = group.child(heading(label, status, None).py(GROUP));
+                group = group.child(tappable_child(
+                    heading(label.clone(), status, None).py(GROUP),
+                    session,
+                    label,
+                ));
             }
         }
     }
     group.into_element()
+}
+
+fn tappable_child(card: View, session: Option<String>, title: String) -> AnyElement {
+    let Some(id) = session else {
+        return card.into_element();
+    };
+    let Some(open_child) = use_context::<crate::transcript::OpenChild>() else {
+        return card.into_element();
+    };
+    button()
+        .test_id("child-card")
+        .accessibility_label(title.clone())
+        .min_h(px(44.))
+        .active(|s| s.opacity(0.65))
+        .on_press(move || open_child.visit(id.clone(), title.clone()))
+        .child(card)
+        .into_element()
 }
 
 fn heading(label: String, status: Option<ToolState>, questions: Option<Vec<String>>) -> View {
@@ -712,6 +740,39 @@ mod tests {
         app.press("text:↳ Test build returned")?;
         app.wait_for("text:Different report")?;
         assert!(!app.screen().matches("text:Last paragraph")?);
+        Ok(())
+    }
+
+    #[component]
+    fn ChildVisit() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "work".into(),
+        );
+        let visited = signal(None::<String>);
+        provide_context(crate::transcript::OpenChild::new(move |id, _| {
+            visited.set(Some(id));
+        }));
+        view().flex_1().child(fixture(open)).child(text(move || {
+            visited
+                .get()
+                .map(|id| format!("Opened {id}"))
+                .unwrap_or_default()
+        }))
+    }
+
+    /// A resultless child card opens that session on the children stack.
+    #[test]
+    fn a_resultless_child_card_opens_its_session() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<ChildVisit>())).unwrap();
+        app.wait_for("text:Working")?;
+        app.press("id:child-card")?;
+        app.wait_for("text:Opened review")?;
+        app.press("id:details")?;
+        app.wait_for("id:child-row")?;
+        app.press("id:child-row")?;
+        app.wait_for("text:Opened review")?;
         Ok(())
     }
 

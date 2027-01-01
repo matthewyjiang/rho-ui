@@ -867,6 +867,7 @@ mod tests {
                 context: None,
             },
         }));
+        open.publish_timeline();
         view()
             .flex_1()
             .child(text("Approve").on_press(move || {
@@ -876,7 +877,8 @@ mod tests {
                             *approval = Some("Approved".into());
                         }
                     }
-                })
+                });
+                open.publish_timeline();
             }))
             .child(super::details(open))
             .child(crate::transcript::transcript(open, element_ref()))

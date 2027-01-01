@@ -7,8 +7,9 @@ pub(crate) mod video;
 use nsh_base::{TextViewCodeAction, TextViewPart, TextViewParts, button, text_view, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    BotChatRow, Lead, Origin, SessionTimeline, TimelineRow, ToolBody, ToolFact, ToolKind,
-    ToolState, ToolStep, TurnState, WorkRow, WorkStep, took_text,
+    BotChatRow, DeferredOutput, FileDiff, Lead, Origin, OutputKind, SearchLine, SessionTimeline,
+    TimelineRow, ToolBody, ToolFact, ToolKind, ToolState, ToolStep, TurnState, WorkRow, WorkStep,
+    took_text,
 };
 
 use crate::design::{
@@ -20,6 +21,23 @@ use crate::session::History;
 mod conversation;
 
 const FOLLOW: Points = px(40.0);
+
+/// Opens a child session on the same machine, onto the existing children stack.
+#[derive(Clone, Copy)]
+pub(crate) struct OpenChild(pub Stored<Box<dyn Fn(String, String)>>);
+
+impl OpenChild {
+    pub(crate) fn new(open: impl Fn(String, String) + 'static) -> Self {
+        Self(stored(Box::new(open)))
+    }
+
+    pub(crate) fn visit(self, id: String, title: String) {
+        self.0.with(|open| open(id, title));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReplyStreaming(Memo<bool>);
 
 #[derive(Clone, Default)]
 pub(crate) struct Arrivals {
@@ -200,27 +218,30 @@ fn messages(
     let steps = signal(Vec::new());
     let conversation = conversation::Panel::new(open);
     let waiting = move || !details && open.messaging.get() != rho_mobile_core::Messaging::Direct;
-    let visible = move |t: &SessionTimeline| {
-        if !details && let Some(chat) = &t.bot_chat {
-            return chat.rows.len() + usize::from(chat_footer(t, chat).is_some());
+    let visible = move || {
+        if !details && open.has_bot_chat.get() {
+            return open.chat_count.get() + usize::from(open.chat_has_footer.get());
         }
         if waiting() {
             return 0;
         }
-        t.rows.len()
+        open.row_count.get()
             + usize::from(matches!(
-                t.state,
+                open.turn_state.get(),
                 TurnState::Failed { .. } | TurnState::Cancelled
             ))
     };
     let count = move || {
-        timeline.with(|t| {
-            t.as_ref().map_or(0, |t| {
-                visible(t)
-                    + t.composing.waiting.len()
-                    + usize::from(open.unlisted(&t.composing.waiting).is_some())
+        if !open.has_timeline.get() {
+            return 0;
+        }
+        visible()
+            + open.waiting_count.get()
+            + timeline.with_untracked(|t| {
+                t.as_ref()
+                    .and_then(|t| open.unlisted(&t.composing.waiting))
+                    .is_some() as usize
             })
-        })
     };
     let reports = signal(std::collections::HashSet::new());
     let reveals = signal(std::collections::HashSet::new());
@@ -249,16 +270,18 @@ fn messages(
     }
     let loading = computed(move || {
         !details
-            && timeline.with(|t| match t {
-                None => open.error.with(String::is_empty),
-                Some(t) => t.bot_chat.is_none() && waiting(),
-            })
+            && match open.has_timeline.get() {
+                false => open.error.with(String::is_empty),
+                true => !open.has_bot_chat.get() && waiting(),
+            }
     });
     let older = computed(move || {
+        open.epoch.get();
+        open.history.get();
         if open.detached.get() || loading.get() {
             return None;
         }
-        timeline.with(|t| {
+        timeline.with_untracked(|t| {
             let t = t.as_ref()?;
             if !details
                 && t.bot_chat.as_ref().is_some_and(|chat| {
@@ -281,11 +304,42 @@ fn messages(
         }
     });
     let rows = list(count, move |at| {
+        let rev = signal(0u64);
+        let watched = stored(None::<(bool, i64)>);
+        let row_key = computed(move || {
+            open.epoch.get();
+            let chat = !details && open.has_bot_chat.get();
+            let start = if chat {
+                open.chat_first.get()
+            } else {
+                open.first.get()
+            };
+            (chat, start + at.index() as i64)
+        });
+        effect(move || {
+            let next = row_key.get();
+            if let Some(prev) = watched.get()
+                && prev != next
+            {
+                open.unwatch_row(prev.0, prev.1, rev);
+            }
+            if watched.get() != Some(next) {
+                open.watch_row(next.0, next.1, rev);
+                watched.replace(Some(next));
+            }
+        });
+        cleanup(move || {
+            if let Some((chat, key)) = watched.get() {
+                open.unwatch_row(chat, key, rev);
+            }
+        });
         let item = computed(move || {
-            timeline.with(|t| {
+            rev.get();
+            open.epoch.get();
+            timeline.with_untracked(|t| {
                 let t = t.as_ref()?;
                 let index = at.index();
-                if let Some(i) = index.checked_sub(visible(t)) {
+                if let Some(i) = index.checked_sub(visible()) {
                     let messages = &t.composing.waiting;
                     return messages
                         .get(i)
@@ -378,7 +432,8 @@ fn messages(
             })
         });
         let space = computed(move || {
-            timeline.with(|t| {
+            rev.get();
+            timeline.with_untracked(|t| {
                 let Some(t) = t else { return GROUP };
                 if !details && let Some(chat) = &t.bot_chat {
                     let index = at.index();
@@ -439,9 +494,12 @@ fn messages(
                 _ => None,
             })
         });
-        let in_chat = computed(move || {
-            !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some()))
+        let in_chat = computed(move || !details && open.has_bot_chat.get());
+        let streaming = computed(move || {
+            let (chat, key) = row_key.get();
+            open.is_streaming_key(chat, key)
         });
+        provide_context(ReplyStreaming(streaming));
         dynamic(move || {
             let mut entrance = None;
             if let Some((entry, sent)) = identity.get() {
@@ -585,14 +643,13 @@ fn messages(
         v.transition_transform()
             .duration(crate::bot_chat::actions::MENU_MS)
     })
-    .keys(move || {
-        let start =
-            if !details && timeline.with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_some())) {
-                open.chat_first.get()
-            } else {
-                open.first.get()
-            };
-        start..start + count() as i64
+    .key_at(move |i| {
+        let start = if !details && open.has_bot_chat.get() {
+            open.chat_first.get()
+        } else {
+            open.first.get()
+        };
+        start + i as i64
     })
     .on_viewable_items_change(move |rows: &ViewableItems| {
         if !details {
@@ -673,18 +730,75 @@ fn messages(
     })
     .flex_1();
     let main = !details;
-    let details = scroll()
-        .h(move || window().height * 0.55)
-        .child(dynamic(move || {
-            steps.with(|items| view().children(items.iter().map(step)))
-        }));
     view()
         .flex_1()
         .overflow_hidden()
         .child(rows)
         .children(main.then(|| jump(open, handle, show_arrow)))
-        .child(crate::panel(showing, "Work", details))
+        .child(when(showing, move || {
+            let details = scroll()
+                .h(move || window().height * 0.55)
+                .child(dynamic(move || {
+                    steps.with(|items| view().children(items.iter().map(step)))
+                }));
+            crate::panel(showing, "Work", details)
+        }))
         .child(conversation.sheet())
+        .children(main.then(|| status_bar(open)))
+}
+
+fn status_bar(open: crate::session::Open) -> impl IntoElement {
+    let reason = computed(move || open.closed_reason());
+    let reconnect = computed(move || {
+        open.detached.get()
+            || matches!(open.turn_state.get(), TurnState::NotRestored { .. })
+            || matches!(
+                open.writer(),
+                rho_mobile_core::SessionWriter::Ended { continuable: false }
+            )
+    });
+    when(
+        move || reason.get().is_some(),
+        move || {
+            view()
+                .px_4()
+                .pt(SIBLING)
+                .pb(SIBLING)
+                .border_t_1()
+                .border_color(|| theme().border)
+                .flex_row()
+                .items_center()
+                .gap(SIBLING)
+                .child(
+                    text(move || reason.get().unwrap_or_default())
+                        .flex_1()
+                        .text_size(SMALL)
+                        .text_color(quiet)
+                        .number_of_lines(2),
+                )
+                .child(when(
+                    move || reconnect.get(),
+                    move || {
+                        button()
+                            .test_id("reconnect")
+                            .accessibility_label("Reconnect")
+                            .min_h(px(44.0))
+                            .px(GROUP)
+                            .rounded(GROUP)
+                            .bg(|| theme().primary)
+                            .active(|s| s.opacity(0.8))
+                            .justify_center()
+                            .items_center()
+                            .on_press(move || open.reconnect())
+                            .child(
+                                text("Reconnect")
+                                    .text_size(SMALL)
+                                    .text_color(|| theme().primary_foreground),
+                            )
+                    },
+                ))
+        },
+    )
 }
 
 fn history_failure(retry: impl Fn() + 'static) -> impl IntoElement {
@@ -870,7 +984,7 @@ pub(crate) fn draw(
             events::rule(format!("Compacted {before} messages to {after}"))
         }
         TimelineRow::Handoff(row) => events::handoff(open, row),
-        TimelineRow::Child { label, .. } => line(Icon::Sessions, label).into_element(),
+        TimelineRow::Child { label, session, .. } => child_row(label, session),
         TimelineRow::Wake { returned, .. } => line(
             Icon::Other,
             match returned {
@@ -930,12 +1044,34 @@ pub(crate) fn open_link(url: &str) {
 }
 
 pub(crate) fn markdown_view(markdown: Memo<String>) -> nsh_base::TextViewElement {
+    let streaming = use_context::<ReplyStreaming>();
     crate::images::markdown(text_view())
         .markdown(move || Some(SharedString::from(markdown.get())))
+        .options(move || nsh_base::MarkdownOptions {
+            streaming: streaming.is_some_and(|flag| flag.0.get()),
+            ..Default::default()
+        })
         .classes(nsh_base::TextViewClasses {
             link: Some("text-link underline decoration-link".into()),
             ..Default::default()
         })
+}
+
+fn child_row(label: String, session: Option<String>) -> AnyElement {
+    let Some(id) = session else {
+        return line(Icon::Sessions, label).into_element();
+    };
+    let Some(open_child) = use_context::<OpenChild>() else {
+        return line(Icon::Sessions, label).into_element();
+    };
+    let title = label.clone();
+    button()
+        .test_id("child-row")
+        .accessibility_label(label.clone())
+        .min_h(px(44.))
+        .on_press(move || open_child.visit(id.clone(), title.clone()))
+        .child(line(Icon::Sessions, label))
+        .into_element()
 }
 
 /// Text that won't change while it shows.
@@ -1064,45 +1200,83 @@ fn work_run(
     view().gap(SIBLING).child(summary).children(pictures)
 }
 
+#[derive(Clone)]
+enum StepContent {
+    Thought(String),
+    Tool {
+        title: Option<String>,
+        notes: Vec<(bool, String)>,
+        body: ToolBody,
+        diffs: Vec<FileDiff>,
+        deferred: Vec<DeferredOutput>,
+    },
+}
+
+impl StepContent {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Thought(text) => text.is_empty(),
+            Self::Tool {
+                title,
+                notes,
+                body,
+                diffs,
+                deferred,
+            } => {
+                let body_empty = match body {
+                    ToolBody::None => true,
+                    ToolBody::Text { text }
+                    | ToolBody::Code { text, .. }
+                    | ToolBody::Markdown { text } => text.is_empty(),
+                    ToolBody::Search { lines } => lines.is_empty(),
+                };
+                title.is_none()
+                    && notes.is_empty()
+                    && body_empty
+                    && diffs.is_empty()
+                    && deferred.is_empty()
+            }
+        }
+    }
+}
+
 fn step(step: &WorkStep) -> AnyElement {
     let expanded = signal(false);
-    let (mark, color, label, body, facts) = match step {
+    let (mark, color, label, content, facts) = match step {
         WorkStep::Thought { line, text, .. } => (
             Icon::Think,
             thought as fn() -> AdaptiveColor,
             line,
-            text.clone(),
+            StepContent::Thought(text.clone()),
             &[][..],
         ),
         WorkStep::Tool(tool) => {
             let (mark, color) = tool_icon(tool);
-            let mut details = Vec::new();
-            if let Some(title) = &tool.title {
-                details.push(title.clone());
-            }
-            for fact in &tool.facts {
-                if let ToolFact::Error(note) | ToolFact::Note(note) = fact {
-                    details.push(note.clone());
-                }
-            }
-            match &tool.body {
-                ToolBody::Text { text }
-                | ToolBody::Code { text, .. }
-                | ToolBody::Markdown { text } => details.push(text.clone()),
-                ToolBody::None | ToolBody::Search { .. } => {}
-            }
-            for diff in &tool.diffs {
-                details.push(diff.patch.clone());
-            }
+            let notes = tool
+                .facts
+                .iter()
+                .filter_map(|fact| match fact {
+                    ToolFact::Error(note) => Some((true, note.clone())),
+                    ToolFact::Note(note) => Some((false, note.clone())),
+                    ToolFact::Changed { .. } | ToolFact::Stat(_) => None,
+                })
+                .collect();
             (
                 mark,
                 color,
                 &tool.line,
-                details.join("\n"),
+                StepContent::Tool {
+                    title: tool.title.clone(),
+                    notes,
+                    body: tool.body.clone(),
+                    diffs: tool.diffs.clone(),
+                    deferred: tool.deferred.clone(),
+                },
                 tool.facts.as_slice(),
             )
         }
     };
+    let empty = content.is_empty();
     let line = view()
         .flex_row()
         .items_center()
@@ -1111,13 +1285,13 @@ fn step(step: &WorkStep) -> AnyElement {
         .child(column(mark, color))
         .child(
             text(label.clone())
-                .number_of_lines(if body.is_empty() { 0 } else { 1 })
+                .number_of_lines(if empty { 0 } else { 1 })
                 .text_size(SMALL)
                 .text_color(ink)
                 .flex_1(),
         )
         .children(facts.iter().filter_map(fact));
-    if body.is_empty() {
+    if empty {
         return line.into_element();
     }
     view()
@@ -1133,21 +1307,163 @@ fn step(step: &WorkStep) -> AnyElement {
                     ),
                 ),
         )
-        .child(when(expanded, move || {
-            view()
-                .ml(ICON_COLUMN)
-                .p(SIBLING)
-                .rounded(px(8.0))
-                .bg(move || theme().secondary)
-                .child(
-                    text(body.clone())
+        .child(when(expanded, move || render_step_content(&content)))
+        .into_element()
+}
+
+fn render_step_content(content: &StepContent) -> AnyElement {
+    let mut box_view = view()
+        .ml(ICON_COLUMN)
+        .p(SIBLING)
+        .gap(SIBLING)
+        .rounded(px(8.0))
+        .bg(move || theme().secondary);
+    match content {
+        StepContent::Thought(text) => {
+            box_view = box_view.child(reply(text.clone()));
+        }
+        StepContent::Tool {
+            title,
+            notes,
+            body,
+            diffs,
+            deferred,
+        } => {
+            if let Some(title) = title {
+                box_view = box_view.child(
+                    text(title.clone())
                         .font_family("monospace")
                         .text_size(SMALL)
                         .text_color(ink)
                         .select_text(),
-                )
-        }))
-        .into_element()
+                );
+            }
+            for (is_error, note) in notes {
+                let is_error = *is_error;
+                box_view = box_view.child(
+                    text(note.clone())
+                        .text_size(SMALL)
+                        .text_color(move || {
+                            if is_error {
+                                theme().destructive
+                            } else {
+                                quiet()
+                            }
+                        })
+                        .select_text(),
+                );
+            }
+            match body {
+                ToolBody::None => {}
+                ToolBody::Text { text: body } | ToolBody::Code { text: body, .. } => {
+                    if !body.is_empty() {
+                        box_view = box_view.child(
+                            text(body.clone())
+                                .font_family("monospace")
+                                .text_size(SMALL)
+                                .text_color(ink)
+                                .select_text(),
+                        );
+                    }
+                }
+                ToolBody::Markdown { text } => {
+                    if !text.is_empty() {
+                        box_view = box_view.child(reply(text.clone()));
+                    }
+                }
+                ToolBody::Search { lines } => {
+                    if !lines.is_empty() {
+                        box_view = box_view.child(search_lines(lines));
+                    }
+                }
+            }
+            for diff in diffs {
+                box_view = box_view.child(diff_patch(diff));
+            }
+            for item in deferred {
+                let kind = match item.kind {
+                    OutputKind::Text => "Output",
+                    OutputKind::Image => "Image",
+                    OutputKind::Diff => "Diff",
+                };
+                box_view =
+                    box_view.child(line(Icon::Other, format!("{kind} · {} bytes", item.bytes)));
+            }
+        }
+    }
+    box_view.into_element()
+}
+
+fn search_lines(lines: &[SearchLine]) -> impl IntoElement {
+    let mut rows = view().gap(PART);
+    for entry in lines {
+        match entry {
+            SearchLine::File { path } => {
+                rows = rows.child(
+                    text(path.clone())
+                        .text_size(SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink),
+                );
+            }
+            SearchLine::Hit {
+                line: number,
+                text: content,
+                ..
+            } => {
+                rows = rows.child(
+                    view()
+                        .flex_row()
+                        .gap(PART)
+                        .child(
+                            text(number.to_string())
+                                .font_family("monospace")
+                                .text_size(SMALL)
+                                .text_color(quiet)
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            text(content.clone())
+                                .font_family("monospace")
+                                .text_size(SMALL)
+                                .text_color(ink)
+                                .flex_1()
+                                .truncate(),
+                        ),
+                );
+            }
+            SearchLine::Note { text: note } => {
+                rows = rows.child(text(note.clone()).text_size(SMALL).text_color(quiet));
+            }
+        }
+    }
+    rows
+}
+
+fn diff_patch(diff: &FileDiff) -> impl IntoElement {
+    let mut rows = view().gap(px(2.));
+    rows = rows.child(
+        text(diff.path.clone())
+            .text_size(SMALL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink),
+    );
+    for line in diff.patch.lines() {
+        let color = if line.starts_with('+') && !line.starts_with("+++") {
+            design::added
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            design::removed
+        } else {
+            quiet
+        };
+        rows = rows.child(
+            text(line.to_owned())
+                .font_family("monospace")
+                .text_size(SMALL)
+                .text_color(color),
+        );
+    }
+    rows
 }
 
 fn column(which: Icon, color: fn() -> AdaptiveColor) -> impl IntoElement {
@@ -1246,7 +1562,8 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::{
-        BotChat, Client, ClientEvent, Composing, Resume, SessionWriter, TimelineChange,
+        BotChat, Client, ClientEvent, Composing, FileDiff, Lead, Resume, SearchLine, SessionWriter,
+        TimelineChange, ToolBody, ToolFact, ToolKind, ToolState, ToolStep, WorkRow, WorkStep,
     };
     use std::sync::{
         Arc,
@@ -1471,6 +1788,7 @@ mod tests {
                                 .waiting
                                 .push("Wait for me".into())
                         });
+                        open.publish_timeline();
                         open.messaging.set(rho_mobile_core::Messaging::Unknown);
                     })
                     .child(text("Loading")),
@@ -1596,6 +1914,162 @@ mod tests {
         app.press("id:reset")?;
         app.wait_for("text:Earlier post")?;
         assert_eq!(count(), 2);
+        Ok(())
+    }
+
+    /// A later chunk of the same reply must update the mounted cell in place.
+    #[test]
+    fn streaming_chunk_updates_text_without_creating_new_cell() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Messages>())).unwrap();
+        app.wait_for("id:sent")?;
+        app.press("id:sent")?;
+        app.wait_for("text:Question")?;
+        app.press("id:reply")?;
+        app.wait_for("text:Start")?;
+        let deleted = Arc::new(AtomicUsize::new(0));
+        let counter = deleted.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if matches!(item, MountItem::Delete { .. }) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        app.press("id:chunk")?;
+        app.wait_for("text:Start here")?;
+        assert_eq!(
+            deleted.load(Ordering::Relaxed),
+            0,
+            "streaming chunk tore down existing nodes instead of updating in place"
+        );
+        Ok(())
+    }
+
+    #[component]
+    fn ToolsAndClosed() -> impl IntoElement {
+        crate::palette::install();
+        let open = Open::new(
+            signal_with(Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "demo".into(),
+        );
+        open.messaging.set(rho_mobile_core::Messaging::Direct);
+        open.apply(ClientEvent::TimelineReplaced {
+            machine: "desk".into(),
+            session: "demo".into(),
+            resume: Resume::Reset,
+            timeline: SessionTimeline {
+                rows: vec![
+                    TimelineRow::Work(WorkRow {
+                        entry: 0,
+                        summary: rho_mobile_core::Summary {
+                            text: "Searched and edited".into(),
+                            lead: Some(Lead::Tool(ToolKind::Search)),
+                        },
+                        worst_ending: None,
+                        steps: vec![
+                            WorkStep::Tool(ToolStep {
+                                recipient: None,
+                                entry: 1,
+                                line: "rg".into(),
+                                title: Some("rg needle".into()),
+                                lead: Lead::Tool(ToolKind::Search),
+                                status: ToolState::Done,
+                                facts: vec![ToolFact::Note("3 matches".into())],
+                                body: ToolBody::Search {
+                                    lines: vec![
+                                        SearchLine::File {
+                                            path: "src/lib.rs".into(),
+                                        },
+                                        SearchLine::Hit {
+                                            line: 42,
+                                            text: "fn needle() {}".into(),
+                                            matches: vec![],
+                                        },
+                                        SearchLine::Note {
+                                            text: "truncated".into(),
+                                        },
+                                    ],
+                                },
+                                diffs: vec![FileDiff {
+                                    path: "src/lib.rs".into(),
+                                    patch: "@@ -1,1 +1,2 @@\n-old line\n+new line".into(),
+                                }],
+                                images: vec![],
+                                deferred: vec![rho_mobile_core::DeferredOutput {
+                                    kind: rho_mobile_core::OutputKind::Text,
+                                    bytes: 2048,
+                                }],
+                                has_details: true,
+                            }),
+                            WorkStep::Tool(ToolStep {
+                                recipient: None,
+                                entry: 2,
+                                line: "doc".into(),
+                                title: Some("README".into()),
+                                lead: Lead::Tool(ToolKind::Read),
+                                status: ToolState::Done,
+                                facts: vec![],
+                                body: ToolBody::Markdown {
+                                    text: "**Rendered markdown**".into(),
+                                },
+                                diffs: vec![],
+                                images: vec![],
+                                deferred: vec![],
+                                has_details: true,
+                            }),
+                        ],
+                    }),
+                    TimelineRow::Child {
+                        entry: 3,
+                        label: "Explore workspace".into(),
+                        run: None,
+                        session: Some("explore".into()),
+                        status: Some(ToolState::Running),
+                        result: None,
+                    },
+                ],
+                bot_chat: None,
+                turns: vec![],
+                state: TurnState::NotRestored {
+                    message: "session closed: lost".into(),
+                },
+                earlier: None,
+                inputs: vec![],
+                composing: Composing {
+                    queued: None,
+                    waiting: vec![],
+                    handing_off: false,
+                    writer: SessionWriter::Ended { continuable: false },
+                    agent: None,
+                    model: None,
+                    reasoning: None,
+                    context: None,
+                },
+            },
+        });
+        view()
+            .flex_1()
+            .child(super::transcript(open, element_ref()))
+    }
+
+    /// Search hits, Markdown, diffs and deferred output open under Work, and a
+    /// session that did not restore offers Reconnect.
+    #[test]
+    fn not_restored_work_search_diffs_and_child_card() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<ToolsAndClosed>())).unwrap();
+        app.wait_for("text:session closed: lost")?;
+        app.wait_for("id:reconnect")?;
+        app.wait_for("text:Explore workspace")?;
+        app.press("id:work-summary")?;
+        app.wait_for("text:rg")?;
+        app.press("label:rg")?;
+        app.wait_for("text:src/lib.rs")?;
+        app.wait_for("text:fn needle() {}")?;
+        app.wait_for("text:+new line")?;
+        app.wait_for("text:Output · 2048 bytes")?;
+        app.press("label:doc")?;
+        app.wait_for("text:Rendered markdown")?;
         Ok(())
     }
 

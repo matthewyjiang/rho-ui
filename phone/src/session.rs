@@ -1,10 +1,67 @@
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    BotChatRow, Client, ClientError, ClientEvent, DetachReason, InputPrompt, InputReply, Messaging,
-    OutgoingAttachment, PromptKey, Reply, RunningTurn, SessionTimeline, SessionWriter,
-    TimelinePage, TurnState,
+    BotChatActivity, BotChatRow, Client, ClientError, ClientEvent, DetachReason, InputPrompt,
+    InputReply, Messaging, OutgoingAttachment, PromptKey, Reply, RunningTurn, SessionTimeline,
+    SessionWriter, TimelinePage, TimelineRow, TurnState,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Default)]
+struct Watchers {
+    rows: HashMap<i64, Vec<Signal<u64>>>,
+    chat: HashMap<i64, Vec<Signal<u64>>>,
+}
+
+impl Watchers {
+    fn watch(&mut self, chat: bool, key: i64, rev: Signal<u64>) {
+        let map = if chat { &mut self.chat } else { &mut self.rows };
+        let list = map.entry(key).or_default();
+        if !list.contains(&rev) {
+            list.push(rev);
+        }
+    }
+
+    fn unwatch(&mut self, chat: bool, key: i64, rev: Signal<u64>) {
+        let map = if chat { &mut self.chat } else { &mut self.rows };
+        if let Some(list) = map.get_mut(&key) {
+            list.retain(|s| *s != rev && untracked(|| s.try_get().is_some()));
+            if list.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+
+    fn notify_key(&mut self, chat: bool, key: i64) {
+        let map = if chat { &mut self.chat } else { &mut self.rows };
+        if let Some(list) = map.get_mut(&key) {
+            list.retain(|sig| {
+                untracked(|| sig.try_get()).is_some_and(|n| sig.try_set(n.wrapping_add(1)))
+            });
+            if list.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+
+    fn notify_range(&mut self, chat: bool, keys: std::ops::Range<i64>) {
+        for key in keys {
+            self.notify_key(chat, key);
+        }
+    }
+
+    fn notify_all(&mut self) {
+        let keys: Vec<_> = self
+            .rows
+            .keys()
+            .copied()
+            .map(|key| (false, key))
+            .chain(self.chat.keys().copied().map(|key| (true, key)))
+            .collect();
+        for (chat, key) in keys {
+            self.notify_key(chat, key);
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Submission {
@@ -134,6 +191,17 @@ pub struct Open {
     file_send: Signal<Option<Arc<Submission>>>,
     retry: Signal<Option<Arc<Submission>>>,
     sending: Signal<Option<usize>>,
+    watchers: Stored<Watchers>,
+    pub(crate) has_timeline: Signal<bool>,
+    pub(crate) has_bot_chat: Signal<bool>,
+    pub(crate) row_count: Signal<usize>,
+    pub(crate) chat_count: Signal<usize>,
+    pub(crate) waiting_count: Signal<usize>,
+    pub(crate) chat_has_footer: Signal<bool>,
+    pub(crate) turn_state: Signal<TurnState>,
+    pub(crate) writer: Signal<SessionWriter>,
+    pub(crate) handing_off: Signal<bool>,
+    pub(crate) epoch: Signal<u64>,
 }
 
 impl PartialEq for Open {
@@ -180,10 +248,101 @@ impl Open {
             bot: signal(None),
             retry: signal(None),
             sending: signal(None),
+            watchers: stored(Watchers::default()),
+            has_timeline: signal(false),
+            has_bot_chat: signal(false),
+            row_count: signal(0),
+            chat_count: signal(0),
+            waiting_count: signal(0),
+            chat_has_footer: signal(false),
+            turn_state: signal(TurnState::Idle),
+            writer: signal(SessionWriter::Person),
+            handing_off: signal(false),
+            epoch: signal(0),
         };
         open.attachments
             .on_change(missing, move || open.edit(&open.draft.get()));
         open
+    }
+    pub(crate) fn watch_row(self, chat: bool, key: i64, rev: Signal<u64>) {
+        self.watchers.with(|w| w.watch(chat, key, rev));
+    }
+    pub(crate) fn unwatch_row(self, chat: bool, key: i64, rev: Signal<u64>) {
+        let _ = self.watchers.try_with(|w| w.unwatch(chat, key, rev));
+    }
+    fn sync_from_timeline(self) {
+        self.timeline.with_untracked(|timeline| {
+            let Some(t) = timeline.as_ref() else {
+                self.has_timeline.set(false);
+                self.has_bot_chat.set(false);
+                self.row_count.set(0);
+                self.chat_count.set(0);
+                self.waiting_count.set(0);
+                self.chat_has_footer.set(false);
+                self.turn_state.set(TurnState::Idle);
+                self.writer.set(SessionWriter::Person);
+                self.handing_off.set(false);
+                return;
+            };
+            self.has_timeline.set(true);
+            self.has_bot_chat.set(t.bot_chat.is_some());
+            self.row_count.set(t.rows.len());
+            self.chat_count
+                .set(t.bot_chat.as_ref().map_or(0, |chat| chat.rows.len()));
+            self.waiting_count.set(t.composing.waiting.len());
+            self.chat_has_footer.set(chat_has_footer(t));
+            if self.turn_state.with(|state| state != &t.state) {
+                self.turn_state.set(t.state.clone());
+            }
+            self.writer.set(t.composing.writer);
+            self.handing_off.set(t.composing.handing_off);
+        });
+    }
+    /// Tests that write [`Self::timeline`] directly still wake the rows.
+    #[cfg(test)]
+    pub(crate) fn publish_timeline(self) {
+        self.sync_from_timeline();
+        self.watchers.with(Watchers::notify_all);
+        self.epoch.update(|n| *n = n.wrapping_add(1));
+    }
+    fn notify_rows(self, chat: bool, keys: std::ops::Range<i64>) {
+        self.watchers.with(|w| w.notify_range(chat, keys));
+    }
+    pub(crate) fn reconnect(self) {
+        self.error.set(String::new());
+        spawn(async move {
+            self.attach().await;
+        });
+    }
+    pub(crate) fn closed_reason(self) -> Option<String> {
+        if self.writable() {
+            return None;
+        }
+        if self.detached.get() {
+            let error = self.error.get();
+            return Some(if error.is_empty() {
+                "Session unavailable".into()
+            } else {
+                error
+            });
+        }
+        if !self.has_timeline.get() {
+            return None;
+        }
+        match self.turn_state.get() {
+            TurnState::NotRestored { message } => Some(message),
+            _ => match self.writer.get() {
+                SessionWriter::Ended { continuable: false } => {
+                    Some("This session has ended".into())
+                }
+                SessionWriter::Run { continuable, .. } => Some(if continuable {
+                    "Message it once its run ends".into()
+                } else {
+                    "This session is read-only".into()
+                }),
+                SessionWriter::Person | SessionWriter::Ended { continuable: true } => None,
+            },
+        }
     }
     /// What it shows is from before it was left ([`History::Left`]).
     pub(crate) fn left(self) -> bool {
@@ -206,6 +365,9 @@ impl Open {
             self.arrivals.set(Default::default());
             // An answer from here could reach another question with its number.
             self.inputs.set(Vec::new());
+            self.details.set(false);
+            self.error.set(String::new());
+            self.busy.set(false);
         });
     }
 
@@ -221,6 +383,8 @@ impl Open {
         self.settings.set(None);
         self.messaging.set(Messaging::Unknown);
         self.timeline.set(None);
+        self.sync_from_timeline();
+        self.watchers.with(Watchers::notify_all);
         self.history.set(History::Ready);
         self.pictures.truncate(&(m, id), 0);
     }
@@ -282,30 +446,59 @@ impl Open {
     pub(crate) fn writable(self) -> bool {
         self.messaging.get() == Messaging::Direct
             && !self.detached.get()
-            && self.timeline.with(|t| {
-                t.as_ref().is_some_and(|t| {
-                    !matches!(t.state, TurnState::NotRestored { .. })
-                        && matches!(
-                            t.composing.writer,
-                            SessionWriter::Person | SessionWriter::Ended { continuable: true }
-                        )
-                })
-            })
+            && self.has_timeline.get()
+            && !matches!(self.turn_state.get(), TurnState::NotRestored { .. })
+            && matches!(
+                self.writer.get(),
+                SessionWriter::Person | SessionWriter::Ended { continuable: true }
+            )
     }
     pub(crate) fn running(self) -> bool {
-        self.timeline.with(|t| {
-            t.as_ref().is_some_and(|t| {
-                matches!(
-                    t.state,
-                    TurnState::Running { .. } | TurnState::NeedsYou { .. }
-                )
-            })
-        })
+        matches!(
+            self.turn_state.get(),
+            TurnState::Running { .. } | TurnState::NeedsYou { .. }
+        )
     }
     /// Whether a model change writes its summary, which Stop cancels.
     pub(crate) fn handing_off(self) -> bool {
-        self.timeline
-            .with(|t| t.as_ref().is_some_and(|t| t.composing.handing_off))
+        self.handing_off.get()
+    }
+    pub(crate) fn writer(self) -> SessionWriter {
+        self.writer.get()
+    }
+    /// The last reply or bot post is still growing.
+    pub(crate) fn is_streaming_key(self, chat: bool, key: i64) -> bool {
+        if !matches!(
+            self.turn_state.get(),
+            TurnState::Running { .. } | TurnState::NeedsYou { .. }
+        ) {
+            return false;
+        }
+        let _ = if chat {
+            self.chat_count.get()
+        } else {
+            self.row_count.get()
+        };
+        self.timeline.with_untracked(|timeline| {
+            let Some(t) = timeline.as_ref() else {
+                return false;
+            };
+            if chat {
+                let Some(rows) = t.bot_chat.as_ref().map(|chat| &chat.rows) else {
+                    return false;
+                };
+                let Ok(index) = usize::try_from(key - self.chat_first.get_untracked()) else {
+                    return false;
+                };
+                return index + 1 == rows.len()
+                    && matches!(rows.get(index), Some(BotChatRow::Post { .. }));
+            }
+            let Ok(index) = usize::try_from(key - self.first.get_untracked()) else {
+                return false;
+            };
+            index + 1 == t.rows.len()
+                && matches!(t.rows.get(index), Some(TimelineRow::Agent { .. }))
+        })
     }
     fn failed(self, error: ClientError) {
         self.error.set(match error {
@@ -686,6 +879,9 @@ impl Open {
                 self.pictures.truncate(&self.target.get(), same.entries);
                 self.inputs.set(timeline.inputs.clone());
                 self.timeline.set(Some(timeline));
+                self.sync_from_timeline();
+                self.watchers.with(Watchers::notify_all);
+                self.epoch.update(|n| *n = n.wrapping_add(1));
                 self.check_delivery();
             }
             SessionDetached { reason, .. } => {
@@ -710,39 +906,132 @@ impl Open {
             InputResolved { input, .. } => self
                 .inputs
                 .update(|inputs| inputs.retain(|i| i.id != input)),
-            _ => self.timeline.update(|t| {
-                let Some(t) = t else { return };
-                match event {
-                    TimelineChanged { change, .. } => {
-                        if let Some(from) = change.truncated_entry {
-                            self.pictures.truncate(&self.target.get(), from);
-                        }
-                        let direct = self.messaging.get_untracked() == Messaging::Direct;
-                        self.arrivals.update(|a| a.changed(t, &change, direct));
-                        t.rows.truncate(change.rows_from as usize);
-                        t.rows.extend(change.rows);
-                        t.turns.truncate(change.turns_from as usize);
-                        t.turns.extend(change.turns);
-                        t.bot_chat = change.bot_chat;
+            TimelineChanged { change, .. } => {
+                let mut row_notify = None;
+                let mut chat_notify = Vec::new();
+                self.timeline.update(|t| {
+                    let Some(t) = t else { return };
+                    if let Some(from) = change.truncated_entry {
+                        self.pictures.truncate(&self.target.get(), from);
                     }
-                    TimelinePrepended { page, .. } if t.earlier == Some(page.key) => {
-                        // A joined work row can gain an earlier first entry, but keeps its list slot.
-                        self.first.update(|first| {
-                            *first -= page.rows.len() as i64 - i64::from(page.replaces)
-                        });
-                        if let (Some(old), Some(new)) = (&t.bot_chat, &page.bot_chat) {
-                            self.chat_first.update(|first| {
-                                *first -= new.rows.len() as i64 - old.rows.len() as i64
-                            });
-                        }
-                        self.history.set(History::Ready);
-                        prepend(t, page)
+                    let direct = self.messaging.get_untracked() == Messaging::Direct;
+                    self.arrivals.update(|a| a.changed(t, &change, direct));
+                    let old_len = t.rows.len();
+                    let mut changed_from = change.rows_from as usize;
+                    for turn in t
+                        .turns
+                        .iter()
+                        .skip(change.turns_from as usize)
+                        .chain(change.turns.iter())
+                    {
+                        changed_from = changed_from.min(turn.rows.start as usize);
                     }
-                    TurnChanged { state, .. } => t.state = state,
-                    ComposingChanged { composing, .. } => t.composing = composing,
-                    _ => (),
+                    t.rows.truncate(change.rows_from as usize);
+                    t.rows.extend(change.rows);
+                    t.turns.truncate(change.turns_from as usize);
+                    t.turns.extend(change.turns);
+                    let new_len = t.rows.len();
+                    let first = self.first.get_untracked();
+                    let end = old_len.max(new_len);
+                    if changed_from < end {
+                        row_notify = Some((first + changed_from as i64)..(first + end as i64));
+                    }
+                    let old_chat = t.bot_chat.take();
+                    t.bot_chat = change.bot_chat;
+                    let chat_first = self.chat_first.get_untracked();
+                    let old_chat_len = old_chat.as_ref().map_or(0, |c| c.rows.len());
+                    let new_chat_len = t.bot_chat.as_ref().map_or(0, |c| c.rows.len());
+                    for i in 0..old_chat_len.max(new_chat_len) {
+                        let old_r = old_chat.as_ref().and_then(|c| c.rows.get(i));
+                        let new_r = t.bot_chat.as_ref().and_then(|c| c.rows.get(i));
+                        if old_r != new_r {
+                            chat_notify.push(chat_first + i as i64);
+                        }
+                    }
+                });
+                self.sync_from_timeline();
+                if let Some(range) = row_notify {
+                    self.notify_rows(false, range);
                 }
-            }),
+                for key in chat_notify {
+                    self.watchers.with(|w| w.notify_key(true, key));
+                }
+                if self.has_bot_chat.get_untracked() {
+                    let chat_first = self.chat_first.get_untracked();
+                    let chat = self.chat_count.get_untracked() as i64;
+                    self.watchers
+                        .with(|w| w.notify_key(true, chat_first + chat));
+                }
+            }
+            TimelinePrepended { page, .. } => {
+                let mut prepended = None;
+                self.timeline.update(|t| {
+                    let Some(t) = t else { return };
+                    if t.earlier != Some(page.key) {
+                        return;
+                    }
+                    // A joined work row can gain an earlier first entry, but keeps its list slot.
+                    let shift = page.rows.len() as i64 - i64::from(page.replaces);
+                    self.first.update(|first| *first -= shift);
+                    let chat_shift = match (&t.bot_chat, &page.bot_chat) {
+                        (Some(old), Some(new)) => {
+                            let shift = new.rows.len() as i64 - old.rows.len() as i64;
+                            self.chat_first.update(|first| *first -= shift);
+                            shift
+                        }
+                        _ => 0,
+                    };
+                    let rows = page.rows.len() as i64;
+                    self.history.set(History::Ready);
+                    prepend(t, page);
+                    prepended = Some((rows, chat_shift));
+                });
+                self.sync_from_timeline();
+                if let Some((rows, chat_shift)) = prepended {
+                    let first = self.first.get_untracked();
+                    self.notify_rows(false, first..first + rows + 1);
+                    if chat_shift > 0 {
+                        let chat_first = self.chat_first.get_untracked();
+                        self.notify_rows(true, chat_first..chat_first + chat_shift + 1);
+                    }
+                }
+            }
+            TurnChanged { state, .. } => {
+                self.timeline.update(|t| {
+                    if let Some(t) = t {
+                        t.state = state;
+                    }
+                });
+                self.sync_from_timeline();
+                let first = self.first.get_untracked();
+                let rows = self.row_count.get_untracked() as i64;
+                self.watchers.with(|w| w.notify_key(false, first + rows));
+                if self.has_bot_chat.get_untracked() {
+                    let chat_first = self.chat_first.get_untracked();
+                    let chat = self.chat_count.get_untracked() as i64;
+                    self.watchers
+                        .with(|w| w.notify_key(true, chat_first + chat));
+                }
+            }
+            ComposingChanged { composing, .. } => {
+                self.timeline.update(|t| {
+                    if let Some(t) = t {
+                        t.composing = composing;
+                    }
+                });
+                self.sync_from_timeline();
+                let waiting = self.waiting_count.get_untracked() as i64;
+                if waiting > 0 {
+                    let first = if self.has_bot_chat.get_untracked() {
+                        self.chat_first.get_untracked() + self.chat_count.get_untracked() as i64
+                    } else {
+                        self.first.get_untracked() + self.row_count.get_untracked() as i64
+                    };
+                    self.notify_rows(false, first..first + waiting + 1);
+                    self.notify_rows(true, first..first + waiting + 1);
+                }
+            }
+            _ => (),
         });
     }
 }
@@ -815,6 +1104,17 @@ fn shared<T: PartialEq>(
         None
     };
     (Some(was as i64 - at as i64), last)
+}
+
+fn chat_has_footer(t: &SessionTimeline) -> bool {
+    let Some(chat) = &t.bot_chat else {
+        return false;
+    };
+    if chat.shows_cut(&t.state) {
+        return false;
+    }
+    matches!(t.state, TurnState::Failed { .. } | TurnState::Cancelled)
+        || chat.activity == Some(BotChatActivity::Loading)
 }
 
 fn prepend(t: &mut SessionTimeline, page: TimelinePage) {
@@ -1296,5 +1596,121 @@ mod tests {
     fn detach_keeps_history_read_only_until_reattached() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Recovery>())).unwrap();
         app.wait_for("text:Recovered")
+    }
+
+    #[component]
+    fn CloseAndStreaming() -> impl IntoElement {
+        let client = Arc::new(Client::new());
+        let open = Open::new(
+            signal_with(client.clone(), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        let done = signal(false);
+        spawn(async move {
+            // close() waits for the event loop to drain.
+            let pump = client.clone();
+            spawn(async move {
+                loop {
+                    let _ = pump.next_event().await;
+                }
+            });
+            open.messaging.set(Messaging::Direct);
+            open.apply(ClientEvent::TimelineReplaced {
+                machine: "desk".into(),
+                session: "atlas".into(),
+                resume: rho_mobile_core::Resume::Reset,
+                timeline: SessionTimeline {
+                    rows: vec![
+                        TimelineRow::User {
+                            entry: 0,
+                            text: "Ask".into(),
+                            images: vec![],
+                            files: vec![],
+                            origin: None,
+                        },
+                        TimelineRow::Agent {
+                            entry: 1,
+                            text: "Chunk 1".into(),
+                        },
+                    ],
+                    turns: vec![],
+                    state: TurnState::Running {
+                        turn: rho_mobile_core::RunningTurn {
+                            key: None,
+                            index: None,
+                            since: std::time::SystemTime::now(),
+                            delay: None,
+                        },
+                    },
+                    earlier: None,
+                    bot_chat: None,
+                    inputs: vec![],
+                    composing: rho_mobile_core::Composing {
+                        queued: None,
+                        waiting: vec![],
+                        handing_off: false,
+                        writer: SessionWriter::Person,
+                        agent: None,
+                        model: None,
+                        reasoning: None,
+                        context: None,
+                    },
+                },
+            });
+            let row0_rev = signal(0u64);
+            let row1_rev = signal(0u64);
+            open.watch_row(false, 0, row0_rev);
+            open.watch_row(false, 1, row1_rev);
+            open.apply(ClientEvent::TimelineChanged {
+                machine: "desk".into(),
+                session: "atlas".into(),
+                change: rho_mobile_core::TimelineChange {
+                    rows_from: 1,
+                    rows: vec![TimelineRow::Agent {
+                        entry: 1,
+                        text: "Chunk 1 + Chunk 2".into(),
+                    }],
+                    turns_from: 0,
+                    turns: vec![],
+                    truncated_entry: None,
+                    bot_chat: None,
+                },
+            });
+            assert_eq!(row0_rev.get_untracked(), 0);
+            assert_eq!(row1_rev.get_untracked(), 1);
+            assert!(open.is_streaming_key(false, 1));
+            assert!(!open.is_streaming_key(false, 0));
+
+            open.busy.set(true);
+            open.details.set(true);
+            open.apply(ClientEvent::SessionDetached {
+                machine: "desk".into(),
+                session: "atlas".into(),
+                reason: DetachReason::Failed {
+                    message: "Lost".into(),
+                },
+            });
+            assert!(open.detached.get_untracked());
+            assert_eq!(open.error.get_untracked(), "Lost");
+            let kept = open.timeline.get_untracked();
+
+            open.close().await;
+            assert!(open.error.get_untracked().is_empty());
+            assert!(!open.busy.get_untracked());
+            assert!(!open.details.get_untracked());
+            assert!(open.history.get_untracked() == History::Left);
+            assert_eq!(open.timeline.get_untracked(), kept);
+            done.set(true);
+        });
+        text(move || if done.get() { "Verified" } else { "Running" })
+    }
+
+    /// Leaving a session clears the leftover error and Details, and a later
+    /// chunk only wakes the row that grew.
+    #[test]
+    fn close_resets_state_and_streaming_notifies_changed_rows_only() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<CloseAndStreaming>())).unwrap();
+        app.wait_for("text:Verified")
     }
 }

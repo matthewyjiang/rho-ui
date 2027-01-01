@@ -103,10 +103,7 @@ pub(crate) fn compose(
     };
     let eligible = move || {
         let Some(open) = open else { return true };
-        open.timeline.with(|t| {
-            t.as_ref()
-                .is_some_and(|t| t.composing.writer == rho_mobile_core::SessionWriter::Person)
-        })
+        open.has_timeline.get() && open.writer() == rho_mobile_core::SessionWriter::Person
     };
     const HINT: &str = "Message";
     let width = signal(px(0.));
@@ -216,7 +213,12 @@ pub(crate) fn compose(
                 .multiline(true)
                 .on_focus(move || focus(true))
                 .on_blur(move || focus(false))
-                .on_content_size_change(move |size: &Size<Points>| height.set(size.height))
+                .on_content_size_change(move |size: &Size<Points>| {
+                    let next = size.height.max(px(24.)).min(px(144.));
+                    if height.get_untracked() != next {
+                        height.set(next);
+                    }
+                })
                 .value(draft)
                 .on_change(move |text: &str| {
                     if let Some(open) = open {

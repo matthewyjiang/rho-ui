@@ -278,6 +278,13 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         move || pending.set(None),
     );
     provide_context(browser);
+    provide_context(transcript::OpenChild::new(move |id, title| {
+        let Some(current) = untracked(active) else {
+            return;
+        };
+        let machine = current.target.get_untracked().0;
+        visit(machine, id, title, None, None);
+    }));
     let draft = draft::Draft::new(live);
     let new = move || {
         if page.get().is_none() {
