@@ -288,6 +288,9 @@ impl SettingsView {
                     ),
                 )
             }
+            Presence::Found if !auths.read(cx).signs_in(&machine, runtime) => {
+                super::nothing("Installed")
+            }
             Presence::Found => {
                 let field = SettingField::<SharedString>::render(move |options, _, _| {
                     let (auths, machine) = (auths.clone(), machine.clone());
