@@ -1,4 +1,4 @@
-//! Settings → General → Experimental: a switch for each of [`FEATURES`], which says
+//! Settings → Experimental: a switch for each of [`FEATURES`], which says
 //! whether rho-ui offers it for something new. A setting of rho-ui's own, so
 //! the page has no machine.
 
@@ -15,11 +15,14 @@ use crate::design::space;
 use crate::experimental::{Feature, FEATURES, SYNC_SETTINGS};
 use crate::settings::{update, Settings};
 
-pub(super) fn section(sync: Vec<SettingItem>) -> super::Section {
+pub(super) fn section(sync: SettingItem, details: Vec<SettingItem>) -> super::Section {
     let previews = FEATURES
         .into_iter()
         .filter(|feature| feature.key != SYNC_SETTINGS.key);
-    super::Section::named("Experimental").items(previews.map(item).chain(sync))
+    super::Section::new()
+        .items(previews.map(item))
+        .item(sync)
+        .details(details)
 }
 
 /// Opens `feature`'s page of the guide.

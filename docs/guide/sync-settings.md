@@ -4,7 +4,7 @@ title: Sync settings
 
 Sync settings keeps Rho's settings the same on several machines: change one for all of them, and each follows. It is a preview, and needs [Rho 3.33](./versions) on every machine that takes part.
 
-Switch it on under [**Settings → General → Experimental**](./settings#experimental), then choose **Set up…**. **Machines → Advanced → Sync settings…** takes you to the same place. For a one-time transfer, use [Copy settings…](./machines#copying-settings) instead.
+Switch it on under [**Settings → Experimental**](./settings#experimental), then choose **Set up…**. **Machines → Advanced → Sync settings…** takes you to the same place. For a one-time transfer, use [Copy settings…](./machines#copying-settings) instead.
 
 ## Setting it up
 

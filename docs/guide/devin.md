@@ -2,7 +2,7 @@
 title: Devin
 ---
 
-Devin runs in Devin Cloud, on your Devin plan. It is a preview, not yet tested with a Devin account. Switch it on under [**Settings → General → Experimental**](./settings#experimental).
+Devin runs in Devin Cloud, on your Devin plan. It is a preview, not yet tested with a Devin account. Switch it on under [**Settings → Experimental**](./settings#experimental).
 
 Install the Devin CLI on the session's machine, and sign in there:
 

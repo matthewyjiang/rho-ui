@@ -18,6 +18,7 @@ pub(super) enum Tab {
     General,
     Appearance,
     Machines,
+    Experimental,
     Providers,
     Defaults,
     Lists,
@@ -49,14 +50,19 @@ const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static 
 }
 
 use self::Tab::{
-    Advanced, Appearance, Behavior, Bots, Defaults, Extensions, General, Hooks, Lists, Machines,
-    Mcp, Plugins, Prompts, Providers, Runtimes, Skills, SourceControl, Triggers, WebSearch,
-    Worktrees, YourAgents,
+    Advanced, Appearance, Behavior, Bots, Defaults, Experimental, Extensions, General, Hooks,
+    Lists, Machines, Mcp, Plugins, Prompts, Providers, Runtimes, Skills, SourceControl, Triggers,
+    WebSearch, Worktrees, YourAgents,
 };
 const APP: &[Page] = &[
     page("General", Lucide::Settings, &[(General, "General")]),
     page("Appearance", Lucide::Palette, &[(Appearance, "Appearance")]),
     page("Machines", Lucide::Server, &[(Machines, "Machines")]),
+    page(
+        "Experimental",
+        Lucide::FlaskConical,
+        &[(Experimental, "Experimental")],
+    ),
 ];
 const MACHINE: &[Page] = &[
     page(
@@ -124,7 +130,8 @@ impl Tab {
             .unwrap_or(General)
     }
     pub(super) fn by_machine(self) -> bool {
-        !matches!(self, General | Appearance | Machines)
+        !APP.iter()
+            .any(|page| page.tabs.iter().any(|(tab, _)| *tab == self))
     }
     pub(super) fn schema(self) -> bool {
         matches!(
@@ -353,7 +360,7 @@ impl SettingsView {
         )
     }
 
-    fn general(&self, front: Front, cx: &mut Context<'_, Self>) -> Destination {
+    fn general(&self, cx: &mut Context<'_, Self>) -> Destination {
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         Destination::new()
             .group(Section::named("Conversation").about("Appearance").items([
@@ -364,7 +371,6 @@ impl SettingsView {
             ]))
             .group(notifications(cx))
             .group(self.panels_section(cx))
-            .group(experimental::section(self.sync_items(front, cx)))
             .groups(about.sections)
     }
 
@@ -411,7 +417,8 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> Destination {
         match tab {
-            General => self.general(front, cx),
+            General => self.general(cx),
+            Experimental => Destination::new().group(self.experimental(front, cx)),
             Appearance => self.appearance_page(cx),
             Machines => unreachable!("custom inspector"),
             Providers => self
@@ -475,17 +482,15 @@ impl SettingsView {
                 content.push(front.page(Self::machines_page(front, cx)));
                 continue;
             }
-            if tab == General {
+            if tab == Experimental {
                 if let Some(compare) = self.comparison(front, cx) {
                     content.push(compare);
                     matches.push(tab);
                     continue;
                 }
             }
-            let bound = !matches!(
-                tab,
-                General | Appearance | Defaults | Behavior | WebSearch | Advanced
-            );
+            let bound =
+                tab.by_machine() && !matches!(tab, Defaults | Behavior | WebSearch | Advanced);
             let mut dest = if scope == Scope::All && bound {
                 Destination::new()
                     .group(Section::new().item(nothing("Choose a machine to see these settings.")))

@@ -1,4 +1,4 @@
-//! Settings → General → Sync settings (`settings_view/shared_setup.rs`):
+//! Settings → Experimental → Sync settings (`settings_view/shared_setup.rs`):
 //! comparing machines, having them sync, stopping and restoring. The rules
 //! behind it are tested in rho-ui-core (`tests/shared_setup.rs`).
 
@@ -127,15 +127,12 @@ fn open_sync_settings(ui: &mut Harness) {
 }
 
 pub(super) fn show_sync_settings(ui: &mut Harness) {
-    open_settings_page(ui, "General");
-    // Search the whole section so the status and any warnings stay visible.
-    search_settings(ui, "Experimental");
+    open_settings_page(ui, "Experimental");
 }
 
 fn confirm_sync(ui: &mut Harness) {
     ui.click("sync-settings-confirm");
-    // Opening the comparison cleared the search.
-    search_settings(ui, "Experimental");
+    ui.settle();
 }
 
 /// Whether the checkbox of machine `id` is ticked and can change.

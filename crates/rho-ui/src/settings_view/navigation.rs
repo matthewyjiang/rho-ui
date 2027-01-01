@@ -26,6 +26,8 @@ pub(super) struct Section {
     title: Option<SharedString>,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
+    /// Supporting rows below the last setting, without another divider.
+    details: Vec<SettingItem>,
     /// Another name for the section, such as its former page.
     subject: Option<&'static str>,
     /// Whether it stands in for what is still being read.
@@ -43,6 +45,7 @@ impl Section {
             title: None,
             icon: None,
             items: Vec::new(),
+            details: Vec::new(),
             subject: None,
             is_reading: false,
             action: None,
@@ -127,7 +130,7 @@ impl Section {
         let search = search.filter(|_| self.is_reading);
         // Scope lives outside Kit's search surface now. A search for a
         // target should still lead to the settings it controls.
-        for item in &mut self.items {
+        for item in self.items.iter_mut().chain(&mut self.details) {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(terms.iter().copied().map(SharedString::from));
             keywords.extend(search.cloned());
@@ -159,7 +162,12 @@ impl Section {
             }
             rows.push(item);
         }
-        front.group(page, rows)
+        front.group(page, rows.into_iter().chain(self.details))
+    }
+
+    pub(super) fn details(mut self, details: Vec<SettingItem>) -> Self {
+        self.details = details;
+        self
     }
 
     pub(super) fn item(self, item: SettingItem) -> Self {

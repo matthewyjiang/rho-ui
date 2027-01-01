@@ -52,6 +52,7 @@
   "settings-appearance": { "from": "settings", "open": ["Appearance"], "shows": "setting-ui-font" },
   "settings-notifications": { "from": "start", "search": "Notifications", "open": ["open-settings"], "shows": "needs_you" },
   "settings-machines": { "from": "settings", "open": ["Machines"], "shows": "machine-graph" },
+  "settings-experimental": { "from": "settings", "open": ["Experimental"], "shows": "experimental-sync" },
   "settings-panels": { "from": "start", "search": "Panels", "open": ["open-settings"], "shows": "panels-add" },
   "settings-panel-add": { "from": "settings-panels", "open": ["panels-add"], "shows": "panel-add-cancel" },
   "settings-machines-advanced": { "from": "settings-machines", "open": ["machines-advanced"], "shows": "popup-menu" },
