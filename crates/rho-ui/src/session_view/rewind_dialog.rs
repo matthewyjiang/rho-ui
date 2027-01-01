@@ -5,7 +5,9 @@
 //! conversation stays too: the dialog says so before the user confirms,
 //! and its button counts the files that go back.
 
-use std::path::{Path, PathBuf};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -15,22 +17,21 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogDescription, DialogEntrance, DialogFooter},
     h_flex,
-    scroll::ScrollableElement as _,
-    tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    scroll::{Scrollbar, ScrollbarMode},
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, WeakEntity, Window,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
-    Prompt, RewindAction, RewindConversation, RewindFile, RewindPreview, TreeNodeId,
-    UntrackedEffectKind,
+    Prompt, RewindAction, RewindConversation, RewindPreview, TreeNodeId, UntrackedEffectKind,
 };
 
 use super::SessionView;
 use crate::confirm::opened_on;
-use crate::design::{space, Pill as _};
+use crate::design::space;
 use crate::words::counted;
 
 /// The dialog's width: the file list's paths read best on a wide line,
@@ -54,8 +55,12 @@ pub(super) struct Asked {
 /// What the dialog shows, shared by each time it draws.
 struct Shown {
     preview: RewindPreview,
+    /// Files that change on confirmation, and files that cannot go back.
+    written: usize,
+    kept: usize,
     asked: Asked,
-    cwd: PathBuf,
+    groups: Vec<Group>,
+    scroll: ScrollHandle,
     view: WeakEntity<SessionView>,
     /// Cancel's keyboard focus: a rewind can't be undone, so the dialog
     /// opens on it.
@@ -79,47 +84,44 @@ pub(super) fn snippet(text: &str) -> String {
 pub(super) fn open(
     preview: RewindPreview,
     asked: Asked,
-    cwd: PathBuf,
+    cwd: &Path,
     view: WeakEntity<SessionView>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let groups = groups(&preview, cwd);
+    let (mut written, mut kept) = (0, 0);
+    for group in &groups {
+        match group.action {
+            RewindAction::Restore | RewindAction::Recreate | RewindAction::Delete => {
+                written += group.files.len();
+            }
+            _ => kept += group.files.len(),
+        }
+    }
     let shown = Rc::new(Shown {
         preview,
+        written,
+        kept,
         asked,
-        cwd,
+        groups,
+        scroll: ScrollHandle::default(),
         view,
         cancel: cx.focus_handle(),
     });
     let cancel = shown.cancel.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
-        dialog
+        let page = Rc::clone(&shown);
+        crate::confirm::holding(dialog, move || Preview(Rc::clone(&page)))
             .entrance(DialogEntrance::Fade)
             .title(title(&shown))
             .w(window.rem_size() * WIDTH_REMS)
             // In the middle of the window, as Settings is.
             .centered()
-            .child(body(&shown, window, cx))
+            .gap_4()
+            .footer(footer(&shown, window, cx))
     });
     cancel.focus(window, cx);
-}
-
-/// Whether a file's action puts something back.
-fn writes(action: RewindAction) -> bool {
-    matches!(
-        action,
-        RewindAction::Restore | RewindAction::Recreate | RewindAction::Delete
-    )
-}
-
-/// How many of the preview's files go back.
-fn written(preview: &RewindPreview) -> usize {
-    preview
-        .plan()
-        .files
-        .iter()
-        .filter(|file| writes(file.action))
-        .count()
 }
 
 /// Where the conversation goes: `Some(true)` back to before the message,
@@ -138,127 +140,128 @@ fn title(shown: &Shown) -> String {
         Some(false) => "Rewind files and conversation?".to_owned(),
         None => format!(
             "Put back {} of {}?",
-            written(&shown.preview),
-            counted(shown.preview.plan().files.len(), "file")
+            shown.written,
+            counted(shown.written + shown.kept, "file")
         ),
     }
 }
 
-/// Everything under the title, its buttons last.
-fn body(shown: &Rc<Shown>, window: &Window, cx: &App) -> AnyElement {
-    let plan = shown.preview.plan();
-    let written = written(&shown.preview);
-    let goes_back = goes_back(shown);
-    let what = what(shown, written, goes_back);
-    let moved = shown.asked.moved.then(|| {
-        div().id("rewind-moved").test_support().child(
-            Alert::info(
-                "rewind-moved-alert",
-                "The conversation moved on since you asked, so this is the rewind as it stands now.",
+/// The preview scrolls between the title and the buttons.
+#[derive(IntoElement)]
+struct Preview(Rc<Shown>);
+
+impl RenderOnce for Preview {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shown = &self.0;
+        let plan = shown.preview.plan();
+        let goes_back = goes_back(shown);
+        let warning = (shown.written > 0 || goes_back.is_some())
+            .then(|| DialogDescription::new().child("This can't be undone."));
+        let moved = shown.asked.moved.then(|| {
+            div().id("rewind-moved").test_support().child(
+                Alert::info(
+                    "rewind-moved-alert",
+                    "The conversation moved on since you asked, so this is the rewind as it stands now.",
+                )
+                .small(),
             )
-            .small(),
-        )
-    });
-    let rows = plan
-        .files
-        .iter()
-        .enumerate()
-        .map(|(n, file)| file_row(n, file, &shown.cwd, cx));
-    let effects: Vec<String> = plan
-        .untracked
-        .iter()
-        .map(|effect| match effect.kind {
-            UntrackedEffectKind::Shell => format!("{} (shell commands)", effect.tool),
-            _ => effect.tool.clone(),
-        })
-        .collect();
-    let untracked = (!effects.is_empty()).then(|| {
-        note(
-            format!(
-                "The turns also ran what a rewind can't undo: {}.",
-                effects.join(", ")
-            ),
-            cx,
-        )
-    });
-    let uncaptured = (plan.uncaptured_turns > 0).then(|| {
-        note(
-            match plan.uncaptured_turns {
-                1 => "1 later turn took no checkpoint, so what it wrote stays.".to_owned(),
-                n => format!("{n} later turns took no checkpoint, so what they wrote stays."),
-            },
-            cx,
-        )
-    });
+        });
+        let effects: Vec<String> = plan
+            .untracked
+            .iter()
+            .map(|effect| match effect.kind {
+                UntrackedEffectKind::Shell => format!("{} (shell commands)", effect.tool),
+                _ => effect.tool.clone(),
+            })
+            .collect();
+        let untracked = (!effects.is_empty()).then(|| {
+            note(
+                format!(
+                    "The turns also ran what a rewind can't undo: {}.",
+                    effects.join(", ")
+                ),
+                cx,
+            )
+        });
+        let uncaptured = (plan.uncaptured_turns > 0).then(|| {
+            note(
+                match plan.uncaptured_turns {
+                    1 => "1 later turn took no checkpoint, so what it wrote stays.".to_owned(),
+                    n => format!("{n} later turns took no checkpoint, so what they wrote stays."),
+                },
+                cx,
+            )
+        });
+        let page = v_flex()
+            .id("rewind-dialog")
+            .test_support()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&shown.scroll)
+            .pr(Scrollbar::width())
+            .gap_4()
+            .children(moved)
+            .child(
+                v_flex()
+                    .child(DialogDescription::new().child(what(shown, goes_back)))
+                    .children(warning),
+            )
+            .children(shown.groups.iter().map(|group| group.render(cx)))
+            .children(untracked)
+            .children(uncaptured);
+        let bar = Scrollbar::vertical(&shown.scroll)
+            .viewport_from_layout()
+            .mode(ScrollbarMode::Always);
+        v_flex()
+            .relative()
+            .min_h_0()
+            .child(page)
+            .child(div().absolute().inset_0().child(bar))
+    }
+}
+
+fn footer(shown: &Rc<Shown>, window: &Window, cx: &App) -> DialogFooter {
     let cancel = Button::new("rewind-cancel")
         .outline()
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx));
-    let confirm = confirm(shown, written, goes_back);
-    v_flex()
-        .id("rewind-dialog")
-        .test_support()
-        .gap_3()
-        .children(moved)
-        .child(DialogDescription::new().child(what))
-        .child(
-            v_flex()
-                .gap(space::PART)
-                .max_h_64()
-                .overflow_y_scrollbar()
-                .children(rows),
-        )
-        .children(untracked)
-        .children(uncaptured)
-        .child(
-            DialogFooter::new()
-                .child(opened_on(cancel, &shown.cancel, window, cx))
-                .child(confirm),
-        )
-        .into_any_element()
+    DialogFooter::new()
+        .child(opened_on(cancel, &shown.cancel, window, cx))
+        .child(confirm(shown, goes_back(shown)))
 }
 
-/// What the rewind does, over the file list, warning where it writes any.
-fn what(shown: &Shown, written: usize, goes_back: Option<bool>) -> String {
-    let does = match goes_back {
-        Some(true) => format!(
-            "Reverts {} and continues before “{}”.",
-            counted(written, "file"),
-            snippet(shown.asked.prompt.text())
-        ),
+/// What the rewind does, above the file list.
+fn what(shown: &Shown, goes_back: Option<bool>) -> String {
+    match goes_back {
+        Some(true) => "The conversation continues from before this message.".to_owned(),
         Some(false) => format!(
             "No checkpoint on that turn. Reverts {} from later turns.",
-            counted(written, "file")
+            counted(shown.written, "file")
         ),
-        None if written == 0 => {
+        None if shown.kept == 0 => {
             "Some files can't go back, so the conversation stays here.".to_owned()
         }
         None => format!(
-            "Some files can't go back, so the conversation stays here. Puts back {}.",
-            counted(written, "file")
+            "The conversation stays where it is, because {} can't go back.",
+            counted(shown.kept, "file")
         ),
-    };
-    if written == 0 {
-        does
-    } else {
-        format!("{does} This can't be undone.")
     }
 }
 
 /// The red button that rewinds: it says how many files go back when not
 /// all do.
-fn confirm(shown: &Rc<Shown>, written: usize, goes_back: Option<bool>) -> Button {
+fn confirm(shown: &Rc<Shown>, goes_back: Option<bool>) -> Button {
     let shown = Rc::clone(shown);
     let label = match goes_back {
         Some(_) => "Rewind".to_owned(),
-        None => format!("Put back {}", counted(written, "file")),
+        None => format!("Put back {}", counted(shown.written, "file")),
     };
     Button::new("rewind-confirm")
         .danger()
         .icon(Lucide::Undo2)
         .label(label)
         // Nothing to do: no file goes back, and the conversation stays.
-        .disabled(goes_back.is_none() && written == 0)
+        .disabled(goes_back.is_none() && shown.written == 0)
         .on_click(move |_, window, cx| {
             window.close_dialog(cx);
             let (preview, asked) = (shown.preview.clone(), shown.asked.clone());
@@ -268,45 +271,114 @@ fn confirm(shown: &Rc<Shown>, written: usize, goes_back: Option<bool>) -> Button
         })
 }
 
-/// File `n`'s row: what the rewind does to it, its path from `cwd`, and
-/// why when kept unexpectedly.
-fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
-    let (tag, why) = match file.action {
-        RewindAction::Conflict => (Tag::warning(), Some("changed since")),
-        RewindAction::Unsupported => (Tag::warning(), Some("not captured")),
-        _ => (Tag::secondary(), None),
-    };
-    let label = match file.action {
-        RewindAction::Restore => "Restore",
-        RewindAction::Recreate => "Recreate",
-        RewindAction::Delete => "Delete",
-        RewindAction::Unchanged => "Unchanged",
-        _ => "Keep",
-    };
-    let path = file.path.strip_prefix(cwd).unwrap_or(&file.path);
-    h_flex()
-        .id(SharedString::from(format!("rewind-file-{n}")))
-        .test_support()
-        .gap(space::SIBLING)
-        .text_sm()
-        .child(tag.pill(cx.theme()).flex_none().child(label))
-        .child(
+struct Group {
+    action: RewindAction,
+    files: Vec<(usize, SharedString)>,
+    expanded: Rc<Cell<bool>>,
+}
+
+/// Put deletions and files that cannot go back above the routine changes.
+fn groups(preview: &RewindPreview, cwd: &Path) -> Vec<Group> {
+    use RewindAction::{Conflict, Delete, Recreate, Restore, Unchanged, Unknown, Unsupported};
+    let mut files = HashMap::<_, Vec<_>>::new();
+    for (n, file) in preview.plan().files.iter().enumerate() {
+        let action = match file.action {
+            Unchanged => continue,
+            action @ (Restore | Recreate | Delete | Conflict | Unsupported) => action,
+            _ => Unknown,
+        };
+        let path = file.path.strip_prefix(cwd).unwrap_or(&file.path);
+        files
+            .entry(action)
+            .or_default()
+            .push((n, path.display().to_string().into()));
+    }
+    [Delete, Conflict, Unsupported, Unknown, Restore, Recreate]
+        .into_iter()
+        .filter_map(|action| {
+            Some(Group {
+                action,
+                files: files.remove(&action)?,
+                expanded: Rc::default(),
+            })
+        })
+        .collect()
+}
+
+impl Group {
+    fn heading(&self) -> String {
+        let n = self.files.len();
+        let stay = || {
+            if n == 1 {
+                "1 file stays".to_owned()
+            } else {
+                format!("{n} files stay")
+            }
+        };
+        match self.action {
+            RewindAction::Delete => format!("{} will be deleted", counted(n, "new file")),
+            RewindAction::Restore => format!("{} will be reverted", counted(n, "file")),
+            RewindAction::Recreate => format!("{} will be restored", counted(n, "deleted file")),
+            RewindAction::Conflict => format!("{}: changed since", stay()),
+            RewindAction::Unsupported => format!("{}: no earlier copy", stay()),
+            _ => stay(),
+        }
+    }
+
+    fn render(&self, cx: &App) -> impl IntoElement {
+        // Three paths leave room for the next group even with a long list.
+        const PREVIEW: usize = 3;
+        let theme = cx.theme();
+        let (icon, color) = match self.action {
+            RewindAction::Delete => (Lucide::Trash, theme.danger),
+            RewindAction::Restore | RewindAction::Recreate => (Lucide::Undo2, theme.foreground),
+            _ => (Lucide::TriangleAlert, theme.warning),
+        };
+        let n = self.files.len();
+        let shown = if self.expanded.get() {
+            n
+        } else {
+            n.min(PREVIEW)
+        };
+        let rows = self.files[..shown].iter().map(|(index, path)| {
             div()
+                .id(SharedString::from(format!("rewind-file-{index}")))
+                .test_support()
                 .min_w_0()
                 .truncate()
-                // Keep the file's name.
                 .text_ellipsis_start()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(path.display().to_string()),
-        )
-        .children(why.map(|why| {
-            div()
-                .flex_none()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(why)
-        }))
-        .into_any_element()
+                .text_color(theme.muted_foreground)
+                .font_family(theme.mono_font_family.clone())
+                .child(path.clone())
+        });
+        let more = (shown < n).then(|| {
+            let expanded = Rc::clone(&self.expanded);
+            Button::new(SharedString::from(format!("rewind-all-{:?}", self.action)))
+                .link()
+                .with_size(crate::design::INLINE)
+                .label(format!("Show all {n}"))
+                .on_click(move |_, window, _| {
+                    expanded.set(true);
+                    window.refresh();
+                })
+        });
+        h_flex()
+            .items_start()
+            .flex_none()
+            .gap(space::SIBLING)
+            .child(Icon::new(icon).mt_1().text_color(color).flex_none())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space::PART)
+                    .text_sm()
+                    .child(self.heading())
+                    .children(rows)
+                    .children(more.map(|button| h_flex().child(button))),
+            )
+    }
 }
 
 fn note(text: String, cx: &App) -> AnyElement {

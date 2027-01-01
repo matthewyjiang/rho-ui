@@ -880,8 +880,7 @@ impl SessionView {
                 this.end_preview(window, cx);
                 match preview {
                     Ok(preview) => {
-                        let cwd = this.cwd.path.clone();
-                        rewind_dialog::open(preview, asked, cwd, view, window, cx);
+                        rewind_dialog::open(preview, asked, &this.cwd.path, view, window, cx);
                     }
                     Err(error) => this.error = Some(format!("Couldn't plan the rewind: {error}")),
                 }
