@@ -1625,6 +1625,27 @@ fn shots(ui: &mut Harness, step: &str) {
     }
 }
 
+/// Clicks at `at` as the second click of a double-click.
+fn second_click(ui: &mut Harness, at: gpui_kit::Point<Pixels>) {
+    use gpui_kit::InputEvent as _;
+    ui.act(|window, cx| {
+        let down = gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        let up = gpui_kit::MouseUpEvent {
+            button: gpui_kit::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        };
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+}
+
 fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
 }
@@ -10227,7 +10248,7 @@ fn a_message_stopped_before_its_turn_began_comes_back_without_an_error() {
     ui.wait_for_session("its turn", |session| session.state().is_busy());
     ui.type_in("typed since");
     ui.paste(pasted_png(64, 36, BLUE));
-    ui.click("composer-stop");
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the stop", |_, cx, app| {
         app.active_session()
             .is_some_and(|view| view.read(cx).session().state() == &RunState::Cancelled)
@@ -10734,7 +10755,8 @@ fn images_wait_for_a_daemon_that_steers_with_text_alone() {
         session.state() == &RunState::Running && !session.entries().is_empty()
     });
     ui.paste(pasted_png(160, 90, BLUE));
-    ui.send("look at this");
+    ui.type_in("look at this");
+    ui.click("composer-queue");
     ui.wait_until("the held message", |window, _, _| {
         is_visible(window, "unread-0")
     });

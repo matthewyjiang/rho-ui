@@ -1902,7 +1902,7 @@ fn the_private_chat_shows_only_your_waiting_messages() {
         assert!(window.try_find("unread-1").is_none());
     });
     show_details(&mut ui);
-    ui.wait_for_label("waits-for-0", "From Loader · Waiting for the agent");
+    ui.wait_for_label("waits-for-0", "From Loader · Sends after this step");
 }
 
 /// The bot asks before it starts work, in its chat: who asked, where it runs

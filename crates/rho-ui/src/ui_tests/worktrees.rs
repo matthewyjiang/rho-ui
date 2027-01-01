@@ -6,8 +6,6 @@ use rho_ui_core::{
     WorktreeLoss, WorktreeRefusal, WorktreeToDelete,
 };
 
-use gpui_kit::InputEvent as _;
-
 use super::*;
 use crate::worktrees::WhyKept;
 
@@ -187,26 +185,6 @@ fn said(items: &[(&str, &str)]) -> Vec<(String, String)> {
         .iter()
         .map(|(title, lost)| ((*title).to_owned(), (*lost).to_owned()))
         .collect()
-}
-
-/// Clicks at `at` as the second click of a double-click.
-fn second_click(ui: &mut Harness, at: gpui_kit::Point<Pixels>) {
-    ui.act(|window, cx| {
-        let down = gpui_kit::MouseDownEvent {
-            button: gpui_kit::MouseButton::Left,
-            position: at,
-            click_count: 2,
-            ..Default::default()
-        };
-        window.dispatch_event(down.to_platform_input(), cx);
-        let up = gpui_kit::MouseUpEvent {
-            button: gpui_kit::MouseButton::Left,
-            position: at,
-            click_count: 2,
-            ..Default::default()
-        };
-        window.dispatch_event(up.to_platform_input(), cx);
-    });
 }
 
 /// Waits until the pass under way is over.

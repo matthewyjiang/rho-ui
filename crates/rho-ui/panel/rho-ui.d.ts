@@ -268,7 +268,7 @@ export type Icon =
   | "git-pull-request-closed" | "git-pull-request-draft" | "github" | "globe" | "gpu" | "graduation-cap"
   | "hammer" | "hard-drive" | "hash" | "heart" | "heart-off" | "hexagon" | "hourglass" | "house" | "image" | "image-off"
   | "inbox" | "info" | "inspector" | "key-round" | "keyboard" | "laptop" | "layers" | "layout-dashboard"
-  | "layout-list" | "link" | "list-checks" | "list-filter" | "list-tree" | "loader" | "loader-circle" | "lock"
+  | "layout-list" | "link" | "list-checks" | "list-end" | "list-filter" | "list-tree" | "loader" | "loader-circle" | "lock"
   | "lock-open" | "log-in" | "mail" | "map" | "map-pin" | "maximize" | "memory-stick" | "menu"
   | "message-circle-question-mark" | "message-square" | "messages-square" | "mic" | "microchip" | "minimize"
   | "minus" | "monitor" | "moon" | "mouse-pointer-2" | "music" | "network" | "notebook-text" | "package"

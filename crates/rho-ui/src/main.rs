@@ -347,6 +347,7 @@ gpui_kit::assets::icon_assets!(
         CornerDownLeft,
         Clock,
         ListChecks,
+        ListEnd,
         Plug,
         Workflow,
         Cog,

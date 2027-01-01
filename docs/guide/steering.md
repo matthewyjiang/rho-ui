@@ -10,10 +10,10 @@ If you stop the turn, the steers the agent hasn't read go back in the composer. 
 
 ## After the turn
 
-To have a message run once the turn ends, send it with <kbd>Alt</kbd>+<kbd>Enter</kbd> or the clock button. Where the [agent](./runtimes) can't take a message mid-turn, as Antigravity before Rho 3.42, every message waits for that.
+To have a message run once the turn ends, send it with <kbd>Alt</kbd>+<kbd>Enter</kbd>. You can also hold <kbd>Alt</kbd> while clicking Send, or tap **Send when done** on a phone. Where the [agent](./runtimes) can't take a message mid-turn, as Antigravity before Rho 3.42, every message waits for that.
 
 Rho keeps these messages with the session, so they run in order with Rho UI closed, and survive a restart of Rho. Every app that shows the session can edit or remove them, but one another session sent can only be removed. Editing one takes it out of the queue: send it again and it goes last. Slash commands can't wait.
 
 If you stop the turn or it fails, waiting messages don't run by themselves. After you stop it, the first goes in the composer if that is empty and no steer went back there. The rest run after the next message you send.
 
-A Rho [too old](./versions) for this has no clock button. One message waits in Rho UI, which must stay open to send it.
+A Rho [too old](./versions) for this doesn't offer this choice. One message waits in Rho UI, which must stay open to send it.

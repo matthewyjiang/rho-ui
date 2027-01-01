@@ -245,7 +245,6 @@ impl Transcript {
                     } else {
                         theme.muted_foreground
                     })
-                    .child(Icon::new(Lucide::Clock).xsmall().flex_shrink_0())
                     .child(div().min_w_0().child(first.why.clone()));
                 v_flex()
                     .w_full()

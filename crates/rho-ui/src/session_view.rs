@@ -4556,6 +4556,18 @@ impl SessionView {
         )
     }
 
+    fn draft_delivery(&self, cx: &App) -> Option<During> {
+        if !self.turn_runs() {
+            return None;
+        }
+        let prompt = self.composer.read(cx).sendable(cx)?;
+        Some(if self.can_steer(&prompt) {
+            During::Steer
+        } else {
+            During::Wait
+        })
+    }
+
     fn render_message_bar(
         &self,
         shape: Shape,
@@ -4575,12 +4587,15 @@ impl SessionView {
             },
             stop,
         )
-        .on_queue(self.offers_queue().then(|| {
-            let view = cx.entity().downgrade();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| this.send_after_turn(window, cx));
-            }
-        }))
+        .during_turn(
+            self.draft_delivery(cx),
+            self.offers_queue().then(|| {
+                let view = cx.entity().downgrade();
+                move |window: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.send_after_turn(window, cx));
+                }
+            }),
+        )
         .when(self.shows_request(cx), Composer::under_request)
         .trailing(SessionSettings::render_panel_button(
             &self.settings,
@@ -5320,9 +5335,12 @@ impl Render for SessionView {
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
             .capture_key_up(cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)))
             // macOS tells of no key let go while Cmd is held.
-            .on_modifiers_changed(
-                cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)),
-            )
+            .on_modifiers_changed(cx.listener(|this, _, window, cx| {
+                this.offer_all_selected(window, cx);
+                if this.offers_queue() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
