@@ -130,7 +130,7 @@ impl RenderOnce for OnReach {
         let shown = self.newest || focused || self.tapped.get();
         let opacity = self
             .arrival
-            .filter(|_| !focused && !self.tapped.get())
+            .filter(|_| self.newest && !focused && !self.tapped.get())
             .map_or(1., |at| {
                 use gpui_kit::component::ActiveTheme as _;
                 at.reveal_after(cx.theme().motion_tokens().duration_normal * 2, window, cx)
@@ -143,7 +143,7 @@ impl RenderOnce for OnReach {
             .track_focus(&focus)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .opacity(if shown { opacity } else { 0. })
-            .group_hover(self.group, move |style| style.opacity(opacity))
+            .group_hover(self.group, |style| style.opacity(1.))
             .child(self.buttons)
             // Over the hidden buttons, so it has a finger's tap before them.
             .when(!shown, |this| {
