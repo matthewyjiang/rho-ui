@@ -1820,7 +1820,7 @@ impl Transcript {
         }
         let hidden = self.is_hidden(row, entries);
         let has_ending = ending.is_some();
-        let gap_below = ends_row && !hidden && self.keeps_gap_below(row, entries);
+        let gap_below = ends_row && !hidden && self.keeps_gap_below(row, entries) && !self.leads_steps(turn, row);
         let folds = self.folds(row, entries);
         let shows = match folds {
             Some(turn) if self.clock.is_finished(turn) => self.worked[turn].disclosure(),

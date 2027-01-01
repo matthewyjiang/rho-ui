@@ -239,6 +239,15 @@ impl Transcript {
         (self.has_summary(row) && !summed).then(|| self.steps[row])
     }
 
+    /// The turn line sits directly above its steps, like the running summary.
+    pub(super) fn leads_steps(&self, turn: Option<usize>, row: usize) -> bool {
+        turn.is_some_and(|turn| self.is_unfolded(turn)
+            && self.timeline.turns()[turn] == row
+            && matches!(self.timeline.rows().get(row + 1), Some(Row::Work(_)))
+            && self.step_fold(row + 1).is_none()
+            && self.worked[turn].is_said())
+    }
+
     /// Whether `turn` has a line that opens its working, or why it failed.
     pub(super) fn has_line(&self, turn: usize, entries: &[Entry]) -> bool {
         !self.is_plain_chat()
@@ -399,7 +408,7 @@ impl Transcript {
             ))
         });
         div()
-            .when(!is_open || !has_working, Styled::pt_3)
+            .pt_3()
             .child(div().flex().child(line))
             .children(whole)
             .into_any_element()
