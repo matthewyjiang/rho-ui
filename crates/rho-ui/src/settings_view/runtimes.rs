@@ -4,7 +4,6 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     setting::{SettingField, SettingItem},
-    tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
@@ -18,7 +17,7 @@ use super::{
     CONTROL_REMS,
 };
 use crate::{
-    agent_sign_in, experimental,
+    agent_sign_in,
     machines::MachineId,
     onboarding::{
         machine::{Agent, KnownSignIn, Presence},
@@ -29,13 +28,14 @@ use crate::{
 };
 
 const INTRO: &str = "A runtime is the agent that does the work in a session.";
-const RHO: &str = "Our own agent, and the best place to start.";
-const FEATURES: [&str; 3] = [
-    "Works with models from any provider, and you can switch anytime",
+const RHO: &str = "Our own agent, built in Rust and the best place to start.";
+const FEATURES: [&str; 4] = [
+    "Codemode runs many tools in one script and sends less to the model",
+    "Low memory footprint, with nothing else to install",
+    "Use models from any provider and switch anytime in a session",
     "Everything in Rho works: rewind, fork, hooks, context and compaction",
-    "Nothing else to install",
 ];
-const OTHERS: &str = "Useful if you have a plan that only works in their app. They use that app and your account, so some Rho features aren't available.";
+const OTHERS: &str = "Useful if you have a plan tied to their app and account. They still get most of Rho's tools, though some Rho features aren't available.";
 const LINK: &str = "Looking for Claude Code or Antigravity? Open Runtimes";
 
 pub(super) struct Runtimes {
@@ -100,7 +100,6 @@ impl SettingsView {
             .read(cx)
             .runtime_agents(&machine, cx);
         let mut agents = agents.unwrap_or_default();
-        agents.retain(|agent| experimental::offers(agent.runtime, cx));
         agents.sort_by_key(|agent| match agent.runtime {
             Runtime::Rho | Runtime::ClaudeCode => 0,
             Runtime::Antigravity => 1,
@@ -174,19 +173,13 @@ impl SettingsView {
                 None => ("Installed", Mark::Off, signs_in.then_some("Configure…")),
             },
         };
-        let preview = agent.preview;
         let view = cx.weak_entity();
         SettingItem::render(move |options, window, cx| {
             let view = view.clone();
             let id = runtime_id(runtime);
-            let name = h_flex()
-                .flex_wrap()
-                .gap(space::SIBLING)
-                .child(runtime.name())
-                .children(preview.then(|| Tag::secondary().small().child("Preview")));
             let label = v_flex()
                 .min_w_0()
-                .child(name)
+                .child(runtime.name())
                 .child(div().text_color(cx.theme().muted_foreground).child(company));
             let state = status_mark(
                 format!("runtime-status-{id}").into(),
@@ -234,12 +227,7 @@ impl SettingsView {
                     .children(button),
             }
         })
-        .keywords(
-            [runtime.name(), company, status]
-                .into_iter()
-                .chain(action)
-                .chain(preview.then_some("Preview")),
-        )
+        .keywords([runtime.name(), company, status].into_iter().chain(action))
     }
 
     fn runtime_detail(&self, machine: &MachineId, agent: &Agent, cx: &App) -> Destination {
