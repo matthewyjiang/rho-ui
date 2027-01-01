@@ -318,6 +318,7 @@ fn lane_header(part: Part, count: usize, cx: &App) -> impl IntoElement {
         .aria_label(label.clone())
         .gap(space::PART);
     header_type(header, cx)
+        .pb_1()
         .when(part == Part::NeedsYou, |header| {
             let (icon, color) = sidebar::status_icon(Status::NeedsYou(None), cx.theme());
             header.text_color(color).child(Icon::new(icon).xsmall())

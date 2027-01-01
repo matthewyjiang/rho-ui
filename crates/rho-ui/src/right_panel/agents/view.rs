@@ -7,7 +7,7 @@ mod keys;
 mod search;
 
 use self::keys::RowId;
-use super::parts::{ask_row, header_type, part, part_header, part_rows, row};
+use super::parts::{ask_row, header_type, part_header, part_rows, row};
 use super::{Agent, OpenWork, Part, Stage};
 use crate::right_panel::{message, Family, Surface};
 use rho_ui_core::PullRequestId;
@@ -21,7 +21,7 @@ use crate::{
     pr_mark::state_icon,
     pull_requests::PullRequests,
     row_keys::{self, RowCursor},
-    session_list::{AskLine, Progress, Rollup, Row, Says, SessionList, Stream},
+    session_list::{AskLine, LeadTree, Progress, Rollup, Row, Says, SessionList, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
 };
@@ -191,6 +191,11 @@ impl AgentsSurface {
         }
         list.agent_counts(&self.session)
             .is_some_and(|counts| counts.waiting > 0)
+            || (self.kind == Family::Bot
+                && list.leads_started_by(&self.session).any(|lead| {
+                    list.lead_tree(&lead.id)
+                        .is_some_and(|tree| !tree.waiting.is_empty())
+                }))
     }
 
     /// The session's kind is decided as `kind`, after this tab opened
@@ -258,7 +263,7 @@ impl AgentsSurface {
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
     /// is doing, as a child's row in the sidebar says them. It opens the
     /// agent.
-    fn render_agent(&self, agent: &Agent, cx: &Context<'_, Self>) -> Item {
+    fn render_agent(&self, agent: &Agent, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
         let marks = logos::runtime_mark(&row_id, agent.runtime, Size::XSmall, cx)
@@ -267,9 +272,25 @@ impl AgentsSurface {
             .collect();
         let state = self.agent_state(agent, agent.rollup, &row_id, cx);
         let id = agent.id.clone();
-        let row = row(&row_id, ends, agent.title.clone(), marks, state, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
-        Item::row(RowId::Session(agent.id.clone()), agent.title.clone(), row)
+        row(&row_id, ends, agent.title.clone(), marks, state, cx)
+            .w_full()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+            .into_any_element()
+    }
+
+    /// A broad search can uncover every finished child. Reserve each row's
+    /// place for scrolling and the keyboard, but build only nearby controls.
+    fn agent_item(&self, agent: Agent, cx: &Context<'_, Self>) -> Item {
+        let id = RowId::Session(agent.id.clone());
+        let title = agent.title.clone();
+        if !self.kind.controls() {
+            return Item::row(id, title, self.render_agent(&agent, cx));
+        }
+        let render = cx.processor(move |this, (), _, cx| this.render_agent(&agent, cx));
+        let row = crate::decoded::near(move |window, cx| render((), window, cx))
+            .w_full()
+            .h(crate::design::LIST_ROW);
+        Item::row(id, title, row)
     }
 }
 
@@ -281,8 +302,7 @@ impl AgentsSurface {
         let list = self.sidebar.read(cx).list();
         let open = OpenWork::of(list, prs);
         let mut rows = Rows::default();
-        let tree = self.tree(list);
-        if let Some(tree) = &tree {
+        let questions = |tree: &LeadTree, target: &mut Vec<Item>| {
             let asks = tree.asks.iter().filter(|line| {
                 let row = list.row_at(line.row);
                 (!self.filters.active()
@@ -291,8 +311,11 @@ impl AgentsSurface {
                     && (self.contains(&row.display_title())
                         || self.contains(&sidebar::question(list, row, &row.asks[line.ask])))
             });
-            rows.needs_you
-                .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
+            target.extend(asks.map(|&line| Self::render_ask(list, line, cx)));
+        };
+        let tree = self.tree(list);
+        if let Some(tree) = &tree {
+            questions(tree, &mut rows.needs_you);
             for stream in tree.active.iter().chain(&tree.done) {
                 let head = list.row_at(stream.row);
                 let items = self.stream_rows(list, stream, prs, &open, cx);
@@ -315,8 +338,9 @@ impl AgentsSurface {
             if let Some(agent) = Agent::of(list, row, prs, &open).filter(|agent| {
                 self.filters.matches(agent, prs) && self.matches(row, agent.rollup, cx)
             }) {
-                let item = self.render_agent(&agent, cx);
-                match agent.stage() {
+                let stage = agent.stage();
+                let item = self.agent_item(agent, cx);
+                match stage {
                     Stage::InProgress | Stage::Finished if row.is_channels() => {
                         rows.channels.push(item);
                     }
@@ -329,6 +353,7 @@ impl AgentsSurface {
                 let mut items = Vec::new();
                 if self.kind == Family::Bot {
                     if let Some(tree) = list.lead_tree(&lead.id) {
+                        questions(&tree, &mut rows.needs_you);
                         for stream in tree.active.iter().chain(&tree.done) {
                             items.extend(self.stream_rows(list, stream, prs, &open, cx));
                         }
@@ -350,10 +375,7 @@ impl AgentsSurface {
         rows
     }
 
-    fn tree<'a>(
-        &self,
-        list: &'a SessionList,
-    ) -> Option<std::borrow::Cow<'a, crate::session_list::LeadTree>> {
+    fn tree<'a>(&self, list: &'a SessionList) -> Option<std::borrow::Cow<'a, LeadTree>> {
         (self.kind == Family::Lead)
             .then(|| list.lead_tree(&self.session))
             .flatten()
@@ -565,30 +587,36 @@ impl AgentsSurface {
         let parts = parts.into_iter().map(|(shown, items)| {
             let rows = items.into_iter().map(|item| self.draw(item, cx)).collect();
             let id = shown.id();
-            if let Some(header) = fold.take_if(|_| shown == Part::Finished) {
+            let (header, rows) = if let Some(header) = fold.take_if(|_| shown == Part::Finished) {
                 let rows = part_rows(id, self.finished, |_, _| rows);
                 // For the arrows to scroll to a row as soon as it shows.
                 let rows = rows.when(self.cursor.has_keyboard(), Folding::at_once);
-                part(self.draw(header, cx), rows)
+                (self.draw(header, cx), rows)
             } else {
                 let header = part_header(id, shown.label(), cx);
-                part(
+                (
                     header,
                     part_rows(id, Disclosure::Open, |_, _| rows).at_once(),
                 )
-            }
+            };
+            let heading = div()
+                .when(self.kind.controls(), |slot| slot.line_height(rems(1.)))
+                .child(header);
+            v_flex()
+                .when(!self.kind.controls(), Styled::gap_1p5)
+                .child(heading)
+                .child(rows)
         });
         let list = v_flex()
             .id("agents")
             .test_support()
             .gap_4()
-            .pb_3()
-            // The heading’s line leaves 6 px above the ink at 100%.
+            .py_3()
             .map(|list| {
                 if self.kind.controls() {
-                    list.px_3().pt_0p5()
+                    list.px_3()
                 } else {
-                    list.px_4().pt_3()
+                    list.px_4()
                 }
             })
             .children(parts);

@@ -79,7 +79,12 @@ impl AgentsSurface {
         if search.input.read(cx).value().is_empty() {
             return false;
         }
-        search.input.update(cx, |input, cx| input.clean(window, cx));
+        // From the results, return focus to the field so the list doesn't
+        // reveal its first row over the position we just restored.
+        search.input.update(cx, |input, cx| {
+            input.clean(window, cx);
+            input.focus(window, cx);
+        });
         true
     }
 

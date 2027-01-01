@@ -9,7 +9,7 @@ title: Child sessions and subagents
 
 A top session lists its whole family, a child its own children. **Background work** lists processes, workflow runs and ended subagents Rho no longer lists.
 
-Leads and bots have an **Agents** tab from the start. If you close it, use **+** in the panel to reopen it. On a phone, use **Show panel** first. A bot's panel opens on **Memory**.
+Leads and bots have an **Agents** tab from the start. A bot’s panel opens on **Memory**. Closing **Agents** keeps it closed even when new work starts.
 
 Both can [filter agents or group them by stage](./workstreams). A lead includes its orchestrators' workers. A bot includes the trees of leads it started. Channels appear in the list, not on the board. Search matches titles and row details, even under **Finished**. Clearing it restores your place.
 

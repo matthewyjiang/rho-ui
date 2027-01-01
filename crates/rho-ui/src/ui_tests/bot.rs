@@ -2244,6 +2244,14 @@ fn a_bot_has_agents_beside_memory() {
     scale_window(&mut ui, 100, (390., 844.));
     ui.toggle_pane("toggle-right-panel");
     ui.wait_for_label("agents-channels", "Channels");
+    ui.fake()
+        .start_session("lexer", "tokens", "Check tokens", Started::Working);
+    ui.fake()
+        .start_session("tokens", "deep", "Token boundaries", Started::Working);
+    ui.fake()
+        .pose("deep", Pose::Question("Include whitespace?"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-ask-local-deep-0-question", "Include whitespace?");
     ui.shot("phone");
 }
 

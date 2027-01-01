@@ -15,10 +15,9 @@ use crate::design::{self, space};
 use crate::fold::Folding;
 use crate::work::Disclosure;
 
-/// `header` in a part header's type: small, bold and muted, over a gap.
+/// `header` in a part header's type: small, bold and muted.
 pub(super) fn header_type<E: Styled>(header: E, cx: &App) -> E {
     header
-        .pb_1()
         .text_xs()
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
@@ -156,16 +155,7 @@ pub(super) fn part_rows(
         shows,
         |window, cx| {
             let rows = rows(window, cx);
-            v_flex()
-                .pt_0p5()
-                .gap_0p5()
-                .children(rows)
-                .into_any_element()
+            v_flex().gap_0p5().children(rows).into_any_element()
         },
     )
-}
-
-/// A part of the surface: `header` over `rows`.
-pub(super) fn part(header: AnyElement, rows: Folding) -> AnyElement {
-    v_flex().child(header).child(rows).into_any_element()
 }
