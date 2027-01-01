@@ -1902,8 +1902,15 @@ fn the_private_chat_shows_only_your_waiting_messages() {
     let (mut ui, id) = open_chat("bot-waiting");
     ui.send("stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.send("Wait for the build.");
-    ui.wait_for_session("it queued", |session| session.queue().messages.len() == 1);
+    ui.wait_for_answer();
+    ui.type_in("Wait for the build.");
+    ui.wait_for_label("composer-send", "Send");
+    shots(&mut ui, "draft");
+    ui.click("composer-send");
+    ui.wait_for_session(
+        "it steers",
+        |session| matches!(&session.queue().messages[..], [message] if message.steer),
+    );
     let origin = Origin::Session {
         id: "w1".into(),
         title: Some("Loader".to_owned()),

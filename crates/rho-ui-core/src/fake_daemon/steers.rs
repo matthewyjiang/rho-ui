@@ -20,8 +20,9 @@ enum Support {
     Attachments,
     Queue,
     Steers,
-    #[default]
     About,
+    #[default]
+    SendNow,
 }
 
 /// The steers the daemon received.
@@ -68,6 +69,7 @@ impl FakeSteers {
             (self.keeps_queue(), DaemonFeature::PromptQueue),
             (self.keeps_steers(), DaemonFeature::PromptSteers),
             (self.reads_about(), DaemonFeature::PromptAbout),
+            (self.support >= Support::SendNow, DaemonFeature::SendNow),
         ];
         (named.into_iter()).filter_map(|(names, feature)| names.then_some(feature))
     }

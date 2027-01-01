@@ -643,6 +643,11 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::PromptSteers)
     }
 
+    /// Whether a staged steer can move a running shell to the background.
+    pub fn supports_send_now(&self) -> bool {
+        self.features.contains(&DaemonFeature::SendNow)
+    }
+
     /// Whether private bot chats support replies and reactions.
     pub fn prompt_about(&self) -> bool {
         self.features.contains(&DaemonFeature::PromptAbout)

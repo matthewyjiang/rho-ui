@@ -8,6 +8,12 @@ Until the agent reads it, you can take it back, and Rho keeps it with the sessio
 
 If you stop the turn, the steers the agent hasn't read go back in the composer. If the turn completes first, they run as the next messages. If it fails, they wait for your next message, or with an older Rho go back in the composer.
 
+## Send now
+
+If a shell command is holding up your message, **Send now** moves the running command to [Background work](./background-work). It keeps its output and its original time limit. The agent gets the result when it finishes. Stopping the turn no longer stops that command.
+
+Other tools in the same step still have to finish. A script that started the command can keep running, and a question or approval still needs an answer. In a [bot’s private chat](./bots), Rho moves the command automatically when you send a message.
+
 ## After the turn
 
 To have a message run once the turn ends, send it with <kbd>Alt</kbd>+<kbd>Enter</kbd>. You can also hold <kbd>Alt</kbd> while clicking Send, or tap **Send when done** on a phone. Where the [agent](./runtimes) can't take a message mid-turn, as Antigravity before Rho 3.42, every message waits for that.

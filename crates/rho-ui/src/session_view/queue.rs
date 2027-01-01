@@ -34,9 +34,16 @@ impl SessionView {
         self.settings.read(cx).changing() && !(self.turn_runs() && self.queues(cx))
     }
 
+    pub(super) fn instant_chat(&self) -> bool {
+        self.daemon.info().supports_send_now()
+            && self
+                .bot_session()
+                .is_some_and(|bot| bot.seat == super::Seat::Private)
+    }
+
     /// Whether the composer offers to send its message after this turn.
     pub(super) fn offers_queue(&self) -> bool {
-        self.turn_runs() && self.holds() && self.daemon.info().keeps_queue()
+        self.turn_runs() && self.holds() && self.daemon.info().keeps_queue() && !self.instant_chat()
     }
 
     /// For a daemon that keeps no steers: those a completed turn never read go
@@ -181,6 +188,28 @@ impl SessionView {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn send_now(&self, turn: TurnId, cx: &mut Context<'_, Self>) {
+        let daemon = self.daemon.clone();
+        let id = self.session.id().clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = daemon.send_now(&id, &turn).await {
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .session
+                        .queue()
+                        .messages
+                        .iter()
+                        .any(|m| m.turn == turn && m.can_send_now)
+                    {
+                        this.error = Some(error.to_string());
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn remove_queued(&self, turn: TurnId, cx: &mut Context<'_, Self>) {

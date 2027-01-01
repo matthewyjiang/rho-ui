@@ -18,18 +18,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    div, relative, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
 };
-use rho_ui_core::{Entry, Prompt};
+use rho_ui_core::{Entry, Prompt, TurnId};
 
 use super::{
     attachment_cell, attachment_row, message_style, message_text, small_text, Transcript,
     IMAGE_HEIGHT, REACH_LINE,
 };
 use crate::attachments::Preview;
-use crate::design::{space, Touch as _, CONTENT_WIDTH, FINGER, TOOL};
+use crate::design::{
+    space, touch_pad, touch_size, Touch as _, CHROME, CONTENT_WIDTH, FINGER, LIST_ROW,
+};
 use crate::motion::{Arrival, Departure};
 use crate::{wide_tables, window_fit::Room};
 
@@ -52,6 +54,7 @@ pub(crate) struct Unread {
     /// What it waits for.
     pub(crate) why: SharedString,
     pub(crate) failed: bool,
+    pub(crate) send_now: Option<TurnId>,
     /// The buttons beside it.
     pub(crate) take_backs: &'static [TakeBack],
 }
@@ -64,8 +67,12 @@ pub(crate) enum TakeBack {
     Remove,
 }
 
-/// Takes back the message that waits at an index.
-pub(crate) type TakeBackHandler = Rc<dyn Fn(usize, TakeBack, &mut Window, &mut App)>;
+pub(crate) enum WaitingAction {
+    TakeBack(usize, TakeBack),
+    SendNow(TurnId),
+}
+
+pub(crate) type WaitingHandler = Rc<dyn Fn(WaitingAction, &mut Window, &mut App)>;
 
 struct Drawn {
     departure: Option<Departure>,
@@ -260,7 +267,7 @@ impl Transcript {
         &self,
         item: usize,
         entries: &[Entry],
-        take_back: &TakeBackHandler,
+        act: &WaitingHandler,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -284,33 +291,62 @@ impl Transcript {
         }
         let waiting: Vec<_> = self.tail.waiting.iter().enumerate().collect();
         let groups = waiting.chunk_by(|(_, a), (_, b)| a.message.why == b.message.why);
+        // Keep the label by its bubble. A tap extends down, stopping before
+        // the next message's Edit and Remove targets.
+        let rem = window.rem_size();
+        let reach = touch_size(REACH_LINE, window) - REACH_LINE.to_pixels(rem);
+        let above = touch_pad(ONE_LINE.to_pixels(rem), window).unwrap_or_default();
         // The live line's room is above it already.
         column
             .pt(Rems(APART.0 - super::scroll::FOOT.0))
-            .gap(space::GROUP)
+            .gap(space::GROUP.to_pixels(rem).max(reach + above))
+            .pb(reach)
             .children(groups.map(|group| {
                 let first = &group[0].1.message;
                 let theme = cx.theme();
+                let send_now = group
+                    .iter()
+                    .find_map(|(_, drawn)| drawn.message.send_now.as_ref());
                 let line = h_flex()
                     .id(SharedString::from(format!("waits-for-{}", group[0].0)))
                     .test_support()
                     .aria_label(first.why.clone())
                     .justify_end()
-                    .gap(space::PART)
-                    .pt_0p5()
+                    .gap(space::GROUP)
+                    .items_center()
+                    .min_h(REACH_LINE)
+                    .mt(-space::PART)
                     .text_xs()
+                    .line_height(relative(1.25))
                     .text_color(if first.failed {
                         theme.danger
                     } else {
                         theme.muted_foreground
                     })
-                    .child(div().min_w_0().child(first.why.clone()));
+                    .child(div().min_w_0().child(first.why.clone()))
+                    .when_some(send_now, |line, turn| {
+                        let turn = turn.clone();
+                        let act = Rc::clone(act);
+                        line.child(
+                            Button::new(SharedString::from(format!("send-now-{}", group[0].0)))
+                                .text()
+                                .xsmall()
+                                .label("Send now")
+                                .h(REACH_LINE)
+                                .touch_row(window)
+                                .pb(reach)
+                                .mb(-reach)
+                                .on_click(move |_, window, cx| {
+                                    act(WaitingAction::SendNow(turn.clone()), window, cx);
+                                }),
+                        )
+                    });
                 v_flex()
                     .w_full()
                     .gap(space::PART)
                     .children(group.iter().map(|&(at, drawn)| {
                         let id = SharedString::from(format!("unread-{at}"));
-                        self.render_unread(id, drawn, Some((at, take_back)), window, cx)
+                        self.render_unread(id, drawn, Some((at, act)), window, cx)
                     }))
                     .child(line)
             }))
@@ -323,7 +359,7 @@ impl Transcript {
         &self,
         id: SharedString,
         drawn: &Drawn,
-        waits: Option<(usize, &TakeBackHandler)>,
+        waits: Option<(usize, &WaitingHandler)>,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -389,8 +425,7 @@ impl Transcript {
             .w_full()
             .justify_end()
             .items_end()
-            // On a phone the buttons' room is up to the bubble.
-            .when(Room::of(window) == Room::Sides, |row| row.gap(space::PART))
+            .gap(button_gap(window))
             .children(buttons)
             .children(bubble);
         Message::new()
@@ -405,11 +440,20 @@ impl Transcript {
     }
 }
 
+/// Grow the pair outwards on a phone, keeping its icons where they were.
+fn extra_reach(window: &Window) -> Pixels {
+    touch_size(LIST_ROW, window) - LIST_ROW.to_pixels(window.rem_size())
+}
+
+fn button_gap(window: &Window) -> Pixels {
+    (space::GROUP.to_pixels(window.rem_size()) - extra_reach(window)).max(Pixels::ZERO)
+}
+
 /// What takes back the message that waits at `at`.
 fn buttons(
     at: usize,
     hows: &'static [TakeBack],
-    take_back: &TakeBackHandler,
+    act: &WaitingHandler,
     window: &Window,
 ) -> AnyElement {
     let button = |&how: &TakeBack| {
@@ -417,16 +461,18 @@ fn buttons(
             TakeBack::Edit => ("edit", "Edit", Icon::new(Lucide::Pencil)),
             TakeBack::Remove => ("remove", "Remove", Icon::new(IconName::Close)),
         };
-        let take_back = Rc::clone(take_back);
+        let act = Rc::clone(act);
+        let extra = extra_reach(window);
         Button::new(SharedString::from(format!("{name}-unread-{at}")))
             .ghost()
-            .with_size(TOOL)
+            .with_size(CHROME)
             .icon(icon)
             .accessibility_label(label)
             .tooltip(label)
             .touch_area(window)
-            .flex_shrink_0()
-            .on_click(move |_, window, cx| take_back(at, how, window, cx))
+            .when(how == TakeBack::Edit, |button| button.pl(extra))
+            .when(how == TakeBack::Remove, |button| button.pr(extra))
+            .on_click(move |_, window, cx| act(WaitingAction::TakeBack(at, how), window, cx))
     };
     h_flex()
         .flex_shrink_0()
@@ -444,7 +490,7 @@ fn most_wide(window: &Window) -> Option<Pixels> {
     }
     let margin = Rems(1.).to_pixels(window.rem_size());
     let page = window.viewport_size().width;
-    let left = page - margin - FINGER * 2.;
+    let left = page - margin - touch_size(LIST_ROW, window) * 2. - button_gap(window);
     // Half a pixel over, as at 390 px, is not worth other line breaks.
     let over = (page - margin * 2.) * 0.8 - left;
     (over > FINGER / 44.).then_some(left)

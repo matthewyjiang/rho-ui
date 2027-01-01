@@ -35,6 +35,8 @@ pub struct QueuedMessage {
     /// Whether the turn under way is to read it, at its next model request
     /// ([`crate::During::Steer`]).
     pub steer: bool,
+    /// Whether a shell can move to the background for this message now.
+    pub can_send_now: bool,
     /// Whether the provider took it for the turn under way: it can no longer
     /// be taken out, and reaches the conversation shortly.
     pub delivered: bool,
@@ -67,6 +69,7 @@ impl MessageQueue {
             attachments: message.attachments,
             from: message.from.map(Origin::from_wire),
             steer: message.steer,
+            can_send_now: message.can_send_now,
             delivered: false,
         });
         Self {
