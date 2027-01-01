@@ -160,6 +160,13 @@ impl SettingsView {
             _ => None,
         };
         if let Some((detail, entry)) = detail {
+            if let Some(d) = entry
+                .definition
+                .as_ref()
+                .filter(|d| !d.description.is_empty())
+            {
+                groups.push(Section::new().item(message(d.description.clone().into())));
+            }
             if entry.install.is_some() {
                 groups.push(manage::actions(entry, &target, &detail.state));
             }

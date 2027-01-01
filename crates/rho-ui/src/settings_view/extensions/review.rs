@@ -156,7 +156,7 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
 
 use crate::confirm::Stakes;
 use rho_ui_core::{
-    ExtensionAction as Action, ExtensionReview, ExtensionsApplyParams,
+    ExtensionAction as Action, ExtensionOrigin, ExtensionReview, ExtensionsApplyParams,
     ExtensionsPrepareParams as Request,
 };
 
@@ -167,6 +167,7 @@ const OFF: &str = "Stays off until you turn it on.";
 pub(super) fn change(
     target: Target,
     request: Request,
+    origin: ExtensionOrigin,
     preview: ExtensionReview,
     window: &mut Window,
     cx: &mut App,
@@ -196,41 +197,39 @@ pub(super) fn change(
         window,
         cx,
         move |window, cx| {
+            let width = text_width("Applies to", rems(0.875), window);
             let mut body = v_flex()
                 .text_sm()
-                .gap(space::SIBLING)
+                .gap(space::GROUP)
                 .text_color(cx.theme().muted_foreground);
-            let width = text_width("Destination", rems(0.875), window);
             if removing {
-                if preview.install.script_changed {
-                    body = body.child(
-                        div()
-                            .text_color(cx.theme().warning)
-                            .child("This copy differs from its recorded source."),
-                    );
-                }
-                body = body.child("Removes this extension and revokes any approval.");
-            } else {
-                body = body.child(declaration(&preview, width, cx));
-                let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
-                if enabled && !preview.definition.runs.is_empty() {
-                    body = body.child(div().text_color(cx.theme().warning).child(WARNING));
-                }
-                body = body.child(div().text_color(cx.theme().foreground).child(if enabled {
-                    "Stays on with these permissions."
-                } else {
-                    OFF
-                }));
-            }
-            body = body.child(metadata(&preview, stakes, width, cx));
-            if removing {
-                let kept = preview.settings_path.as_ref().map_or_else(
-                    || "Settings are kept.".to_owned(),
-                    |path| format!("Settings are kept at {}.", path.display()),
+                let warning = preview.install.script_changed.then(|| {
+                    div()
+                        .text_color(cx.theme().warning)
+                        .child("This copy differs from its recorded source.")
+                });
+                body = body.child(
+                    v_flex()
+                        .gap(space::PART)
+                        .children(warning)
+                        .child("Removes this extension and revokes any approval.")
+                        .child(
+                            div()
+                                .text_color(cx.theme().foreground)
+                                .child("Settings are kept."),
+                        ),
                 );
-                body = body.child(div().text_color(cx.theme().foreground).child(kept));
+            } else {
+                body = body
+                    .child(declaration(&preview, width, cx))
+                    .child(metadata(&preview, width, cx));
             }
-            body
+            let scope = match origin {
+                ExtensionOrigin::Project => "Only this project",
+                ExtensionOrigin::User => "All projects",
+                _ => "Other",
+            };
+            body.child(fact("Applies to", scope.into(), width, cx))
         },
         move |window, cx| target.apply(change, id, window, cx),
     );
@@ -264,11 +263,21 @@ fn declaration(preview: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> 
     } else if !d.description.is_empty() {
         body = body.child(d.description.clone());
     }
-    body.child(Permission::new("Runs", &d.runs, before.map(|d| d.runs.as_slice())).row(width, cx))
+    body = body
+        .child(Permission::new("Runs", &d.runs, before.map(|d| d.runs.as_slice())).row(width, cx))
         .child(
             Permission::new("Writes to", &d.writes, before.map(|d| d.writes.as_slice()))
                 .row(width, cx),
-        )
+        );
+    let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
+    if enabled && !d.runs.is_empty() {
+        body = body.child(div().text_color(cx.theme().warning).child(WARNING));
+    }
+    body.child(div().text_color(cx.theme().foreground).child(if enabled {
+        "Stays on with these permissions."
+    } else {
+        OFF
+    }))
 }
 
 fn transition(previous: Option<&str>, now: &str) -> String {
@@ -277,58 +286,59 @@ fn transition(previous: Option<&str>, now: &str) -> String {
         .map_or_else(|| now.to_owned(), |old| format!("{old} → {now}"))
 }
 
-fn metadata(p: &ExtensionReview, stakes: Stakes, width: gpui_kit::Pixels, cx: &App) -> Div {
+fn fact(label: &'static str, value: String, width: gpui_kit::Pixels, cx: &App) -> Div {
+    Permission {
+        label,
+        value,
+        before: None,
+    }
+    .row(width, cx)
+}
+
+fn metadata(p: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> Div {
     let update = p.update.as_ref();
-    let row = |label, value: String| {
-        Permission {
-            label,
-            value,
-            before: None,
-        }
-        .row(width, cx)
-    };
     let mut body = v_flex().gap(space::PART);
-    if stakes != Stakes::Loss && !p.definition.version.is_empty() {
-        body = body.child(row(
-            "Version",
-            transition(
-                update.map(|u| u.previous.version.as_str()),
-                &p.definition.version,
-            ),
-        ));
-    }
-    if update.is_none() {
-        let scope = if p.id.starts_with("project/") {
-            "Only this project"
-        } else {
-            "All projects"
-        };
-        body = body.child(row("Applies to", scope.into()));
-    }
-    body = body.child(row("Source", p.install.source.clone()));
-    if let Some(path) = &p.install.path {
-        body = body.child(row("Path", path.clone()));
+    if !p.definition.version.is_empty() {
+        let version = transition(
+            update.map(|u| u.previous.version.as_str()),
+            &p.definition.version,
+        );
+        body = body.child(fact("Version", version, width, cx));
     }
     if let Some(commit) = &p.install.commit {
-        body = body.child(row(
-            "Commit",
-            transition(update.and_then(|u| u.previous_commit.as_deref()), commit),
-        ));
-    }
-    if let Some(url) = update
-        .and_then(|u| u.compare_url.as_ref())
-        .filter(|url| url.starts_with("https://github.com/"))
-    {
+        let short = |sha: &str| sha.chars().take(7).collect::<String>();
+        let before = update.and_then(|u| u.previous_commit.as_deref()).map(short);
+        let change = transition(before.as_deref(), &short(commit));
+        let mut value = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_x(space::PART)
+            .text_color(cx.theme().foreground)
+            .child(change);
+        if let Some(url) = update
+            .and_then(|u| u.compare_url.as_ref())
+            .filter(|url| url.starts_with("https://github.com/"))
+        {
+            value = value.child(
+                h_flex().gap(space::PART).child("·").child(
+                    gpui_kit::component::link::Link::new("extension-compare")
+                        .href(url.clone())
+                        .child("Compare"),
+                ),
+            );
+        }
         body = body.child(
-            gpui_kit::component::link::Link::new("extension-compare")
-                .href(url.clone())
-                .child("Compare"),
+            h_flex()
+                .items_start()
+                .gap(space::SIBLING)
+                .child(div().w(width).flex_shrink_0().child("Commit"))
+                .child(value),
         );
     }
-    let label = if stakes == Stakes::Loss || update.is_some() {
-        "File"
-    } else {
-        "Destination"
-    };
-    body.child(row(label, p.destination.display().to_string()))
+    body = body.child(fact("Source", p.install.source.clone(), width, cx));
+    if let Some(path) = &p.install.path {
+        body = body.child(fact("Path", path.clone(), width, cx));
+    }
+    body
 }

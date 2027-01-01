@@ -1,6 +1,6 @@
 //! Only an explicit request may read a source. Only its reviewed revision may be applied.
 use super::super::Detail;
-use super::{path_row, review, Answer, ExtensionEntry, ExtensionWrite, Section, Tab, Target};
+use super::{review, Answer, ExtensionEntry, ExtensionWrite, Section, Tab, Target};
 use crate::design::{space, TOOL};
 use gpui_kit::component::{
     button::Button, h_flex, setting::SettingItem, v_flex, ActiveTheme as _, Disableable as _,
@@ -11,7 +11,6 @@ use rho_ui_core::{
     ExtensionAction as Action, ExtensionsApplyParams as Apply, ExtensionsPrepareParams as Request,
     ExtensionsPrepareResponse as Response,
 };
-use std::path::PathBuf;
 
 pub(super) enum State {
     Idle,
@@ -20,13 +19,14 @@ pub(super) enum State {
         _task: Task<()>,
     },
     Current,
-    Edited(PathBuf),
+    Edited,
     Failed(SharedString),
 }
 
 pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) -> Section {
     let locked = target.busy || matches!(state, State::Preparing { .. });
     let id = entry.id.clone();
+    let origin = entry.origin;
     let target = target.clone();
     let group = Section::new().item(SettingItem::render(move |_, _, _| {
         let button = |key, label, action: Action| {
@@ -36,7 +36,7 @@ pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) ->
                 .with_size(TOOL)
                 .label(label)
                 .disabled(locked)
-                .on_click(move |_, window, cx| target.check(action.clone(), window, cx))
+                .on_click(move |_, window, cx| target.check(action.clone(), origin, window, cx))
         };
         h_flex()
             .flex_wrap()
@@ -56,22 +56,18 @@ pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) ->
         State::Idle => return group,
         State::Preparing { label, .. } => super::message((*label).into()),
         State::Current => super::message(format!("{} is up to date.", entry.display_name).into()),
-        State::Edited(path) => {
-            let path = path.clone();
-            SettingItem::render(move |_, _, cx| {
-                v_flex()
-                    .w_full()
-                    .gap(space::PART)
-                    .text_sm()
-                    .child(
-                        div()
-                            .text_color(cx.theme().warning)
-                            .child("Local edits prevent this update."),
-                    )
-                    .child("Move your copy out of the extensions folder, then add it again.")
-                    .child(path_row("edited", &path))
-            })
-        }
+        State::Edited => SettingItem::render(move |_, _, cx| {
+            v_flex()
+                .w_full()
+                .gap(space::PART)
+                .text_sm()
+                .child(
+                    div()
+                        .text_color(cx.theme().warning)
+                        .child("You edited this copy, so Rho won't replace it."),
+                )
+                .child("Move your copy out of the extensions folder, then add it again.")
+        }),
         State::Failed(error) => super::problem(error.clone(), "extension-check-error"),
     };
     group.item(note)
@@ -96,7 +92,13 @@ impl Target {
             })
     }
 
-    fn check(&self, action: Action, window: &mut Window, cx: &mut App) {
+    fn check(
+        &self,
+        action: Action,
+        origin: rho_ui_core::ExtensionOrigin,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let target = self.clone();
         let _ = self.view.update(cx, move |this, cx| {
             let Some(Detail::Extension(detail)) = &mut this.detail else {
@@ -123,11 +125,11 @@ impl Target {
                                         | (Action::Update { .. }, Some(_))
                                 ) =>
                         {
-                            review::change(target, request, *preview, window, cx);
+                            review::change(target, request, origin, *preview, window, cx);
                             State::Idle
                         }
                         Ok(Response::Unchanged { id }) if id == detail.id => State::Current,
-                        Ok(Response::Edited { id, path }) if id == detail.id => State::Edited(path),
+                        Ok(Response::Edited { id, .. }) if id == detail.id => State::Edited,
                         Err(error) => State::Failed(error.into()),
                         _ => State::Failed(
                             "Couldn't check for updates. Rho didn't return update details.".into(),

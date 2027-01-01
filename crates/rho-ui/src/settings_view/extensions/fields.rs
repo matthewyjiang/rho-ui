@@ -32,11 +32,6 @@ fn fact(label: &'static str, text: String) -> SettingItem {
 
 pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> {
     let mut groups = Vec::new();
-    if let Some(definition) = &entry.definition {
-        if !definition.description.is_empty() {
-            groups.push(Section::new().item(message(definition.description.clone().into())));
-        }
-    }
     if let Some(settings) = &entry.settings {
         let mut section = Section::named("Settings");
         if let Some(error) = &settings.error {

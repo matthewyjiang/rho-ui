@@ -1,11 +1,13 @@
 use super::{review, Target};
-use crate::design::{space, FIELD};
+use crate::design::{space, FIELD, TOOL};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    collapsible::Collapsible,
     dialog::{DialogEntrance, DialogFooter, DialogId},
+    h_flex,
     input::{Input, InputEvent, InputState},
     radio::{Radio, RadioGroup},
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
@@ -25,8 +27,9 @@ struct Add {
     git_ref: Entity<InputState>,
     project: Option<PathBuf>,
     origin: Origin,
+    options: bool,
     step: Step,
-    _edits: Subscription,
+    _edits: [Subscription; 3],
 }
 
 enum Step {
@@ -48,16 +51,19 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
         target,
         dialog: None,
         project,
+        _edits: [&source, &path, &git_ref].map(|field| {
+            cx.subscribe(field, |this: &mut Add, _, e, cx| {
+                if matches!(e, InputEvent::Change) && matches!(this.step, Step::Source(_)) {
+                    this.step = Step::Source(None);
+                    cx.notify();
+                }
+            })
+        }),
         path,
         git_ref,
         origin: Origin::User,
+        options: false,
         step: Step::Source(None),
-        _edits: cx.subscribe(&source, |this: &mut Add, _, e, cx| {
-            if matches!(e, InputEvent::Change) && matches!(this.step, Step::Source(_)) {
-                this.step = Step::Source(None);
-                cx.notify();
-            }
-        }),
         source: source.clone(),
     });
     let first = Cell::new(true);
@@ -75,7 +81,6 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
         dialog
             .entrance(DialogEntrance::Fade)
             .title(title)
-            .w(window.rem_size() * super::super::SOURCE_WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.step = Step::Closed);
             })
@@ -143,9 +148,10 @@ impl Add {
                     },
                     Ok(Response::Review { preview }) if preview.update.is_none() => {
                         let Some(id) = this.dialog else { return };
+                        let origin = this.origin;
                         window.defer(cx, move |window, cx| {
                             window.close_dialog_by_id(id, cx);
-                            review::change(target, request, *preview, window, cx);
+                            review::change(target, request, origin, *preview, window, cx);
                         });
                         Step::Closed
                     }
@@ -183,41 +189,72 @@ impl Add {
         if let Some(project) = &self.project {
             let view = cx.weak_entity();
             body = body.child(
-                v_flex()
-                    .gap(space::PART)
-                    .child("Applies to")
-                    .child(
-                        RadioGroup::vertical("extension-origin")
-                            .selected_index(Some(usize::from(self.origin == Origin::Project)))
-                            .disabled(busy)
-                            .child(Radio::new("extension-user").label("All projects"))
-                            .child(Radio::new("extension-project").label("Only this project"))
-                            .on_click(move |ix, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.origin = if *ix == 0 {
-                                        Origin::User
-                                    } else {
-                                        Origin::Project
-                                    };
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(project.display().to_string()),
-                    ),
+                v_flex().gap(space::PART).child("Applies to").child(
+                    RadioGroup::vertical("extension-origin")
+                        .selected_index(Some(usize::from(self.origin == Origin::Project)))
+                        .disabled(busy)
+                        .child(Radio::new("extension-user").label("All projects"))
+                        .child(
+                            Radio::new("extension-project")
+                                .label("Only this project")
+                                .child(
+                                    div()
+                                        .w_0()
+                                        .min_w_full()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(project.display().to_string()),
+                                ),
+                        )
+                        .on_click(move |ix, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.origin = if *ix == 0 {
+                                    Origin::User
+                                } else {
+                                    Origin::Project
+                                };
+                                cx.notify();
+                            });
+                        }),
+                ),
             );
         }
         if !self.local(cx) {
-            body = body
-                .child(field(
-                    &self.git_ref,
-                    "extension-ref",
-                    "Branch, tag, or commit",
-                ))
-                .child(field(&self.path, "extension-path", "Path in repository"));
+            let filled = [&self.path, &self.git_ref]
+                .iter()
+                .any(|input| !input.read(cx).value().trim().is_empty());
+            let open = self.options || filled;
+            let toggle = Button::new("extension-options")
+                .ghost()
+                .with_size(TOOL)
+                .ml_neg_2()
+                .icon(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label("Options")
+                .aria_expanded(open)
+                .disabled(busy || filled)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.options = !this.options;
+                    cx.notify();
+                }));
+            body = body.child(
+                Collapsible::new()
+                    .gap(space::SIBLING)
+                    .open(open)
+                    .child(h_flex().child(toggle))
+                    .content(
+                        v_flex()
+                            .gap(space::GROUP)
+                            .child(field(
+                                &self.git_ref,
+                                "extension-ref",
+                                "Branch, tag, or commit",
+                            ))
+                            .child(field(&self.path, "extension-path", "Path in repository")),
+                    ),
+            );
         }
         body
     }

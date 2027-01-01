@@ -35,6 +35,10 @@ use crate::failure;
 use crate::segmented;
 use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
+/// The dialog's width, in rems so it follows the UI scale: room for a
+/// GitHub link to a plugin's folder.
+const WIDTH_REMS: f32 = 34.;
+
 /// Where the dialog installs: the page's machine and project.
 #[derive(Clone)]
 pub(super) struct Target {
@@ -182,7 +186,7 @@ pub(super) fn open(
         dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
             .title(format!("Add plugin on {}", view.read(cx).target.label))
-            .w(window.rem_size() * super::super::SOURCE_WIDTH_REMS)
+            .w(window.rem_size() * WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.closed = true);
             })

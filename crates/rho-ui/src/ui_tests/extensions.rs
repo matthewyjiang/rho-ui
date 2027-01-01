@@ -202,6 +202,8 @@ fn add_a_project_extension_from_a_repository() {
     ui.wait_until("source", |w, _, _| is_visible(w, "extension-source"));
     ui.act(|w, cx| w.input(source, cx));
     ui.click("extension-project");
+    ui.click("extension-options");
+    ui.wait_until("git options", |w, _, _| is_usable(w, "extension-ref"));
     ui.click("extension-ref");
     ui.act(|w, cx| w.input("stable", cx));
     ui.click("extension-continue");
