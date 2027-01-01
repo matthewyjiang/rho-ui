@@ -437,6 +437,11 @@ jobs:
       - name: Clippy for the browser
         if: runner.os == 'Linux'
         run: cargo xtask clippy-web
+      - name: Check production file and view sizes
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          ARCHITECTURE_BASE: HEAD^ # The base of the PR merge, or the previous commit on main.
+        run: cargo xtask check-architecture
       - name: Check text button sizes
         if: runner.os == 'Linux' && !cancelled()
         run: cargo xtask check-buttons

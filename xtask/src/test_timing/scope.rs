@@ -13,17 +13,7 @@ use syn::{
 };
 
 use super::File;
-
-/// Whether all of `file` (a `/`-separated path) is test code by its name.
-fn is_test_file(file: &str) -> bool {
-    let name = file.rsplit('/').next().unwrap_or_default();
-    name == "tests.rs"
-        || name.ends_with("_tests.rs")
-        || name.starts_with("test_support")
-        || file
-            .split('/')
-            .any(|dir| dir == "tests" || dir == "ui_tests")
-}
+use crate::is_test_file;
 
 /// What the check needs of a parsed file; lines are 1-based and inclusive.
 pub(super) struct Parsed {

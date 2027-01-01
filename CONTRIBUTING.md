@@ -38,11 +38,12 @@ When changing a shared crate's version or dependencies, run `cargo fetch --manif
 
   On Linux, CI also runs `cargo xtask clippy-web` (the browser build) and `cargo xtask check-test-timing` (tests that wait on the clock).
 
+- `cargo xtask check-architecture` checks production Rust files (1,000 lines, including inline tests) and the field counts of `RhoApp` and `SessionView`. Larger files have ceilings in `xtask/architecture.json`. Move a responsibility with its state behind a private API, not just part of an `impl` into another file. After a split, run `cargo xtask check-architecture --refresh` to lower the ceilings. CI rejects new or raised ceilings.
 - CI checks a PR on Linux and Windows, but on macOS only after the merge, about every 8th one. If your change affects macOS, say in the PR whether you tried it there.
 - For a UI change, run `RHO_UI_SHOTS=1 cargo test -p rho-ui ui_tests` and look at the screenshots it saves in `target/ui-shots/`.
 - Update the README and `docs/` when a change makes them wrong or a user needs to know about it. With Node 22 (22.23.4 or later), `npm ci && npm run docs:dev` previews the docs site.
 - Do not commit benchmarks, timing scripts or one-off checks. Put their results in the PR body.
-- New or expanded tests follow [`.agents/skills/rho-ui-test-selection/SKILL.md`](.agents/skills/rho-ui-test-selection/SKILL.md). Test a failure mode, not copy. Interactive behavior uses the headless UI tests in `crates/rho-ui/src/ui_tests.rs`.
+- New or expanded tests follow [`.agents/skills/rho-ui-test-selection/SKILL.md`](.agents/skills/rho-ui-test-selection/SKILL.md). Test a failure mode, not copy. Put headless UI scenarios in the matching feature module under `crates/rho-ui/src/ui_tests/`, or declare a new one in `ui_tests.rs` beside the shared harness.
 
 ## What we check before merging
 
