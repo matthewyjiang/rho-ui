@@ -795,10 +795,15 @@ fn reaction_changes_during_approval() {
         change.await.unwrap();
         assert_eq!(machine.steer_texts(&chat).len(), 2);
         assert_eq!(timeline().composing.waiting, Vec::<String>::new());
-        assert_eq!(mark(), Some(("🎉".into(), true, true)));
+        // The queue update can follow the receipt, both on replacement and removal.
+        while mark() != Some(("🎉".into(), true, true)) {
+            client.next_event().await;
+        }
         client.react("devbox", &chat, entry, "🎉").await.unwrap();
+        while mark().is_some() {
+            client.next_event().await;
+        }
         assert_eq!(machine.steer_texts(&chat).len(), 2);
-        assert_eq!(mark(), None);
         assert_eq!(timeline().inputs[0].id, approval);
     }));
 }
