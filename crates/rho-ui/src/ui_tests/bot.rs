@@ -2583,10 +2583,16 @@ fn a_link_in_the_private_chat_opens_a_pr_nobody_has() {
     ui.act(|window, cx| window.hover("panel-tab-pull-request", cx));
     ui.click("close-panel-tab-pull-request");
     ui.settle();
-    ui.act(|window, _| {
-        assert!(is_visible(window, "open-surface-files"));
-        assert!(!is_visible(window, "open-surface-pull-request"));
+    ui.click("panel-surfaces");
+    ui.wait_until("the bot’s work surfaces", |window, _, _| {
+        menu_labels(window).iter().any(|label| label == "Files")
     });
+    ui.act(|window, _| {
+        assert!(!menu_labels(window)
+            .iter()
+            .any(|label| label == "Pull requests"));
+    });
+    ui.act(|window, cx| window.press("escape", cx));
     let read = ui.fake().pull_requests_read().len();
     ui.cx.advance_clock(Duration::from_secs(90));
     ui.settle();
