@@ -440,13 +440,7 @@ impl SettingsView {
                 Choice::new(name, title)
             })
             .collect();
-        let scale = cx.new(|cx| SelectState::new(UiScale::CHOICES.to_vec(), None, window, cx));
-        let scale_subscription =
-            cx.subscribe(&scale, |_, _, event: &SelectEvent<Vec<UiScale>>, cx| {
-                if let SelectEvent::Confirm(Some(scale)) = event {
-                    update(cx, |settings| settings.ui_scale = *scale);
-                }
-            });
+        let (scale, scale_subscription) = scale_select(window, cx);
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
@@ -586,6 +580,19 @@ fn font_title(family: &SharedString) -> SharedString {
     } else {
         family.clone()
     }
+}
+
+fn scale_select(
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> (Entity<SelectState<Vec<UiScale>>>, Subscription) {
+    let scale = cx.new(|cx| SelectState::new(UiScale::CHOICES.to_vec(), None, window, cx));
+    let subscription = cx.subscribe(&scale, |_, _, event: &SelectEvent<Vec<UiScale>>, cx| {
+        if let SelectEvent::Confirm(Some(scale)) = event {
+            update(cx, |settings| settings.ui_scale = *scale);
+        }
+    });
+    (scale, subscription)
 }
 
 /// A searchable Select over every installed font, showing `role`'s font.
@@ -1008,7 +1015,7 @@ impl SettingsView {
                             let current = cx.global::<Settings>().ui_scale;
                             if scale.read(cx).selected_value() != Some(&current) {
                                 scale.update(cx, |select, cx| {
-                                    select.set_selected_value(&current, window, cx)
+                                    select.set_selected_value(&current, window, cx);
                                 });
                             }
                             Select::new(&scale)
