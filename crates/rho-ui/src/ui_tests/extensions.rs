@@ -91,7 +91,8 @@ fn review_and_setting_edits_are_independent() {
     ui.wait_for_label("confirm-ok", "Turn on");
     ui.click("confirm-ok");
     ui.wait_until("approved", |w, _, _| {
-        w.find("extension-toggle-project/build").checked() == Some(true)
+        w.try_find("extension-toggle-project/build")
+            .is_some_and(|toggle| toggle.checked() == Some(true))
     });
     assert_eq!(ui.fake().extensions()[0].status, ExtensionStatus::Enabled);
 }

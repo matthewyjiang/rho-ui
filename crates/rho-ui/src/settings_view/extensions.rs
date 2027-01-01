@@ -251,7 +251,7 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
                                         group_ix: Some(0),
                                     },
                                     cx,
-                                )
+                                );
                             });
                             this.detail = Some(super::Detail::Extension(Detail {
                                 spot: spot.clone(),

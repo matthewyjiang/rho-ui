@@ -4,7 +4,7 @@
 use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingField},
-    AxisExt as _, Disableable as _, IndexPath, Sizable as _,
+    AxisExt as _, IndexPath, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
