@@ -2,7 +2,7 @@
 //! its steps and folds them, if it took any, or says that it was cut short.
 //! Opened, it says whole why the turn failed.
 
-use std::{borrow::Cow, ops::Range, rc::Rc};
+use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _};
@@ -164,6 +164,11 @@ impl Transcript {
             let mut after = prompt + 1..rows.end;
             let working = if !self.scroll.is_read(cx) {
                 Working::Folded
+            } else if self.timeline.working(turn) == Some(prompt + 1..prompt + 2)
+                && self.has_summary(prompt + 1)
+                && !self.steps[prompt + 1].is_open()
+            {
+                Working::Past
             } else if reads(prompt) && after.clone().any(reads) {
                 Working::Unsaid
             } else if after.any(|row| reads(row) && self.folds(row, entries).is_some()) {
@@ -171,6 +176,9 @@ impl Transcript {
             } else {
                 Working::Past
             };
+            if working == Working::Kept {
+                self.keep_steps(turn, cx);
+            }
             self.worked[turn] = working;
         }
         self.ending_changed(turn, entries, cx);
@@ -192,33 +200,43 @@ impl Transcript {
             if in_view && self.scroll.is_read(cx) {
                 continue;
             }
+            self.keep_steps(turn, cx);
             self.worked[turn] = Working::Kept;
-            self.remeasure(prompt..prompt + 1, cx);
+            self.remeasure(self.timeline.turn_rows(turn), cx);
         }
     }
 
-    /// Opens `turn`'s working. All in one row, it opens as that row's steps,
-    /// which the turn's line sums up already.
-    pub(super) fn open_working(&mut self, turn: usize) {
-        self.worked[turn] = Working::Open;
-        if let Some(Range { start, end }) = self.timeline.working(turn) {
-            if start + 1 == end {
-                self.steps[start] = Disclosure::Open;
+    /// A running row begins with a summary. Once that line belongs to the
+    /// prompt instead, the same step is one line nearer the top of the row.
+    fn keep_steps(&self, turn: usize, cx: &mut App) {
+        let top = self.scroll.top(cx);
+        if let Some(place) = self.items.borrow().locate(top.item_ix) {
+            if self.timeline.turn_of(place.row) == Some(turn)
+                && self.has_summary(place.row)
+                && self.steps[place.row].is_open()
+            {
+                let down = cx.theme().font_size * work::ICON_REMS - top.offset_in_item;
+                self.scroll.put(top.item_ix, down, cx);
             }
         }
     }
 
-    /// Whether the line of `row`'s turn sums up just what its own would.
-    pub(super) fn is_said_above(&self, row: usize) -> bool {
-        self.timeline.turn_of(row).is_some_and(|turn| {
-            self.clock.is_finished(turn)
-                && !matches!(
-                    self.worked[turn],
-                    Working::Kept | Working::Unsaid | Working::Joined
-                )
-                && self.steps[row].is_open()
-                && self.timeline.working(turn) == Some(row..row + 1)
-        })
+    pub(super) fn has_summary(&self, row: usize) -> bool {
+        matches!(self.timeline.rows().get(row), Some(Row::Work(run)) if run.len() > 1)
+    }
+
+    pub(super) fn lists_steps(&self, row: usize) -> bool {
+        self.step_fold(row).is_none_or(Disclosure::is_open)
+    }
+
+    /// Only a run with several steps and no turn line has its own fold.
+    pub(super) fn step_fold(&self, row: usize) -> Option<Disclosure> {
+        let summed = !self.is_plain_chat()
+            && self
+                .timeline
+                .turn_of(row)
+                .is_some_and(|turn| self.clock.is_finished(turn) && self.worked[turn].is_said());
+        (self.has_summary(row) && !summed).then(|| self.steps[row])
     }
 
     /// Whether `turn` has a line that opens its working, or why it failed.
@@ -381,7 +399,7 @@ impl Transcript {
             ))
         });
         div()
-            .pt_3()
+            .when(!is_open || !has_working, Styled::pt_3)
             .child(div().flex().child(line))
             .children(whole)
             .into_any_element()

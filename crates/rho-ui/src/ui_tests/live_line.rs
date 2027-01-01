@@ -177,6 +177,8 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     assert!(was[1] < was[0], "scrolled: {was:?}");
     end(&mut ui, StreamPart::Done(""));
     assert_eq!(place(&mut ui), was);
+    wheel(&mut ui, 1500.);
+    assert!(is_seen(&mut ui, "step-4"));
     assert!(!is_seen(&mut ui, "work-summary"));
 }
 
@@ -278,9 +280,11 @@ fn one_line_opens_work_across_an_update() {
     new_session_with(&mut ui, "stream");
     ui.wait_for_session("the turn", |session| session.state().is_busy());
     let id = SessionId::from(SESSION);
-    ui.fake().stream(&id, StreamPart::Thought("Check the path."));
+    ui.fake()
+        .stream(&id, StreamPart::Thought("Check the path."));
     ui.fake().stream(&id, StreamPart::Tool);
-    ui.fake().stream(&id, StreamPart::Reply("I'll check the callers too."));
+    ui.fake()
+        .stream(&id, StreamPart::Reply("I'll check the callers too."));
     ui.fake().work(SESSION, 1);
     end(&mut ui, StreamPart::Done(""));
     ui.toggle_turn("worked-0");

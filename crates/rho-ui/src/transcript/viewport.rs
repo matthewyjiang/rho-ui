@@ -106,8 +106,7 @@ impl Transcript {
 
     fn lists_steps_at_top(&self, cx: &App) -> bool {
         let top = self.items.borrow().locate(self.scroll.top(cx).item_ix);
-        top.and_then(|place| self.steps.get(place.row))
-            .is_some_and(|steps| steps.is_open())
+        top.is_some_and(|place| self.has_summary(place.row) && self.lists_steps(place.row))
     }
 
     /// Where the user reads over `shown`, the entries as drawn, which

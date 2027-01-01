@@ -132,12 +132,11 @@ impl Transcript {
             })
         });
         let details = details.map(|ix| line(Fold::Details(ix)));
-        if run.len() == 1 || self.is_said_above(row) {
+        let Some(listed) = self.step_fold(row) else {
             return details.collect();
-        }
-        let listed = self.steps.get(row).is_some_and(|steps| steps.is_open());
+        };
         std::iter::once(line(Fold::Steps))
-            .chain(details.filter(|_| listed))
+            .chain(details.filter(|_| listed.is_open()))
             .collect()
     }
 

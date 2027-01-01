@@ -4,8 +4,8 @@
 //! command, notes, output or diff), or the whole thought. A row with one step
 //! is just that step's line. While the turn runs, the folded summary line
 //! shows the newest step instead. A step that acted on another session, as
-//! a lead's `sessions` calls do, links to it, with what it is doing now. When
-//! the row is all its finished turn did, the turn's line stands for its own.
+//! a lead's `sessions` calls do, links to it, with what it is doing now. A
+//! finished turn has one line for all its rows.
 
 use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
@@ -66,7 +66,7 @@ const MAX_OUTPUT_LINES: usize = 400;
 const MAX_DETAILS_REMS: f32 = 24.;
 
 /// The icon column every line starts with, so labels line up.
-const ICON_REMS: f32 = 1.5;
+pub(crate) const ICON_REMS: f32 = 1.5;
 
 /// The gap between a line's icon column and its label: `space::PART`.
 const LABEL_GAP_REMS: f32 = space::PART.0;
@@ -577,8 +577,8 @@ pub(crate) struct WorkRow<'a> {
     /// The entry that names it: the first, but in a run older history
     /// joined.
     pub(crate) name: Ix,
-    /// Whether the steps are listed.
-    pub(crate) steps: Disclosure,
+    /// The row's own fold, absent under a finished turn's line.
+    pub(crate) steps: Option<Disclosure>,
     /// Whether each step shows its details, one per entry.
     pub(crate) details: &'a [Disclosure],
     /// The images each tool made, ready to draw, one list per entry.
@@ -599,9 +599,6 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) whole: &'a WholeText,
     /// What marks its lines for the keyboard.
     pub(crate) lines: Lines<'a>,
-    /// Its turn's line sums it up, so its steps show without a line of its
-    /// own.
-    pub(crate) said_above: bool,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -646,7 +643,6 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         fetches,
         whole,
         lines,
-        said_above,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -688,9 +684,9 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         return row.children(steps()).into_any_element();
     }
     let row = row.test_support();
-    if said_above {
+    let Some(listed) = listed else {
         return row.child(list(steps(), cx)).into_any_element();
-    }
+    };
 
     let summary = rho_ui_core::summary(entries);
     let says = SharedString::from(summary.text.clone());
