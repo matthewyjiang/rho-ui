@@ -1,0 +1,89 @@
+//! A write returns the complete inventory for the project it targeted.
+use super::{Answer, Configured};
+use crate::machines::MachineId;
+use gpui_kit::{Context, SharedString};
+use rho_ui_core::{Daemon, ExtensionsSetEnabledParams, ExtensionsSetSettingParams};
+use std::path::PathBuf;
+
+pub(crate) enum ExtensionChange {
+    Idle,
+    Saving,
+    Failed(Option<PathBuf>, SharedString),
+}
+
+pub(crate) enum ExtensionWrite {
+    Approval(ExtensionsSetEnabledParams),
+    Setting(ExtensionsSetSettingParams),
+}
+
+impl Configured {
+    pub(crate) fn extension_change(&self, machine: &MachineId) -> &ExtensionChange {
+        self.entry(machine)
+            .map_or(&ExtensionChange::Idle, |entry| &entry.extension_change)
+    }
+
+    pub(crate) fn change_extension(
+        &mut self,
+        machine: &MachineId,
+        reviewed: &Daemon,
+        write: ExtensionWrite,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self
+            .entry_mut(machine)
+            .filter(|entry| entry.daemon.is_same_connection(reviewed))
+        else {
+            return;
+        };
+        if matches!(entry.extension_change, ExtensionChange::Saving) {
+            return;
+        }
+        entry.extension_change = ExtensionChange::Saving;
+        let machine = machine.clone();
+        let daemon = entry.daemon.clone();
+        let before = entry.latest();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (workspace, result) = match write {
+                ExtensionWrite::Approval(params) => (
+                    params.workspace.clone(),
+                    daemon.set_extension_enabled(params).await,
+                ),
+                ExtensionWrite::Setting(params) => (
+                    params.workspace.clone(),
+                    daemon.set_extension_setting(params).await,
+                ),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(entry) = this
+                    .entry_mut(&machine)
+                    .filter(|entry| entry.daemon.is_same_connection(&daemon))
+                else {
+                    return;
+                };
+                entry.extension_change = ExtensionChange::Idle;
+                match result {
+                    Ok(entries) if entry.asking.is_none() && entry.latest() == before => {
+                        if let Some(read) = entry
+                            .read
+                            .as_mut()
+                            .filter(|read| read.workspace == workspace)
+                        {
+                            read.extensions = Answer::Listed(entries);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        entry.extension_change =
+                            ExtensionChange::Failed(workspace, error.to_string().into())
+                    }
+                    Ok(_) => {}
+                }
+                // Recover the latest revisions after a refusal or a concurrent project read.
+                this.reread(&machine, cx);
+            });
+        })
+        .detach();
+    }
+}

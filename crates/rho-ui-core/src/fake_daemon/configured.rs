@@ -231,7 +231,7 @@ fn cleartext_ok(url: &str, value: &Value) -> bool {
 pub const INVALID_HOOKS_WORKSPACE: &str = "/w/broken-hooks";
 
 /// Whether the fake daemon serves `rho/mcp/list`, `rho/hooks/list` and
-/// `rho/plugins/*`.
+/// `rho/plugins/*` and `rho/extensions/*`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConfiguredMethods {
     /// It serves them.
@@ -285,6 +285,10 @@ impl FakeConfigured {
             list,
             workspace: workspace.map(Path::to_path_buf),
         });
+        self.served(method)
+    }
+
+    pub(super) fn served(&self, method: &str) -> Result<(), RpcError> {
         match self.methods {
             ConfiguredMethods::Served => Ok(()),
             ConfiguredMethods::Unserved => Err(RpcError::new(

@@ -1,0 +1,316 @@
+//! Extensions for the same machine and project as Tools. Only the host reads scripts.
+mod fields;
+mod review;
+
+use super::{configured::Spot, nothing, Destination, Section, SettingsView, Tab};
+use crate::{
+    configured::{Answer, Configured, ExtensionChange, ExtensionWrite},
+    design::{space, TOOL},
+};
+use gpui_kit::component::{
+    button::Button, clipboard::Clipboard, h_flex, setting::SettingItem, switch::Switch, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _,
+};
+use gpui_kit::{
+    div, App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, WeakEntity,
+};
+use rho_ui_core::{
+    Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
+    ExtensionsSetEnabledParams as Approval,
+};
+
+pub(super) struct Detail {
+    spot: Spot,
+    id: String,
+    pub(super) name: SharedString,
+}
+
+#[derive(Clone)]
+struct Target {
+    configured: Entity<Configured>,
+    daemon: Daemon,
+    spot: Spot,
+    busy: bool,
+}
+
+impl Target {
+    fn send(&self, write: ExtensionWrite, cx: &mut App) {
+        self.configured.update(cx, |state, cx| {
+            state.change_extension(&self.spot.machine, &self.daemon, write, cx)
+        });
+    }
+
+    fn disable(&self, id: String, cx: &mut App) {
+        self.send(
+            ExtensionWrite::Approval(Approval::disable(self.spot.workspace.clone(), id)),
+            cx,
+        );
+    }
+}
+
+impl SettingsView {
+    pub(super) fn has_extensions(&self, cx: &App) -> bool {
+        self.configured
+            .configured
+            .read(cx)
+            .reading(&self.machine(cx))
+            .is_some_and(|read| !matches!(read.extensions, Answer::TooOld))
+    }
+
+    pub(super) fn extensions_page(&mut self, cx: &Context<'_, Self>) -> Destination {
+        let view = cx.weak_entity();
+        let head = match self.configured_head(Destination::new(), view.clone(), cx) {
+            Ok(head) => head,
+            Err(page) => return *page,
+        };
+        let configured = self.configured.configured.clone();
+        let machine = &head.spot.machine;
+        let entries = match &head.reading.extensions {
+            Answer::Listed(entries) => entries,
+            Answer::TooOld => return Destination::new(),
+            Answer::Failed(error) => {
+                let error = format!("Couldn't load extensions: {error}");
+                let machine = machine.clone();
+                let retry = SettingItem::render(move |_, _, cx| {
+                    let (machine, configured) = (machine.clone(), configured.clone());
+                    h_flex()
+                        .w_full()
+                        .gap(space::SIBLING)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(cx.theme().danger)
+                                .child(error.clone()),
+                        )
+                        .child(
+                            Button::new("extensions-retry")
+                                .with_size(TOOL)
+                                .label("Retry")
+                                .disabled(configured.read(cx).asking(&machine))
+                                .on_click(move |_, _, cx| {
+                                    configured.update(cx, |state, cx| state.reread(&machine, cx))
+                                }),
+                        )
+                });
+                return head.page([Section::new().item(retry)]);
+            }
+        };
+        let Some(daemon) = self.rho_settings(cx).daemon(machine) else {
+            return Destination::new();
+        };
+        let change = head.configured.extension_change(machine);
+        let target = Target {
+            configured,
+            daemon,
+            spot: head.spot.clone(),
+            busy: matches!(change, ExtensionChange::Saving) || head.configured.asking(machine),
+        };
+        let mut groups = Vec::new();
+        if let ExtensionChange::Failed(workspace, error) = change {
+            if *workspace == head.spot.workspace {
+                groups.push(Section::new().item(message(error.clone(), true)));
+            }
+        }
+        let detail = self
+            .extension
+            .as_ref()
+            .filter(|detail| detail.spot == head.spot)
+            .and_then(|detail| entries.iter().find(|e| e.id == detail.id));
+        if let Some(entry) = detail {
+            groups.extend(fields::sections(entry, &target));
+            return Destination::new().groups(groups);
+        }
+        groups.extend(list(entries, &target, &view));
+        let page = head.page(groups);
+        self.extension = None;
+        page
+    }
+}
+
+fn message(text: SharedString, error: bool) -> SettingItem {
+    let keyword = text.clone();
+    SettingItem::render(move |_, _, cx| {
+        div()
+            .text_sm()
+            .text_color(if error {
+                cx.theme().danger
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(text.clone())
+    })
+    .keywords([keyword])
+}
+
+fn list(
+    entries: &[ExtensionEntry],
+    target: &Target,
+    view: &WeakEntity<SettingsView>,
+) -> Vec<Section> {
+    if entries.is_empty() {
+        let instruction = if target.spot.workspace.is_some() {
+            "Put a .star file in ~/.rho/extensions/ or this project's .rho/extensions/."
+        } else {
+            "Put a .star file in ~/.rho/extensions/."
+        };
+        return vec![Section::new().item(nothing("No extensions yet").description(instruction))];
+    }
+    let mut groups = vec![Section::new().item(message(
+        "Small scripts that add to what Rho does. They only run once you turn them on.".into(),
+        false,
+    ))];
+    for (origin, title) in [
+        (ExtensionOrigin::User, "Yours"),
+        (ExtensionOrigin::Project, "From this project"),
+        (ExtensionOrigin::Unknown, "Other"),
+    ] {
+        let rows = entries
+            .iter()
+            .filter(|entry| entry.origin == origin)
+            .map(|entry| row(entry, target, view))
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            groups.push(Section::named(title).items(rows));
+        }
+    }
+    groups
+}
+
+fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>) -> SettingItem {
+    let (entry, target, view) = (entry.clone(), target.clone(), view.clone());
+    let name = SharedString::from(entry.display_name.clone());
+    let description = entry
+        .definition
+        .as_ref()
+        .map(|d| SharedString::from(d.description.clone()));
+    let mut terms = vec![name.clone(), entry.id.clone().into()];
+    terms.extend(description.clone());
+    if let Some(settings) = &entry.settings {
+        for field in &settings.fields {
+            terms.extend([field.name.clone().into(), field.description.clone().into()]);
+        }
+    }
+    SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        let invalid = entry
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.error.is_some() || s.fields.iter().any(|f| f.error.is_some()));
+        let mut end = h_flex().gap(space::SIBLING).flex_shrink_0();
+        let mut under = v_flex()
+            .gap(space::PART)
+            .text_sm()
+            .text_color(theme.muted_foreground);
+        if let Status::Invalid { error, .. } = &entry.status {
+            under = under.child(div().text_color(theme.danger).child(error.clone()));
+            if let Some(path) = &entry.path {
+                under = under.child(path_row(&entry.id, path));
+            }
+        } else {
+            under = under.children(description.clone());
+        }
+        if !entry.pending.is_empty() {
+            under = under.child(format!("Not yet supported: {}", entry.pending.join(", ")));
+        }
+        if invalid {
+            under = under.child(div().text_color(theme.danger).child("Invalid"));
+        }
+        if matches!(entry.status, Status::Disabled | Status::Enabled) {
+            let (view, id, name, spot) = (
+                view.clone(),
+                entry.id.clone(),
+                name.clone(),
+                target.spot.clone(),
+            );
+            end = end.child(
+                Button::new(format!("extension-open-{id}"))
+                    .outline()
+                    .with_size(TOOL)
+                    .label("Configure…")
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.choose(Tab::Extensions, window, cx);
+                            this.extension = Some(Detail {
+                                spot: spot.clone(),
+                                id: id.clone(),
+                                name: name.clone(),
+                            });
+                        });
+                    }),
+            );
+        }
+        let end = end.child(control(&entry, &target, cx));
+        v_flex()
+            .w_full()
+            .gap(space::PART)
+            .child(super::bot::named_line(name.clone(), end))
+            .child(under)
+    })
+    .keywords(terms)
+}
+
+fn control(entry: &ExtensionEntry, target: &Target, cx: &App) -> Div {
+    let (entry, target) = (entry.clone(), target.clone());
+    let id = &entry.id;
+    let locked = target.busy || entry.revision.is_none() || entry.definition.is_none();
+    let line = h_flex().gap(space::SIBLING).text_sm();
+    match entry.status {
+        Status::Disabled | Status::Enabled => line.child(
+            Switch::new(format!("extension-toggle-{id}"))
+                .with_size(TOOL)
+                .accessibility_label(entry.display_name.clone())
+                .checked(entry.status == Status::Enabled)
+                .disabled(if entry.status == Status::Enabled {
+                    target.busy
+                } else {
+                    locked
+                })
+                .on_click(move |on, window, cx| {
+                    if *on {
+                        review::ask(&entry, &target, window, cx);
+                    } else {
+                        target.disable(entry.id.clone(), cx);
+                    }
+                }),
+        ),
+        Status::Invalid {
+            has_grant: true, ..
+        } => line.child(
+            Button::new(format!("extension-off-{id}"))
+                .with_size(TOOL)
+                .label("Turn off")
+                .disabled(target.busy)
+                .on_click(move |_, _, cx| target.disable(entry.id.clone(), cx)),
+        ),
+        Status::Invalid { .. } => line,
+        Status::NeedsApproval
+        | Status::Changed
+        | Status::PermissionsChanged { .. }
+        | Status::CodeChanged => line
+            .child(div().text_color(cx.theme().warning).child(
+                if entry.status == Status::NeedsApproval {
+                    "Needs approval"
+                } else {
+                    "Changed"
+                },
+            ))
+            .child(
+                Button::new(format!("extension-review-{id}"))
+                    .outline()
+                    .with_size(TOOL)
+                    .label("Review…")
+                    .disabled(locked)
+                    .on_click(move |_, window, cx| review::ask(&entry, &target, window, cx)),
+            ),
+        _ => line.child("Read only"),
+    }
+}
+
+fn path_row(id: &str, path: &std::path::Path) -> Div {
+    let text = path.display().to_string();
+    h_flex()
+        .w_full()
+        .gap(space::PART)
+        .child(div().flex_1().min_w_0().child(text.clone()))
+        .child(Clipboard::new(SharedString::from(format!("extension-copy-{id}"))).value(text))
+}

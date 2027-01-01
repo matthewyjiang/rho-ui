@@ -383,13 +383,18 @@ impl Destination {
             .detail
             .as_ref()
             .filter(|_| tab == super::Tab::Runtimes);
-        let name = detail.map_or(tab.page().title, |detail| detail.runtime.name());
-        let header = if detail.is_some() {
+        let extension = view
+            .extension
+            .as_ref()
+            .filter(|_| tab == super::Tab::Extensions);
+        let title = detail.map_or(tab.page().title, |detail| detail.runtime.name());
+        let name = extension.map_or_else(|| SharedString::from(title), |entry| entry.name.clone());
+        let header = if detail.is_some() || extension.is_some() {
             page_header().pl(gpui_kit::rems(narrow::BACK_ROOM_REMS))
         } else {
             page_header()
         };
-        let mut page = front.page(SettingPage::new(name).header_style(&header));
+        let mut page = front.page(SettingPage::new(name.clone()).header_style(&header));
         let panel = &view.panel;
         let handle = cx.weak_entity();
         let scoped = front == Front::Page && tab.by_machine();
@@ -406,7 +411,7 @@ impl Destination {
                 },
             ));
         }
-        self.terms.extend([name, tab.title()]);
+        self.terms.extend([title, tab.title()]);
         self.terms.extend(tab.aliases(query));
         let mut found = false;
         let height: f32 = self.sections.iter().map(Section::minimum_height).sum();
@@ -416,8 +421,14 @@ impl Destination {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page =
-                page.group(section.into_group(front, name, query, &mut found, &self.terms, search));
+            page = page.group(section.into_group(
+                front,
+                title,
+                query,
+                &mut found,
+                &self.terms,
+                search,
+            ));
         }
         let panel = panel.clone();
         let page = page.title_suffix(move |window, cx| {
@@ -470,7 +481,7 @@ impl Destination {
             } else {
                 None
             };
-            narrow::title_line(name, beside, action, front, window, cx).children(under)
+            narrow::title_line(name.clone(), beside, action, front, window, cx).children(under)
         });
         (page, found)
     }

@@ -14,6 +14,7 @@ mod custom_themes;
 mod detailed;
 mod exit;
 mod experimental;
+mod extensions;
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -375,6 +376,7 @@ impl FontRole {
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
     runtimes: runtimes::Runtimes,
+    extension: Option<extensions::Detail>,
     panel: Entity<SettingsState>,
     search: Entity<InputState>,
     narrow: Narrow,
@@ -465,6 +467,7 @@ impl SettingsView {
         });
         let mut view = Self {
             runtimes: runtimes::Runtimes::new(onboarding, cx),
+            extension: None,
             panel: panel.clone(),
             search,
             narrow: Narrow::new(window, cx),

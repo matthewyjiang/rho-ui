@@ -30,6 +30,7 @@ pub(super) enum Tab {
     Hooks,
     Plugins,
     WebSearch,
+    Extensions,
     Triggers,
     SourceControl,
     Worktrees,
@@ -48,9 +49,9 @@ const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static 
 }
 
 use self::Tab::{
-    Advanced, Appearance, Behavior, Bots, Defaults, General, Hooks, Lists, Machines, Mcp, Plugins,
-    Prompts, Providers, Runtimes, Skills, SourceControl, Triggers, WebSearch, Worktrees,
-    YourAgents,
+    Advanced, Appearance, Behavior, Bots, Defaults, Extensions, General, Hooks, Lists, Machines,
+    Mcp, Plugins, Prompts, Providers, Runtimes, Skills, SourceControl, Triggers, WebSearch,
+    Worktrees, YourAgents,
 };
 const APP: &[Page] = &[
     page("General", Lucide::Settings, &[(General, "General")]),
@@ -91,6 +92,11 @@ const MACHINE: &[Page] = &[
             (Plugins, "Plugins"),
             (WebSearch, "Web search"),
         ],
+    ),
+    page(
+        "Extensions",
+        Lucide::FileCode,
+        &[(Extensions, "Extensions")],
     ),
     page("Triggers", Lucide::Zap, &[(Triggers, "Triggers")]),
     page(
@@ -174,6 +180,7 @@ impl SettingsView {
     /// Opens Settings on `tab`.
     pub(super) fn start_on(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.runtimes.detail = None;
+        self.extension = None;
         self.show_page();
         // Kit's reveal_item would tint the whole page.
         let page = SelectIndex {
@@ -423,6 +430,7 @@ impl SettingsView {
             Prompts => self.prompts_page(cx),
             Mcp | Hooks => self.configured_page(tab, cx),
             Plugins => self.plugins_page(cx),
+            Extensions => self.extensions_page(cx),
             Triggers => self.triggers_page(cx),
             SourceControl => self.source_control_page(cx),
             Worktrees => self.worktrees_page(cx),
@@ -445,6 +453,10 @@ impl SettingsView {
         let lower = query.to_lowercase();
         if selected != Runtimes || !query.is_empty() || scope == Scope::All {
             self.runtimes.detail = None;
+        }
+        let show_extensions = scope != Scope::All && self.has_extensions(cx);
+        if selected != Extensions || !show_extensions || !query.is_empty() {
+            self.extension = None;
         }
         let mut matches = Vec::new();
         let mut content = Vec::new();
@@ -500,7 +512,7 @@ impl SettingsView {
                 &lower,
                 (selected == tab).then_some(&query),
             );
-            if found {
+            if found && (tab != Extensions || show_extensions) {
                 matches.push(tab);
             }
             content.push(page);
