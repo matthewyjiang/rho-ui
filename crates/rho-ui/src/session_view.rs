@@ -4013,7 +4013,10 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let (entries, on_pick) = self.link_entries(link, cx);
+        let mut here = self.link_here(cx);
+        here.browser &= !self.awaiting_join();
+        let entries = link_menu::entries(link, here);
+        let on_pick = Self::link_handler(cx);
         self.link_menu.update(cx, |menu, cx| {
             menu.show(
                 at,
@@ -4024,32 +4027,25 @@ impl SessionView {
         });
     }
 
-    /// What `link`'s menu offers, and what does what is picked.
-    fn link_entries(
-        &self,
-        link: &MenuLink,
-        cx: &Context<'_, Self>,
-    ) -> (Vec<link_menu::Entry>, link_menu::PickHandler) {
-        let mut here = self.link_here(cx);
-        here.browser &= !self.awaiting_join();
-        let view = cx.entity().downgrade();
-        let on_pick: link_menu::PickHandler = Rc::new(move |pick, window, cx| {
+    fn link_handler(cx: &Context<'_, Self>) -> link_menu::PickHandler {
+        let view = cx.weak_entity();
+        Rc::new(move |pick, window, cx| {
             let _ = view.update(cx, |this, cx| this.pick(pick, window, cx));
-        });
-        (link_menu::entries(link, here), on_pick)
+        })
     }
 
-    /// `menu` with what a link to the file at `path` in `folder` offers.
+    /// The actions for a file in the right panel.
     pub(crate) fn file_menu(
         &self,
+        source: link_menu::FileMenu,
         folder: &Path,
         path: &str,
         menu: PopupMenu,
         cx: &Context<'_, Self>,
     ) -> PopupMenu {
         let file = self.transcript.links().read(cx).file_in(folder, path);
-        let (entries, on_pick) = self.link_entries(&MenuLink::File(file), cx);
-        link_menu::fill(menu, entries, &on_pick)
+        let entries = link_menu::file_entries(&file, self.link_here(cx).runs, source);
+        link_menu::fill(menu, entries, &Self::link_handler(cx))
     }
 
     /// Does what a link's click, or its menu, picked.

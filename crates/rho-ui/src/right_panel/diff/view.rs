@@ -93,7 +93,9 @@ impl Files {
         cx: &mut Context<'_, PopupMenu>,
     ) -> PopupMenu {
         match self {
-            Self::OnDisk(links) => links.file_menu(top, path, menu, cx),
+            Self::OnDisk(links) => {
+                links.file_menu(crate::link_menu::FileMenu::Link, top, path, menu, cx)
+            }
             Self::InPullRequest { .. } => {
                 let path = path.to_owned();
                 let copy = PopupMenuItem::new("Copy path").icon(Lucide::Copy);
