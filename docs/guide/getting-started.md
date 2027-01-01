@@ -29,14 +29,16 @@ mkdir -p ~/.local/bin && ln -s "$(command -v rho)" ~/.local/bin/rho
 
 ## First run
 
-Until Rho has a model, Rho UI sets it up, installing Rho if it isn't there. A remote machine sets up the first time you start a session there. Then either:
+Rho UI installs Rho if needed. Setup runs on each machine until Rho has a model:
 
 - **Continue with an agent already on that machine**: [Claude Code or Antigravity](./runtimes#starting-with-an-agent). Setup can install [Claude Code's adapter](./claude-code-adapter), and sign Claude Code or Antigravity in.
-- **Pick a provider**, sign in, and pick the model new sessions use. Rho UI writes it to Rho's `config.toml`, so Rho's terminal UI uses it too. See [Providers and sign-in](./providers) for servers you run, such as Ollama.
+- **Pick a provider**, sign in, and choose a model. Rho UI saves it in Rho's `config.toml` for new sessions, including in the terminal. For Ollama, see [Providers and sign-in](./providers).
+
+If the password store is locked, unlock it and try again. Choosing a file instead saves future keys **unencrypted** on that machine. It doesn't move earlier keys or repeat sign-in.
 
 ## Your first session
 
-With no projects yet, **New → Session** starts in [No project](./no-project). You can add a folder before sending your first message. If you already have projects, pick one or choose **No project** for work that belongs to none.
+Without `DIR` or any projects, **New → Session** starts in [No project](./no-project). You can add a folder before sending your first message. If you already have projects, pick one or choose **No project** for work that belongs to none.
 
 <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) skips the **New** menu. Type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
 

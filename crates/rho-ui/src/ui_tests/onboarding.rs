@@ -135,6 +135,52 @@ fn this_machine_sets_up_with_a_login() {
     ui.shot("done");
 }
 
+/// Neither Enter nor rechecking a missing keyring consents to an unencrypted
+/// file. Choosing the file still leaves signing in to the user.
+#[test]
+fn a_missing_keyring_waits_for_an_explicit_choice() {
+    use rho_ui_core::CredentialStoreKind;
+
+    let daemon = FakeDaemon::start(unset());
+    daemon.miss_os_store();
+    let mut ui = Harness::open(
+        "onboarding-store",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    ui.click("onboarding-provider-0");
+    next(&mut ui);
+    shoot_at(&mut ui, "onboarding-store-file", "unavailable");
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.press("enter", cx);
+    });
+    ui.click("onboarding-store-retry");
+    let machine = MachineId::local();
+    ui.wait_until("the unsuccessful recheck", |window, cx, app| {
+        let auths = app.auths().read(cx);
+        is_visible(window, "onboarding-store-file")
+            && !auths.store_busy(&machine)
+            && auths
+                .store(&machine)
+                .is_some_and(|s| s.store == CredentialStoreKind::Os)
+            && auths.login(&machine).is_none()
+    });
+    ui.click("onboarding-back");
+    next(&mut ui);
+    ui.click("onboarding-store-file");
+    ui.wait_until("the sign-in form, not a login", |window, cx, app| {
+        let auths = app.auths().read(cx);
+        is_visible(window, "onboarding-continue")
+            && auths.login(&machine).is_none()
+            && auths
+                .store(&machine)
+                .is_some_and(|s| s.store == CredentialStoreKind::File)
+    });
+}
+
 /// Picks the first provider and saves `key` as its API key.
 pub(super) fn sign_in_with_key(ui: &mut Harness, key: &str) {
     ui.click("onboarding-provider-0");

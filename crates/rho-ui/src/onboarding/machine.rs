@@ -64,6 +64,8 @@ pub(crate) struct Facts {
     pub(crate) model: Model,
     /// The auth profiles with credentials, by ID.
     pub(crate) signed_in: BTreeSet<String>,
+    /// The effective OS store failed its non-writing status check.
+    pub(crate) store_failure: Option<StoreFailure>,
     pub(crate) models: Models,
     /// The agents the machine has, in the daemon's order, then those it
     /// lacks that can be listed; `None` while they are being read.
@@ -236,6 +238,10 @@ impl Provider {
 }
 
 impl Method {
+    fn needs_store(&self) -> bool {
+        !matches!(self.kind, MethodKind::Endpoint { key: false, .. })
+    }
+
     /// Whether signing in with it takes an API key.
     pub(crate) fn takes_key(&self) -> bool {
         matches!(
@@ -401,6 +407,8 @@ impl Install {
 /// How far signing in has come, by the method's kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SignIn {
+    /// Waiting for a storage choice or a fresh status, never a login retry.
+    Store(StoreFailure),
     /// The key box, with why the provider refused the last key, if it did.
     Key {
         refused: Option<String>,
@@ -410,6 +418,12 @@ pub(crate) enum SignIn {
     Login(Login),
     /// A server's address, and its key if the method takes one.
     Endpoint(Connect),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreFailure {
+    Unreachable,
+    Refused,
 }
 
 /// A login's progress.
@@ -512,6 +526,10 @@ pub(crate) enum Event {
     PickProvider(Provider),
     PickMethod(Method),
     PickModel(ModelRef),
+    StoreRefused {
+        auth: String,
+    },
+    StoreReady,
     /// The key for `auth` saved, or didn't.
     KeyAnswered {
         auth: String,
@@ -735,7 +753,31 @@ fn sign_in(provider: Provider, method: Method, entry: Entry) -> Step {
 pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
     let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
     let was_model = matches!(step, Step::Model { .. });
-    let (after, effect) = transition(step, event, facts);
+    // Status can arrive between drawing Continue and receiving its click.
+    let event = match &step {
+        Step::SignIn { method, .. }
+            if event == Event::Continue
+                && facts.store_failure.is_some()
+                && method.needs_store() =>
+        {
+            Event::FactsChanged
+        }
+        _ => event,
+    };
+    let (mut after, effect) = transition(step, event, facts);
+    if let Some(Step::SignIn { method, state, .. }) = &mut after {
+        if facts.store_failure.is_some()
+            && method.needs_store()
+            && matches!(
+                state,
+                SignIn::Key { .. }
+                    | SignIn::Login(Login::Idle { .. })
+                    | SignIn::Endpoint(Connect::Idle { .. })
+            )
+        {
+            *state = SignIn::Store(StoreFailure::Unreachable);
+        }
+    }
     if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
         debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
         return (after, Some(Effect::CancelLogin));
@@ -1059,6 +1101,18 @@ fn sign_in_next(
                 None => (with(provider, method, state), None),
             }
         }
+        (SignIn::Saving | SignIn::Endpoint(Connect::Connecting), Event::StoreRefused { auth })
+            if auth == method.auth =>
+        {
+            (
+                with(provider, method, SignIn::Store(StoreFailure::Refused)),
+                None,
+            )
+        }
+        (SignIn::Store(StoreFailure::Refused), Event::Back) if facts.store_failure.is_none() => {
+            (Some(sign_in(provider, method, entry)), None)
+        }
+        (SignIn::Store(_), Event::StoreReady) => (Some(sign_in(provider, method, entry)), None),
         (SignIn::Saving, Event::KeyAnswered { auth, answer }) if auth == method.auth => {
             match answer {
                 Ok(()) => (Some(signed_in(provider, method, facts)), None),
@@ -1076,7 +1130,8 @@ fn sign_in_next(
             Event::PickMethod(picked),
         ) => (Some(sign_in(provider, picked, entry)), None),
         (
-            SignIn::Key { .. }
+            SignIn::Store(_)
+            | SignIn::Key { .. }
             | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
             | SignIn::Endpoint(Connect::Idle { .. }),
             Event::Back,

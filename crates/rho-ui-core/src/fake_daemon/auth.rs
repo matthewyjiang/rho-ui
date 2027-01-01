@@ -373,6 +373,12 @@ impl super::FakeDaemon {
         };
     }
 
+    /// A fresh machine without a working OS keyring.
+    pub fn miss_os_store(&self) {
+        self.use_default_store();
+        self.service.lock().auth.store.unreachable = Some("No Secret Service".to_owned());
+    }
+
     /// Whether the daemon has saved the OS store as the user's choice.
     pub fn os_store_chosen(&self) -> bool {
         let store = self.service.lock().auth.store();

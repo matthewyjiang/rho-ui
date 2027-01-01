@@ -34,6 +34,7 @@ use super::machine::{
     Provider, Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
+mod recovery;
 use crate::bedrock_form;
 use crate::design::space;
 use crate::logos;
@@ -69,8 +70,16 @@ pub(crate) fn render(
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
-    let short = matches!(step, Step::Provider { .. } | Step::AgentSignIn(_))
-        && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
+    let storage = matches!(
+        step,
+        Step::SignIn {
+            state: SignIn::Store(_),
+            ..
+        }
+    );
+    let short = storage
+        || matches!(step, Step::Provider { .. } | Step::AgentSignIn(_))
+            && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
@@ -549,6 +558,7 @@ impl Ui {
     ) -> AnyElement {
         let methods = self.method_choice(provider, method);
         let body = match state {
+            SignIn::Store(failure) => return self.storage(*failure, cx),
             SignIn::Key { refused } => self.form(method, Form::Open(refused.as_deref()), cx),
             SignIn::Endpoint(Connect::Idle { failed }) => {
                 let form = match failed {

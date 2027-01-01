@@ -213,8 +213,10 @@ pub(crate) enum AuthsEvent {
     KeyAnswered {
         machine: MachineId,
         auth: String,
-        answer: Result<(), SharedString>,
+        answer: Result<(), DaemonError>,
     },
+    /// A requested check or change found a reachable store.
+    StoreReady { machine: MachineId },
     /// The prompt of `auth`'s login arrived.
     LoginPrompted {
         machine: MachineId,
@@ -336,7 +338,7 @@ struct MachineAuths {
     /// Bedrock.
     bedrock: Option<BedrockEntry>,
     /// Why the last change of credential store didn't land.
-    store_problem: Option<SharedString>,
+    store_problem: Option<DaemonError>,
     store_write: Option<StoreWrite>,
 }
 
@@ -409,7 +411,7 @@ impl Auths {
     }
 
     /// Why the last change of `machine`'s credential store didn't land.
-    pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&SharedString> {
+    pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&DaemonError> {
         self.entry(machine)?.store_problem.as_ref()
     }
 
@@ -700,22 +702,17 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let answer = send(daemon.clone(), auth.clone()).await;
             let _ = this.update(cx, |this, cx| {
-                // Whoever waits on the save hears its answer, even from a
-                // connection since replaced; only the current one's lands.
+                let Some(entry) = this.entry_on(&id, &daemon) else {
+                    return;
+                };
                 if let Request::SaveKey = request {
-                    let answer = match &answer {
-                        Ok(_) => Ok(()),
-                        Err(error) => Err(error.to_string().into()),
-                    };
+                    let answer = answer.as_ref().map(|_| ()).map_err(Clone::clone);
                     cx.emit(AuthsEvent::KeyAnswered {
                         machine: id.clone(),
                         auth: auth.clone(),
                         answer,
                     });
                 }
-                let Some(entry) = this.entry_on(&id, &daemon) else {
-                    return;
-                };
                 entry.busy.retain(|busy| *busy != auth);
                 let note = match answer {
                     Ok(None) => None,
@@ -1097,6 +1094,20 @@ impl Auths {
         store: CredentialStoreKind,
         cx: &mut Context<'_, Self>,
     ) {
+        self.request_store(machine, Some(store), cx);
+    }
+
+    /// Recheck status without writing a test secret or changing the selection.
+    pub(crate) fn check_store(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.request_store(machine, None, cx);
+    }
+
+    fn request_store(
+        &mut self,
+        machine: &MachineId,
+        choice: Option<CredentialStoreKind>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
@@ -1109,7 +1120,10 @@ impl Auths {
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
-            let chosen = daemon.choose_store(store).await;
+            let chosen = match choice {
+                Some(store) => daemon.choose_store(store).await,
+                None => daemon.credential_store().await,
+            };
             let _ = this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
@@ -1117,11 +1131,20 @@ impl Auths {
                 entry.store_write = None;
                 entry.store_choices += 1;
                 match chosen {
-                    Ok(status) => entry.store = Some(status),
-                    Err(error) => entry.store_problem = Some(error.to_string().into()),
+                    Ok(status) => {
+                        if status.unreachable.is_none() {
+                            cx.emit(AuthsEvent::StoreReady {
+                                machine: id.clone(),
+                            });
+                        }
+                        entry.store = Some(status);
+                    }
+                    Err(error) => entry.store_problem = Some(error),
                 }
-                // A store that couldn't be read may hold credentials.
-                this.refresh(&id, cx);
+                if choice.is_some() {
+                    // A store that couldn't be read may hold credentials.
+                    this.refresh(&id, cx);
+                }
                 cx.notify();
             });
         })

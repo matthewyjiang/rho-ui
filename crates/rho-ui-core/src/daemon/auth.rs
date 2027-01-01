@@ -10,8 +10,8 @@
 use rho_protocol::{
     methods, AuthChooseStoreParams, AuthKeyParams, AuthListParams, AuthLoginCancelParams,
     AuthLoginParams, AuthLogoutParams, AuthSummary, ClientEnvironment, CredentialStoreKind,
-    CredentialStoreStatus, LoginFlow, LoginId, ProviderEntry, ProviderListParams, StatusParams,
-    UncheckedKey,
+    CredentialStoreStatus, ErrorCode, LoginFlow, LoginId, ProviderEntry, ProviderListParams,
+    StatusParams, UncheckedKey,
 };
 
 use super::{Daemon, DaemonError};
@@ -69,7 +69,17 @@ impl Daemon {
             key: key.to_owned(),
             environment: ClientEnvironment::clone(&self.environment),
         };
-        let saved = self.client.request::<methods::AuthKey>(&params).await?;
+        let saved = self
+            .client
+            .request::<methods::AuthKey>(&params)
+            .await
+            .map_err(|error| {
+                if error.error_code() == Some(ErrorCode::CredentialStoreUnavailable) {
+                    DaemonError::StoreUnavailable(DaemonError::from(error).to_string())
+                } else {
+                    error.into()
+                }
+            })?;
         Ok(saved.unchecked)
     }
 
@@ -150,6 +160,20 @@ impl Daemon {
         Ok(status.credential_store)
     }
 
+    /// A store selected by this client's session environment, which may
+    /// differ from the one the daemon reports in its status.
+    pub fn client_store(&self) -> Option<CredentialStoreKind> {
+        let mut variables = self.environment.iter();
+        let value = variables
+            .find_map(|(name, value)| (name == "RHO_CREDENTIAL_STORE").then_some(value))?;
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" => None,
+            "os" | "auto" => Some(CredentialStoreKind::Os),
+            "file" => Some(CredentialStoreKind::File),
+            _ => Some(CredentialStoreKind::Unknown),
+        }
+    }
+
     /// Keeps credentials in `store` from now on, saved in the daemon's
     /// config. Credentials already saved stay where they are.
     ///
@@ -168,7 +192,14 @@ impl Daemon {
         let chosen = self
             .client
             .request::<methods::AuthChooseStore>(&params)
-            .await?;
+            .await
+            .map_err(|error| {
+                if error.error_code() == Some(ErrorCode::EnvironmentOverride) {
+                    DaemonError::StoreOverridden(DaemonError::from(error).to_string())
+                } else {
+                    error.into()
+                }
+            })?;
         Ok(chosen.credential_store)
     }
 }

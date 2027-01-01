@@ -294,6 +294,12 @@ pub enum DaemonError {
     /// which is meant for people.
     #[error("{0}")]
     Refused(String),
+    /// A key could not be saved to the credential store.
+    #[error("{0}")]
+    StoreUnavailable(String),
+    /// A store choice was refused because the environment selects it.
+    #[error("{0}")]
+    StoreOverridden(String),
     /// The session's turn could not take the request now: a prompt found
     /// a turn under way, as one the daemon starts itself when background
     /// work finishes, or a steer found no model request taking input.

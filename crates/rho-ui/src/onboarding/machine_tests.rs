@@ -103,6 +103,7 @@ fn fresh(place: Place) -> Facts {
         rho: Rho::Installed,
         model: Model::Unchosen,
         signed_in: BTreeSet::new(),
+        store_failure: None,
         models: Models::Listed(Vec::new()),
         agents: Some(Vec::new()),
         mode: Some(PermissionMode::Bypass),
