@@ -231,6 +231,7 @@ impl Transcript {
                 let text = h_flex()
                     .min_w_0()
                     .text_xs()
+                    .child(" ")
                     .child(
                         div()
                             .min_w_0()
@@ -242,7 +243,7 @@ impl Transcript {
                     .custom(design::quiet(cx))
                     .small()
                     .max_w_full()
-                    .px(space::PART)
+                    .px_0()
                     .accessibility_label(party.name)
                     .child(text)
                     .on_click(move |_, window, cx| open(&link, window, cx))
