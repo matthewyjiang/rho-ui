@@ -644,6 +644,19 @@ fn header_row() -> View {
         .min_h(|| safe_area().top + px(56.))
 }
 
+fn header_back(back: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    button()
+        .accessibility_label("Back")
+        .size(px(44.))
+        .mr(px(4.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .active(|s| s.opacity(0.65))
+        .on_press(back)
+        .child(icon(Icon::Back, 22., ink))
+}
+
 fn header(
     title: String,
     back: impl Fn() + 'static,
@@ -671,32 +684,22 @@ fn header(
             .pt(|| safe_area().top)
             .min_h(|| safe_area().top + composer::header_height())
     };
-    row.child(
-        button()
-            .accessibility_label("Back")
-            .size(px(44.))
-            .mr(px(4.))
-            .items_center()
-            .justify_center()
-            .active(|s| s.opacity(0.65))
-            .on_press(back)
-            .child(icon(Icon::Back, 22., ink)),
-    )
-    .child(if chat {
-        bot_chat::heading(session, title).into_element()
-    } else {
-        text(title)
-            .flex_1()
-            .text_size(BODY)
-            .line_height(px(20.))
-            .text_color(ink)
-            .font_weight(FontWeight::SEMIBOLD)
-            .number_of_lines(1)
-            .into_element()
-    })
-    .children(session.map(terminal_button))
-    .children(session.map(agents::header))
-    .children(session.map(bot_chat::details))
+    row.child(header_back(back))
+        .child(if chat {
+            bot_chat::heading(session, title).into_element()
+        } else {
+            text(title)
+                .flex_1()
+                .text_size(BODY)
+                .line_height(px(20.))
+                .text_color(ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(1)
+                .into_element()
+        })
+        .children(session.map(terminal_button))
+        .children(session.map(agents::header))
+        .children(session.map(bot_chat::details))
 }
 fn model(open: session::Open) -> impl IntoElement {
     let model = move || {

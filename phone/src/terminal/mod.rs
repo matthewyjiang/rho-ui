@@ -5,7 +5,8 @@ mod keys;
 
 use std::sync::Arc;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink, quiet};
+use crate::controls::{row_detail, row_icon, row_title};
+use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, main_button, quiet};
 use crate::live::Live;
 use chrono::{DateTime, Local};
 use nsh_base::{alert_dialog, button, theme};
@@ -106,6 +107,7 @@ pub(crate) fn page(
     view()
         .flex_1()
         .bg(|| theme().background)
+        .pt(|| safe_area().top)
         .pb(|| keyboard_height().max(safe_area().bottom))
         .child(header(
             selected,
@@ -239,6 +241,32 @@ fn shell_title(shell: &Terminal) -> String {
     }
 }
 
+/// The software keyboard is open on a phone on its side: too little height
+/// for the header too.
+fn typing_sideways() -> bool {
+    keyboard_height() > px(0.) && window().width > window().height
+}
+
+/// What the list calls each of `shells`: a kept one by its program, as a tab
+/// on the desktop, else by its folder. The same name again gets a number, the
+/// oldest shell first.
+fn listed_titles(shells: &[Arc<Terminal>]) -> Vec<String> {
+    let mut oldest: Vec<_> = (0..shells.len()).rev().collect();
+    oldest.sort_by_key(|&at| shells[at].opened_at());
+    let mut titles = vec![String::new(); shells.len()];
+    for at in oldest {
+        let name = (shells[at].listed_program()).unwrap_or_else(|| shell_title(&shells[at]));
+        let mut title = name.clone();
+        let mut number = 1;
+        while titles.contains(&title) {
+            number += 1;
+            title = format!("{name} {number}");
+        }
+        titles[at] = title;
+    }
+    titles
+}
+
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -266,19 +294,15 @@ fn header(
     busy: Signal<bool>,
     leave: impl Fn() + 'static,
 ) -> impl IntoElement {
-    crate::header_row()
-        .pr(|| safe_area().right)
-        .child(
-            button()
-                .accessibility_label("Back")
-                .test_id("terminal-back")
-                .size(px(48.))
-                .items_center()
-                .justify_center()
-                .active(|s| s.opacity(0.65))
-                .on_press(leave)
-                .child(icon(Icon::Back, 23., ink)),
-        )
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .pl(|| safe_area().left)
+        .pr(|| safe_area().right + PART)
+        .min_h(crate::composer::header_height)
+        .style_when(typing_sideways, |s| s.hidden())
+        .child(crate::header_back(leave).test_id("terminal-back"))
         .child(
             view()
                 .flex_1()
@@ -289,13 +313,15 @@ fn header(
                             .map_or_else(|| "Terminal".to_owned(), |s| shell_title(&s))
                     })
                     .text_size(BODY)
+                    .line_height(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .number_of_lines(1),
                 )
                 .child(
                     text(subtitle)
-                        .text_size(SMALL)
+                        .text_size(px(13.))
+                        .line_height(px(16.))
                         .text_color(quiet)
                         .number_of_lines(1),
                 ),
@@ -307,19 +333,17 @@ fn header(
                 .has_popup(true)
                 .disabled(busy)
                 .expanded(move || Some(showing.get()))
-                .size(px(48.))
+                .size(px(44.))
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.65))
+                .style_when(busy, |s| s.opacity(0.5))
                 .on_press(move || {
                     dismiss_keyboard();
                     showing.set(true);
                 })
-                .child(
-                    image(asset!("icons/copy.svg"))
-                        .size(px(22.))
-                        .tint_color(ink),
-                ),
+                .child(icon(Icon::Copy, 20., quiet)),
         )
 }
 
@@ -351,17 +375,17 @@ fn terminal(
         .child(grid::screen(shell.clone(), focused, preedit, attached))
         .child(
             when(ended, move || {
+                // Very large words leave no room for the button beside them.
+                let beside = || font_scale() <= 1.3;
                 view()
                     .mx(GROUP)
                     .pt(GROUP)
-                    .border_t_1()
-                    .border_color(|| theme().border)
-                    .flex_row()
-                    .items_center()
+                    .items_start()
+                    .style_when(beside, |s| s.flex_row().items_center())
                     .gap(SIBLING)
                     .child(
                         view()
-                            .flex_1()
+                            .style_when(beside, |s| s.flex_1())
                             .child(
                                 text("Shell ended")
                                     .test_id("shell-ended")
@@ -375,22 +399,12 @@ fn terminal(
                             })),
                     )
                     .child(
-                        button()
+                        main_button("New shell".to_owned(), None)
                             .test_id("new-shell")
-                            .min_h(px(48.))
                             .px_4()
-                            .rounded(px(16.))
-                            .justify_center()
-                            .bg(|| theme().primary)
-                            .active(|s| s.opacity(0.65))
                             .disabled(move || !available())
                             .style_when(move || !available(), |s| s.opacity(0.5))
-                            .on_press(open)
-                            .child(
-                                text("New shell")
-                                    .text_size(SMALL)
-                                    .text_color(|| theme().primary_foreground),
-                            ),
+                            .on_press(open),
                     )
             })
             .otherwise(move || {
@@ -438,7 +452,8 @@ fn switcher<E: IntoElement + 'static>(
         }
         let mut kept = Vec::new();
         let mut rows = Vec::new();
-        for shell in shells {
+        let titles = listed_titles(&shells);
+        for (shell, title) in shells.into_iter().zip(titles) {
             let checked = selected
                 .get_untracked()
                 .is_some_and(|s| Arc::ptr_eq(&s, &shell));
@@ -446,7 +461,7 @@ fn switcher<E: IntoElement + 'static>(
             if shell.opened_at().is_some() {
                 kept.push(ended);
             }
-            rows.push(row(shell, checked, ended, busy, select, close));
+            rows.push(row(shell, title, checked, ended, busy, select, close));
         }
         content = content.child(scroll().min_h(px(0.)).flex_shrink(1.).children(rows));
         content.child(
@@ -472,24 +487,20 @@ fn new_terminal(
 ) -> impl IntoElement {
     button()
         .test_id("new-terminal")
-        .min_h(px(56.))
+        .min_h(px(60.))
         .flex_row()
         .items_center()
-        .gap(GROUP)
         .active(|s| s.opacity(0.65))
         .disabled(move || !available())
         .style_when(move || !available(), |s| s.opacity(0.5))
         .on_press(open)
-        .child(
-            image(asset!("icons/plus.svg"))
-                .size(px(22.))
-                .tint_color(ink),
-        )
-        .child(text("New terminal").text_size(BODY).text_color(ink))
+        .child(row_icon(icon(Icon::Plus, 20., ink)))
+        .child(row_title("New terminal"))
 }
 
 fn row(
     shell: Arc<Terminal>,
+    title: String,
     checked: bool,
     ended: Signal<bool>,
     busy: Signal<bool>,
@@ -497,14 +508,20 @@ fn row(
     close: impl Fn(Arc<Terminal>) + Copy + 'static,
 ) -> impl IntoElement {
     let number = shell.number();
-    let title = shell_title(&shell);
+    let folder = folder_name(shell.folder()).to_owned();
     let detail = match shell.opened_at() {
-        Some(time) => opened_at(time).unwrap_or_default(),
-        None => folder_name(shell.folder()).to_owned(),
+        Some(time) => {
+            let time = opened_at(time).unwrap_or_default();
+            match shell.listed_program() {
+                Some(_) => format!("{folder} · {time}"),
+                None => time,
+            }
+        }
+        None => folder,
     };
     let action = format!("Close {title}");
     let program = signal(None);
-    if !shell.ended() {
+    if shell.opened_at().is_none() && !shell.ended() {
         let shell = shell.clone();
         spawn(async move { program.set(shell.foreground().await) });
     }
@@ -513,32 +530,24 @@ fn row(
     view()
         .flex_row()
         .items_center()
-        .border_b_1()
-        .border_color(|| theme().border)
         .child(
             button()
                 .test_id(&format!("terminal-{number}"))
                 .flex_1()
-                .min_h(px(62.))
+                .min_h(px(60.))
                 .flex_row()
                 .items_center()
-                .gap(GROUP)
                 .selected(checked)
                 .disabled(busy)
                 .active(|s| s.opacity(0.65))
                 .on_press(move || select(pick.clone()))
-                .child(icon(Icon::Execute, 22., ink))
+                .child(row_icon(icon(Icon::Execute, 20., quiet)))
                 .child(
                     view()
                         .flex_1()
+                        .child(row_title(title).number_of_lines(1))
                         .child(
-                            text(title)
-                                .text_color(ink)
-                                .text_size(BODY)
-                                .number_of_lines(1),
-                        )
-                        .child(
-                            text(move || {
+                            row_detail(move || {
                                 if ended.get() {
                                     return "Shell ended".to_owned();
                                 }
@@ -547,18 +556,18 @@ fn row(
                                     None => detail.clone(),
                                 }
                             })
-                            .text_color(quiet)
-                            .text_size(SMALL)
                             .number_of_lines(1),
                         ),
                 )
-                .children(checked.then(|| icon(Icon::Check, 22., ink))),
+                .children(checked.then(|| icon(Icon::Check, 20., ink))),
         )
         .child(
             button()
                 .test_id(&format!("close-terminal-{number}"))
                 .accessibility_label(action.clone())
-                .size(px(48.))
+                .size(px(44.))
+                .mr(-GROUP)
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.65))
@@ -575,7 +584,7 @@ fn row(
                         }
                     });
                 })
-                .child(text("×").text_size(px(24.)).text_color(quiet)),
+                .child(icon(Icon::Close, 20., quiet)),
         )
 }
 
@@ -632,7 +641,11 @@ async fn confirm_close(shell: &Terminal, action: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use crate::tests::phone;
-    use rho_mobile_core::FakeMachine;
+    use nsh_base::button;
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use rho_mobile_core::{FakeMachine, Terminal};
+    use std::sync::Arc;
 
     fn open(desk: &FakeMachine) -> Result<nsh_testing::Headless, String> {
         desk.save_pictures_session("atlas", "Chart routes");
@@ -648,7 +661,6 @@ mod tests {
     /// Clearing the selection must not cancel the clipboard write.
     #[test]
     fn copy_survives_dismissing_the_selection() -> Result<(), String> {
-        use nsh_core::prelude::{point, px};
         let desk = FakeMachine::start_kept();
         let mut app = open(&desk)?;
         desk.shells().print_shell("shell-1", b"pears");
@@ -660,53 +672,90 @@ mod tests {
         })
     }
 
-    /// A listed shell has no input until selected, even on a healthy link.
+    /// Shows a listed shell: it has no input until selected, even on a healthy
+    /// link.
+    fn listed<E: IntoElement>(show: impl Fn(Arc<Terminal>) -> E + 'static) -> impl IntoElement {
+        use rho_mobile_core::Client;
+        let desk = FakeMachine::start_kept();
+        desk.save_pictures_session("atlas", "Chart routes");
+        let shell = signal_with(None, SignalEquals::Never);
+        spawn(async move {
+            let connect = async || {
+                let client = Client::new();
+                client.connect(&desk.machine("desk".into())).unwrap();
+                while !client.can_open_terminal("desk", "atlas") {
+                    client.next_event().await;
+                }
+                client
+            };
+            connect()
+                .await
+                .open_terminal("desk", "atlas", (80, 15))
+                .await
+                .unwrap();
+            let client = connect().await;
+            shell.set(
+                client
+                    .machine_terminals("desk", "atlas")
+                    .await
+                    .unwrap()
+                    .pop(),
+            );
+            stored((client, desk));
+        });
+        dynamic(move || shell.get().map(&show))
+    }
+
     #[test]
     fn waiting_for_a_kept_shell_is_not_a_connection_loss() -> Result<(), String> {
-        use nsh_core::prelude::*;
-        use nsh_engine::{EngineConfig, Root};
-        use rho_mobile_core::Client;
-
         #[component]
         fn Waiting() -> impl IntoElement {
-            let desk = FakeMachine::start_kept();
-            desk.save_pictures_session("atlas", "Chart routes");
-            let shell = signal_with(None, SignalEquals::Never);
-            spawn(async move {
-                let connect = async || {
-                    let client = Client::new();
-                    client.connect(&desk.machine("desk".into())).unwrap();
-                    while !client.can_open_terminal("desk", "atlas") {
-                        client.next_event().await;
-                    }
-                    client
-                };
-                connect()
-                    .await
-                    .open_terminal("desk", "atlas", (80, 15))
-                    .await
-                    .unwrap();
-                let client = connect().await;
-                shell.set(
-                    client
-                        .machine_terminals("desk", "atlas")
-                        .await
-                        .unwrap()
-                        .pop(),
-                );
-                stored((client, desk));
-            });
-            dynamic(move || {
-                shell
-                    .get()
-                    .map(|shell| super::terminal(shell, || None, || false, || {}))
-            })
+            listed(|shell| super::terminal(shell, || None, || false, || {}))
         }
         let mut app =
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<Waiting>())).unwrap();
         app.wait_for("id:terminal-grid")?;
         assert!(!app.screen().matches("text:Connection lost")?);
         Ok(())
+    }
+
+    /// The machine can be back before its shell, while the keyboard is open.
+    #[test]
+    fn a_bar_without_keys_or_words_only_keeps_its_room() -> Result<(), String> {
+        #[component]
+        fn Bar() -> impl IntoElement {
+            let (focused, attached) = (signal(true), signal(true));
+            view()
+                .flex_1()
+                .child(
+                    button()
+                        .child(text("Detach"))
+                        .on_press(move || attached.set(false)),
+                )
+                .child(listed(move |shell| {
+                    let preedit = signal(String::new());
+                    super::keys::keyboard(shell, focused, preedit, attached, || None)
+                }))
+        }
+        let bar = |app: &nsh_testing::Headless| -> Result<_, String> {
+            let (screen, bar) = (app.screen(), "id:terminal-bar");
+            let style = screen.view_style(bar)?.ok_or("no bar")?;
+            Ok((
+                screen.layout(bar)?.map(|l| l.bounds),
+                style.background_color,
+            ))
+        };
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Bar>())).unwrap();
+        app.set_viewport(size(px(874.), px(402.)))?;
+        app.set_environment("sideways", |e| e.keyboard_height = px(209.))?;
+        app.wait_for("id:terminal-keys")?;
+        let (place, fill) = bar(&app)?;
+        assert!(fill.is_some());
+        app.press("text:Detach")?;
+        app.wait_for_gone("id:terminal-keys", std::time::Duration::from_secs(5))?;
+        assert_eq!(bar(&app)?, (place, None));
+        app.press("label:Hide keyboard")?;
+        app.wait_for_gone("id:terminal-bar", std::time::Duration::from_secs(5))
     }
 
     /// A dropped link must take the keys away without losing focus or ending the shell.
@@ -735,6 +784,62 @@ mod tests {
         });
         fake.exit_shell("shell-1");
         app.wait_for("id:new-shell")
+    }
+
+    /// Without the key, a phone on its side has no way back to the header.
+    #[test]
+    fn hiding_the_keyboard_sideways_brings_the_header_back() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        app.press("id:terminal-grid")?;
+        app.wait_for("id:terminal-keys")?;
+        app.set_environment("keyboard", |e| e.keyboard_height = px(336.))?;
+        assert!(!app.screen().matches("label:Hide keyboard")?);
+        app.set_viewport(size(px(874.), px(402.)))?;
+        app.set_environment("sideways", |e| e.keyboard_height = px(209.))?;
+        app.wait_for_gone("id:terminal-back", std::time::Duration::from_secs(5))?;
+        // A dropped link takes the other keys away, not this one.
+        use nsh_core::platform::Lifecycle;
+        desk.shells().turn_away(1);
+        desk.shells().crash();
+        app.wait_for("text:Unreachable")?;
+        assert!(app.screen().matches("label:Hide keyboard")?);
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+        app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+        app.wait_for("id:terminal-keys")?;
+        app.press("label:Hide keyboard")?;
+        app.wait_for_gone("id:terminal-keys", std::time::Duration::from_secs(5))?;
+        app.set_environment("keyboard closed", |e| e.keyboard_height = px(0.))?;
+        app.press("id:terminal-back")?;
+        app.wait_for("id:composer")
+    }
+
+    /// Shells of one folder must be told apart before one is closed.
+    #[test]
+    fn listed_shells_have_names_of_their_own() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        let timeout = std::time::Duration::from_secs(5);
+        for _ in 0..2 {
+            app.press("id:terminals")?;
+            app.wait_for("id:new-terminal")?;
+            app.press("id:new-terminal")?;
+            app.wait_until("Terminals available again", timeout, |screen| {
+                screen.matches("id:done") == Ok(false) && screen.enabled("id:terminals") == Ok(true)
+            })?;
+        }
+        for (shell, program) in [
+            ("shell-1", "bash"),
+            ("shell-2", "cargo"),
+            ("shell-3", "bash"),
+        ] {
+            desk.shells().run_in_shell(shell, program);
+        }
+        app.press("id:terminals")?;
+        for name in ["bash", "cargo", "bash 2"] {
+            app.wait_for(&format!("label:Close {name}"))?;
+        }
+        Ok(())
     }
 
     /// At capacity, ending another shell must free a slot without losing the active one.

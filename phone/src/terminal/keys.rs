@@ -8,7 +8,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use rho_mobile_core::Terminal;
 
-use crate::design::{BODY, chrome, ink};
+use crate::design::{BODY, Icon, ROW, SIBLING, chat_fill, icon, ink};
 
 #[derive(Clone, Copy)]
 struct Keys {
@@ -122,28 +122,69 @@ pub(super) fn keyboard(
                 }),
         )
         .child(when(
-            move || focused.get() && attached.get(),
-            move || keys.row(),
+            move || focused.get() || !attached.get() && connection().is_some(),
+            move || {
+                view()
+                    .px(SIBLING)
+                    .pb(SIBLING)
+                    .bg(|| theme().background)
+                    // Without the keyboard it covers the last lines: the grid
+                    // keeps its size.
+                    .style_when(
+                        move || !focused.get(),
+                        |s| s.absolute().bottom_0().left_0().right_0(),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .h(BAR)
+                            .rounded(BAR * 0.5)
+                            .test_id("terminal-bar")
+                            // Until the shell is back on a link that is, it
+                            // has nothing to show: it only keeps its room.
+                            .bg(move || {
+                                if attached.get() || connection().is_some() {
+                                    chat_fill()
+                                } else {
+                                    AdaptiveColor::TRANSPARENT
+                                }
+                            })
+                            .child(when(attached, move || keys.row()).otherwise(move || {
+                                view().flex_grow(KEYS).basis(px(0.)).px(ROW).child(
+                                    text(move || connection().unwrap_or_default())
+                                        .text_size(BODY)
+                                        .line_height(LINE)
+                                        .max_font_size_multiplier(BAR / LINE)
+                                        .text_color(ink)
+                                        .text_center()
+                                        .number_of_lines(1),
+                                )
+                            }))
+                            .child(when(super::typing_sideways, move || {
+                                key("Hide keyboard")
+                                    .on_press(move || focused.set(false))
+                                    .child(icon(Icon::Open, 20., ink))
+                            })),
+                    )
+            },
         ))
-        .child(dynamic(move || {
-            if attached.get() {
-                return None;
-            }
-            let Some(message) = connection() else {
-                return focused.get().then(|| view().h(px(48.)));
-            };
-            let notice = view()
-                .h(px(48.))
-                .bg(chrome)
-                .items_center()
-                .justify_center()
-                .child(text(message).text_size(BODY).text_color(ink));
-            Some(if focused.get() {
-                notice
-            } else {
-                notice.absolute().bottom_0().left_0().right_0()
-            })
-        }))
+}
+
+/// The height of the bar of keys.
+const BAR: Points = px(48.);
+/// The height of a line of its words.
+const LINE: Points = px(22.);
+
+/// One key of the bar. It leaves the keyboard open.
+fn key(name: &'static str) -> nsh_base::ButtonElement {
+    button()
+        .focusable(false)
+        .flex_1()
+        .h(px(44.))
+        .items_center()
+        .justify_center()
+        .accessibility_label(name)
 }
 
 impl Keys {
@@ -267,22 +308,13 @@ impl Keys {
     fn row(self) -> impl IntoElement {
         let mut row = view()
             .test_id("terminal-keys")
-            .flex_row()
-            .items_center()
-            .h(px(48.0))
-            .bg(chrome)
-            .border_t_1()
-            .border_color(|| theme().border);
+            .flex_grow(KEYS)
+            .basis(px(0.))
+            .flex_row();
         for label in ["Esc", "Tab", "Ctrl"] {
             let armed = move || label == "Ctrl" && self.ctrl.get();
             row = row.child(
-                button()
-                    .focusable(false)
-                    .flex_1()
-                    .h(px(44.0))
-                    .items_center()
-                    .justify_center()
-                    .accessibility_label(label)
+                key(label)
                     .selected(armed)
                     .on_press(move || match label {
                         "Esc" => self.send(b"\x1b"),
@@ -291,20 +323,22 @@ impl Keys {
                     })
                     .child(
                         text(label)
+                            .flex_shrink_0()
                             .text_size(BODY)
+                            .line_height(LINE)
                             .max_font_size_multiplier(1.1)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .py(px(8.0))
-                            .px(px(3.0))
-                            .rounded(px(9.0))
-                            .bg(move || if armed() { theme().primary } else { chrome() })
-                            .text_color(move || {
+                            .font_weight(FontWeight::MEDIUM)
+                            .py(px(5.))
+                            .px(px(7.))
+                            .rounded(px(9.))
+                            .bg(move || {
                                 if armed() {
-                                    theme().primary_foreground
-                                } else {
                                     ink()
+                                } else {
+                                    AdaptiveColor::TRANSPARENT
                                 }
-                            }),
+                            })
+                            .text_color(move || if armed() { theme().background } else { ink() }),
                     ),
             );
         }
@@ -312,33 +346,16 @@ impl Keys {
             row = row.child(self.arrow_button(name, code, angle));
         }
         row.child(
-            button()
-                .focusable(false)
-                .flex_1()
-                .h(px(44.0))
-                .items_center()
-                .justify_center()
-                .accessibility_label("Paste")
-                .on_press(move || {
-                    self.paste(clipboard_text());
-                })
-                .child(
-                    image(asset!("icons/clip.svg"))
-                        .size(px(20.0))
-                        .tint_color(ink),
-                ),
+            key("Paste")
+                .on_press(move || self.paste(clipboard_text()))
+                .child(icon(Icon::Paste, 20., ink)),
         )
     }
+
     fn arrow_button(self, name: &'static str, code: u8, angle: f32) -> impl IntoElement {
         let repeat = stored(None::<Spawned<()>>);
         let pressed = stored(false);
-        button()
-            .focusable(false)
-            .flex_1()
-            .h(px(44.0))
-            .items_center()
-            .justify_center()
-            .accessibility_label(name)
+        key(name)
             .on_press_down(move || {
                 pressed.replace(true);
                 let Some(write) = self.shell.get().writer() else {
@@ -378,6 +395,9 @@ impl Keys {
             )
     }
 }
+
+/// The keys of [`Keys::row`], each as wide as the one to hide the keyboard.
+const KEYS: f32 = 8.;
 
 const ARROWS: [(&str, u8, f32); 4] = [
     ("left", b'D', -90.0),

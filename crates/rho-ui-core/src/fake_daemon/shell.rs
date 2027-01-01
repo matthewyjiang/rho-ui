@@ -358,8 +358,8 @@ impl ShellService for Fake {
         caller: &Caller,
         params: HostShellForegroundParams,
     ) -> Result<HostShellForegroundResponse, RpcError> {
-        if kept::attached(&mut self.lock().host.shells, caller, &params.shell).is_some() {
-            return Ok(HostShellForegroundResponse::new(None));
+        if let Some(shell) = kept::attached(&mut self.lock().host.shells, caller, &params.shell) {
+            return Ok(HostShellForegroundResponse::new(shell.program.clone()));
         }
         let running = Arc::clone(&self.lock().host.shells.running);
         let leader = {

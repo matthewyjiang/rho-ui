@@ -331,6 +331,12 @@ impl Terminal {
         self.opened_at
     }
 
+    /// The foreground program of a running kept shell, as the machine last
+    /// listed it. Some machines can't name it.
+    pub fn listed_program(&self) -> Option<String> {
+        lock(&self.program).clone().filter(|_| !self.ended())
+    }
+
     /// Shell number within the session.
     pub fn number(&self) -> usize {
         self.number
