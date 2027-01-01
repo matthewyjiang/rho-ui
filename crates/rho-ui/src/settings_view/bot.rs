@@ -341,7 +341,7 @@ impl SettingsView {
                 .label("Add channel…")
                 .disabled(waits)
                 .on_click(move |_, window, cx| add_channel(&bots, &machine, window, cx));
-            channel::ruled(cx).child(h_flex().child(add))
+            h_flex().child(add)
         })
     }
 

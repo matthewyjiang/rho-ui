@@ -186,7 +186,8 @@ impl ChannelRow {
                 .child(self.people(options, cx))
                 .child(self.can_read(options, cx))
         });
-        ruled(cx)
+        v_flex()
+            .w_full()
             .id(self.id("row"))
             .test_support()
             .aria_label(self.who.clone())
@@ -549,16 +550,6 @@ fn add_account(
                 .collect())
         },
     );
-}
-
-/// The place of a row under the bot's, with a line above it.
-pub(super) fn ruled(cx: &App) -> Div {
-    v_flex()
-        .w_full()
-        // As far below its line as the group keeps it above.
-        .pt_4()
-        .border_t_1()
-        .border_color(cx.theme().border)
 }
 
 /// What to know before changing a setting, under it.
