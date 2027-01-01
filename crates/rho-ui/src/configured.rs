@@ -426,6 +426,7 @@ impl Configured {
                     model_prompts: model_prompts.into(),
                     skills: skills.into(),
                 });
+                entry.extension_change.refreshed();
                 this.outdate_lacking(&id);
                 cx.notify();
             });
