@@ -151,7 +151,11 @@ pub(crate) fn folder_name(path: &Path) -> String {
 /// `git@github.com:owner/name.git` and `https://host/owner/name` both give
 /// `owner/name`.
 pub(crate) fn url_name(url: &str) -> Option<String> {
-    let path = url.trim_end_matches('/').trim_end_matches(".git");
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => url,
+    };
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
     let mut segments = path
         .rsplit(['/', ':'])
         .filter(|segment| !segment.is_empty());
@@ -280,6 +284,12 @@ mod tests {
 
     #[test]
     fn remote_urls_give_owner_and_name() {
+        for url in [
+            "https://git.example:8443/thing.git",
+            "ssh://git@build:22/thing",
+        ] {
+            assert_eq!(url_name(url).as_deref(), Some("thing"), "{url}");
+        }
         assert_eq!(
             url_name("git@github.com:matthewyjiang/rho.git").as_deref(),
             Some("matthewyjiang/rho")
