@@ -277,3 +277,30 @@ fn a_removed_steer_is_gone() {
     assert_eq!(ui.composer_text(), "");
     assert!(ui.label("unread-0").is_none());
 }
+
+/// A tall prompt sent from another client must enter below the previous
+/// message, not through it, even when it pushes the transcript up.
+#[test]
+fn a_remote_prompt_clears_the_message_above() {
+    use rho_ui_core::fake_daemon::Delivered;
+    let (mut ui, id) = super::bot::open_chat("incoming-prompt");
+    let earlier: Vec<_> = (0..12).map(|_| Delivered::Prompt("Any news?")).collect();
+    ui.fake().deliver_messages(&id, &earlier, "");
+    ui.wait_until("previous messages", |w, _, _| is_visible(w, "user-11"));
+    ui.settle();
+    let next = ui.session().entries().len();
+    ui.fake()
+        .start_messages(&id, &[Delivered::Prompt(&LONG.repeat(2))]);
+    ui.wait_for_session("incoming message", |s| s.entries().len() > next);
+    let message = ui.entry_id("user", next);
+    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.shot("entering");
+    let above = ui.bounds_of("user-11");
+    let entering = ui.bounds_of(message.clone());
+    assert!(
+        above.bottom() <= entering.top(),
+        "{above:?} and {entering:?} overlap"
+    );
+    ui.settle();
+    assert!(ui.bounds_of(message).top() < entering.top());
+}
