@@ -48,6 +48,13 @@ pub(crate) enum MenuLink {
     File(FileLink),
 }
 
+/// A tree row already lives in the Files panel a link can open.
+#[derive(Clone, Copy)]
+pub(crate) enum FileMenu {
+    Link,
+    Tree,
+}
+
 /// A file link, as its menu offers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileLink {
@@ -189,7 +196,7 @@ pub(crate) fn left_click(url: &str, pull_request: Option<&PrLink>, here: Here) -
 pub(crate) fn entries(link: &MenuLink, here: Here) -> Vec<Entry> {
     match link {
         MenuLink::Url { url, pull_request } => url_entries(url, pull_request.as_ref(), here),
-        MenuLink::File(file) => file_entries(file, here),
+        MenuLink::File(file) => file_entries(file, here.runs, FileMenu::Link),
     }
 }
 
@@ -234,14 +241,17 @@ fn url_entries(url: &str, pull_request: Option<&PrLink>, here: Here) -> Vec<Entr
     entries
 }
 
-fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
+pub(crate) fn file_entries(file: &FileLink, runs: Runs, source: FileMenu) -> Vec<Entry> {
     let path = || file.absolute.clone();
-    let mut entries = vec![item(
-        "Open in Files panel",
-        Lucide::Folder,
-        PanelRequest::File(file.located.clone()),
-    )];
-    match here.runs {
+    let mut entries = Vec::new();
+    if matches!(source, FileMenu::Link) {
+        entries.push(item(
+            "Open in Files panel",
+            Lucide::Folder,
+            PanelRequest::File(file.located.clone()),
+        ));
+    }
+    match runs {
         Runs::Here => entries.extend([
             item(OPEN_FILE, Lucide::ExternalLink, Act::OpenFile(path())),
             item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())),

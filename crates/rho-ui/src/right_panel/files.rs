@@ -731,7 +731,13 @@ impl FilesSurface {
         .context_menu(move |_, entry, none, window, cx| {
             if !entry.is_folder() {
                 let file = |menu, _: &mut Window, cx: &mut Context<'_, _>| {
-                    links.file_menu(&folder, &entry.item().id, menu, cx)
+                    links.file_menu(
+                        crate::link_menu::FileMenu::Tree,
+                        &folder,
+                        &entry.item().id,
+                        menu,
+                        cx,
+                    )
                 };
                 foot.open(&held, file, window, cx);
             }

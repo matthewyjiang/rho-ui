@@ -50,17 +50,19 @@ impl TabLinks {
         Some(file.located.target().path.clone())
     }
 
-    /// `menu` with what a link to the file at `path` in `folder` offers
-    /// in a message of the session.
+    /// The menu for a file listed in Changes or in the Files tree.
     pub(super) fn file_menu(
         &self,
+        source: link_menu::FileMenu,
         folder: &Path,
         path: &str,
         menu: PopupMenu,
         cx: &mut Context<'_, PopupMenu>,
     ) -> PopupMenu {
         match self.view(cx) {
-            Some(view) => view.update(cx, |view, cx| view.file_menu(folder, path, menu, cx)),
+            Some(view) => view.update(cx, |view, cx| {
+                view.file_menu(source, folder, path, menu, cx)
+            }),
             None => menu,
         }
     }

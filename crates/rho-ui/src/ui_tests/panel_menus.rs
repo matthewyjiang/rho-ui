@@ -67,7 +67,7 @@ fn slashed(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-/// A file in the tree offers what a link to it does, by a right click or
+/// A file in the tree skips opening in Files, by a right click or
 /// Shift+F10; a folder offers nothing. Shift+F10 brings back a
 /// highlighted file scrolled out of view, and opens its menu there.
 #[test]
@@ -88,6 +88,12 @@ fn a_file_in_the_tree_has_its_links_menu() {
         !window.find_all_by_role(gpui_kit::Role::MenuItem).is_empty()
     });
     shots(&mut ui, "menu");
+    ui.act(|window, _| {
+        let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        assert!(!items
+            .iter()
+            .any(|item| item.label() == Some("Open in Files panel")));
+    });
     click_menu_item(&mut ui, "Copy path");
     assert_eq!(copied(&mut ui), Some(slashed(&repo.join("app/notes.txt"))));
 
