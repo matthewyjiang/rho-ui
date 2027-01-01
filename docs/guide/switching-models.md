@@ -18,8 +18,8 @@ When you switch models in Rho, the new model starts from a summary, not the full
 
 The model picker lists Claude Code, Antigravity and any [preview you switched on](./settings#experimental). Switching keeps the session and title. The old model writes the summary. If it runs out of usage, the new model can write it instead.
 
-- **Claude Code can switch back to Rho** with Rho 3.43 or newer. The chat keeps your messages and Claude's replies but drops Claude's tool calls. Other runtimes can't switch back.
-- **[Leads](./leads#on-claude-code) can switch between Rho and Claude Code** with Rho 3.43 or newer. Their workers keep running and reporting to them.
+- **Claude Code can switch back to Rho** on [supported versions of Rho](./versions). The chat keeps your messages and Claude's replies but drops Claude's tool calls. Other runtimes can't switch back.
+- **[Leads](./leads#on-claude-code) can switch between Rho and Claude Code**. Their workers keep running and reporting to them.
 - **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused, as [Devin](#devin-in-bypass) refuses any but Bypass.
 - **Some sessions can't switch.** Wait for the first reply and for subagents and workflows to finish. Rho explains if something else blocks the switch, such as added directories.
 

@@ -1133,20 +1133,21 @@ impl SessionSettings {
         })
     }
 
-    /// Of `runtimes`, those a lead can run on: rho's loop, and Claude
-    /// Code where the daemon says so. With rho's loop alone, its models need
-    /// no heading.
-    fn for_a_lead(&self, runtimes: Listing, cx: &App) -> Listing {
-        match (self.leads_run_on(cx), runtimes) {
-            (LeadsRunOn::Rho, _) => Listing::None,
-            (LeadsRunOn::Unread, _) => Listing::Loading,
-            (LeadsRunOn::ClaudeCode, Listing::Listed(mut runtimes)) => {
-                (runtimes.listed)
-                    .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
-                Listing::Listed(runtimes)
+    /// The lead definition limits where a lead can start, not its way
+    /// back to Rho from Claude Code.
+    fn for_a_lead(&self, mut runtimes: Listing, cx: &App) -> Listing {
+        if !matches!(self.scope, Scope::Session) || self.runtime() != Runtime::ClaudeCode {
+            match self.leads_run_on(cx) {
+                LeadsRunOn::Rho => return Listing::None,
+                LeadsRunOn::Unread => return Listing::Loading,
+                LeadsRunOn::ClaudeCode => {}
             }
-            (LeadsRunOn::ClaudeCode, runtimes) => runtimes,
         }
+        if let Listing::Listed(runtimes) = &mut runtimes {
+            (runtimes.listed)
+                .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
+        }
+        runtimes
     }
 
     /// Of `runtimes`, those the list offers `target`: all but an experimental
