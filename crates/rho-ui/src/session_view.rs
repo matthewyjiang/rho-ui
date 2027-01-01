@@ -142,7 +142,7 @@ use crate::{
         processes::Processes, BackgroundList, BackgroundSurface, OpenHandler, Opens, OpensOutput,
         Sources, StopHandler,
     },
-    bot::{BotSession, Bots, Seat},
+    bot::{BotKey, BotSession, Bots, Seat},
     bot_face::face,
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, more_beyond, scrolls, space, Tone, CONTENT_WIDTH, TOOL},
@@ -164,8 +164,8 @@ use crate::{
     right_panel::{Owner, PanelRequest, Surface},
     session_list::{Activity, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
     session_settings::{
-        Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
-        Turn,
+        Asker, Availability, NeedsBypass, Reach, RefusedSwitch, Scope, SessionSettings,
+        SettingsEvent, Turn,
     },
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
@@ -230,6 +230,8 @@ pub(crate) enum SessionEvent {
     Show(WeakEntity<SessionView>),
     /// Go back to the session above this one, from the title bar.
     Back,
+    /// Show the models of this bot's channels, in Settings.
+    ChannelModels(BotKey),
     /// Start a new session in this one's project, from the title bar.
     NewSession,
     /// Show something of this session's in the right panel.
@@ -237,6 +239,9 @@ pub(crate) enum SessionEvent {
     /// The session's model changed between turns, and with it what of the
     /// conversation its requests leave out.
     ModelChanged,
+    /// A change of the settings was answered, whether made or refused, or
+    /// none waits any more.
+    SettingsAnswered,
     /// Start a side chat of this session, sending the prompt first if
     /// there is one; see [`SessionView::start_side_chat`].
     SideChat(Option<Rc<Prompt>>),
@@ -838,7 +843,7 @@ impl SessionView {
         cx.new(|cx| {
             SessionSettings::new(
                 daemon.clone(),
-                session.id().clone(),
+                Some(session.id().clone()),
                 session.options(),
                 Scope::Session,
                 window,
@@ -1208,6 +1213,21 @@ impl SessionView {
         }
     }
 
+    /// Says what a model picked here is for, where the bot answers elsewhere
+    /// too.
+    fn sync_reach(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let bots = self.bot.bots.as_ref().map(|(bots, _)| bots.read(cx));
+        let reach = match (self.bot_session(), bots) {
+            (Some(bot), _) if matches!(bot.seat, Seat::Channel { .. }) => Reach::Channel,
+            (Some(bot), Some(bots)) => (bot.owner())
+                .filter(|owner| bots.channels(owner).next().is_some())
+                .map_or(Reach::Session, |owner| Reach::Chat(owner.clone())),
+            _ => Reach::Session,
+        };
+        self.settings
+            .update(cx, |settings, cx| settings.set_reach(reach, window, cx));
+    }
+
     fn sync_bot(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (Some((sidebar, _)), Some((bots, _))) = (&self.session_list, &self.bot.bots) else {
             return;
@@ -1229,6 +1249,7 @@ impl SessionView {
         }
         self.name_asker(cx);
         if session == self.bot.session {
+            self.sync_reach(window, cx);
             if was_unsaid && self.has_tree() {
                 self.read_rail_tree(cx);
                 self.read_history(window, cx);
@@ -1252,6 +1273,7 @@ impl SessionView {
         self.sync_marks(cx);
         self.sync_kind(window, cx);
         self.sync_settings(window, cx);
+        self.sync_reach(window, cx);
         self.forget_tree(cx);
         cx.notify();
     }
@@ -3801,6 +3823,31 @@ impl SessionView {
         }
     }
 
+    /// The composer's settings, which Settings changes too for a bot's
+    /// channel.
+    pub(crate) fn settings(&self) -> &Entity<SessionSettings> {
+        &self.settings
+    }
+
+    /// Whether a change of the session's settings goes through now: once
+    /// attached, and caught up with what it is doing.
+    pub(crate) fn takes_changes(&self) -> bool {
+        self.link == Link::Following
+            && self.pace == Pace::CaughtUp
+            && !self.session.is_attaching()
+            && !self.session.is_replaying()
+            && self.settings_allowed() == Availability::Enabled
+    }
+
+    /// Why Rho won't let the view follow the session, if it won't.
+    pub(crate) fn unfollowed_why(&self) -> Option<SharedString> {
+        match (&self.loading, &self.link) {
+            (Loading::Failed(why), _) | (_, Link::Refused(why)) => Some(why.clone().into()),
+            _ if self.pace == Pace::PutOff => Some("Open the channel's session first.".into()),
+            _ => None,
+        }
+    }
+
     /// Either a source event or a sidebar rename can change the link.
     fn sync_started_source(&self, cx: &mut Context<'_, Self>) {
         let source = self.session.started_sessions_source();
@@ -4116,6 +4163,10 @@ impl SessionView {
                 cx.emit(SessionEvent::GoToSession(id.clone()));
                 return;
             }
+            SettingsEvent::ChannelModels(bot) => {
+                cx.emit(SessionEvent::ChannelModels(bot.clone()));
+                return;
+            }
             SettingsEvent::Changed(options) => {
                 self.stopped_switch(None);
                 self.error = None;
@@ -4134,7 +4185,10 @@ impl SessionView {
             // An open session's picker offers another runtime's models as
             // a model change; a prompt that waited for a cleared switch goes
             // below.
-            SettingsEvent::Runtime { .. } | SettingsEvent::Settled | SettingsEvent::Switch(_) => {}
+            SettingsEvent::Runtime { .. }
+            | SettingsEvent::Configure(_)
+            | SettingsEvent::Settled
+            | SettingsEvent::Switch(_) => {}
         }
         self.after_change(window, cx);
         // A prompt that waited for the settings goes once they're answered,
@@ -4145,6 +4199,7 @@ impl SessionView {
         } else {
             self.send_waiting(window, cx);
         }
+        cx.emit(SessionEvent::SettingsAnswered);
     }
 
     /// Why the session couldn't be opened, with Retry.
@@ -5253,11 +5308,6 @@ impl SessionView {
 
 #[cfg(test)]
 impl SessionView {
-    /// Its composer's settings, for UI tests.
-    pub(crate) fn settings(&self) -> &Entity<SessionSettings> {
-        &self.settings
-    }
-
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()

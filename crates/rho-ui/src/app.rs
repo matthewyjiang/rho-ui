@@ -66,6 +66,7 @@ use rho_ui_core::{
 
 mod attention;
 mod back;
+mod channel_model;
 mod commands;
 mod daemon_control;
 pub(crate) use daemon_control::restart_consequence;
@@ -82,6 +83,7 @@ pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
 mod page;
+pub(crate) use channel_model::{ChannelSessions, Followed};
 pub(crate) use page::Kept;
 pub(crate) use page::Tab;
 mod relist;
@@ -604,6 +606,8 @@ enum Selection {
     Rejoin,
     /// Shows its history, and starts nothing.
     Replay,
+    /// Joins it off screen, where it stays ([`channel_model`]).
+    Unseen,
 }
 
 /// A session the user opened in this run, with the subscription that keeps
@@ -629,6 +633,9 @@ struct OpenSession {
     /// Rho wouldn't open it again off screen ([`RhoApp::put_off`]), so it was
     /// let go though it may have work to carry on.
     put_off: bool,
+    /// Followed off screen too while anything holds this
+    /// ([`channel_model::Followed`]).
+    kept: std::rc::Weak<()>,
     /// Higher the later it was last shown ([`RhoApp::drop_views`]).
     last_shown: u64,
     _subscriptions: [Subscription; 2],
@@ -693,6 +700,7 @@ pub(crate) struct RhoApp {
     /// Asks a daemon for the last bot session clicked, to open it, unless
     /// the user opens something else first.
     opening_bot: Option<OpeningBot>,
+    option_reads: channel_model::OptionReads,
     /// The MCP servers and hooks each connected machine's rho
     /// configures, for Settings.
     configured: Entity<Configured>,
@@ -842,11 +850,10 @@ impl RhoApp {
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.resume_side_chat(window, cx);
         });
-        let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
+            page: (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone())),
             launch,
             own,
-            page,
             export: None,
             restore: restore::Waits::default(),
             machines,
@@ -858,6 +865,7 @@ impl RhoApp {
             triggers: cx.new(|_| Triggers::default()),
             bots,
             opening_bot: None,
+            option_reads: channel_model::OptionReads::default(),
             configured: cx.new(|_| Configured::default()),
             installs,
             onboarding,
@@ -1765,6 +1773,9 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if reason == Detached::Unloaded && self.option_reads.is_on(session) {
+            return;
+        }
         if let Some(open) = self.opened(session) {
             open.view.update(cx, SessionView::detached);
         } else if let Some(draft) = self.draft_with(session, cx) {
@@ -1833,6 +1844,9 @@ impl RhoApp {
                 // it started, which nothing here follows.
                 if update.mark_changed().is_some() {
                     self.refresh_sessions(&session.machine, cx);
+                }
+                if self.option_reads.is_on(&session) {
+                    return;
                 }
                 if let Some(open) = self.opened(&session) {
                     // One let go hears what came since once followed again.
@@ -2058,6 +2072,7 @@ impl RhoApp {
                     });
                 })
             },
+            channel_sessions: self.channel_sessions(cx),
         };
         settings_view::open(app, start, window, cx);
     }
@@ -2383,7 +2398,11 @@ impl RhoApp {
             token: Rc::clone(&open.follow),
         };
         let id = id.clone();
+        let read = self.option_reads.done(&id);
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(read) = read {
+                let _ = read.await;
+            }
             // Where its events left off is known once the detach ended
             // their old subscription.
             if let Some(detach) = detach {
@@ -3964,7 +3983,12 @@ impl RhoApp {
                 (Some(_), true) if !open.put_off || self.attended(&open.view, cx) => {
                     follow.push(open.id.clone());
                 }
-                (None, false) if open.view.read(cx).can_let_go() => {
+                (None, false)
+                    if open.kept.strong_count() == 0
+                        && open.view.read(cx).can_let_go()
+                        // A switch goes only to a session that is loaded.
+                        && !open.view.read(cx).settings().read(cx).changing() =>
+                {
                     if let Some((daemon, _)) = self
                         .ready(&open.id.machine)
                         .filter(|(daemon, _)| open.accepts(daemon))
@@ -4517,6 +4541,23 @@ impl RhoApp {
             }
             None => None,
         };
+        self.open_view(id, cwd, (title, kind), selection, carried, window, cx);
+    }
+
+    /// Opens saved session `id`, which has no view, with what was typed in
+    /// the one it `carried` on from, and shows it unless it is
+    /// [`Selection::Unseen`].
+    #[expect(clippy::too_many_arguments, reason = "the rest of select_saved")]
+    fn open_view(
+        &mut self,
+        id: SessionKey,
+        cwd: PathBuf,
+        (title, kind): (Option<SharedString>, Kind),
+        selection: Selection,
+        carried: Option<Prompt>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some((daemon, epoch)) = self.ready(&id.machine) else {
             self.not_connected(&id.machine, "Couldn't open the session", window, cx);
             return;
@@ -4542,7 +4583,7 @@ impl RhoApp {
                 workspace,
                 &machines,
                 match selection {
-                    Selection::Join | Selection::Rejoin => Initial::Attach,
+                    Selection::Join | Selection::Rejoin | Selection::Unseen => Initial::Attach,
                     Selection::Replay => Initial::Replay,
                 },
                 window,
@@ -4572,17 +4613,24 @@ impl RhoApp {
             id: id.clone(),
             epoch,
             unasked: selection == Selection::Rejoin,
-            unattended: false,
+            unattended: selection == Selection::Unseen,
             token: Rc::clone(&open.follow),
         };
         if fresh {
             self.put_back_unsent(&id, &view, window, cx);
         }
-        self.show(Pane::Session(view), window, cx);
+        if selection != Selection::Unseen {
+            self.show(Pane::Session(view), window, cx);
+        }
 
+        let read = self.option_reads.done(&id);
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(read) = read {
+                let _ = read.await;
+            }
             let attached = match selection {
                 Selection::Join | Selection::Rejoin => daemon.attach(&id.id, None).await,
+                Selection::Unseen => daemon.attach_unattended(&id.id, None).await,
                 Selection::Replay => daemon.observe(&id.id, None).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -4953,6 +5001,9 @@ impl RhoApp {
                 }
                 // The right panel's Context reads it again.
                 SessionEvent::ModelChanged | SessionEvent::CaughtUp => {}
+                // Off screen, the change may be all it was followed for.
+                SessionEvent::SettingsAnswered => this.sync_following(window, cx),
+                SessionEvent::ChannelModels(bot) => this.open_channel_models(bot, window, cx),
             },
         );
         // Whatever changes in it: a message waiting to go leaves the
@@ -4973,6 +5024,7 @@ impl RhoApp {
             view,
             let_go: None,
             put_off: false,
+            kept: std::rc::Weak::new(),
             last_shown: 0,
             _subscriptions: [subscription, typed],
         })

@@ -1,13 +1,16 @@
 //! A channel's row on the Bot page: its name, which opens its session, and
-//! who may do something there; unfolded, what each account may do, the mode
-//! its work runs in, the lead that gets it and what the bot may read, each
-//! with what changes it.
+//! who may do something there; unfolded, the model it runs on, what each
+//! account may do, the mode its work runs in, the lead that gets it and what
+//! the bot may read, each with what changes it.
 
 mod folders;
 mod lead;
 mod mode;
+mod model;
 
 use std::rc::Rc;
+
+pub(super) use model::ChannelModel;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -88,6 +91,7 @@ pub(super) struct ChannelRow {
     who: SharedString,
     can_answer: bool,
     unfolded: bool,
+    model: Option<Entity<ChannelModel>>,
 }
 
 /// A setting of the channel that is on or off.
@@ -141,6 +145,7 @@ impl ChannelRow {
             who: who.into(),
             can_answer: !channel.missing && channel.lacks.is_none(),
             unfolded: (fields.unfolded).contains(&(machine.clone(), channel.id.clone())),
+            model: (fields.models.get(&(machine.clone(), channel.id.clone()))).cloned(),
             channel: channel.clone(),
         }
     }
@@ -162,12 +167,14 @@ impl ChannelRow {
     fn render(&self, options: &RenderOptions, cx: &App) -> AnyElement {
         let narrow = options.layout().is_vertical();
         let parts = self.unfolded.then(|| {
-            let settings = (self.lead(cx).into_iter())
+            let model = self.model.clone().map(IntoElement::into_any_element);
+            let rest = (self.lead(cx).into_iter())
                 .chain(self.default_mode(cx))
                 .chain(
                     self.switches()
                         .map(|toggle| self.switch(toggle, options, cx)),
                 );
+            let settings = (model.into_iter()).chain(rest.map(IntoElement::into_any_element));
             let settings: Vec<_> = settings.collect();
             v_flex()
                 .w_full()
@@ -276,8 +283,10 @@ impl ChannelRow {
             .with_size(TOOL)
             .icon(icon)
             .accessibility_label(format!("{does} who can use {}", self.name))
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |view, cx| view.toggle_channel(&machine, &id, cx));
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.toggle_channel(&machine, &id, window, cx);
+                });
             })
     }
 

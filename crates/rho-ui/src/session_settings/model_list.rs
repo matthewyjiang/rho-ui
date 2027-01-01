@@ -180,8 +180,8 @@ pub(super) enum StartedRuntimes {
 /// What the list shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Catalog {
-    /// The session's model.
-    pub(super) current: ModelRef,
+    /// The session's model; `None` for one still to open.
+    pub(super) current: Option<ModelRef>,
     /// The model a switch queued for the turn's end goes to, which the
     /// session's list marks.
     pub(super) queued: Option<ModelRef>,
@@ -510,7 +510,9 @@ impl Catalog {
     /// Whether `row` is the choice in effect, which the list checks.
     fn is_checked(&self, row: &Row) -> bool {
         match (&self.target, row) {
-            (Target::Session, Row::Model { model, .. }) => model.as_ref() == Some(&self.current),
+            (Target::Session, Row::Model { model, .. }) => {
+                model.is_some() && *model == self.current
+            }
             // A row of the runtime and model chosen; one that can't be
             // picked can't be the choice either.
             (

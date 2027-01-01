@@ -1246,7 +1246,7 @@ impl DraftView {
         let settings = cx.new(|cx| {
             let mut settings = SessionSettings::new(
                 daemon.clone(),
-                session.id().clone(),
+                Some(session.id().clone()),
                 session.options(),
                 scope,
                 window,
@@ -1502,7 +1502,10 @@ impl DraftView {
                 }
             }
             // A draft's session runs no turn, so holds no switch.
-            SettingsEvent::Settled | SettingsEvent::OpenSource(_) => {}
+            SettingsEvent::Settled
+            | SettingsEvent::Configure(_)
+            | SettingsEvent::OpenSource(_)
+            | SettingsEvent::ChannelModels(_) => {}
         }
         cx.notify();
     }

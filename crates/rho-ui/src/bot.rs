@@ -290,6 +290,12 @@ pub(crate) enum Seat {
     },
 }
 
+impl BotSession {
+    pub(crate) fn owner(&self) -> Option<&BotKey> {
+        self.owner.as_ref()
+    }
+}
+
 impl Bots {
     /// No machine's yet, but for those `db` remembers.
     pub(crate) fn new(db: StateDb) -> Self {
@@ -548,13 +554,14 @@ impl Bots {
         identities.map(|identity| identity.id.clone()).collect()
     }
 
+    /// The channels `key`'s bot answers in, while it is known.
+    pub(crate) fn channels(&self, key: &BotKey) -> impl Iterator<Item = &BotChannel> {
+        let discord = self.bot(key).and_then(|bot| bot.discord.as_ref());
+        discord.into_iter().flat_map(|on| &on.channels)
+    }
+
     pub(crate) fn channel(&self, key: &BotKey, id: &str) -> Option<&BotChannel> {
-        self.bot(key)?
-            .discord
-            .as_ref()?
-            .channels
-            .iter()
-            .find(|channel| channel.id == id)
+        self.channels(key).find(|channel| channel.id == id)
     }
 
     /// What tells `asker` from every account in the channels of `machine`'s
