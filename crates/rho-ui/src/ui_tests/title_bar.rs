@@ -76,7 +76,6 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     shots(&mut ui, "narrow");
     ui.act(|window, _| assert_parts_apart(window, "narrow", Step::Bare));
 
-
     resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
 }

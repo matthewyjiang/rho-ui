@@ -386,7 +386,7 @@ impl Path {
     }
 
     /// What the names and the title keep at `step`: nothing once the path
-    /// goes, though a phone's page still shows the title in what room is left.
+    /// goes, so the title can use whatever room is left.
     fn keeps(&self, step: Step, window: &Window) -> Keeps {
         if !step.shows_path() {
             return Keeps::default();
@@ -433,13 +433,9 @@ impl Path {
         keeps.title + rems(runtime).to_pixels(window.rem_size())
     }
 
-    /// The path, taking the bar's room up to the mark: only the room, to
-    /// move the window by, where `step` doesn't show it. A phone's page has
-    /// no sidebar beside it to tell which session it is, so there the title
-    /// stays, in what room is left.
+    /// The title stays in the room before the controls even when the path goes.
     fn render(self, step: Step, keeps: &Keeps, window: &mut Window, cx: &mut App) -> Div {
         let shown = step.shows_path();
-        let titled = shown || Room::of(window) == Room::Page;
         let (project_least, title_least) = (
             self.project
                 .as_ref()
@@ -531,14 +527,13 @@ impl Path {
                     .gap(space::SIBLING)
                     .font_medium()
                     .moves_window(window, cx)
-                    .when(titled, |row| {
-                        let text = div().id("title-text").on_icon_line(line);
-                        let text = whole_on_hover(text, title).min_w(keeps.title);
-                        let mark = logos::runtime_mark("title", runtime, RUNTIME_MARK, cx);
-                        row.child(text.test_support())
-                            .children(bot_machine)
-                            .children(mark)
-                    }),
+                    .child(
+                        whole_on_hover(div().id("title-text").on_icon_line(line), title)
+                            .min_w(keeps.title)
+                            .test_support(),
+                    )
+                    .children(bot_machine)
+                    .children(logos::runtime_mark("title", runtime, RUNTIME_MARK, cx)),
             )
     }
 }
