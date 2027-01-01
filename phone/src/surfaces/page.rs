@@ -2,13 +2,16 @@
 
 use super::{Activation, choices, fields, title, tree};
 use crate::{
-    design::{BODY, GROUP, Icon, SIBLING, icon, ink},
+    controls::{field_height, page_width, row_detail, row_title, segments, segments_fit, sides},
+    design::{self, BLOCK, GROUP, Icon, PART, ROW, SIBLING, chat_fill, icon, quiet},
     session::Open,
 };
-use nsh_base::{button, nav_page, theme};
+use nsh_base::{ButtonElement, button, nav_page, theme};
+use nsh_core::element::text_metrics;
 use nsh_core::prelude::*;
 use rho_mobile_core::{
-    Surface, SurfaceEdit, SurfaceField, SurfaceNode as Node, SurfaceTarget as Target,
+    ButtonVariant, Surface, SurfaceButton, SurfaceEdit, SurfaceField, SurfaceInput,
+    SurfaceNode as Node, SurfaceTarget as Target,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -20,6 +23,11 @@ pub(super) struct Form {
     inputs: Rc<RefCell<Vec<(Target, ElementRef)>>>,
     focus: Signal<Option<Target>>,
     expanded: Signal<HashMap<Target, bool>>,
+    /// The height that the keyboard and the bottom row leave.
+    pub(super) viewport: Signal<Points>,
+    /// Presses of a button that what is wrong in the form holds back, and
+    /// the first control that has it.
+    pub(super) wrong: Signal<Option<(u32, Target)>>,
 }
 
 impl Form {
@@ -104,6 +112,8 @@ impl Form {
             | Node::Slider { input, .. }
             | Node::Moment { input, .. } => {
                 let form = self.clone();
+                let place = element_ref();
+                self.show_when_wrong(input.target.clone(), place);
                 let current = computed(move || {
                     let card = form.card()?;
                     let mut found = None;
@@ -121,19 +131,30 @@ impl Form {
                     found
                 });
                 let form = self.clone();
-                dynamic(move || {
-                    current
-                        .get()
-                        .map(|node| choices::control(form.clone(), node))
-                })
-                .into_element()
+                view()
+                    .element_ref(&place)
+                    .child(dynamic(move || {
+                        current
+                            .get()
+                            .map(|node| choices::control(form.clone(), node))
+                    }))
+                    .into_element()
             }
             Node::Column { children, .. } => view()
-                .gap(px(20.))
+                .gap(BLOCK)
                 .children(children.into_iter().map(|n| self.draw(n)))
                 .into_element(),
             Node::Row { children, .. } => {
-                let mut row = view().flex_row().flex_wrap().items_end().gap(SIBLING);
+                // A message under one field moves no other.
+                let fields = children
+                    .iter()
+                    .all(|child| matches!(child.node, Node::Field(_)));
+                let mut row = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_x(ROW)
+                    .gap_y(BLOCK)
+                    .when(!fields, |row| row.items_end());
                 for child in children {
                     let slot = match child.width {
                         rho_mobile_core::SurfaceWidth::Fills { share, moment } => {
@@ -156,28 +177,48 @@ impl Form {
                 selected,
                 body,
             } => {
-                let mut tabs = view().flex_row().flex_wrap().gap(SIBLING);
-                for (i, name) in titles.into_iter().enumerate() {
-                    let tab = i as u32;
-                    let form = self.clone();
+                let form = self.clone();
+                let titles = Rc::new(titles);
+                let names = titles.clone();
+                let fits = computed(move || {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    segments_fit(&names, page_width())
+                });
+                let tabs = dynamic(move || {
+                    let form = form.clone();
                     let key = target.clone();
-                    tabs = tabs.child(
-                        button()
-                            .min_h(px(44.))
-                            .px(GROUP)
-                            .justify_center()
-                            .rounded(GROUP)
-                            .bg(move || {
-                                if tab == selected {
-                                    theme().muted
-                                } else {
-                                    theme().background
-                                }
-                            })
-                            .on_press(move || form.edit(&key, SurfaceEdit::Tab { tab }))
-                            .child(text(name).text_size(BODY).text_color(ink)),
-                    );
-                }
+                    let pick = move |tab| form.edit(&key, SurfaceEdit::Tab { tab });
+                    let parts = titles
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| (i as u32, name.clone().into()));
+                    if fits.get() {
+                        return segments(parts.collect(), move || selected, || true, pick)
+                            .into_element();
+                    }
+                    let mut row = view().flex_row().flex_wrap().gap(SIBLING);
+                    for (tab, name) in parts {
+                        let pick = pick.clone();
+                        row = row.child(
+                            button()
+                                .min_h(px(44.))
+                                .px(GROUP)
+                                .justify_center()
+                                .rounded(px(14.))
+                                .active(|s| s.opacity(0.65))
+                                .bg(move || {
+                                    if tab == selected {
+                                        chat_fill()
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .on_press(move || pick(tab))
+                                .child(row_title(name).font_weight(FontWeight::MEDIUM)),
+                        );
+                    }
+                    row.into_element()
+                });
                 view()
                     .gap(GROUP)
                     .child(tabs)
@@ -205,12 +246,17 @@ impl Form {
                             all.insert(target.clone(), !visible);
                         })
                     })
+                    .active(|s| s.opacity(0.65))
                     .child(icon(
                         if visible { Icon::Open } else { Icon::Folded },
-                        18.,
-                        ink,
+                        16.,
+                        quiet,
                     ))
-                    .child(text(title).text_color(ink).text_size(BODY));
+                    .child(
+                        row_title(title)
+                            .flex_shrink_1()
+                            .font_weight(FontWeight::MEDIUM),
+                    );
                 view()
                     .gap(SIBLING)
                     .child(trigger)
@@ -224,17 +270,34 @@ impl Form {
                 content,
             } => {
                 let showing = signal(false);
+                let wrong = self.wrong;
                 let dialog = Form {
                     inputs: Rc::default(),
                     focus: signal(None),
                     ..self.clone()
                 };
-                let trigger = button()
-                    .min_h(px(44.))
-                    .justify_center()
+                if let Some(content) = &content {
+                    // What a button finds wrong in here is shown in here.
+                    let content = content.clone();
+                    effect(move || {
+                        let inside = wrong.with(|wrong| {
+                            wrong.as_ref().is_some_and(|(_, target)| {
+                                let mut inside = false;
+                                visit(&content, &mut |node| {
+                                    inside |= input_of(node).is_some_and(|i| i.target == *target);
+                                });
+                                inside
+                            })
+                        });
+                        if inside {
+                            showing.set(true);
+                        }
+                    });
+                }
+                let trigger = design::outline_button(label.text)
                     .accessibility_label(accessible_name.clone())
-                    .on_press(move || showing.set(true))
-                    .child(text(label.text).text_color(|| theme().primary));
+                    .px(GROUP)
+                    .on_press(move || showing.set(true));
                 view()
                     .child(trigger)
                     .child(crate::panel(
@@ -249,16 +312,8 @@ impl Form {
             Node::Button(action) => {
                 let form = self.clone();
                 dynamic(move || {
-                    let card = form.card()?;
-                    let mut current = None;
-                    visit(card.root.as_ref()?, &mut |n| {
-                        if let Node::Button(b) = n
-                            && b.target == action.target
-                        {
-                            current = Some(b.clone());
-                        }
-                    });
-                    Some(form.result(Node::Button(current?), card.revision))
+                    let (button, revision) = form.button(&action.target)?;
+                    Some(form.result(Node::Button(button), revision))
                 })
                 .into_element()
             }
@@ -267,29 +322,184 @@ impl Form {
     }
 
     fn result(&self, node: Node, revision: u64) -> AnyElement {
+        tree::draw(
+            self.open,
+            node,
+            self.press(revision),
+            self.pending().as_ref(),
+        )
+    }
+
+    /// The first control with something wrong that must be fixed.
+    fn first_wrong(&self) -> Option<Target> {
+        let card = self.card()?;
+        let mut first = None;
+        visit(card.root.as_ref()?, &mut |node| {
+            if first.is_none()
+                && let Some(input) = input_of(node)
+                && input.failures.iter().any(|failure| failure.blocks)
+            {
+                first = Some(input.target.clone());
+            }
+        });
+        first
+    }
+
+    /// Scrolls to `place`, the control `target`, when a button names it.
+    pub(super) fn show_when_wrong(&self, target: Target, place: ElementRef) {
+        let wrong = self.wrong;
+        effect(move || {
+            if wrong.with(|wrong| wrong.as_ref().is_some_and(|(_, it)| *it == target)) {
+                place.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+            }
+        });
+    }
+
+    /// The button whose answer is on its way.
+    fn pending(&self) -> Option<Target> {
+        let sending = self.open.surfaces.sending;
+        sending.with(|all| all.get(&self.id).cloned())
+    }
+
+    fn press(&self, revision: u64) -> impl Fn(Activation) + Clone + 'static {
         let open = self.open;
         let id = self.id.clone();
-        let pending = open.surfaces.sending.with(|all| all.get(&id).cloned());
-        tree::draw(
-            open,
-            node,
-            move |action: Activation| {
-                let revision = if matches!(action, Activation::Link(_)) {
-                    let Some(now) = open
-                        .surfaces
-                        .shown
-                        .with_untracked(|cards| cards.get(&id).map(|card| card.revision))
-                    else {
-                        return;
-                    };
-                    now
-                } else {
-                    revision
+        move |action: Activation| {
+            let revision = if matches!(action, Activation::Link(_)) {
+                let Some(now) = open
+                    .surfaces
+                    .shown
+                    .with_untracked(|cards| cards.get(&id).map(|card| card.revision))
+                else {
+                    return;
                 };
-                open.surfaces.activate(open, id.clone(), revision, action);
-            },
-            pending.as_ref(),
-        )
+                now
+            } else {
+                revision
+            };
+            open.surfaces.activate(open, id.clone(), revision, action);
+        }
+    }
+
+    fn button(&self, target: &Target) -> Option<(SurfaceButton, u64)> {
+        let card = self.card()?;
+        let mut current = None;
+        visit(card.root.as_ref()?, &mut |n| {
+            if let Node::Button(b) = n
+                && b.target == *target
+            {
+                current = Some(b.clone());
+            }
+        });
+        Some((current?, card.revision))
+    }
+
+    /// The buttons under the form, side by side while their words fit.
+    fn footer(&self, node: Node) -> View {
+        let buttons: Vec<SurfaceButton> = match node {
+            Node::Row { children, .. } => children
+                .into_iter()
+                .filter_map(|child| match child.node {
+                    Node::Button(button) => Some(button),
+                    _ => None,
+                })
+                .collect(),
+            Node::Button(button) => vec![button],
+            _ => Vec::new(),
+        };
+        let widths: Vec<_> = buttons.iter().map(word_width).collect();
+        // Beside the arrows only if that leaves each word its line.
+        let room = move || {
+            let widest = widths.iter().map(|width| width()).fold(px(0.), Points::max);
+            let count = widths.len() as f32;
+            (widest * count + SIBLING * (count - 1.).max(0.)).min(page_width())
+        };
+        view()
+            .flex_1()
+            .min_w(room)
+            .flex_row()
+            .flex_wrap()
+            .gap(SIBLING)
+            .children(buttons.into_iter().map(|button| {
+                let form = self.clone();
+                let width = word_width(&button);
+                view()
+                    .flex_grow(1.)
+                    .basis(px(0.))
+                    .min_w(move || width().min(page_width()))
+                    .child(dynamic(move || {
+                        let (button, revision) = form.button(&button.target)?;
+                        Some(form.footer_button(button, revision))
+                    }))
+            }))
+    }
+
+    fn footer_button(&self, action: SurfaceButton, revision: u64) -> impl IntoElement + use<> {
+        let pending = self.pending();
+        let sending = pending.as_ref() == Some(&action.target);
+        // Pressed, it shows what is wrong instead.
+        let held = (!action.enabled && pending.is_none())
+            .then(|| self.first_wrong())
+            .flatten();
+        let problems = if held.is_some() {
+            Vec::new()
+        } else {
+            action.failures
+        };
+        let disabled = held.is_none() && (!action.enabled || pending.is_some());
+        let wrong = self.wrong;
+        let primary = action.variant == ButtonVariant::Primary;
+        let label = if sending {
+            "Sending…".to_owned()
+        } else {
+            action.label.text
+        };
+        let look: ButtonElement = if primary {
+            design::main_button(label, None)
+        } else {
+            design::outline_button(label)
+        };
+        let glyph = action.label.icon.map(|name| {
+            icon(tree::glyph(Some(&name)), 18., move || {
+                if primary {
+                    design::on_primary()
+                } else {
+                    design::ink()
+                }
+            })
+        });
+        let press = self.press(revision);
+        view()
+            .gap(PART)
+            .child(
+                look.accessibility_label(action.accessible_name)
+                    // The icon comes before the word.
+                    .flex_row_reverse()
+                    .gap(SIBLING)
+                    .px(px(16.))
+                    .disabled(disabled)
+                    .opacity(if disabled && !sending { 0.5 } else { 1.0_f32 })
+                    .on_press(move || match held.clone() {
+                        Some(target) => wrong.update(|wrong| {
+                            let times = wrong.as_ref().map_or(0, |(times, _)| *times);
+                            *wrong = Some((times + 1, target));
+                        }),
+                        None => press(Activation::Press(action.target.clone())),
+                    })
+                    .children(glyph),
+            )
+            .children(problems.into_iter().map(|f| row_detail(f.message)))
+    }
+}
+
+fn input_of(node: &Node) -> Option<&SurfaceInput> {
+    match node {
+        Node::Field(field) => Some(&field.input),
+        Node::Choices { input, .. }
+        | Node::CheckBox { input, .. }
+        | Node::Slider { input, .. }
+        | Node::Moment { input, .. } => Some(input),
+        _ => None,
     }
 }
 
@@ -402,6 +612,8 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         inputs: Rc::default(),
         focus: signal(None),
         expanded: signal(HashMap::new()),
+        viewport: signal(px(0.)),
+        wrong: signal(None),
     };
     let back = move || leave(open);
     let heading = untracked(|| form.card())
@@ -414,6 +626,24 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         layout(&mut root);
         Some(root)
     });
+    let focus = form.focus;
+    let buttons = signal(px(0.));
+    let free = move || {
+        window().height
+            - keyboard_height()
+            - safe_area().top
+            - crate::composer::header_height()
+            - GROUP
+            - below()
+            - if focus.with(Option::is_some) {
+                px(44.).max(px(22.) * font_scale())
+            } else {
+                px(0.)
+            }
+    };
+    let crowded = computed(move || buttons.get() > free() * 0.5);
+    // On its side the keyboard leaves no room for a large field.
+    let tight = computed(move || focus.with(Option::is_some) && free() < field_height());
     let body = dynamic(move || {
         let mut root = skeleton.get()?;
         let current = Form {
@@ -438,35 +668,69 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
         };
         current.expanded.get();
         let content = untracked(|| current.draw(root));
-        let bar = footer.map(|n| current.draw(n));
         let nav = current.clone();
+        let viewport = current.viewport;
+        // Under the page, or after its last field where they would take most of it.
+        let bar = move |under: bool| {
+            let (form, footer) = (current.clone(), footer.clone()?);
+            Some(dynamic(move || {
+                (crowded.get() != under).then(|| {
+                    form.footer(footer.clone())
+                        // On the desktop a press would end the typing first,
+                        // and the button would move from under it.
+                        .focusable(false)
+                        .on_layout(move |b: &Bounds<Points>| buttons.set(b.size.height))
+                })
+            }))
+        };
         Some(
             view()
                 .flex_1()
                 .child(
                     scroll()
+                        .test_id("form")
                         .flex_1()
                         .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
-                        .child(view().p_4().child(content)),
+                        .keyboard_taps(KeyboardTaps::Handled)
+                        .fading_edge_length(move || {
+                            // A field shown at either edge stays clear.
+                            if focus.with(Option::is_some) {
+                                return Default::default();
+                            }
+                            nsh_core::FadingEdge {
+                                start: GROUP,
+                                end: px(16.),
+                            }
+                        })
+                        .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
+                        .child(
+                            sides(view())
+                                .py(px(16.))
+                                .gap(BLOCK)
+                                .child(content)
+                                .children(bar(false)),
+                        ),
                 )
                 .child(dynamic(move || {
                     (!open.error.get().is_empty()).then(|| {
-                        text(open.error.get())
-                            .text_color(|| theme().destructive)
-                            .px_4()
+                        sides(row_detail(open.error.get())).text_color(|| theme().destructive)
                     })
                 }))
                 .child(
-                    view()
+                    sides(view())
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap(SIBLING)
-                        .px_4()
-                        .py(SIBLING)
+                        .gap_x(GROUP)
+                        // On the desktop a press would end the typing first,
+                        // and with it go Previous and Next.
+                        .focusable(false)
+                        .pt(move || if tight.get() { px(0.) } else { GROUP })
+                        .pb(move || if tight.get() { px(2.) } else { below() })
                         .child(dynamic(move || {
                             nav.focus.get().map(|key| nav.navigation(key))
                         }))
-                        .children(bar.map(|n| view().flex_1().child(n))),
+                        .children(bar(true)),
                 ),
         )
     });
@@ -475,9 +739,36 @@ pub(crate) fn screen(open: Open) -> impl IntoElement {
             .flex_1()
             .bg(|| theme().background)
             .pb_keyboard()
-            .child(crate::header(heading, back, None))
+            .child(
+                view()
+                    .style_when(move || tight.get(), |s| s.hidden())
+                    .child(crate::header(heading, back, None)),
+            )
             .child(body),
     )
+}
+
+/// The room under the page's last row.
+fn below() -> Points {
+    if keyboard_height() > px(0.) {
+        px(10.)
+    } else {
+        safe_area().bottom.max(GROUP)
+    }
+}
+
+/// The width of a button under the form with its label on one line.
+fn word_width(button: &SurfaceButton) -> impl Fn() -> Points + 'static {
+    let label = button.label.text.clone();
+    let glyph = if button.label.icon.is_some() {
+        px(18.) + SIBLING
+    } else {
+        px(0.)
+    };
+    move || {
+        let font = format!("600 {}px system-ui", design::BODY.0 * font_scale());
+        text_metrics(&font, &label).width.ceil() + glyph + px(32.)
+    }
 }
 
 fn actions(node: &Node) -> bool {
@@ -509,7 +800,8 @@ impl Form {
                             editor.focus();
                         }
                     })
-                    .child(view().rotate(deg(180.)).child(icon(Icon::Open, 20., ink))),
+                    .active(|s| s.opacity(0.65))
+                    .child(view().rotate(deg(180.)).child(icon(Icon::Open, 20., quiet))),
             )
             .child(
                 button()
@@ -524,11 +816,11 @@ impl Form {
                             dismiss_keyboard();
                         }
                     })
-                    .child(icon(Icon::Open, 20., ink))
+                    .active(|s| s.opacity(0.65))
+                    .child(icon(Icon::Open, 20., quiet))
                     .child(
-                        text(if next.is_some() { "Next" } else { "Done" })
-                            .text_size(BODY)
-                            .text_color(ink),
+                        row_title(if next.is_some() { "Next" } else { "Done" })
+                            .font_weight(FontWeight::MEDIUM),
                     ),
             )
             .into_element()
@@ -537,8 +829,12 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
+    use nsh_core::prelude::*;
+
+    // Large buttons and the keyboard must leave room for the field in use, and
+    // the buttons must stay reachable.
     #[test]
-    fn an_edit_survives_back_and_sends_only_from_the_form() -> Result<(), String> {
+    fn a_large_form_on_its_side_can_be_filled_in_and_sent() -> Result<(), String> {
         let desk = rho_mobile_core::FakeMachine::start();
         desk.save_session("atlas", "Release");
         let mut app = crate::tests::phone(&desk, None);
@@ -550,6 +846,49 @@ mod tests {
         app.wait_for("label:Answer Deploy a service")?;
         app.press("label:Answer Deploy a service")?;
         app.wait_for("label:Service")?;
+        app.type_text("label:Service", "api")?;
+        app.set_viewport(size(px(844.), px(390.)))?;
+        app.set_environment("landscape keyboard", |e| {
+            e.safe_area.bottom = px(21.);
+            e.keyboard_height = px(216.);
+            e.font_scale = 53. / 17.;
+        })?;
+        for (field, button) in [
+            ("label:Service", "text:Next"),
+            ("label:Timeout (s)", "text:Done"),
+        ] {
+            let bounds = |name| app.screen().layout(name).unwrap().unwrap().bounds;
+            let (field, form) = (bounds(field), bounds("id:form"));
+            assert!(
+                field.top() >= form.top() && field.bottom() <= form.bottom(),
+                "{field:?} in {form:?}"
+            );
+            if button == "text:Next" {
+                app.press(button)?;
+            }
+            app.press(button)?;
+        }
+        app.scroll("id:form", px(9000.))?;
+        app.press("label:Deploy")?;
+        app.wait_for("text:you sent deploy")
+    }
+
+    #[test]
+    fn a_form_names_what_is_missing_and_keeps_an_edit_through_back() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("atlas", "Release");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
+        app.wait_for("id:composer")?;
+        app.type_text("id:composer", "ui")?;
+        app.press("id:send")?;
+        app.wait_for("label:Answer Deploy a service")?;
+        app.press("label:Answer Deploy a service")?;
+        app.wait_for("label:Service")?;
+        assert!(!app.screen().matches("text:Name the service to deploy")?);
+        app.press("label:Deploy")?;
+        app.wait_for("text:Name the service to deploy")?;
         let editor = app.screen().id("label:Service")?;
         app.type_text("label:Service", "api")?;
         assert_eq!(app.screen().id("label:Service")?, editor);

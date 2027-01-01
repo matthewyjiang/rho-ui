@@ -990,8 +990,10 @@ mod tests {
         visible(&app, "id:answer-field");
         visible(&app, "label:Deny");
         for target in ["label:Cancel reply", "label:Remove attachment 1"] {
-            let distance = bounds(&app, target).top() - bounds(&app, area).top();
-            app.scroll(area, distance)?;
+            let (control, viewport) = (bounds(&app, target), bounds(&app, area));
+            if control.top() < viewport.top() || control.bottom() > viewport.bottom() {
+                app.scroll(area, control.top() - viewport.top())?;
+            }
             visible(&app, target);
             app.press(target)?;
             assert!(!app.screen().matches(target)?);

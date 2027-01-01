@@ -8,9 +8,8 @@ mod tree;
 
 use crate::{
     composer::DOUBLE_TAP,
-    design::{BODY, GROUP, Icon, SIBLING, SMALL, icon, ink},
+    design::{BODY, GROUP, Icon, SMALL, chat_fill, icon, ink, on_primary, quiet},
     session::Open,
-    transcript::line,
 };
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time};
@@ -85,10 +84,10 @@ impl Cards {
         };
         match card.state {
             SurfaceState::Answered => {
-                return Some(line(Icon::Check, label("Answered")).into_element());
+                return Some(ended(Icon::Check, label("Answered")).into_element());
             }
             SurfaceState::Closed => {
-                return Some(line(Icon::Stopped, label("Form closed")).into_element());
+                return Some(ended(Icon::Stopped, label("Form closed")).into_element());
             }
             _ => {}
         }
@@ -236,8 +235,16 @@ impl Cards {
             let action = if page.is_some() { "Answer" } else { "View" };
             Some(
                 view()
-                    .px_4()
-                    .pb(SIBLING)
+                    .pt(GROUP)
+                    .pl(|| safe_area().left + GROUP)
+                    .pr(|| safe_area().right + GROUP)
+                    .pb(move || {
+                        if open.writable() {
+                            px(0.)
+                        } else {
+                            safe_area().bottom + GROUP
+                        }
+                    })
                     .child(entry(title, action, move || {
                         if let Some(pair) = &page {
                             self.enter(pair.clone());
@@ -256,24 +263,59 @@ fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> imp
         .on_press(press)
         .flex_row()
         .items_center()
-        .gap(SIBLING)
+        .gap(px(14.))
         .min_h(px(56.))
-        .px(GROUP)
-        .rounded(px(20.))
-        .border_1()
-        .border_color(|| theme().input)
-        .bg(|| theme().card)
+        .pl(px(14.))
+        .pr(px(10.))
+        .rounded(px(24.))
+        .bg(chat_fill)
         .active(|s| s.opacity(0.65))
-        .child(icon(Icon::Edit, 19., || theme().primary))
+        .child(icon(Icon::Edit, 20., quiet))
         .child(
             text(title)
                 .flex_1()
                 .text_size(BODY)
+                .line_height(px(22.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink)
                 .number_of_lines(1),
         )
-        .child(text(action).text_size(SMALL).text_color(|| theme().primary))
-        .child(icon(Icon::Folded, 18., || theme().primary))
+        // The whole block is the button; this is only its look.
+        .child(
+            view()
+                .flex_shrink_0()
+                .min_h(px(36.))
+                .justify_center()
+                .px(px(16.))
+                .py(px(8.))
+                .my(px(10.))
+                .rounded(px(18.))
+                .bg(|| theme().primary)
+                .child(
+                    text(action)
+                        .text_size(SMALL)
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(on_primary),
+                ),
+        )
+}
+
+/// What is left of a card that takes no more answers.
+fn ended(glyph: Icon, label: String) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(7.))
+        .min_h(px(44.))
+        .child(icon(glyph, 16., quiet))
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(SMALL)
+                .line_height(px(20.))
+                .text_color(quiet),
+        )
 }
 
 fn title(card: &Surface) -> Option<String> {
