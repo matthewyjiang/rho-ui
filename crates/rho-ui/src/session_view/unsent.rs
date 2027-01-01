@@ -20,13 +20,12 @@ impl SessionView {
             ..Message::from(prompt)
         };
         let outgoing = match &self.outgoing {
-            None => None,
+            // A verified send would come back beside the one in the queue.
+            None | Some(Outgoing::Sent(_, Receipt::Verified)) => None,
             Some(Outgoing::Waiting(waiting)) => Some(Message {
                 maybe_sent: waiting.unanswered,
                 ..Message::from(&waiting.prompt)
             }),
-            // It would come back beside the one in the queue.
-            Some(Outgoing::Sent(_, Receipt::Verified)) => None,
             Some(Outgoing::Sent(prompt, Receipt::Pending)) => Some(answerless(prompt)),
             Some(Outgoing::Fork(question)) => {
                 let mut asked = Message::from(&**question);

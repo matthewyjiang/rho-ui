@@ -160,7 +160,7 @@ impl SessionView {
     /// `prompt` goes to rho now, for a turn of its own or for the one that
     /// runs, as `during` says. It first went when `after` was the newest
     /// message.
-    pub(super) fn prompts_early(
+    pub(super) fn begin_send(
         &mut self,
         prompt: &Rc<Prompt>,
         during: During,
@@ -172,6 +172,7 @@ impl SessionView {
             During::Wait => Role::Queues,
         };
         self.goes_early(prompt, role, after);
+        self.outgoing = Some(Outgoing::Sent(Rc::clone(prompt), Receipt::Pending));
     }
 
     fn goes_early(&mut self, prompt: &Rc<Prompt>, role: Role, after: Option<String>) {

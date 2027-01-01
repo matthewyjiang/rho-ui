@@ -2979,8 +2979,7 @@ impl SessionView {
         } = message;
         let after = if tried { after } else { self.newest_message() };
         let prompt = Rc::new(prompt);
-        self.prompts_early(&prompt, during, after.clone());
-        self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt), unread::Receipt::Pending));
+        self.begin_send(&prompt, during, after.clone());
         self.error = None;
         // What the user wants next is this, not what waits.
         self.stopped = None;
