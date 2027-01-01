@@ -57,7 +57,9 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
     };
     let mut extras = Extras::default();
     if !definition.runs.is_empty() {
-        extras.warning=Some("These programs run with your permissions before command approval. They are not sandboxed.".into());
+        extras.warning = Some(
+            "These programs run with your permissions before command approval. They are not sandboxed.".into(),
+        );
     }
     if entry.status != Status::Disabled {
         let (id, target) = (entry.id.clone(), target.clone());
@@ -82,6 +84,6 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         confirm: confirm.into(),
     }
     .ask_with(extras, window, cx, move |_, cx| {
-        target.send(ExtensionWrite::Approval(request), cx)
+        target.send(ExtensionWrite::Approval(request), cx);
     });
 }

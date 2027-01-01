@@ -128,7 +128,7 @@ impl<T> From<Result<Option<T>, DaemonError>> for Answer<T> {
 /// One read of a machine's MCP servers, hooks and plugins.
 pub(crate) struct Reading {
     /// Its number, among every read's.
-    ask: u64,
+    pub(crate) ask: u64,
     /// The project directory they were read for, if any.
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) mcp: Answer<McpListResponse>,

@@ -78,6 +78,15 @@ fn review_and_setting_edits_are_independent() {
         entries[0].settings.as_ref().unwrap().fields[0].value,
         Some(Value::Bool(false))
     );
+    ui.click("extension-reset-project/build-show_note");
+    ui.wait_until("reset to the declared default", |w, _, _| {
+        w.find(note).checked() == Some(true)
+    });
+    assert!(
+        ui.fake().extensions()[0].settings.as_ref().unwrap().fields[0]
+            .value
+            .is_none()
+    );
     ui.click("extension-toggle-project/build");
     ui.wait_for_label("confirm-ok", "Turn on");
     ui.click("confirm-ok");

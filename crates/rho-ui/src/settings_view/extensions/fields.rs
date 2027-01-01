@@ -1,17 +1,25 @@
-use super::super::{nothing, rho::choices, CONTROL_REMS};
+use super::super::{
+    nothing,
+    rho::{choices, Control},
+    CONTROL_REMS,
+};
 use super::{
     control, message, path_row, review::permissions, ExtensionEntry, ExtensionWrite, Section,
     Status, Target,
 };
-use crate::design::{space, FIELD};
+use crate::design::{space, FIELD, TOOL};
 use gpui_kit::component::{
+    button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
     setting::{SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
-use gpui_kit::{div, rems, App, AppContext as _, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{
+    div, rems, App, AppContext as _, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _,
+};
 use rho_ui_core::{
     ExtensionSetting, ExtensionSettingValue as Value, ExtensionsSetSettingParams as Setting,
 };
@@ -130,10 +138,10 @@ impl Editor {
             return read_only();
         }
         let label = title.clone();
-        let control = match (&field.default, value) {
+        let control: Control = match (&field.default, value) {
             (Value::Bool(_), Value::Bool(on)) => {
                 let on = *on;
-                SettingField::<SharedString>::render(move |_, _, _| {
+                Box::new(move |_, _, _| {
                     let (editor, key) = (editor.clone(), key.clone());
                     Switch::new(id.clone())
                         .accessibility_label(label.clone())
@@ -141,6 +149,7 @@ impl Editor {
                         .checked(on)
                         .disabled(editor.target.busy)
                         .on_click(move |on, _, cx| editor.save(&key, Some(Value::Bool(*on)), cx))
+                        .into_any_element()
                 })
             }
             (Value::String(_), Value::String(text)) if !field.choices.is_empty() => {
@@ -152,10 +161,10 @@ impl Editor {
                         label: v.clone().into(),
                     })
                     .collect();
-                SettingField::render(choices::control(
+                Box::new(choices::control(
                     id,
                     label,
-                    &self.revision,
+                    &self.key(),
                     items,
                     Some((text.clone().into(), choices::Layout::Search)),
                     "Not set",
@@ -170,17 +179,40 @@ impl Editor {
         };
         let editor = self.clone();
         let key = field.name.clone();
-        let dirty = field.value.is_some() || field.error.is_some();
-        let item = SettingItem::new(
-            title,
-            control.on_reset(move |_| dirty, move |_, cx| editor.save(&key, None, cx)),
+        let reset = field.value.is_some() || field.error.is_some();
+        let error = field.error.clone();
+        let control = SettingField::<SharedString>::render(move |options, window, cx| {
+            let button = reset.then(|| {
+                let (editor, key) = (editor.clone(), key.clone());
+                Button::new(format!("extension-reset-{}-{key}", editor.id))
+                    .with_size(TOOL)
+                    .label("Reset")
+                    .disabled(editor.target.busy)
+                    .on_click(move |_, _, cx| editor.save(&key, None, cx))
+            });
+            v_flex()
+                .max_w_full()
+                .items_end()
+                .gap(space::PART)
+                .child(control(options, window, cx))
+                .children(error.as_ref().map(|why| {
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(why.clone())
+                }))
+                .children(button)
+        });
+        super::super::described(
+            SettingItem::new(title, control).disabled(self.target.busy),
+            (!field.description.is_empty()).then(|| field.description.clone()),
         )
-        .disabled(self.target.busy);
-        if let Some(error) = &field.error {
-            item.description(error.clone())
-        } else {
-            item.description(field.description.clone())
-        }
+    }
+
+    // Select and Input retain their callbacks. A new read can mean a new machine
+    // even when both copies of the script have identical settings revisions.
+    fn key(&self) -> String {
+        format!("{}-{}", self.target.read, self.revision)
     }
 
     fn input(
@@ -190,12 +222,12 @@ impl Editor {
         key: String,
         initial: String,
         integer: bool,
-    ) -> SettingField<SharedString> {
+    ) -> Control {
         let editor = self.clone();
-        SettingField::render(move |_, window, cx| {
+        Box::new(move |_, window, cx| {
             let editor = editor.clone();
             let state = window.use_keyed_state(
-                SharedString::from(format!("{id}-{}", editor.revision)),
+                SharedString::from(format!("{id}-{}", editor.key())),
                 cx,
                 |window, cx| {
                     let input =
@@ -237,6 +269,7 @@ impl Editor {
                         .text_color(cx.theme().danger)
                         .child("Enter a whole number.")
                 }))
+                .into_any_element()
         })
     }
 }

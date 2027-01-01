@@ -4,7 +4,7 @@
 use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingField},
-    AxisExt as _, IndexPath, Sizable as _,
+    AxisExt as _, Disableable as _, IndexPath, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -175,6 +175,7 @@ pub(in crate::settings_view) fn control(
             } else {
                 unset.into()
             })
+            .disabled(options.is_disabled())
             .with_size(options.size())
             .w(width)
             .max_w_full()

@@ -33,12 +33,13 @@ struct Target {
     daemon: Daemon,
     spot: Spot,
     busy: bool,
+    read: u64,
 }
 
 impl Target {
     fn send(&self, write: ExtensionWrite, cx: &mut App) {
         self.configured.update(cx, |state, cx| {
-            state.change_extension(&self.spot.machine, &self.daemon, write, cx)
+            state.change_extension(&self.spot.machine, &self.daemon, write, cx);
         });
     }
 
@@ -105,6 +106,7 @@ impl SettingsView {
             configured,
             daemon,
             spot: head.spot.clone(),
+            read: head.reading.ask,
             busy: matches!(change, ExtensionChange::Saving) || head.configured.asking(machine),
         };
         let mut groups = Vec::new();
