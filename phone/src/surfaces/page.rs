@@ -541,7 +541,7 @@ fn holds(node: &Node, target: &Target) -> bool {
     found
 }
 
-fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
+pub(super) fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
     f(node);
     match node {
         Node::Column { children, .. } => {

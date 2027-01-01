@@ -131,6 +131,17 @@ impl Cards {
             }
         };
 
+        // Some buttons only open a link or change the card.
+        let mut sends = false;
+        self.shown.with_untracked(|cards| {
+            if let Some(root) = cards.get(&id).and_then(|card| card.root.as_ref()) {
+                page::visit(root, &mut |node| {
+                    sends |=
+                        matches!(node, SurfaceNode::Button(b) if b.target == target && b.sends);
+                });
+            }
+        });
+
         // Sending redraws the button. Its task belongs to the session, not the button.
         self.owner.run(|| {
             spawn(async move {
@@ -145,7 +156,7 @@ impl Cards {
                 });
                 match result {
                     Ok(links) => {
-                        if open.error.with_untracked(|error| error == NOT_SENT) {
+                        if sends && open.error.with_untracked(|error| error == NOT_SENT) {
                             open.error.set(String::new());
                         }
                         for link in links {
@@ -522,10 +533,13 @@ mod tests {
         let catalog = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
         let card = json!({"version": "1.0", "createSurface": {"surfaceId": "board",
         "catalogId": catalog, "components": [
-            {"id": "root", "component": "Row", "children": ["fail", "send"]},
+            {"id": "root", "component": "Row", "children": ["fail", "read", "send"]},
             {"id": "fail", "component": "Button", "child": "no",
                 "action": {"event": {"name": FAILED_EVENT}}},
             {"id": "no", "component": "Text", "text": "Fail"},
+            {"id": "read", "component": "Button", "child": "notes", "action": {
+                "functionCall": {"@call": "openUrl", "args": {"url": "https://a2ui.org"}}}},
+            {"id": "notes", "component": "Text", "text": "Notes"},
             {"id": "send", "component": "Button", "child": "yes",
                 "action": {"event": {"name": "send"}}},
             {"id": "yes", "component": "Text", "text": "Publish"},
@@ -535,11 +549,19 @@ mod tests {
             .stream(&atlas, StreamPart::Surface("ui-1", "board", &[card]));
         desk.end("atlas", "Shall I?");
         let failed = "text:Couldn’t send answer";
+        let timeout = std::time::Duration::from_secs(5);
         app.wait_for("label:Fail")?;
         app.press("label:Fail")?;
         app.wait_for(failed)?;
         app.wait(DOUBLE_TAP)?;
+        // A link sends no answer.
+        app.press("label:Notes")?;
+        app.wait_until("the link opened", timeout, |screen| {
+            !screen.opened_urls().is_empty()
+        })?;
+        app.wait(DOUBLE_TAP)?;
+        assert!(app.screen().matches(failed)?);
         app.press("label:Publish")?;
-        app.wait_for_gone(failed, std::time::Duration::from_secs(5))
+        app.wait_for_gone(failed, timeout)
     }
 }
