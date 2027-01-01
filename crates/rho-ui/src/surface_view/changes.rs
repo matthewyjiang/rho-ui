@@ -7,14 +7,14 @@ use crate::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Transition, TransitionState};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
-use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
-use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text, TextStyle};
+use rho_ui_core::surface::{Axis, ButtonVariant, Node, Stack, Target, TextStyle};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -41,6 +41,7 @@ enum Kind {
 }
 
 struct Part {
+    place: TransitionState<Rect>,
     opacity: f32,
     retained: Cell<bool>,
     bounds: Rect,
@@ -109,37 +110,38 @@ impl SurfacePanel {
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(IconName::Check).small().opacity(shown))
             .child(button.label.text.clone());
-        let line = if let Some((p, old)) = previous {
-            let shrinking = div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(p.position(old.bounds.size.width, cx.theme().font_size))
-                .h(p.position(old.bounds.size.height, cx.theme().font_size))
-                .rounded(cx.theme().radius)
-                .when(button.variant == ButtonVariant::Primary, |d| {
-                    d.bg(cx.theme().primary)
-                })
-                .when(button.variant == ButtonVariant::Default, |d| {
-                    d.border_1().border_color(cx.theme().border)
-                })
-                .opacity(1. - shown);
-            div()
-                .relative()
-                .child(shrinking)
-                .child(line)
-                .into_any_element()
-        } else {
-            line.into_any_element()
-        };
-        Some(self.changes.part(
-            &button.target,
-            button.label.text.clone(),
-            Kind::Answer,
-            line,
-            cx,
-        ))
+        let shrinking = previous.map(|(p, old)| {
+            let shrink = |side| p.position(side, cx.theme().font_size);
+            button_face(div().absolute().top_0().left_0(), button.variant, cx)
+                .w(shrink(old.bounds.size.width))
+                .h(shrink(old.bounds.size.height))
+                .opacity(1. - shown)
+        });
+        let line = div()
+            .relative()
+            .children(shrinking)
+            .child(line)
+            .into_any_element();
+        let label = button.label.text.clone();
+        Some(
+            self.changes
+                .track(&button.target, label, Kind::Answer, line, cx),
+        )
     }
+}
+
+fn button_face(line: gpui_kit::Div, variant: ButtonVariant, cx: &App) -> gpui_kit::Div {
+    let line = line.rounded(cx.theme().radius);
+    match variant {
+        ButtonVariant::Default => line.border_1().border_color(cx.theme().border),
+        ButtonVariant::Primary => line.bg(cx.theme().primary),
+        ButtonVariant::Borderless => line,
+    }
+}
+
+fn policy(cx: &App) -> Transition {
+    let t = cx.theme().motion_tokens();
+    Transition::new(t.duration_normal * 2).easing(t.easing_move.clone())
 }
 
 impl Shown {
@@ -167,27 +169,6 @@ impl Shown {
         if self.entered.get().is_some() || self.from.is_some() {
             window.request_animation_frame();
         }
-        self.parts.borrow_mut().clear();
-    }
-
-    pub(super) fn button(&self, button: &Button, child: AnyElement, cx: &App) -> AnyElement {
-        self.part(
-            &button.target,
-            button.label.text.clone(),
-            Kind::Button(button.variant),
-            child,
-            cx,
-        )
-    }
-
-    pub(super) fn text(&self, text: &Text, child: AnyElement, cx: &App) -> AnyElement {
-        self.part(
-            &text.target,
-            text.text.clone(),
-            Kind::Text(text.style),
-            child,
-            cx,
-        )
     }
 
     fn previous(&self, target: &Target, cx: &App) -> Option<(Progress, &Part)> {
@@ -195,7 +176,16 @@ impl Shown {
         Some((at.sample(cx)?, parts.get(target)?))
     }
 
-    fn part(
+    pub(super) fn part(&self, node: &Node, child: AnyElement, cx: &App) -> AnyElement {
+        let (target, label, kind) = match node {
+            Node::Button(b) => (&b.target, b.label.text.clone(), Kind::Button(b.variant)),
+            Node::Text(t) => (&t.target, t.text.clone(), Kind::Text(t.style)),
+            _ => return child,
+        };
+        self.track(target, label, kind, child, cx)
+    }
+
+    fn track(
         &self,
         target: &Target,
         label: String,
@@ -211,32 +201,32 @@ impl Shown {
             start + (1. - start) * p.opacity()
         });
         let (parts, origin, key) = (self.parts.clone(), self.origin.clone(), target.clone());
+        let button = matches!(kind, Kind::Button(_));
         let child = div()
             .min_w_0()
-            .when(
-                matches!(kind, Kind::Button(_)),
-                gpui_kit::Styled::flex_shrink_0,
-            )
+            .when(button, gpui_kit::Styled::flex_shrink_0)
             .opacity(opacity)
-            .child(child)
-            .on_prepaint(move |mut bounds, _, _| {
-                bounds.origin -= origin.get().unwrap_or_default();
-                parts.borrow_mut().insert(
-                    key,
-                    Part {
-                        retained: Cell::default(),
-                        bounds,
-                        label,
-                        kind,
-                        opacity,
-                    },
-                );
-            })
-            .into_any_element();
-        match old {
-            Some((p, part)) => p.moving(child, part.bounds.origin, self.origin.clone()),
-            None => child,
-        }
+            .child(child);
+        let place = parts
+            .borrow()
+            .get(target)
+            .map(|p| p.place.clone())
+            .or_else(|| old.map(|(_, p)| p.place.clone()))
+            .unwrap_or_default();
+        crate::motion::place(child.into_any_element(), move |mut rect, w, cx| {
+            rect.origin -= origin.get().unwrap_or_default();
+            let bounds = place.sample(rect, policy(cx), w, cx).value;
+            let part = Part {
+                retained: Cell::default(),
+                bounds,
+                label: label.clone(),
+                kind,
+                opacity,
+                place: place.clone(),
+            };
+            parts.borrow_mut().insert(key.clone(), part);
+            bounds.origin - rect.origin
+        })
     }
 
     pub(super) fn present(
@@ -246,10 +236,9 @@ impl Shown {
         cx: &App,
     ) -> impl IntoElement + use<> {
         let height = self.height.clone();
-        let tokens = cx.theme().motion_tokens();
-        let policy = Transition::new(tokens.duration_normal * 2).easing(tokens.easing_move.clone());
+
         let frame = canvas(
-            move |bounds, w, cx| height.sample(bounds.size.height, policy, w, cx).value,
+            move |bounds, w, cx| height.sample(bounds.size.height, policy(cx), w, cx).value,
             |mut bounds, h, w, cx| {
                 bounds.size.height = h;
                 w.paint_quad(
@@ -285,16 +274,9 @@ impl Shown {
                         .h(old.bounds.size.height)
                         .opacity(old.opacity * (1. - p.opacity()));
                     match old.kind {
-                        Kind::Button(variant) => line
-                            .justify_center()
-                            .rounded(cx.theme().radius)
-                            .when(variant == ButtonVariant::Primary, |d| {
-                                d.bg(cx.theme().primary)
-                            })
-                            .when(variant == ButtonVariant::Default, |d| {
-                                d.border_1().border_color(cx.theme().border)
-                            })
-                            .child(old.label.clone()),
+                        Kind::Button(v) => {
+                            button_face(line.justify_center(), v, cx).child(old.label.clone())
+                        }
                         Kind::Text(style) => line
                             .when(style == TextStyle::Caption, |d| {
                                 d.text_xs().text_color(cx.theme().muted_foreground)

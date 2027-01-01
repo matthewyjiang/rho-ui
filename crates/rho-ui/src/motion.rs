@@ -432,20 +432,6 @@ impl Progress {
         t * t * (3. - 2. * t)
     }
 
-    pub(crate) fn moving(
-        self,
-        child: AnyElement,
-        from: Point<Pixels>,
-        base: Rc<Cell<Option<Point<Pixels>>>>,
-    ) -> AnyElement {
-        Travel {
-            child: Some(child),
-            from: FromPlace::Component(from, base),
-            progress: self,
-        }
-        .into_any_element()
-    }
-
     pub(crate) fn placeholder(self) -> f32 {
         // Let the text clear the field before its hint comes back.
         (self.through * 2. - 100. / 180.).clamp(0., 1.)
@@ -457,12 +443,16 @@ impl Progress {
         top: Option<Pixels>,
         carry: Rc<Cell<Option<Pixels>>>,
     ) -> AnyElement {
-        Travel {
-            child: Some(child),
-            from: FromPlace::Row { top, carry },
-            progress: self,
-        }
-        .into_any_element()
+        place(child, move |bounds, w, _| {
+            let dy = top
+                .map(|from| (from - bounds.top()) * self.remaining)
+                .or_else(|| carry.get())
+                .unwrap_or_else(|| {
+                    (w.content_mask().bounds.bottom() - bounds.top()) * self.remaining
+                });
+            carry.set(Some(dy));
+            point(Pixels::ZERO, dy)
+        })
     }
 
     pub(crate) fn reply(
@@ -502,8 +492,7 @@ impl Progress {
             .child(text.opacity(tokens.easing_move.sample(fade).clamp(0., 1.)));
         Travel {
             child: Some(bubble.into_any_element()),
-            from: FromPlace::Dots(from),
-            progress: self,
+            from: FromPlace::Dots(from, self.remaining),
         }
         .into_any_element()
     }
@@ -527,21 +516,29 @@ impl Progress {
         let bubble = bubble.content(surface);
         Travel {
             child: Some(bubble.into_any_element()),
-            from: FromPlace::Input(from),
-            progress: self,
+            from: FromPlace::Input(from, self.remaining),
         }
         .into_any_element()
     }
 }
 
+type Offset = dyn FnMut(Bounds<Pixels>, &mut Window, &mut App) -> Point<Pixels>;
+
+pub(crate) fn place(
+    child: AnyElement,
+    offset: impl FnMut(Bounds<Pixels>, &mut Window, &mut App) -> Point<Pixels> + 'static,
+) -> AnyElement {
+    Travel {
+        child: Some(child),
+        from: FromPlace::Local(Box::new(offset)),
+    }
+    .into_any_element()
+}
+
 enum FromPlace {
-    Component(Point<Pixels>, Rc<Cell<Option<Point<Pixels>>>>),
-    Dots(Point<Pixels>),
-    Row {
-        top: Option<Pixels>,
-        carry: Rc<Cell<Option<Pixels>>>,
-    },
-    Input(Point<Pixels>),
+    Local(Box<Offset>),
+    Dots(Point<Pixels>, f32),
+    Input(Point<Pixels>, f32),
 }
 
 /// Kit's transitions animate style, but cannot cross a scroller's clip.
@@ -550,7 +547,6 @@ enum FromPlace {
 struct Travel {
     child: Option<AnyElement>,
     from: FromPlace,
-    progress: Progress,
 }
 
 impl Element for Travel {
@@ -589,40 +585,21 @@ impl Element for Travel {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let left = self.progress.remaining;
         match self.from {
-            FromPlace::Row { top, ref carry } => {
-                // The list prepaints from the top. Appended rows move by the
-                // same distance as their predecessor, regardless of height.
-                // If the batch filled the viewport, enter from its lower edge.
-                let dy = top
-                    .map(|from| (from - bounds.top()) * left)
-                    .or_else(|| carry.get())
-                    .unwrap_or_else(|| {
-                        (window.content_mask().bounds.bottom() - bounds.top()) * left
-                    });
-                carry.set(Some(dy));
-                if let Some(child) = &mut self.child {
-                    window.with_element_offset(point(Pixels::ZERO, dy), |window| {
-                        child.prepaint(window, cx)
-                    });
-                }
-            }
-            FromPlace::Component(origin, ref base) => {
-                let delta =
-                    (base.get().unwrap_or_default() + origin - bounds.origin).map(|n| n * left);
+            FromPlace::Local(ref mut offset) => {
+                let delta = offset(bounds, window, cx);
                 if let Some(child) = &mut self.child {
                     window.with_element_offset(delta, |window| child.prepaint(window, cx));
                 }
             }
-            FromPlace::Dots(origin) => {
+            FromPlace::Dots(origin, left) => {
                 let delta = (origin - bounds.origin).map(|n| n * left);
                 window.request_animation_frame();
                 if let Some(child) = self.child.take() {
                     window.defer_draw(child, window.element_offset() + delta, 0, None);
                 }
             }
-            FromPlace::Input(origin) => {
+            FromPlace::Input(origin, left) => {
                 // Kit's BubbleContent: px_3 and py_2 inside border_1.
                 #[expect(
                     clippy::disallowed_methods,
