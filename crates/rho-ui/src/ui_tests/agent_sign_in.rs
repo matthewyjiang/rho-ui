@@ -426,6 +426,9 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     });
     let failed = ui.session().id().clone();
     shoot_sizes(&mut ui, "failed");
+    scale_window(&mut ui, 150, (480., 640.));
+    shots(&mut ui, "failed-large");
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, _| {
         assert_eq!(
             label_of(window, "turn-error").as_deref(),

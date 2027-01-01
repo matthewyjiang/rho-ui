@@ -18,7 +18,7 @@ use rho_ui_core::{Daemon, Runtime, RuntimeInfo};
 
 use super::install::{Attempt, Failure, InstallChanged, InstallFocus, Offer, RuntimeInstalls};
 use super::{Availability, Fetched};
-use crate::design::{problem_line, space, Notice};
+use crate::design::{problem_line, space, Notice, TOOL};
 use crate::machines::MachineId;
 use crate::previews;
 use crate::updates::control_name;
@@ -289,7 +289,7 @@ pub(crate) fn failure_buttons(
     let details = failure
         .output
         .clone()
-        .map(|output| crate::design::details(&format!("{place}-install"), output));
+        .map(|output| crate::design::details(&format!("{place}-install"), output, TOOL));
     h_flex()
         .gap(space::PART)
         .child(super::install::copy_command(id("copy"), command))

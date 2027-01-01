@@ -341,14 +341,14 @@ impl Notice {
 }
 
 /// Diagnostic text can be long. Keep it off the notice, in a scrolling popover.
-pub(crate) fn details(place: &str, output: SharedString) -> impl IntoElement {
+pub(crate) fn details(place: &str, output: SharedString, size: Size) -> impl IntoElement {
     let id = |part: &str| SharedString::from(format!("{place}-{part}"));
     let printed = id("printed");
     Popover::new(id("details"))
         .trigger(
             Button::new(id("output"))
-                .ghost()
-                .with_size(TOOL)
+                .outline()
+                .with_size(size)
                 .label("Details"),
         )
         .content(move |_, window, cx| {

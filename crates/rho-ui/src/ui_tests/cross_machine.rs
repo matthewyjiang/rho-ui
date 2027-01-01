@@ -320,6 +320,9 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
             && !is_visible(window, "machine-asleep-mac")
     });
     shots(&mut ui, "failed");
+    scale_window(&mut ui, 150, (1800., 1200.));
+    shots(&mut ui, "failed-large");
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, _| {
         assert_eq!(
             label_of(window, "unreachable-mac").as_deref(),

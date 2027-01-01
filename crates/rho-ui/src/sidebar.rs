@@ -2685,7 +2685,7 @@ impl SidebarView {
                 let why = self.machines.read(cx).unreached(machine, cx)?.why;
                 let text = format!("Can't reach Rho on {label}.");
                 let place = id("unreachable");
-                let details = crate::design::details(&place, why.into());
+                let details = crate::design::details(&place, why.into(), Size::XSmall);
                 footer_notice(
                     Notice::new(place, Tone::Error, text)
                         .ways([reconnect()])
