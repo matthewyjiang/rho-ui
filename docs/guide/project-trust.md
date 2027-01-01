@@ -13,6 +13,10 @@ A project can carry its own hooks, plugins and agents. Rho loads them only on a 
 - **A session keeps the trust it opened with.** Turning the switch on or off applies once Rho opens the session again, such as after Rho restarts there. Until then the session goes on as it was.
 - **`RHO_TRUST_PROJECT_HOOKS` wins over the switch** in the environment a session is opened from: `1` trusts, and any other value doesn't.
 
+## Extensions
+
+Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extensions/` that adjust shell commands or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; extensions stay off until you review their permissions, and pause if their file changes.
+
 ## Plugins and agents
 
 These need a variable in the environment Rho UI gives that machine's sessions:
@@ -28,4 +32,4 @@ These need a variable in the environment Rho UI gives that machine's sessions:
 
 ## Which project Settings shows
 
-Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, and for **Skills** and **Your agents** under **Agents**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.
+Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, for **Skills** and **Your agents** under **Agents**, and for **Extensions**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.

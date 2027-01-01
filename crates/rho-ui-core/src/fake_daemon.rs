@@ -316,6 +316,8 @@
 //!   up, as `fake_daemon/configured.rs` says, and
 //!   [`FakeDaemon::configured_reads`] the workspace each request named.
 //!   [`Script::configured`] makes it a daemon from before them.
+//! - `rho/extensions/*` list and change the entries supplied by
+//!   [`FakeDaemon::set_extensions`], initially empty.
 //! - `rho/plugins/*` list and change the agent plugins it keeps in memory,
 //!   as `fake_daemon/plugins.rs` says; [`FakeDaemon::plugins`] lists them
 //!   as they are now. [`Script::configured`] makes it a daemon from before
@@ -453,6 +455,7 @@ mod ended;
 mod past_ends;
 pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 pub mod export;
+mod extensions;
 mod forge;
 mod git;
 mod global_files;
@@ -4859,6 +4862,7 @@ struct State {
     /// How history pages and deferred output are answered.
     on_demand: OnDemand,
     configured: FakeConfigured,
+    extensions: Vec<rho_protocol::ExtensionEntry>,
     plugins: FakePlugins,
     agents: agents::FakeAgents,
     /// The prompt template files, and how a read of them is answered.
@@ -5085,6 +5089,7 @@ impl State {
             answer_holds: Holds::default(),
             on_demand: OnDemand::default(),
             configured: FakeConfigured::new(&script),
+            extensions: Vec::new(),
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
             commands: commands::FakeCommands::new(&script),

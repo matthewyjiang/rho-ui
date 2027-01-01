@@ -42,6 +42,7 @@ A channel's **Lead** is the one session the bot can hand work to. It has to be o
 - <a id="the-daemon" href="./daemon">The daemon</a>
 - <a id="updating-rho" href="./update-rho">Updating Rho</a>
 - <a id="mcp-hooks" href="./mcp-servers">MCP servers</a> and <a href="./hooks">hooks</a>
+- [Extensions](./project-trust#extensions)
 - <a id="plugins" href="./plugins">Plugins</a>
 - <a href="./skills">Skills</a>
 - <a href="./prompts">Global instructions, prompt templates and per-model prompts</a>

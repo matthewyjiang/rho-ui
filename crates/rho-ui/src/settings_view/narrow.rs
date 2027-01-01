@@ -159,22 +159,23 @@ impl SettingsView {
             .relative()
             .overflow_hidden()
             .child(close);
-        let detail = self.runtimes.detail.is_some();
+        let detail = self.detail.as_ref();
+        let back_label = detail.map_or("All settings", |d| d.tab().title());
         let left = if front == Front::Both {
             rems(PAGES_REMS) + space::SIBLING
         } else {
             space::SIBLING
         };
         let back = (front != Front::List
-            && (detail || (front == Front::Page && !self.is_comparing())))
+            && (detail.is_some() || (front == Front::Page && !self.is_comparing())))
         .then(|| {
             title_button().left(left).child(
                 Button::new("settings-back")
                     .ghost()
                     .icon(Lucide::ArrowLeft)
-                    .accessibility_label(if detail { "Runtimes" } else { "All settings" })
+                    .accessibility_label(back_label)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.runtimes.detail.take().is_none() {
+                        if this.detail.take().is_none() {
                             this.narrow.listed = true;
                         }
                         this.focus_no_field(window, cx);
@@ -204,11 +205,18 @@ pub(super) fn header_over_tools(front: Front, rows: Header) -> StyleRefinement {
     header
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Heading {
+    Page,
+    Detail,
+}
+
 /// The line of a page's title, `name`, with `beside` right after it and
 /// `action`, if it has one, at its end. Kit gives what is beside a title no
 /// more room than it needs, so this lies over the title.
 pub(super) fn title_line(
-    name: &'static str,
+    name: gpui_kit::SharedString,
+    heading: Heading,
     beside: Div,
     action: Option<Div>,
     front: Front,
@@ -216,6 +224,7 @@ pub(super) fn title_line(
     cx: &App,
 ) -> Div {
     let before = match front {
+        Front::Both if matches!(heading, Heading::Detail) => PAGES_REMS + BACK_ROOM_REMS,
         Front::Both => PAGES_REMS + PAGE_REMS,
         Front::List | Front::Page => BACK_ROOM_REMS,
     };

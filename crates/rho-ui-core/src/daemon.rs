@@ -101,6 +101,7 @@ mod config_files;
 mod configured;
 mod devices;
 pub(crate) mod export;
+mod extensions;
 mod forges;
 mod global_files;
 pub(crate) mod guest;

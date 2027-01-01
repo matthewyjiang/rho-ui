@@ -14,6 +14,8 @@ mod custom_themes;
 mod detailed;
 mod exit;
 mod experimental;
+mod extensions;
+
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -109,15 +111,38 @@ use source_control::SourceControlFields;
 use triggers::TriggersFields;
 use worktrees::WorktreesFields;
 
+enum Detail {
+    Runtime(runtimes::Detail),
+    Extension(extensions::Detail),
+}
+
+impl Detail {
+    fn tab(&self) -> Tab {
+        match self {
+            Self::Runtime(_) => Tab::Runtimes,
+            Self::Extension(_) => Tab::Extensions,
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::Runtime(detail) => detail.runtime.name().into(),
+            Self::Extension(detail) => detail.name.clone(),
+        }
+    }
+}
+
 /// How much of the window the dialog takes in each direction, so a large
 /// window gets a large dialog: 900 x 600 px in the default 1200 x 800 window.
 const VIEWPORT_SHARE: f32 = 0.75;
-/// The smallest dialog, in rems so it follows the UI scale: 832 x 384 px at
+/// The smallest dialog, in rems so it follows the UI scale: 832 x 432 px at
 /// 100%. GPUI Kit gives an item's label up to 3/5 of its row, so the width
 /// also has to leave the controls ([`CONTROL_REMS`]) their 2/5. Kit's dialog
 /// still shrinks below this to fit a smaller window.
 const MIN_WIDTH_REMS: f32 = 52.;
-const MIN_HEIGHT_REMS: f32 = 24.;
+// At 150% the twelve sidebar rows occupy 504 px and the search, machine
+// picker and insets occupy 144 px. The list scrolls in shorter windows.
+const MIN_HEIGHT_REMS: f32 = 27.;
 /// The widest dialog, 1024 px at 100%: wider only spreads each label further
 /// from its control.
 const MAX_WIDTH_REMS: f32 = 64.;
@@ -234,9 +259,12 @@ pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let room = viewport.width - frame.left - frame.right - margins;
     let width = (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS);
     let inside = |length: Pixels| (length - DIALOG_BORDER * 2.).max(Pixels::ZERO);
+    let available = inside(viewport.height - frame.top - frame.bottom - margins);
     let height = match Room::of(window) {
-        Room::Sides => (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
-        Room::Page => inside(viewport.height - frame.top - frame.bottom - margins),
+        Room::Sides => (viewport.height * VIEWPORT_SHARE)
+            .max(rem * MIN_HEIGHT_REMS)
+            .min(available),
+        Room::Page => available,
     };
     size(inside(width.min(room)), height)
 }
@@ -375,6 +403,7 @@ impl FontRole {
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
     runtimes: runtimes::Runtimes,
+    detail: Option<Detail>,
     panel: Entity<SettingsState>,
     search: Entity<InputState>,
     narrow: Narrow,
@@ -465,6 +494,7 @@ impl SettingsView {
         });
         let mut view = Self {
             runtimes: runtimes::Runtimes::new(onboarding, cx),
+            detail: None,
             panel: panel.clone(),
             search,
             narrow: Narrow::new(window, cx),
@@ -531,7 +561,7 @@ impl SettingsView {
 
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
-        self.runtimes.detail = None;
+        self.detail = None;
         self.select_one();
         self.read_machine(&machine, cx);
         self.worktrees.clear_ticks();

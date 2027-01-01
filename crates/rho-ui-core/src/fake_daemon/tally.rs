@@ -54,6 +54,7 @@ impl FakeDaemon {
         );
         fake.claude_account("ada@example.test");
         fake.enable_uploads();
+        fake.set_extensions(tally_extensions());
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");
         fake.start_session(
@@ -188,4 +189,64 @@ fn tally_trigger() -> ListedTrigger {
     trigger.when = Some(TriggerTime::Every { seconds: 3_600 });
     let run = TriggerRun::new(1_790_000_000, None, session, JobState::Completed);
     ListedTrigger::new(trigger, None, Some(run), None)
+}
+
+fn tally_extensions() -> Vec<rho_protocol::ExtensionEntry> {
+    use rho_protocol::{
+        ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting,
+        ExtensionSettingValue as Value, ExtensionSettings, ExtensionStatus,
+    };
+
+    let mut rtk = ExtensionEntry::new(
+        "user/rtk".into(),
+        "rtk".into(),
+        ExtensionOrigin::User,
+        ExtensionStatus::Enabled,
+    );
+    rtk.path = Some("~/.rho/extensions/rtk.star".into());
+    rtk.revision = Some("rtk-entry".into());
+    rtk.definition = Some(ExtensionDefinition::new(
+        "RTK".into(),
+        "Shortens command output before the model reads it".into(),
+        "0.1.0".into(),
+        "experimental-1".into(),
+        vec!["rtk".into()],
+        vec!["~/.claude/projects".into()],
+    ));
+    rtk.settings = Some(ExtensionSettings::new(
+        "~/.rho/extension-settings/user/rtk.toml".into(),
+        "rtk-settings".into(),
+        vec![
+            ExtensionSetting::new(
+                "show_note".into(),
+                "Says how much was saved after each command".into(),
+                Value::Bool(true),
+                vec![],
+            ),
+            ExtensionSetting::new(
+                "detail".into(),
+                "How much of the output to keep".into(),
+                Value::String("short".into()),
+                vec!["short".into(), "full".into()],
+            ),
+            ExtensionSetting::new("lines_to_keep".into(), String::new(), Value::Int(5), vec![]),
+        ],
+    ));
+    let mut advisor = ExtensionEntry::new(
+        "user/advisor".into(),
+        "advisor".into(),
+        ExtensionOrigin::User,
+        ExtensionStatus::Disabled,
+    );
+    advisor.path = Some("~/.rho/extensions/advisor.star".into());
+    advisor.revision = Some("advisor-entry".into());
+    advisor.definition = Some(ExtensionDefinition::new(
+        "Advisor".into(),
+        "Asks a second model for advice".into(),
+        "0.1.0".into(),
+        "experimental-1".into(),
+        vec![],
+        vec![],
+    ));
+    vec![rtk, advisor]
 }

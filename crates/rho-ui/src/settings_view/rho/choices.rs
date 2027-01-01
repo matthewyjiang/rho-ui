@@ -91,7 +91,7 @@ pub(in crate::settings_view) fn field(
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
 /// `of` is whose value it picks, which its state goes with.
-pub(super) fn control(
+pub(in crate::settings_view) fn control(
     id: SharedString,
     label: SharedString,
     of: &impl std::fmt::Display,
@@ -175,6 +175,7 @@ pub(super) fn control(
             } else {
                 unset.into()
             })
+            .disabled(options.is_disabled())
             .with_size(options.size())
             .w(width)
             .max_w_full()

@@ -3532,6 +3532,28 @@ impl SettingsService for Fake {
         self.lock().agents_file_delete(&params)
     }
 
+    async fn list_extensions(
+        &self,
+        params: rho_protocol::ExtensionsListParams,
+    ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        self.lock().extensions_list(&params)
+    }
+
+    async fn set_extension_enabled(
+        &self,
+        params: rho_protocol::ExtensionsSetEnabledParams,
+    ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        self.lock().extensions_set_enabled(&params)
+    }
+
+    async fn set_extension_setting(
+        &self,
+        params: rho_protocol::ExtensionsSetSettingParams,
+    ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        self.entry_write().await?;
+        self.lock().extensions_set_setting(params)
+    }
+
     async fn list_plugins(
         &self,
         params: PluginsListParams,

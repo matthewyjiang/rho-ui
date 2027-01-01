@@ -121,6 +121,7 @@ mod endings;
 mod everywhere;
 mod experimental;
 pub(crate) mod export;
+mod extensions;
 mod failed_turns;
 mod file_edits;
 mod filter;

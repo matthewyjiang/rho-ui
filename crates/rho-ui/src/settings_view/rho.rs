@@ -106,7 +106,7 @@ enum Shows {
 }
 
 /// Draws one setting's control.
-type Control = Box<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
+pub(super) type Control = Box<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
 
 impl RhoFields {
     pub(super) fn new(

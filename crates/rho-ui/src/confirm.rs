@@ -291,6 +291,43 @@ impl ListedParts {
     }
 }
 
+/// A question whose contents, including the details being approved, scroll
+/// together while the answers stay visible.
+pub(crate) struct Review {
+    pub(crate) icon: Lucide,
+    pub(crate) title: SharedString,
+    pub(crate) confirm: SharedString,
+    pub(crate) other: Option<(SharedString, Chosen)>,
+}
+
+impl Review {
+    pub(crate) fn ask(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        contents: impl Fn(&Window, &App) -> gpui_kit::Div + 'static,
+        confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> DialogId {
+        let question = Question {
+            stakes: Stakes::Change,
+            title: self.title,
+            confirm: self.confirm,
+            consequence: None,
+            about: About::Review {
+                icon: self.icon,
+                contents: Box::new(contents),
+            },
+        };
+        let other = self.other.map(|(label, chosen)| Other {
+            label,
+            chosen: Rc::new(Cell::new(Some(chosen))),
+        });
+        ask(question, other, window, cx, confirmed)
+    }
+}
+
+type ReviewContents = Box<dyn Fn(&Window, &App) -> gpui_kit::Div>;
+
 /// What a dialog asks, however it shows what it asks about.
 struct Question {
     stakes: Stakes,
@@ -311,6 +348,10 @@ struct Other {
 pub(crate) type Chosen = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 enum About {
+    Review {
+        icon: Lucide,
+        contents: ReviewContents,
+    },
     Icon {
         icon: Lucide,
         warning: Option<SharedString>,
@@ -374,23 +415,27 @@ fn ask(
     let id = window.open_alert_dialog(cx, move |alert, window, cx| {
         let confirmed = Rc::clone(&confirmed);
         let (answered, cancelled) = (Rc::clone(&open), Rc::clone(&open));
-        let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
+        let compact = matches!(question.about, About::Review { .. })
+            && crate::window_fit::Room::of(window) == crate::window_fit::Room::Page;
+        let button = |id: &'static str| {
+            Button::new(id).when(compact, |button| button.with_size(crate::design::TOOL))
+        };
+        let (color, ok) = (cx.theme(), button("confirm-ok"));
         let (color, ok) = match question.stakes {
             Stakes::Loss => (color.danger, ok.danger()),
             Stakes::Change => (color.primary, ok.primary()),
         };
         let ok = answers(ok.label(question.confirm.clone()), answered, confirmed);
         let other = other.as_ref().map(|other| {
-            let button = Button::new("confirm-other").label(other.label.clone());
+            let button = button("confirm-other").label(other.label.clone());
             answers(button, Rc::clone(&open), Rc::clone(&other.chosen))
         });
-        let cancel =
-            Button::new("confirm-cancel")
-                .label("Cancel")
-                .on_click(move |_, window, cx| {
-                    cancelled.set(false);
-                    window.close_dialog(cx);
-                });
+        let cancel = button("confirm-cancel")
+            .label("Cancel")
+            .on_click(move |_, window, cx| {
+                cancelled.set(false);
+                window.close_dialog(cx);
+            });
         // Kit cuts a description off where it has no room, and scrolls a child.
         let alert = match question.consequence.clone() {
             None => alert,
@@ -405,6 +450,9 @@ fn ask(
             Some(says) => alert.description(says),
         };
         let alert = match &question.about {
+            About::Review { icon, contents } => alert
+                .icon(Icon::new(*icon).text_color(color))
+                .child(contents(window, cx)),
             About::Icon { icon, warning } => alert
                 .icon(Icon::new(*icon).text_color(color))
                 .children(warning.clone().map(|warning| {
@@ -429,6 +477,7 @@ fn ask(
             .title(question.title.clone())
             .footer(
                 DialogFooter::new()
+                    .when(compact, |footer| footer.gap(space::PART))
                     .flex_wrap()
                     .child(opened_on(cancel, &opens_on, window, cx))
                     .children(other)

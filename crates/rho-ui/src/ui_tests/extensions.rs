@@ -1,0 +1,142 @@
+//! Permission reviews and settings must be scoped to the exact listing a person saw.
+use super::*;
+use rho_ui_core::{
+    ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting,
+    ExtensionSettingValue as Value, ExtensionSettings, ExtensionStatus,
+};
+
+fn changed() -> ExtensionEntry {
+    let mut build = ExtensionEntry::new(
+        "project/build".into(),
+        "build".into(),
+        ExtensionOrigin::Project,
+        ExtensionStatus::PermissionsChanged {
+            runs: vec!["cargo".into()],
+            writes: vec![],
+        },
+    );
+    build.revision = Some("reviewed".into());
+    build.definition = Some(ExtensionDefinition::new(
+        "Build".into(),
+        "Sums up build failures".into(),
+        "0.1.1".into(),
+        "experimental-1".into(),
+        vec!["make".into()],
+        vec![],
+    ));
+    build.path = Some("/w/a/.rho/extensions/build.star".into());
+    build.settings = Some(ExtensionSettings::new(
+        "/home/ada/.rho/extension-settings/project/a/build.toml".into(),
+        "settings".into(),
+        vec![ExtensionSetting::new(
+            "show_note".into(),
+            "Add a note".into(),
+            Value::Bool(true),
+            vec![],
+        )],
+    ));
+    build
+}
+
+/// A stale confirmation cannot enable a changed script, and correcting a setting
+/// after revoking the old approval must not turn it back on.
+#[test]
+fn review_and_setting_edits_are_independent() {
+    let mut ui = super::configured::open_with_s1("extension-review", Script::default());
+    let mut build = changed();
+    ui.fake().set_extensions(vec![build.clone()]);
+    ui.wait_until("ready to refresh", |w, _, _| {
+        is_usable(w, "configured-refresh")
+    });
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    let review = "extension-review-project/build";
+    ui.wait_until("review", |w, _, _| is_usable(w, review));
+    ui.click(review);
+    ui.wait_for_label("confirm-ok", "Turn on");
+    build.revision = Some("later".into());
+    ui.fake().set_extensions(vec![build.clone()]);
+    ui.click("confirm-ok");
+    ui.wait_until("stale review refused", |w, _, _| {
+        is_visible(w, "extension-error") && is_usable(w, review)
+    });
+    assert_eq!(ui.fake().extensions(), [build]);
+    ui.click(review);
+    ui.wait_for_label("confirm-other", "Turn off");
+    ui.click("confirm-other");
+    ui.wait_for_label("extension-open-project/build", "Configure…");
+    ui.click("extension-open-project/build");
+    let note = "extension-project/build-show_note";
+    ui.wait_until("note", |w, _, _| is_usable(w, note));
+    ui.click(note);
+    ui.wait_until("overridden", |w, _, _| {
+        w.find(note).checked() == Some(false)
+    });
+    let entries = ui.fake().extensions();
+    assert_eq!(entries[0].status, ExtensionStatus::Disabled);
+    assert_eq!(
+        entries[0].settings.as_ref().unwrap().fields[0].value,
+        Some(Value::Bool(false))
+    );
+    ui.click("extension-reset-project/build-show_note");
+    ui.wait_until("reset to the declared default", |w, _, _| {
+        w.find(note).checked() == Some(true)
+    });
+    assert!(
+        ui.fake().extensions()[0].settings.as_ref().unwrap().fields[0]
+            .value
+            .is_none()
+    );
+    ui.click("extension-toggle-project/build");
+    ui.wait_for_label("confirm-ok", "Turn on");
+    ui.click("confirm-ok");
+    ui.wait_until("approved", |w, _, _| {
+        w.try_find("extension-toggle-project/build")
+            .is_some_and(|toggle| toggle.checked() == Some(true))
+    });
+    assert_eq!(ui.fake().extensions()[0].status, ExtensionStatus::Enabled);
+}
+
+/// Clicking the switch leaves the number input. Its blur-save must not
+/// swallow the subsequent confirmation while that save is in flight.
+#[test]
+fn approving_an_extension_while_the_last_field_saves() {
+    use rho_ui_core::fake_daemon::Answers;
+    let mut build = changed();
+    build.status = ExtensionStatus::Disabled;
+    build.settings.as_mut().unwrap().fields = vec![ExtensionSetting::new(
+        "lines".into(),
+        "Lines to keep".into(),
+        Value::Int(5),
+        vec![],
+    )];
+    let mut ui = super::configured::open_with_s1("extension-blur", Script::default());
+    ui.fake().set_extensions(vec![build]);
+    ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    ui.wait_for_label("extension-open-project/build", "Configure…");
+    ui.click("extension-open-project/build");
+    ui.wait_until("lines", |w, _, _| {
+        is_usable(w, "extension-project/build-lines")
+    });
+    ui.act(|window, _| window.activate_window());
+    ui.fake().hold(Answers::EntryWrites);
+    super::configured::retype(&mut ui, "extension-project/build-lines", "8");
+    ui.click("extension-toggle-project/build");
+    ui.wait_for_label("confirm-ok", "Turn on");
+    ui.wait_for_daemon("saving the field", |fake| {
+        fake.waiting(Answers::EntryWrites) == 1
+    });
+    ui.click("confirm-ok");
+    ui.fake().release(Answers::EntryWrites);
+    ui.wait_until("approved", |w, _, _| {
+        w.try_find("extension-toggle-project/build")
+            .is_some_and(|toggle| toggle.checked() == Some(true))
+    });
+    let entries = ui.fake().extensions();
+    assert_eq!(
+        entries[0].settings.as_ref().unwrap().fields[0].value,
+        Some(Value::Int(8))
+    );
+}

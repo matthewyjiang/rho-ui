@@ -37,6 +37,8 @@ use crate::machines::MachineId;
 
 mod agents;
 mod changes;
+mod extensions;
+pub(crate) use extensions::{ExtensionChange, ExtensionWrite};
 mod hooks;
 mod mcp;
 mod prompts;
@@ -126,7 +128,7 @@ impl<T> From<Result<Option<T>, DaemonError>> for Answer<T> {
 /// One read of a machine's MCP servers, hooks and plugins.
 pub(crate) struct Reading {
     /// Its number, among every read's.
-    ask: u64,
+    pub(crate) ask: u64,
     /// The project directory they were read for, if any.
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) mcp: Answer<McpListResponse>,
@@ -138,6 +140,7 @@ pub(crate) struct Reading {
     /// The hooks of each file listed, which Add and Edit start from.
     pub(crate) hook_entries: HookEntries,
     pub(crate) plugins: Answer<Vec<Plugin>>,
+    pub(crate) extensions: Answer<Vec<rho_ui_core::ExtensionEntry>>,
     pub(crate) agents: Answer<AgentsListResponse>,
     pub(crate) instructions: Answer<InstructionsFileGetResponse>,
     pub(crate) prompts: Answer<PromptTemplatesListResponse>,
@@ -164,6 +167,7 @@ struct MachineConfig {
     asking: Option<(u64, Option<PathBuf>)>,
     /// The latest change to each plugin, by the workspace it was asked for.
     plugin_changes: Changes<PluginKey, Change>,
+    extension_change: ExtensionChange,
     /// The latest Update all, by the workspace it was asked for.
     update_all: Option<UpdateAll>,
     /// The latest change to each MCP server of its `config.toml`.
@@ -289,6 +293,7 @@ impl Configured {
             read: None,
             asking: None,
             plugin_changes: Changes::default(),
+            extension_change: ExtensionChange::Idle,
             update_all: None,
             mcp_changes: Changes::default(),
             mcp_notice: None,
@@ -375,6 +380,7 @@ impl Configured {
                 mcp_entries,
                 hooks,
                 plugins,
+                extensions,
                 agents,
                 user_hooks,
                 project_hooks,
@@ -385,6 +391,7 @@ impl Configured {
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
+                daemon.extensions(place),
                 daemon.agents(place),
                 daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,
@@ -412,6 +419,7 @@ impl Configured {
                         project: project_hooks.map(Answer::from),
                     },
                     plugins: plugins.into(),
+                    extensions: extensions.into(),
                     agents: agents.into(),
                     instructions: instructions.into(),
                     prompts: prompts.into(),

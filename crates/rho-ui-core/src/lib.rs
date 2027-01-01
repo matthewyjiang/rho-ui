@@ -304,6 +304,11 @@ pub use rho_protocol::{
     DeviceClientId, InvalidClientId, PendingRemoval, PendingRevoke, PendingRevokeState,
     RevokePendingOn, VouchRefusal, VouchedPairing,
 };
+/// The inventory [`Daemon::extensions`] reads and the edits it accepts.
+pub use rho_protocol::{
+    ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting, ExtensionSettingValue,
+    ExtensionSettings, ExtensionStatus, ExtensionsSetEnabledParams, ExtensionsSetSettingParams,
+};
 /// What a machine's forges are, and what to do to a pull request through
 /// one, as [`Host::forges`] and [`Host::gh_status`] answer and
 /// [`Host::act_on_pull_request`] takes, as rho-protocol has them.
