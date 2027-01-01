@@ -1,7 +1,7 @@
 //! The account belongs to the program on the selected machine, not to Rho.
 use super::{runtime_id, Agent, MachineId, SettingsView};
 use crate::{
-    auths::agents::Status,
+    auths::{agents::Status, Auths},
     confirm::{Confirmation, Stakes},
     machines::place,
 };
@@ -12,7 +12,45 @@ use gpui_kit::component::{
     setting::{SettingField, SettingItem},
     Disableable as _, Sizable as _,
 };
-use gpui_kit::{App, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{App, Entity, ParentElement as _, SharedString, Styled as _, Window};
+use rho_ui_core::{Daemon, Runtime};
+
+#[derive(Clone)]
+struct SignOut {
+    auths: Entity<Auths>,
+    daemon: Daemon,
+    machine: MachineId,
+    runtime: Runtime,
+    account: SharedString,
+}
+
+impl SignOut {
+    fn ask(&self, name: &str, place: &str, window: &mut Window, cx: &mut App) {
+        let Self {
+            auths,
+            daemon,
+            machine,
+            runtime,
+            account,
+        } = self.clone();
+        Confirmation {
+            icon: Lucide::KeyRound,
+            stakes: Stakes::Loss,
+            title: format!("Sign out of {name}?").into(),
+            consequence: format!(
+                "This signs {account} out of {name} on {place}, including outside Rho. \
+                 Existing sessions stay, and you can sign in again anytime."
+            )
+            .into(),
+            confirm: "Sign out".into(),
+        }
+        .ask(window, cx, move |_, cx| {
+            auths.update(cx, |auths, cx| {
+                auths.logout_agent(machine, daemon, runtime, account, cx)
+            });
+        });
+    }
+}
 
 impl SettingsView {
     pub(super) fn runtime_account(
@@ -29,51 +67,45 @@ impl SettingsView {
         let machine = machine.clone();
         let id = runtime_id(runtime);
         let why = match state {
-            Status::Known(_) => return None,
-            Status::Account { label,can_logout:false,.. } => {
+            Status::Known(_) | Status::Expired(_) => return None,
+            Status::Account {
+                label,
+                can_logout: false,
+            } => {
                 return Some(super::super::nothing("Account").description(label.clone()));
             }
-            Status::Account { label,.. } | Status::SigningOut(label) => {
-                let busy=matches!(state,Status::SigningOut(_));
-                let daemon = self.rho_settings(cx).daemon(&machine)?;
-                let account = label.clone();
-                let title:SharedString=format!("Sign out of {name}?").into();
-                let consequence:SharedString = format!(
-                    "This signs {account} out of {name} on {place_name}, including outside Rho. \
-                     Existing sessions stay, and you can sign in again anytime."
-                ).into();
-                let field=SettingField::<SharedString>::render(move |options,_,_|{
-                    let (auths,daemon)=(auths.clone(),daemon.clone());
-                    let (machine,account)=(machine.clone(),account.clone());
-                    let (title,consequence)=(title.clone(),consequence.clone());
+            Status::Account { label, .. } | Status::SigningOut(label) => {
+                let busy = matches!(state, Status::SigningOut(_));
+                let sign_out = SignOut {
+                    auths: auths.clone(),
+                    daemon: self.rho_settings(cx).daemon(&machine)?,
+                    machine,
+                    runtime,
+                    account: label.clone(),
+                };
+                let field = SettingField::<SharedString>::render(move |options, _, _| {
+                    let sign_out = sign_out.clone();
+                    let (name, place) = (name.clone(), place_name.clone());
                     let button = Button::new(format!("runtime-logout-{id}"))
-                        .outline().with_size(options.size()).label("Sign out…")
-                        .loading(busy).disabled(busy)
-                        .on_click(move |_,window,cx|{
-                            let (auths,daemon)=(auths.clone(),daemon.clone());
-                            let (machine,account)=(machine.clone(),account.clone());
-                            Confirmation {
-                                icon:Lucide::KeyRound,
-                                stakes:Stakes::Loss,
-                                title:title.clone(),
-                                consequence:consequence.clone(),
-                                confirm:"Sign out".into(),
-                            }.ask(window,cx,move |_,cx|{
-                                auths.update(cx,|auths,cx|auths.logout_agent(machine,daemon,runtime,account,cx));
-                            });
-                        });
+                        .outline()
+                        .with_size(options.size())
+                        .label("Sign out…")
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| sign_out.ask(&name, &place, window, cx));
                     h_flex().w_full().justify_end().child(button)
                 });
-                return Some(SettingItem::new("Account",field).description(label.clone()));
+                return Some(SettingItem::new("Account", field).description(label.clone()));
             }
-            Status::Changed=>format!(
+            Status::Changed => format!(
                 "The {name} account on {place_name} changed, so nothing was signed out. \
                  Review the current account before trying again."
             ),
-            Status::StillSignedIn=>format!(
-                "{name} is still signed in on {place_name}. Try again, or sign out in {name} directly."
+            Status::StillSignedIn => format!(
+                "{name} is still signed in on {place_name}. \
+                 Try again, or sign out in {name} directly."
             ),
-            Status::Unconfirmed=>format!(
+            Status::Unconfirmed => format!(
                 "Couldn't confirm whether {name} signed out on {place_name}. \
                  Check its status before trying again."
             ),

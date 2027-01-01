@@ -314,6 +314,12 @@ impl SettingsView {
                 super::nothing("Installed")
             }
             Presence::Found => {
+                let description = match auths.read(cx).agent_status(&machine, runtime) {
+                    Some(crate::auths::agents::Status::Expired(account)) if agent.account => {
+                        Some(format!("{account} · Expired"))
+                    }
+                    _ => agent.needs_sign_in().map(str::to_owned),
+                };
                 let field = SettingField::<SharedString>::render(move |options, _, _| {
                     let (auths, machine) = (auths.clone(), machine.clone());
                     h_flex().w_full().justify_end().child(
@@ -326,10 +332,7 @@ impl SettingsView {
                             }),
                     )
                 });
-                super::described(
-                    SettingItem::new("Account", field),
-                    agent.needs_sign_in().map(str::to_owned),
-                )
+                super::described(SettingItem::new("Account", field), description)
             }
         };
         Destination::new().group(Section::new().item(item))

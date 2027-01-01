@@ -25,10 +25,10 @@ pub(crate) fn asks_freely(runtime: Runtime) -> bool {
 pub(crate) enum Status {
     Known(RuntimeSignInState),
     Account {
-        state: RuntimeSignInState,
         label: SharedString,
         can_logout: bool,
     },
+    Expired(SharedString),
     SigningOut(SharedString),
     Changed,
     StillSignedIn,
@@ -38,8 +38,9 @@ pub(crate) enum Status {
 impl Status {
     fn state(&self) -> RuntimeSignInState {
         match self {
-            Self::Known(state) | Self::Account { state, .. } => *state,
-            Self::StillSignedIn => RuntimeSignInState::SignedIn,
+            Self::Known(state) => *state,
+            Self::Expired(_) => RuntimeSignInState::Expired,
+            Self::Account { .. } | Self::StillSignedIn => RuntimeSignInState::SignedIn,
             Self::SigningOut(_) | Self::Changed | Self::Unconfirmed => RuntimeSignInState::Unknown,
         }
     }
@@ -200,35 +201,25 @@ impl Auths {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
-                let state = status
-                    .as_ref()
-                    .map_or(RuntimeSignInState::Unknown, |status| status.state);
                 let agent = entry.agents.entry(runtime).or_default();
-                agent.state = Some(
-                    match status.as_ref().and_then(|reply| {
-                        reply
-                            .account_label
-                            .as_ref()
-                            .map(|label| (label, reply.can_logout))
-                    }) {
-                        Some((label, can_logout))
-                            if matches!(
-                                state,
-                                RuntimeSignInState::SignedIn | RuntimeSignInState::Expired
-                            ) =>
-                        {
-                            Status::Account {
-                                state,
-                                label: label.clone().into(),
-                                can_logout,
-                            }
+                agent.state = Some(match status {
+                    None => Status::Known(RuntimeSignInState::Unknown),
+                    Some(reply) => {
+                        if let Some(command) = reply.command {
+                            agent.command = Some(command.into());
                         }
-                        _ => Status::Known(state),
-                    },
-                );
-                if let Some(command) = status.and_then(|status| status.command) {
-                    agent.command = Some(command.into());
-                }
+                        match (reply.state, reply.account_label) {
+                            (RuntimeSignInState::SignedIn, Some(label)) => Status::Account {
+                                label: label.into(),
+                                can_logout: reply.can_logout,
+                            },
+                            (RuntimeSignInState::Expired, Some(label)) => {
+                                Status::Expired(label.into())
+                            }
+                            (state, _) => Status::Known(state),
+                        }
+                    }
+                });
                 agent.check = None;
                 cx.notify();
             });
