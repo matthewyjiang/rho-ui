@@ -122,7 +122,7 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
     });
     ui.settle();
     ui.wait_until("the bar without its path", |window, _, _| {
-        !is_visible(window, "title-text")
+        !is_visible(window, "title-project-names") && is_visible(window, "title-text")
     });
     let (bar, back) = (ui.bounds_of("title-bar"), ui.bounds_of("title-back"));
     let menu = ui.bounds_of("session-menu");
