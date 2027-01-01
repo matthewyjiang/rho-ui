@@ -472,17 +472,7 @@ impl HistorySurface {
         let muted = cx.theme().muted_foreground;
         let surface = cx.weak_entity();
         let (id, indent) = match line {
-            Line::Day(day, indent) => {
-                return div()
-                    .pl(inset(*indent, 1.))
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(muted)
-                    .child(day_label(*day))
-                    .into_any_element();
-            }
+            Line::Day(day, indent) => return day_heading(*day, *indent, cx),
             Line::Fold {
                 group,
                 label,
@@ -680,19 +670,28 @@ fn inset(indent: usize, more: f32) -> gpui_kit::Rems {
 /// The whole of `row`'s prompt, as far as the tree keeps it, which an open
 /// row shows in place of its first line.
 fn whole(row: TreeRow<'_>) -> Option<SharedString> {
-    let text = row.prompt()?.text.trim();
-    (!text.is_empty()).then(|| text.to_owned().into())
+    let text = &row.prompt()?.text;
+    (!text.trim().is_empty()).then(|| text.clone().into())
 }
 
-fn day_label(day: chrono::NaiveDate) -> String {
+fn day_heading(day: chrono::NaiveDate, indent: usize, cx: &App) -> AnyElement {
     let today = Local::now().date_naive();
-    if day == today {
+    let label = if day == today {
         "Today".to_owned()
     } else if Some(day) == today.pred_opt() {
         "Yesterday".to_owned()
     } else {
         day.format("%A, %b %-d").to_string()
-    }
+    };
+    div()
+        .pl(inset(indent, 1.))
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+        .into_any_element()
 }
 
 /// The first nonempty line of a collapsed prompt.
