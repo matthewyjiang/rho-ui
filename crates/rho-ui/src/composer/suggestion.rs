@@ -180,6 +180,7 @@ impl Composer {
             .map(|_| self.render_key(suggestion.clone(), hint, cx));
         let measured = self.state.downgrade();
         let edge = Size::Medium.input_px();
+        let shown_width = text_width(&shown, TEXT, window);
         let row = h_flex()
             .px(edge)
             .child(
@@ -193,12 +194,15 @@ impl Composer {
                         let _ = measured.update(cx, |state, cx| state.drew_room(bounds, cx));
                     })),
             )
-            .child(div().min_w_0().w(text_width(&shown, TEXT, window)))
+            .child(div().min_w_0().w(shown_width))
             .children(key.map(|key| div().flex_shrink_0().ml(space::SIBLING).child(key)));
         let Some((room, composer)) = state.shown.room.zip(state.bounds).filter(|_| clipped) else {
             return row.absolute().inset_0().into_any_element();
         };
-        let left = room.left() - edge - composer.left();
+        let inset = room.left() - composer.left();
+        let key_end = room.left()
+            + shown_width.min(room.size.width)
+            + (space::SIBLING + KEY_WIDTH).to_pixels(window.rem_size());
         let above = room.top() - composer.top() + rems(0.375).to_pixels(window.rem_size());
         gpui_kit::container_query(move |size, _, _| {
             HoverCard::new("suggestion-row")
@@ -206,9 +210,10 @@ impl Composer {
                 .trigger_style(StyleRefinement::default().size_full())
                 .trigger(row.w(size.width).h(size.height))
                 .w(composer.size.width)
-                .ml(-left)
+                .ml(edge - inset)
                 .bottom(above)
-                .px_3()
+                .pl(inset)
+                .pr(composer.right() - key_end)
                 .py_2()
                 .content(move |_, _, cx| {
                     h_flex()
@@ -219,7 +224,9 @@ impl Composer {
                         .text_sm()
                         .child(div().flex_1().min_w_0().child(suggestion.clone()))
                         .child(
-                            div()
+                            h_flex()
+                                .w(KEY_WIDTH)
+                                .justify_center()
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)

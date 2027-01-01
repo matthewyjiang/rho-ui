@@ -61,15 +61,15 @@ fn tab_takes_the_suggestion_once() {
     suggest(&mut ui, LONG);
     assert_eq!(ui.bounds_of("composer").size.height, height);
     shots(&mut ui, "long");
-    for width in [1200., 390.] {
-        scale_window(&mut ui, 100, (width, 844.));
+    for (width, scale) in [(1200., 100), (390., 100), (1200., 150)] {
+        scale_window(&mut ui, scale, (width, 844.));
         let key = ui.bounds_of(TAKE).center();
         let text = point(ui.bounds_of("composer").center().x, key.y);
         for (where_, at) in [("text", text), ("key", key)] {
             ui.act(|window, cx| window.pointer_move(at, None, cx));
             ui.cx.advance_clock(Duration::from_secs(1));
             ui.settle();
-            shots(&mut ui, &format!("long-{width}-{where_}"));
+            shots(&mut ui, &format!("long-{width}-{scale}-{where_}"));
             assert_eq!(ui.label("suggestion-preview").as_deref(), Some(LONG));
             let preview = ui.bounds_of("suggestion-preview");
             let composer = ui.bounds_of("composer");
