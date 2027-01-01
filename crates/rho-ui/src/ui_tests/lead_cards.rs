@@ -699,7 +699,7 @@ fn a_waiting_session_is_on_the_board_once() {
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("tooltip");
 
-    ui.click("agents-layout");
+    ui.click("agents-show-board");
     ui.settle();
     ui.act(|window, _| {
         for id in sessions.into_iter().chain(["deep"]) {
@@ -743,7 +743,7 @@ fn an_answered_question_leaves_its_card_at_once() {
     let mut tree = open_with("lead-answered", WIDE_REMS, script);
     let ui = &mut tree.ui;
     open_agents(ui, "lead-ui");
-    ui.click("agents-layout");
+    ui.click("agents-show-board");
     let ask = "agents-item-local-w-keys-ask-0";
     ui.wait_until("the question in its card", |window, _, _| {
         is_visible(window, ask)

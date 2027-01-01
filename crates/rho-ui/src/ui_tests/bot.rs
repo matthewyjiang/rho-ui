@@ -2202,20 +2202,36 @@ fn a_bot_has_agents_beside_memory() {
     ui.wait_for_label("agents-leads", "Leads");
     ui.act(|window, _| assert!(is_visible(window, "agents-item-local-lexer")));
     ui.shot("list");
-    ui.click("agents-layout");
+    ui.click("agents-search");
+    ui.act(|window, cx| window.input("GUIDE", cx));
+    ui.wait_until("the folded match", |w, _, _| {
+        is_visible(w, "agents-item-local-docs")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.act(|window, _| assert!(!is_visible(window, "agents-item-local-docs")));
+    ui.click("agents-show-board");
     ui.wait_for_label("agents-in-progress", "In progress · 2");
     ui.act(|window, _| {
         assert!(window
             .try_find(format!("agents-item-local-{channel}"))
-            .is_none())
+            .is_none());
     });
     ui.shot("board");
     ui.click("agents-filter");
     click_menu_item(&mut ui, "Finished");
     ui.wait_for_label("agents-item-local-docs", "Update the guide");
     ui.act(|window, _| assert!(window.try_find("agents-in-progress").is_none()));
+    ui.click("agents-search");
+    ui.act(|window, cx| window.input("Working", cx));
+    ui.wait_until("no finished session is working", |w, _, _| {
+        w.try_find("agents-board").is_none()
+    });
     ui.click("agents-clear-stage");
     ui.wait_for_label("agents-in-progress", "In progress · 2");
+    ui.act(|window, _| assert!(window.try_find("agents-finished").is_none()));
+    ui.click("clean");
+    ui.wait_for_label("agents-finished", "Finished · 1");
     ui.act(|window, cx| window.hover("panel-tab-agents", cx));
     ui.click("close-panel-tab-agents");
     ui.click("panel-surfaces");

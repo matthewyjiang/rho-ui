@@ -4,6 +4,7 @@
 mod board;
 mod controls;
 mod keys;
+mod search;
 
 use self::keys::RowId;
 use super::parts::{ask_row, header_type, part, part_header, part_rows, row};
@@ -141,6 +142,7 @@ pub(in crate::right_panel) struct AgentsSurface {
     /// user closes one.
     finished: Disclosure,
     filters: controls::Filters,
+    search: Option<search::Search>,
     board: Option<board::Board>,
     /// Kept here, as Kit's own scroll area forgets where it was while
     /// another session's panel shows.
@@ -171,6 +173,7 @@ impl AgentsSurface {
             prs,
             finished: Disclosure::Folded,
             filters: controls::Filters::default(),
+            search: None,
             board: None,
             scroll: InView::default(),
             cursor: RowCursor::new(cx),
@@ -196,6 +199,7 @@ impl AgentsSurface {
         self.kind = kind;
         if !kind.controls() {
             self.board = None;
+            self.search = None;
             self.filters = controls::Filters::default();
         }
         cx.notify();
@@ -280,9 +284,12 @@ impl AgentsSurface {
         let tree = self.tree(list);
         if let Some(tree) = &tree {
             let asks = tree.asks.iter().filter(|line| {
-                !self.filters.active()
-                    || Agent::of(list, list.row_at(line.row), prs, &open)
-                        .is_some_and(|agent| self.filters.matches(&agent, prs))
+                let row = list.row_at(line.row);
+                (!self.filters.active()
+                    || Agent::of(list, row, prs, &open)
+                        .is_some_and(|agent| self.filters.matches(&agent, prs)))
+                    && (self.contains(&row.display_title())
+                        || self.contains(&sidebar::question(list, row, &row.asks[line.ask])))
             });
             rows.needs_you
                 .extend(asks.map(|&line| Self::render_ask(list, line, cx)));
@@ -305,13 +312,13 @@ impl AgentsSurface {
             if tree.is_some() && !row.is_delegated() {
                 continue;
             }
-            if let Some(agent) =
-                Agent::of(list, row, prs, &open).filter(|agent| self.filters.matches(agent, prs))
-            {
+            if let Some(agent) = Agent::of(list, row, prs, &open).filter(|agent| {
+                self.filters.matches(agent, prs) && self.matches(row, agent.rollup, cx)
+            }) {
                 let item = self.render_agent(&agent, cx);
                 match agent.stage() {
                     Stage::InProgress | Stage::Finished if row.is_channels() => {
-                        rows.channels.push(item)
+                        rows.channels.push(item);
                     }
                     stage => rows.push(stage, item),
                 }
@@ -327,7 +334,14 @@ impl AgentsSurface {
                         }
                     }
                 }
-                if !self.filters.active() || !items.is_empty() {
+                if !items.is_empty()
+                    || (!self.filters.active()
+                        && self.matches(
+                            lead,
+                            list.session_rollup(lead, sidebar::pr_state(prs, &lead.id)),
+                            cx,
+                        ))
+                {
                     rows.leads.push(self.lead_row(list, lead, prs, cx));
                     rows.leads.extend(items.into_iter().map(Item::nested));
                 }
@@ -395,7 +409,7 @@ impl AgentsSurface {
     ) -> Vec<Item> {
         let theme = cx.theme();
         let head = list.row_at(stream.row);
-        let matches = |row| {
+        let passes = |row| {
             !self.filters.active()
                 || Agent::of(list, row, prs, open)
                     .is_some_and(|agent| self.filters.matches(&agent, prs))
@@ -404,26 +418,33 @@ impl AgentsSurface {
             .workers
             .iter()
             .map(|&ix| list.row_at(ix))
-            .filter(|row| matches(row))
-            .peekable();
-        let head_row = if matches(head) {
-            let linked = list.linked_rollup(stream, |id| prs.of(id));
-            let mark = prs.mark(&head.id);
-            // Its branch can have a pull request that nothing linked.
-            let unlinked = linked.says == Some(Says::Idle) && mark.is_some();
-            let (rollup, pr) = if self.filters.active() || unlinked {
-                let pr = mark.map(|mark| mark.id.clone());
+            .filter(|&row| passes(row))
+            .map(|row| {
                 (
-                    list.session_rollup(head, sidebar::pr_state(prs, &head.id)),
-                    pr,
+                    row,
+                    list.session_rollup(row, sidebar::pr_state(prs, &row.id)),
                 )
-            } else {
-                let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
-                let shown = links
-                    .iter()
-                    .find(|link| linked.progress == Some(Progress::Pr(link.id.number)));
-                (linked, shown.map(|link| link.id.clone()))
-            };
+            })
+            .filter(|(row, rollup)| self.matches(row, *rollup, cx))
+            .peekable();
+        let linked = list.linked_rollup(stream, |id| prs.of(id));
+        let mark = prs.mark(&head.id);
+        // Its branch can have a pull request that nothing linked.
+        let unlinked = linked.says == Some(Says::Idle) && mark.is_some();
+        let (rollup, pr) = if self.filters.active() || unlinked {
+            let pr = mark.map(|mark| mark.id.clone());
+            (
+                list.session_rollup(head, sidebar::pr_state(prs, &head.id)),
+                pr,
+            )
+        } else {
+            let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
+            let shown = links
+                .iter()
+                .find(|link| linked.progress == Some(Progress::Pr(link.id.number)));
+            (linked, shown.map(|link| link.id.clone()))
+        };
+        let head_row = if passes(head) && self.matches(head, rollup, cx) {
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
             self.tree_row(head, glyph, rollup, pr, cx)
         } else if workers.peek().is_some() {
@@ -438,7 +459,7 @@ impl AgentsSurface {
         } else {
             return Vec::new();
         };
-        let workers = workers.map(|worker| {
+        let workers = workers.map(|(worker, rollup)| {
             let (lead, pr) = match prs.mark(&worker.id) {
                 Some(mark) => (
                     state_icon(mark, theme).into_any_element(),
@@ -449,7 +470,7 @@ impl AgentsSurface {
             let rollup = Rollup {
                 // Its row leads with it.
                 state: None,
-                ..list.session_rollup(worker, sidebar::pr_state(prs, &worker.id))
+                ..rollup
             };
             self.tree_row(worker, lead, rollup, pr, cx).nested()
         });
@@ -523,7 +544,7 @@ impl AgentsSurface {
     /// under. A filter shows it whole, with none.
     fn parts(&self, cx: &Context<'_, Self>) -> (Vec<(Part, Vec<Item>)>, Option<Item>) {
         let rows = self.rows(cx);
-        let whole = self.filters.active();
+        let whole = self.filtering();
         let folds = rows.finished_count > 0 && !whole;
         let fold = folds.then(|| self.render_fold(rows.finished_count, cx));
         (rows.parts(self.sidebar.read(cx).list()), fold)
@@ -551,23 +572,33 @@ impl AgentsSurface {
                 part(self.draw(header, cx), rows)
             } else {
                 let header = part_header(id, shown.label(), cx);
-                part(header, part_rows(id, Disclosure::Open, |_, _| rows))
+                part(
+                    header,
+                    part_rows(id, Disclosure::Open, |_, _| rows).at_once(),
+                )
             }
         });
         let list = v_flex()
             .id("agents")
             .test_support()
             .gap_4()
-            .px_4()
-            .py_3()
+            .pb_3()
+            // The heading’s line leaves 6 px above the ink at 100%.
+            .map(|list| {
+                if self.kind.controls() {
+                    list.px_3().pt_0p5()
+                } else {
+                    list.px_4().pt_3()
+                }
+            })
             .children(parts);
         self.scrolled(list, window, cx)
     }
 
     fn empty(&self) -> AnyElement {
         message(
-            if self.filters.active() {
-                "No matching agents"
+            if self.filtering() {
+                "No matching sessions"
             } else {
                 "No agents yet"
             },
@@ -632,18 +663,21 @@ impl AgentsSurface {
 
 impl Render for AgentsSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.follow_keyboard(window);
+        if self.kind.controls() && self.search.is_none() {
+            self.search = Some(search::Search::new(window, cx));
+        }
+        self.follow_keyboard(window, cx);
         let content = if self.board.is_some() {
             self.board(window, cx)
         } else {
             self.list(window, cx)
         };
-        if !self.kind.controls() {
+        let Some(search) = &self.search else {
             return content;
-        }
+        };
         v_flex()
             .size_full()
-            .child(self.toolbar(window, cx))
+            .child(self.toolbar(search, window, cx))
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }

@@ -1,7 +1,7 @@
 //! The list or the board from the keyboard: which rows it walks, in the
 //! order they show, and what each key does at one.
 
-use gpui_kit::{Context, SharedString, Window};
+use gpui_kit::{App, Context, Focusable as _, SharedString, Window};
 
 use rho_ui_core::InputId;
 
@@ -42,9 +42,13 @@ impl AgentsSurface {
     /// Shows the highlight while the list has the keyboard, on its first row
     /// if on none yet, and as the list gets it, scrolls to it. Before the
     /// rows are made, as the highlighted one's pull request is a Tab stop.
-    pub(super) fn follow_keyboard(&mut self, window: &Window) {
-        if self.cursor.follow_keyboard(None, window) {
-            if self.cursor.at().is_none() {
+    pub(super) fn follow_keyboard(&mut self, window: &Window, cx: &App) {
+        let search = self
+            .search
+            .as_ref()
+            .map(|search| search.input.read(cx).focus_handle(cx));
+        if self.cursor.follow_keyboard(search.as_ref(), window) {
+            if self.cursor.at().is_none() && self.cursor.focus_handle().is_focused(window) {
                 self.cursor.go_to(0, &self.walked);
             }
             self.reveal_highlight();
@@ -63,7 +67,15 @@ impl AgentsSurface {
             let rows = rows.filter_map(|item| item.row.as_ref());
             self.walked.extend(rows.map(|(id, _)| id.clone()));
         }
-        self.cursor.follow(&self.walked);
+        self.follow_matches();
+    }
+
+    pub(super) fn follow_matches(&mut self) {
+        if self.cursor.at().is_none() && !self.query().is_empty() {
+            self.cursor.go_to(0, &self.walked);
+        } else {
+            self.cursor.follow(&self.walked);
+        }
     }
 
     /// Scrolls the highlighted row into view.
@@ -79,7 +91,7 @@ impl AgentsSurface {
 
     /// Does what `key`, pressed in the list, asks. The highlight stays on a
     /// row that opens, for when the user comes back.
-    pub(super) fn row_key(&mut self, key: RowKey, _: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn row_key(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         match key {
             RowKey::Previous => {
                 self.cursor.previous(&self.walked);
@@ -97,7 +109,11 @@ impl AgentsSurface {
             // The rows have none.
             RowKey::Menu => {}
             // The panel knows where to.
-            RowKey::Leave => cx.propagate(),
+            RowKey::Leave => {
+                if !self.clear_search(window, cx) {
+                    cx.propagate();
+                }
+            }
         }
         cx.notify();
     }

@@ -47,6 +47,32 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
     Some(PrState::of(mark.id.number, Some(mark)))
 }
 
+pub(crate) struct RollupText {
+    says: Option<(SharedString, Option<Lucide>, Hsla)>,
+    under: Option<Under>,
+    pub(crate) label: String,
+}
+
+/// The same words for display, accessibility and Agents search.
+pub(crate) fn rollup_text(rollup: Rollup, theme: &Theme) -> RollupText {
+    let own = rollup.says.and_then(|says| match says {
+        Says::Status(status) => Some(status),
+        Says::Note(_) | Says::State(_) | Says::Idle => None,
+    });
+    let under = (rollup.under).and_then(|counts| Under::in_agents(counts, own, theme));
+    let says = rollup.says.map(|says| says_shown(says, theme));
+    let label = [
+        rollup.progress.map(|progress| {
+            let checks = (rollup.check).map_or_default(|check| format!(", {}", check.words()));
+            format!("{}{checks}", progress.label()).into()
+        }),
+        says.as_ref().map(|(word, ..)| word.clone()),
+        under.as_ref().map(|under| under.label.clone()),
+    ];
+    let label = Vec::from_iter(label.into_iter().flatten()).join(" · ");
+    RollupText { says, under, label }
+}
+
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
 /// muted, with its pull request's state's icon and a dot for its checks as
 /// a pull request's mark has them, then what it does, in its color with its
@@ -63,21 +89,7 @@ pub(crate) fn rollup_line(
     if rollup.progress.is_none() && rollup.says.is_none() && rollup.under.is_none() {
         return None;
     }
-    let own = rollup.says.and_then(|says| match says {
-        Says::Status(status) => Some(status),
-        Says::Note(_) | Says::State(_) | Says::Idle => None,
-    });
-    let under = (rollup.under).and_then(|counts| Under::in_agents(counts, own, theme));
-    let says = rollup.says.map(|says| says_shown(says, theme));
-    let label = [
-        rollup.progress.map(|progress| {
-            let checks = (rollup.check).map_or_default(|check| format!(", {}", check.words()));
-            format!("{}{checks}", progress.label()).into()
-        }),
-        says.as_ref().map(|(word, ..)| word.clone()),
-        under.as_ref().map(|under| under.label.clone()),
-    ];
-    let label = Vec::from_iter(label.into_iter().flatten()).join(" · ");
+    let RollupText { says, under, label } = rollup_text(rollup, theme);
     let apart = gives_way(rollup);
     let progress = rollup.progress.filter(|_| !apart).map(|progress| {
         let label = progress.label();

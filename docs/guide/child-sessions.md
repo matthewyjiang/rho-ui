@@ -11,7 +11,7 @@ A top session lists its whole family, a child its own children. **Background wor
 
 Leads and bots have an **Agents** tab from the start. If you close it, use **+** in the panel to reopen it. On a phone, use **Show panel** first. A bot's panel opens on **Memory**.
 
-Both can [filter agents or group them by stage](./workstreams). A lead includes its orchestrators' workers. A bot includes the trees of leads it started. Channels appear in the list, not on the board.
+Both can [filter agents or group them by stage](./workstreams). A lead includes its orchestrators' workers. A bot includes the trees of leads it started. Channels appear in the list, not on the board. Search matches titles and row details, even under **Finished**. Clearing it restores your place.
 
 If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 

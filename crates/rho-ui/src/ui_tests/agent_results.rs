@@ -31,13 +31,13 @@ fn a_leads_agents_never_call_with_done() {
     );
     shots_of(&mut ui, "list");
 
-    ui.click("agents-layout");
+    ui.click("agents-show-board");
     ui.wait_for_label("agents-finished", "Finished · 6");
     ui.wait_for_label("agents-item-local-w-notes-rollup", "Idle");
     ui.wait_for_label("agents-item-local-o-nsh-rollup", "7 agents · 3 in progress");
     shots_of(&mut ui, "board");
 
-    ui.click("agents-layout");
+    ui.click("agents-show-list");
     ui.click("agents-filter");
     click_menu_item(&mut ui, "Finished");
     ui.wait_for_label("agents-filter", "Filter agents (active)");

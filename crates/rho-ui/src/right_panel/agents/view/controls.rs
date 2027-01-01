@@ -4,14 +4,14 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     menu::{PopupMenu, PopupMenuItem},
-    Selectable as _,
 };
 use gpui_kit::Anchor;
 use rho_ui_core::PullRequestState;
 
 use super::*;
-use crate::design::{Pill as _, Touch as _, CHROME};
+use crate::design::{space, Pill as _, Touch as _};
 use crate::menus::DropdownMenu as _;
+use crate::segmented;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Filters {
@@ -37,7 +37,11 @@ const PRS: [(&str, PrFilter); 5] = [
 
 impl Filters {
     pub(super) fn active(self) -> bool {
-        self != Self::default()
+        self.count() != 0
+    }
+
+    fn count(self) -> usize {
+        usize::from(self.stage.is_some()) + usize::from(self.pr != PrFilter::Any)
     }
 
     pub(super) fn matches(self, agent: &Agent, prs: &PullRequests) -> bool {
@@ -88,21 +92,85 @@ impl Filters {
 }
 
 impl AgentsSurface {
-    pub(super) fn toolbar(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        h_flex()
+    pub(super) fn toolbar(
+        &self,
+        search: &search::Search,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let field = sidebar::search_field(&search.input, cx)
+            .touch_row(window)
+            .aria_label("Search agents");
+        let field = div()
+            .id("agents-search")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .child(field);
+        let field = row_keys::listen(field, Self::row_key, cx);
+        let filters = self.filters;
+        let label = if filters.active() {
+            "Filter agents (active)"
+        } else {
+            "Filter agents"
+        };
+        let view = cx.weak_entity();
+        let filter = sidebar::filter_button("agents-filter", filters.count(), cx)
+            .touch_area(window)
+            .accessibility_label(label)
+            .tooltip(label)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                filters.menu(menu, &view)
+            });
+        let tools = h_flex()
+            .gap(space::SIBLING)
+            .child(field)
+            .child(filter)
+            .child(self.layout_switch(window, cx));
+        v_flex()
             .flex_shrink_0()
             .px_3()
-            .pt_2()
-            .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when(self.filters.active(), |left| {
-                        left.child(self.chips(window, cx))
-                    }),
+            .pt(space::SIBLING)
+            .gap(space::SIBLING)
+            .child(tools)
+            .when(filters.active(), |bar| bar.child(self.chips(window, cx)))
+    }
+
+    fn layout_switch(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let items = [
+            (
+                "agents-show-list",
+                "Switch to list view",
+                Lucide::LayoutList,
+                false,
+            ),
+            (
+                "agents-show-board",
+                "Switch to board view",
+                Lucide::Columns2,
+                true,
+            ),
+        ]
+        .map(|(id, label, icon, board)| {
+            let pick = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.board = board.then(board::Board::default);
+                this.scroll = InView::default();
+                cx.notify();
+            });
+            segmented::item(
+                id,
+                "",
+                (board, self.board.is_some()),
+                Some(pick),
+                window,
+                cx,
             )
-            .child(self.controls(window, cx))
+            .accessibility_label(label)
+            .touch_area(window)
+            .px_0()
+            .child(Icon::new(icon).small())
+        });
+        segmented::group("agents-layout", "View", items).flex_shrink_0()
     }
 
     fn chips(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -146,56 +214,7 @@ impl AgentsSurface {
 
     fn filter(&mut self, filters: Filters, cx: &mut Context<'_, Self>) {
         self.filters = filters;
-        self.scroll.scroll_to_top();
-        if self.board.is_some() {
-            self.board = Some(board::Board::default());
-        }
+        self.reset_scroll();
         cx.notify();
-    }
-
-    fn controls(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let filters = self.filters;
-        let view = cx.weak_entity();
-        let (icon, switch) = if self.board.is_some() {
-            (Lucide::LayoutList, "Switch to list view")
-        } else {
-            (Lucide::Columns2, "Switch to board view")
-        };
-        let label = if filters.active() {
-            "Filter agents (active)"
-        } else {
-            "Filter agents"
-        };
-        h_flex()
-            .justify_end()
-            .flex_shrink_0()
-            .gap_1()
-            .child(
-                Button::new("agents-filter")
-                    .ghost()
-                    .with_size(CHROME)
-                    .touch_area(window)
-                    .icon(Lucide::ListFilter)
-                    .selected(filters.active())
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                        filters.menu(menu, &view)
-                    }),
-            )
-            .child(
-                Button::new("agents-layout")
-                    .ghost()
-                    .with_size(CHROME)
-                    .touch_area(window)
-                    .icon(icon)
-                    .accessibility_label(switch)
-                    .tooltip(switch)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board = this.board.is_none().then(board::Board::default);
-                        this.scroll = InView::default();
-                        cx.notify();
-                    })),
-            )
     }
 }

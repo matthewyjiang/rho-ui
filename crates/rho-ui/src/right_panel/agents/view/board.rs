@@ -114,8 +114,25 @@ impl AgentsSurface {
             let Some(agent) = Agent::of(list, row, prs, &open) else {
                 return;
             };
-            if self.filters.matches(&agent, prs) {
-                lanes[agent.stage() as usize].cards.push(agent);
+            if self.filters.matches(&agent, prs)
+                && (self.matches(row, agent.rollup, cx)
+                    || row
+                        .asks
+                        .iter()
+                        .any(|ask| self.contains(&sidebar::question(list, row, ask)))
+                    || row
+                        .folds_under()
+                        .filter(|id| **id != self.session)
+                        .and_then(|id| list.row(id))
+                        .is_some_and(|parent| self.contains(&parent.display_title())))
+            {
+                let [waiting, working, finished] = &mut lanes;
+                let lane = match agent.stage() {
+                    Stage::NeedsYou => waiting,
+                    Stage::InProgress => working,
+                    Stage::Finished => finished,
+                };
+                lane.cards.push(agent);
             }
         };
         let tree = self.tree(list);
@@ -155,7 +172,7 @@ impl AgentsSurface {
                 .filter(|card| !heard.contains(&card.id))
                 .map(|card| RowId::Session(card.id.clone())),
         );
-        self.cursor.follow(&self.walked);
+        self.follow_matches();
         let board = self.board.as_mut().expect("board selected");
         board.lanes = lanes;
         if board.lanes.is_empty() {
@@ -227,8 +244,8 @@ impl AgentsSurface {
             .items_stretch()
             .px_3()
             .gap_3()
-            .when(ix == 0, |row| row.pt_3())
-            .when(ix + 1 == height(group), |row| row.pb_3())
+            .when(ix == 0, |row| row.pt(space::SIBLING))
+            .when(ix + 1 == height(group), Styled::pb_3)
             .children(cells)
             .into_any_element()
     }
