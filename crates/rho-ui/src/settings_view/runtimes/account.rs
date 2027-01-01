@@ -46,7 +46,7 @@ impl SignOut {
         }
         .ask(window, cx, move |_, cx| {
             auths.update(cx, |auths, cx| {
-                auths.logout_agent(machine, daemon, runtime, account, cx)
+                auths.logout_agent(machine, daemon, runtime, account, cx);
             });
         });
     }
