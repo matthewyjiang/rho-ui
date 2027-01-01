@@ -1187,7 +1187,12 @@ fn file_notes(
                 let tab = match dedicated(key) {
                     Some(tab) => tab,
                     None if settings.spec(key).is_some() => continue,
-                    None => Tab::Advanced,
+                    None => match Tab::file_editor(key.as_str()) {
+                        // Forges::loads already puts the diagnostic in Source control.
+                        Some(Tab::SourceControl) => continue,
+                        Some(tab) => tab,
+                        None => Tab::guide_tab(key.as_str()),
+                    },
                 };
                 &mut pages.entry(tab).or_default().warnings
             }

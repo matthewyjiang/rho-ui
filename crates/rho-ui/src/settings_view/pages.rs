@@ -133,6 +133,24 @@ impl Tab {
             .expect("listed tab")
             .1
     }
+    pub(super) fn file_editor(key: &str) -> Option<Self> {
+        match key.split('.').next()? {
+            "internal_agents" => Some(YourAgents),
+            "providers" => Some(Providers),
+            "mcp" => Some(Mcp),
+            "forges" => Some(SourceControl),
+            "prompt_templates" => Some(Prompts),
+            _ => None,
+        }
+    }
+
+    pub(super) fn guide_tab(key: &str) -> Self {
+        match key {
+            "model.aliases" | "model.favorite_models" => Lists,
+            _ => Advanced,
+        }
+    }
+
     pub(super) fn aliases(self, query: &str) -> &'static [&'static str] {
         match self {
             Mcp | Hooks if query.contains('&') => &["MCP & hooks"],
@@ -346,11 +364,10 @@ impl SettingsView {
             return guides;
         };
         for (key, label, path) in settings.file_only() {
-            let tab = match key {
-                "model.aliases" | "model.favorite_models" => Lists,
-                "internal_agents" | "providers" | "mcp" | "forges" | "prompt_templates" => continue,
-                _ => Advanced,
-            };
+            if Tab::file_editor(key).is_some() {
+                continue;
+            }
+            let tab = Tab::guide_tab(key);
             let Some(path) = path.strip_prefix('/') else {
                 continue;
             };
