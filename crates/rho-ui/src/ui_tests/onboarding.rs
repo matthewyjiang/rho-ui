@@ -150,29 +150,58 @@ fn a_replacement_connection_restores_the_method_but_not_its_key() {
     let app = ui.app.clone();
     let local = MachineId::local();
     let auths = ui.cx.update(|cx| app.read(cx).auths().clone());
-    let old = ui
-        .cx
-        .update(|cx| auths.read(cx).daemon(&local).expect("connected"));
+    let old = ui.cx.update(|cx| {
+        app.read(cx)
+            .onboarding()
+            .read(cx)
+            .key(&local)
+            .expect("key")
+            .clone()
+    });
     ui.cx.update(|cx| {
         cx.spawn(async move |cx| {
             let (daemon, _events) = Daemon::connect(target).await.expect("it connects");
             auths.update(cx, |auths, cx| {
-                auths.connected(&MachineId::local(), daemon, cx)
+                auths.connected(&MachineId::local(), daemon, cx);
             });
         })
         .detach();
     });
     ui.wait_until("the new connection's sign-in form", |window, cx, app| {
         let auths = app.auths().read(cx);
-        auths
-            .daemon(&local)
-            .is_some_and(|daemon| !old.is_same_connection(&daemon))
+        app.onboarding()
+            .read(cx)
+            .key(&local)
+            .is_some_and(|key| key != &old)
             && auths.store(&local).is_some()
             && is_visible(window, "onboarding-key")
     });
     ui.cx.update(|cx| {
         let setup = app.read(cx).onboarding().read(cx);
         assert!(setup.key(&local).expect("key").read(cx).value().is_empty());
+    });
+    ui.shot("new-form");
+    // A delayed Enter from the retired input must not submit the new form.
+    ui.act(|window, cx| {
+        window.input("not-submitted", cx);
+        old.update(cx, |_, cx| {
+            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                shift: false,
+                secondary: false,
+            });
+        });
+    });
+    ui.cx.update(|cx| {
+        let setup = app.read(cx).onboarding().read(cx);
+        assert_eq!(
+            setup.key(&local).expect("key").read(cx).value().as_ref(),
+            "not-submitted"
+        );
+        let auths = app.read(cx).auths().clone();
+        auths.update(cx, |auths, cx| auths.forget(&local, cx));
+    });
+    ui.wait_until("a real loss leaves sign-in", |window, _, _| {
+        !is_visible(window, "onboarding-key")
     });
     assert!(!fresh.signed_in(KEY_AUTH));
 }

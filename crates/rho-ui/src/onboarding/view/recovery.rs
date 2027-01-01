@@ -42,27 +42,23 @@ impl Ui {
             ),
         };
         let issue = auths.store_issue(machine);
-        let uncertain = match issue {
-            Some(StoreProblem::Selection(error)) => !matches!(
-                error,
-                DaemonError::StoreUnavailable(_) | DaemonError::StoreOverridden(_)
-            ),
-            Some(StoreProblem::Unreachable | StoreProblem::Unread) => {
-                failure == StoreFailure::Unreachable && !store.unavailable()
-            }
-            None => false,
+        let checked = match issue {
+            Some(StoreProblem::Check { unreachable, .. }) => *unreachable,
+            _ => None,
         };
-        let title = if uncertain {
+        let title = if issue.is_some_and(StoreProblem::pending_choice) {
             "Couldn't confirm your choice"
+        } else if checked == Some(CredentialStoreKind::File) {
+            "Key file isn't available"
         } else {
             title
         };
         let error = match issue {
-            Some(StoreProblem::Unreachable) if store.unavailable() => {
+            _ if checked == Some(CredentialStoreKind::Os) => {
                 Some("Checked again. The password store still isn't available.")
             }
-            Some(StoreProblem::Unreachable) if store.unreachable && store.kind == Some(CredentialStoreKind::File) => {
-                Some("Checked again. Rho still can't use the key file.")
+            _ if checked == Some(CredentialStoreKind::File) => {
+                Some("Checked again. Rho can't use the key file.")
             }
             Some(StoreProblem::Selection(DaemonError::StoreUnavailable(_))) if store.changeable => {
                 Some("Rho couldn't save keys there, so try again or choose the other option.")

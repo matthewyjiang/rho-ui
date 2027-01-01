@@ -321,8 +321,23 @@ pub(crate) enum StoreWrite {
 /// neither tries to save a key nor changes the selection.
 pub(crate) enum StoreProblem {
     Selection(DaemonError),
-    Unread,
-    Unreachable,
+    Check {
+        /// None when status couldn't establish the effective store's health.
+        unreachable: Option<CredentialStoreKind>,
+        pending_choice: bool,
+    },
+}
+
+impl StoreProblem {
+    pub(crate) fn pending_choice(&self) -> bool {
+        match self {
+            Self::Selection(error) => !matches!(
+                error,
+                DaemonError::StoreUnavailable(_) | DaemonError::StoreOverridden(_)
+            ),
+            Self::Check { pending_choice, .. } => *pending_choice,
+        }
+    }
 }
 
 /// One connected machine's sign-ins.
@@ -424,7 +439,7 @@ impl Auths {
     pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&DaemonError> {
         match self.store_issue(machine)? {
             StoreProblem::Selection(error) => Some(error),
-            StoreProblem::Unread | StoreProblem::Unreachable => None,
+            StoreProblem::Check { .. } => None,
         }
     }
 
@@ -1163,6 +1178,15 @@ impl Auths {
                 } else {
                     entry.store_checks += 1;
                 }
+                let pending_choice = choice.is_none()
+                    && entry
+                        .store_problem
+                        .as_ref()
+                        .is_some_and(StoreProblem::pending_choice);
+                let unread = StoreProblem::Check {
+                    unreachable: None,
+                    pending_choice,
+                };
                 entry.store_problem = match chosen {
                     Ok(status) => {
                         let effective = daemon.client_store().unwrap_or(status.store);
@@ -1171,9 +1195,13 @@ impl Auths {
                                 effective,
                                 CredentialStoreKind::File | CredentialStoreKind::Os
                             ) {
-                            Some(StoreProblem::Unread)
+                            Some(unread)
                         } else if status.unreachable.is_some() {
-                            Some(StoreProblem::Unreachable)
+                            Some(StoreProblem::Check {
+                                unreachable: Some(effective),
+                                pending_choice: pending_choice
+                                    && effective == CredentialStoreKind::File,
+                            })
                         } else {
                             cx.emit(AuthsEvent::StoreReady {
                                 machine: id.clone(),
@@ -1184,7 +1212,7 @@ impl Auths {
                         problem
                     }
                     Err(error) if choice.is_some() => Some(StoreProblem::Selection(error)),
-                    Err(_) => Some(StoreProblem::Unread),
+                    Err(_) => Some(unread),
                 };
                 if choice.is_some() {
                     // A store that couldn't be read may hold credentials.

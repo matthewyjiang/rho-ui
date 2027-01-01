@@ -10,7 +10,7 @@ pub(super) struct Store {
     pub(super) kind: Option<CredentialStoreKind>,
     pub(super) pinned: bool,
     pub(super) changeable: bool,
-    pub(super) unreachable: bool,
+    unreachable: bool,
 }
 
 impl Store {
@@ -31,8 +31,10 @@ impl Store {
         let confirmed = matches!(
             auths.store_issue(machine),
             None | Some(
-                StoreProblem::Unreachable
-                    | StoreProblem::Selection(DaemonError::StoreUnavailable(_))
+                StoreProblem::Check {
+                    unreachable: Some(CredentialStoreKind::Os),
+                    ..
+                } | StoreProblem::Selection(DaemonError::StoreUnavailable(_))
             )
         );
         let changeable = confirmed
