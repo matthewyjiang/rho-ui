@@ -158,9 +158,13 @@ impl LinkedTarget {
             Ok((client, notifications, hello, machine))
         };
         match reached.await {
-            // The link failed under the handshake.
-            Err(DaemonError::Unreachable(why)) if link.is_lost() || link.is_away().await => {
-                Err(DaemonError::Offline(why))
+            // Only the link to the server tells whether the network failed.
+            Err(DaemonError::Unreachable(why) | DaemonError::Offline(why)) => {
+                Err(if link.is_lost() || link.is_away().await {
+                    DaemonError::Offline(why)
+                } else {
+                    DaemonError::Unreachable(why)
+                })
             }
             reached => reached,
         }

@@ -1535,9 +1535,7 @@ pub(crate) async fn handshake(
             | ClientError::Rpc { .. }
             | ClientError::UnreadableHello(_)),
         )) => Err(error.into()),
-        Ok(Err(error)) => Err(DaemonError::Unreachable(format!(
-            "couldn't reach Rho {where_}: {error}"
-        ))),
+        Ok(Err(error)) => Err(reach.unanswered(where_, error)),
     }
 }
 

@@ -6,12 +6,12 @@
 
 use std::{
     collections::HashMap,
-    io::Read,
-    net::TcpListener,
+    io::{BufReader, Read, Write as _},
+    net::{Shutdown, TcpListener, TcpStream},
     path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -3285,6 +3285,165 @@ fn a_stalled_socket_redials_and_resumes_with_tail() {
         );
         assert_eq!(grown.turns.len(), before.turns.len() + 1);
     });
+}
+
+/// A proxy in front of `bridge`, as Tailscale's, and what it does with a
+/// connection while the machine behind it is away.
+struct Proxy {
+    address: String,
+    away: Arc<Mutex<Option<Away>>>,
+    dials: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Away {
+    /// Answers with this HTTP status.
+    Status(u16),
+    /// Lets the WebSocket open, then closes it before Rho says anything.
+    Closes,
+}
+
+impl Proxy {
+    fn start(bridge: &str) -> Self {
+        let port = bridge
+            .rsplit(':')
+            .next()
+            .expect("a port")
+            .trim_end_matches("/ws");
+        let upstream = format!("127.0.0.1:{port}");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let proxy = Self {
+            address: format!("ws://{}/ws", listener.local_addr().expect("an address")),
+            away: Arc::default(),
+            dials: Arc::default(),
+        };
+        let (away, dials) = (Arc::clone(&proxy.away), Arc::clone(&proxy.dials));
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                dials.fetch_add(1, Ordering::SeqCst);
+                let (away, upstream) = (*away.lock().expect("no panic"), upstream.clone());
+                std::thread::spawn(move || relay(&client.expect("a connection"), away, &upstream));
+            }
+        });
+        proxy
+    }
+
+    fn dials(&self) -> usize {
+        self.dials.load(Ordering::SeqCst)
+    }
+}
+
+/// Copies one connection both ways, or does as `away` says.
+fn relay(mut client: &TcpStream, away: Option<Away>, upstream: &str) {
+    if let Some(Away::Status(status)) = away {
+        let _ = client.read(&mut [0; 4096]);
+        let _ = write!(
+            client,
+            "HTTP/1.1 {status} Away\r\nContent-Length: 0\r\n\r\n"
+        );
+        return;
+    }
+    let server = TcpStream::connect(upstream).expect("the bridge listens");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = std::io::copy(&mut &*client, &mut &server);
+            let _ = server.shutdown(Shutdown::Both);
+        });
+        if away.is_some() {
+            // The bridge's answer to the upgrade, and nothing after it.
+            let mut head = Vec::new();
+            for byte in BufReader::new(&server).bytes().map_while(Result::ok) {
+                head.push(byte);
+                if head.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = client.write_all(&head);
+        } else {
+            let _ = std::io::copy(&mut &server, &mut &*client);
+        }
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
+    });
+}
+
+async fn failure(client: &Client) -> ConnectionFailure {
+    until(client, "a failure", |event| match event {
+        ClientEvent::Connection {
+            state: ConnectionState::Failed { failure },
+            ..
+        } => Some(failure),
+        _ => None,
+    })
+    .await
+}
+
+/// A proxy takes the phone's connection while the machine behind it is
+/// away. The phone keeps trying and is back once the machine is.
+#[test]
+fn a_machine_away_behind_its_proxy_is_dialed_until_it_is_back() {
+    for away in [
+        Away::Closes,
+        Away::Status(502),
+        Away::Status(503),
+        Away::Status(504),
+    ] {
+        let machine = Machine1::start(Script::default());
+        let proxy = Proxy::start(&machine.bridge.address().to_string());
+        let client = Client::new();
+        client.set_timing(Duration::from_millis(10), Duration::from_secs(60));
+        let at = Machine {
+            address: proxy.address.clone(),
+            ..machine.machine(TOKEN)
+        };
+        client.connect(&at).expect("an address");
+        block_on(async {
+            connected(&client).await;
+            *proxy.away.lock().expect("no panic") = Some(away);
+            let before = proxy.dials();
+            machine.fake.crash();
+            until_fact(&format!("more tries while {away:?}"), || {
+                proxy.dials() >= before + 3
+            })
+            .await;
+            *proxy.away.lock().expect("no panic") = None;
+            connected(&client).await;
+        });
+    }
+}
+
+/// What Rho or its bridge refuses won't change by asking again.
+#[test]
+fn a_refusal_behind_a_proxy_stops_the_tries() {
+    for token in [TOKEN.replace('0', "1"), TOKEN.to_owned()] {
+        let machine = Machine1::start(Script::default());
+        let proxy = Proxy::start(&machine.bridge.address().to_string());
+        let known = token == TOKEN;
+        if known {
+            machine.fake.speak_newer_protocol();
+        }
+        let client = Client::new();
+        client.set_timing(Duration::from_millis(10), Duration::from_secs(60));
+        let at = Machine {
+            address: proxy.address.clone(),
+            ..machine.machine(&token)
+        };
+        client.connect(&at).expect("an address");
+        block_on(async {
+            let failure = failure(&client).await;
+            if known {
+                assert_eq!(failure, ConnectionFailure::NewerDaemon);
+            } else {
+                assert!(
+                    matches!(failure, ConnectionFailure::Refused(_)),
+                    "{failure:?}"
+                );
+            }
+            let dials = proxy.dials();
+            smol::Timer::after(Duration::from_millis(200)).await;
+            assert_eq!(proxy.dials(), dials);
+        });
+    }
 }
 
 /// The app coming to the foreground redials at once, though the connection
