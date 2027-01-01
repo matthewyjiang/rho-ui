@@ -269,14 +269,16 @@ impl SettingsView {
             override_menu(view, spec, machines.collect())
         });
         let (is_set, reset) = self.resets(&spec.label, setting);
+        let description = setting_description(spec, settings);
         let words: Vec<String> = keywords(spec, heading)
             .chain([spec.label.clone()])
+            .chain(description.iter().cloned())
             .chain(lines.iter().map(|line| line.text.clone()))
             .collect();
         let row = SharedRow {
             at,
             overridden,
-            description: setting_description(spec, settings).map(SharedString::from),
+            description: description.map(SharedString::from),
             lines,
             control,
             axis,

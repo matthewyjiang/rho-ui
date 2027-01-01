@@ -842,7 +842,7 @@ fn classified(classifier: Option<&str>) -> FakeDaemon {
 fn auto_points_to_the_classifier_before_it_can_be_enabled() {
     let mut ui = open("settings-classifier", classified(None), &[]);
     open_settings(&mut ui);
-    search_settings(&mut ui, PERMISSION_MODE);
+    search_settings(&mut ui, "What agents may do without asking");
     let picker = "setting-internal_agents.permission-classifier";
     ui.wait_until("the classifier before Auto", |window, _, _| {
         is_usable(window, picker)

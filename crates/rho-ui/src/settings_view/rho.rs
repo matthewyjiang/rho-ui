@@ -157,7 +157,10 @@ enum Note {
     Reading(String),
     /// A problem rho works around: one in the file, or models it
     /// couldn't list.
-    Warning(String),
+    Warning {
+        key: Option<SettingKey>,
+        text: String,
+    },
 }
 
 type SchemaGroups = HashMap<Tab, Vec<Section>>;
@@ -1007,6 +1010,7 @@ impl SchemaPage {
                 }) = &mut item;
                 terms.extend(keywords(mode, &heading).map(SharedString::from));
                 terms.push(mode.label.clone().into());
+                terms.extend(setting_description(mode, settings).map(SharedString::from));
             }
         }
         if searching
@@ -1176,10 +1180,10 @@ fn file_notes(settings: &AgentSettings) -> Vec<Note> {
         .filter(|error| !error.key.as_ref().is_some_and(shown))
         .map(|error| {
             let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
-            Note::Warning(format!(
-                "config.toml doesn't load{place}: {}",
-                error.message
-            ))
+            Note::Warning {
+                key: error.key.clone(),
+                text: format!("config.toml doesn't load{place}: {}", error.message),
+            }
         })
         .collect()
 }
@@ -1202,6 +1206,12 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
         return None;
     }
     let is_reading = notes.iter().any(|note| matches!(note, Note::Reading(_)));
+    let mut terms = vec!["Rho".to_owned()];
+    for note in &notes {
+        if let Note::Warning { key: Some(key), .. } = note {
+            terms.push(key.to_string());
+        }
+    }
     let notes = SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
         v_flex()
@@ -1215,12 +1225,12 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
                     Note::Status(text) | Note::Reading(text) => {
                         (SharedString::from(text.clone()), theme.muted_foreground)
                     }
-                    Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
+                    Note::Warning { text, .. } => (SharedString::from(text.clone()), theme.warning),
                 };
                 div().text_color(color).child(text)
             }))
     })
-    .keywords(["Rho"]);
+    .keywords(terms);
     Some(
         Section::new()
             .item(notes)
@@ -1250,7 +1260,10 @@ fn choice_items(choices: &[SettingChoice], shared: Option<&SharedString>) -> Vec
 
 fn models_failed(why: &str) -> Note {
     let why = plain(why);
-    Note::Warning(format!("Couldn't list the models Rho runs: {why}"))
+    Note::Warning {
+        key: None,
+        text: format!("Couldn't list the models Rho runs: {why}"),
+    }
 }
 
 /// Why the file's value of `spec` isn't used, if it isn't.
