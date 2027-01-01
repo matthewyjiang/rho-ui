@@ -102,13 +102,14 @@ fn tour(ui: &mut Harness, id: &SessionId, sender: Sender) {
         assert_eq!(drawn.collect::<Vec<_>>(), [true, true, false, false]);
     });
     at_each_size(ui, "line");
-    for (size, name) in SIZES {
-        scale_window(ui, 100, size);
+    for ((size, name), scale) in SIZES.into_iter().zip([100, 150]) {
+        scale_window(ui, scale, size);
         ui.settle();
         ui.click(lines[1]);
         ui.wait_until("whom", |window, _, _| is_visible(window, "messaged-to-2"));
         ui.settle();
         ui.shot(&format!("list-{name}"));
+        assert!(is_whole(ui, "messaged-to-0"));
         ui.click("messaged-to-0");
         ui.wait_until("the conversation", |window, _, _| {
             is_usable(window, "messages-close")

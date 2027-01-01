@@ -177,8 +177,8 @@ impl Transcript {
                     let (open, links) = (Rc::clone(&open), links.clone());
                     let name = party.name.clone();
                     let link = Link::Messages(of.session.clone(), of.entry);
-                    let item = PopupMenuItem::element(move |_, cx| {
-                        recipient(n, &of.session, &party, &links, cx)
+                    let item = PopupMenuItem::element(move |window, cx| {
+                        recipient(n, &of.session, &party, &links, window, cx)
                     });
                     let item = item.accessibility_label(name);
                     menu = menu.item(item.on_click(move |_, window, cx| {
@@ -268,8 +268,11 @@ fn recipient(
     session: &SessionId,
     party: &Party,
     links: &Entity<PathLinks>,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    // Kit pads the menu by 0.25 rem and each item by 0.5 rem on either side.
+    let room = crate::window_fit::popup_room(window).width - window.rem_size() * 1.5;
     let status = party.status.map(|status| {
         div()
             .flex_shrink_0()
@@ -281,6 +284,7 @@ fn recipient(
         .id(SharedString::from(format!("messaged-to-{n}")))
         .test_support()
         .w(rems(18.))
+        .max_w(room.max(gpui_kit::Pixels::ZERO))
         .gap(space::SIBLING)
         .text_sm()
         .child(mark(format!("to-mark-{n}"), session, MARK, links, cx))
