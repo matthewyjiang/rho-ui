@@ -263,6 +263,7 @@ enum Fold {
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
+    OtherAgents,
     /// A runtime's name, first in its section, and how it folds its
     /// section, if it can.
     Heading(Heading, Option<Fold>),
@@ -280,7 +281,9 @@ enum Row {
     SignIn(Runtime, &'static str),
     /// The sessions it starts on the config's model, which `resolves_to`
     /// names once known.
-    Default { resolves_to: Option<SharedString> },
+    Default {
+        resolves_to: Option<SharedString>,
+    },
     /// A model: `pick` is `None` while it can't be picked.
     Model {
         label: SharedString,
@@ -420,7 +423,13 @@ impl Catalog {
         let mut listed: Vec<&RuntimeInfo> = runtimes.listed.iter().collect();
         // A session's own runtime leads: an open one's is the one it can
         // use, and a search's first match in a draft keeps its runtime.
-        listed.sort_by_key(|info| info.runtime() != own);
+        listed.sort_by_key(|info| {
+            let runtime = info.runtime();
+            (
+                runtime.external().is_some() != own.external().is_some(),
+                runtime != own,
+            )
+        });
         listed
             .into_iter()
             .map(|info| self.section(info, runtimes))
@@ -728,7 +737,8 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
                                     })
                             }
                             Row::Default { .. } => contains_ignore_case("Default", word),
-                            Row::Heading(..)
+                            Row::OtherAgents
+                            | Row::Heading(..)
                             | Row::Provider(..)
                             | Row::Reason(..)
                             | Row::Install(_)
@@ -989,6 +999,11 @@ fn arrange(
             Fold::Open { .. } | Fold::Searching => rows,
         }
     };
+    let mut other_agents = sections.iter().any(|section| {
+        section
+            .heading
+            .is_some_and(|heading| heading.runtime == Runtime::Rho)
+    });
     sections
         .into_iter()
         .map(|section| {
@@ -1025,7 +1040,15 @@ fn arrange(
             } else {
                 (None, rows)
             };
-            std::iter::once(Row::Heading(heading, fold))
+            let label = if heading.runtime != Runtime::Rho && other_agents {
+                other_agents = false;
+                Some(Row::OtherAgents)
+            } else {
+                None
+            };
+            label
+                .into_iter()
+                .chain(std::iter::once(Row::Heading(heading, fold)))
                 .chain(rows)
                 .collect()
         })
@@ -1094,7 +1117,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
         .gap(space::SIBLING)
         .justify_between()
         .child(
-            Label::new(previews::label(heading.runtime, cx))
+            Label::new(runtime_title(heading.runtime, cx))
                 .font_semibold()
                 .text_color(theme.foreground)
                 .when(dim, |label| label.opacity(0.6))
@@ -1132,9 +1155,17 @@ fn heading_note(state: HeadingState) -> Option<&'static str> {
     }
 }
 
+fn runtime_title(runtime: Runtime, cx: &App) -> SharedString {
+    if runtime == Runtime::Rho {
+        "In Rho".into()
+    } else {
+        previews::label(runtime, cx)
+    }
+}
+
 /// What a heading reads as: its runtime's name, and its note.
 fn heading_name(heading: Heading, cx: &App) -> SharedString {
-    let runtime = previews::label(heading.runtime, cx);
+    let runtime = runtime_title(heading.runtime, cx);
     match heading_note(heading.state) {
         Some(note) => format!("{runtime} ({note})").into(),
         None => runtime,
@@ -1547,7 +1578,8 @@ impl ModelList {
                 runtime: Runtime::Rho,
                 model: None,
             }),
-            Row::Heading(..)
+            Row::OtherAgents
+            | Row::Heading(..)
             | Row::Provider(..)
             | Row::Reason(..)
             | Row::Install(_)
@@ -1557,10 +1589,13 @@ impl ModelList {
         let searched_first = ix == IndexPath::default() && !self.query.is_empty();
         match row {
             Row::Model { .. } | Row::Default { .. } => pick(row),
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) if searched_first => {
+            Row::OtherAgents | Row::Heading(..) | Row::Provider(..) | Row::Reason(..)
+                if searched_first =>
+            {
                 self.shown.first()?.iter().find_map(pick)
             }
-            Row::Heading(..)
+            Row::OtherAgents
+            | Row::Heading(..)
             | Row::Provider(..)
             | Row::Reason(..)
             | Row::Install(_)
@@ -1621,17 +1656,23 @@ impl ListDelegate for ModelList {
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<ListItem> {
         let theme = cx.theme();
-        let runtime = self
-            .shown
-            .get(ix.section)
-            .and_then(|rows| match rows.first() {
-                Some(Row::Heading(heading, _)) => Some(heading.runtime),
-                _ => None,
-            });
+        let section = self.shown.get(ix.section)?;
+        let group = usize::from(matches!(section.first(), Some(Row::OtherAgents)));
+        let runtime = match section.get(group) {
+            Some(Row::Heading(heading, _)) => Some(heading.runtime),
+            _ => None,
+        };
         let row = self.row(ix)?;
         let checked = self.catalog.is_checked(row);
         let locked = self.catalog.availability == Availability::Disabled;
         let item = match row {
+            Row::OtherAgents => label_row("model-other-agents".to_owned())
+                .accessibility_label("In other agents")
+                .child(
+                    Label::new("In other agents")
+                        .font_semibold()
+                        .text_color(theme.foreground),
+                ),
             Row::Heading(heading, fold) => heading_item(*heading, *fold, cx),
             Row::Provider(provider, fold) => {
                 let (provider, fold) = (provider.clone(), *fold);
@@ -1649,7 +1690,7 @@ impl ListDelegate for ModelList {
             }
             Row::SignIn(runtime, why) => sign_in_item(*runtime, why, cx),
             Row::Reason(lines, tone) => {
-                reason_item(runtime, ix.row.saturating_sub(1), lines, *tone, cx)
+                reason_item(runtime, ix.row.saturating_sub(group + 1), lines, *tone, cx)
             }
             Row::Default { resolves_to } => ListItem::new("model-started-default")
                 .rounded(theme.radius)

@@ -425,20 +425,8 @@ impl Onboarding {
         let suits = reopened.map_or(StuckAgents::Any, |stuck| stuck.agents);
         let mut agents = match suits {
             StuckAgents::None => Some(Vec::new()),
-            StuckAgents::ClaudeCode | StuckAgents::Any => self
-                .found
-                .iter()
-                .find(|found| found.machine == *machine)
-                .and_then(|found| found.agents.clone())
-                .map(|agents| self.with_attempts(agents, machine, cx))
-                .map(|agents| self.with_sign_ins(agents, machine, cx)),
+            StuckAgents::ClaudeCode | StuckAgents::Any => self.runtime_agents(machine, cx),
         };
-        let remembered = SetupAgents::of(machine, cx);
-        if let Some(agents) = &mut agents {
-            agents.retain(|agent| {
-                experimental::offers(agent.runtime, cx) || remembered == Some(agent.runtime)
-            });
-        }
         if let (StuckAgents::ClaudeCode, Some(agents)) = (suits, &mut agents) {
             agents.retain(|agent| agent.runtime == Runtime::ClaudeCode);
         }
@@ -470,9 +458,25 @@ impl Onboarding {
             models,
             agents,
             mode,
-            remembered: remembered.is_some(),
+            remembered: SetupAgents::of(machine, cx).is_some(),
             reopened: reopened.is_some(),
         }
+    }
+
+    /// The same connection’s discovery, installs and sign-ins for Settings and setup.
+    pub(crate) fn runtime_agents(&self, machine: &MachineId, cx: &App) -> Option<Vec<Agent>> {
+        let mut agents = self
+            .found
+            .iter()
+            .find(|found| found.machine == *machine)?
+            .agents
+            .clone()?;
+        let remembered = SetupAgents::of(machine, cx);
+        agents.retain(|agent| {
+            experimental::offers(agent.runtime, cx) || remembered == Some(agent.runtime)
+        });
+        let agents = self.with_attempts(agents, machine, cx);
+        Some(self.with_sign_ins(agents, machine, cx))
     }
 
     /// `agents` of `machine`, those missing with how installing each goes.

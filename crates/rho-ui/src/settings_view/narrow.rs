@@ -20,7 +20,7 @@ use super::{dialog_size, page_header, space, SettingsView, CLOSE_ROOM_REMS, PAGE
 use crate::window_fit::Room;
 
 /// Room on the left of a page's title for the button back to the list.
-const BACK_ROOM_REMS: f32 = 3.;
+pub(super) const BACK_ROOM_REMS: f32 = 3.;
 /// A page's padding at each side, Kit's.
 const PAGE_REMS: f32 = 1.;
 
@@ -159,19 +159,25 @@ impl SettingsView {
             .relative()
             .overflow_hidden()
             .child(close);
-        if front == Front::Both {
-            return view;
-        }
-        // The comparison of Sync settings has its own way back.
-        let back = (front == Front::Page && !self.is_comparing()).then(|| {
-            title_button().left_2().child(
+        let detail = self.runtimes.detail.is_some();
+        let left = if front == Front::Both {
+            rems(PAGES_REMS) + space::SIBLING
+        } else {
+            space::SIBLING
+        };
+        let back = (front != Front::List
+            && (detail || (front == Front::Page && !self.is_comparing())))
+        .then(|| {
+            title_button().left(left).child(
                 Button::new("settings-back")
                     .ghost()
                     .icon(Lucide::ArrowLeft)
-                    .accessibility_label("All settings")
+                    .accessibility_label(if detail { "Runtimes" } else { "All settings" })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.narrow.listed = true;
-                        this.focus_view(window, cx);
+                        if this.runtimes.detail.take().is_none() {
+                            this.narrow.listed = true;
+                        }
+                        this.focus_no_field(window, cx);
                         cx.notify();
                     })),
             )

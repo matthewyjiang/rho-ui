@@ -28,6 +28,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod rho;
+mod runtimes;
 mod settle;
 mod shared_setup;
 mod skills;
@@ -235,6 +236,7 @@ pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
 
 /// What Settings reads of each machine, from the app.
 pub(crate) struct AppState {
+    pub(crate) onboarding: Entity<crate::onboarding::Onboarding>,
     pub(crate) machines: Entity<Machines>,
     /// rho's own settings on each machine.
     pub(crate) rho_settings: Entity<RhoSettings>,
@@ -344,6 +346,7 @@ impl FontRole {
 
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
+    runtimes: runtimes::Runtimes,
     panel: Entity<SettingsState>,
     search: Entity<InputState>,
     narrow: Narrow,
@@ -396,6 +399,7 @@ impl SettingsView {
     fn new(app: AppState, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let trigger_fields = TriggersFields::new(&app, cx);
         let AppState {
+            onboarding,
             machines,
             rho_settings,
             auths,
@@ -436,6 +440,7 @@ impl SettingsView {
             this.panel_changed(window, cx);
         });
         let mut view = Self {
+            runtimes: runtimes::Runtimes::new(onboarding, cx),
             panel: panel.clone(),
             search,
             narrow: Narrow::new(window, cx),
@@ -498,6 +503,7 @@ impl SettingsView {
 
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
+        self.runtimes.detail = None;
         self.select_one();
         self.read_machine(&machine, cx);
         self.worktrees.clear_ticks();

@@ -2017,6 +2017,7 @@ impl RhoApp {
         self.close_limits(window, cx);
         self.uncover(window, cx);
         let app = settings_view::AppState {
+            onboarding: self.onboarding.clone(),
             machines: self.machines.clone(),
             rho_settings: self.rho_settings.clone(),
             auths: self.auths.clone(),

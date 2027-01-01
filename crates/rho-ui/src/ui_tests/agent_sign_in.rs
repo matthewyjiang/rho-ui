@@ -484,3 +484,29 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     });
     assert_eq!(ui.session().id(), &failed);
 }
+
+/// Browsing runtimes must not renew an Antigravity login or present an
+/// unknown account as signed out, even on its own page.
+#[test]
+fn runtimes_waits_for_a_choice_before_asking_antigravity() {
+    let daemon = FakeDaemon::start(Script {
+        antigravity: Antigravity::Installed,
+        ..Script::default()
+    });
+    daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedIn);
+    let mut ui = open("runtime-settings", daemon);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Models");
+    ui.click("open-runtimes");
+    ui.wait_for_label("runtime-status-claude-code", "Signed out");
+    ui.wait_for_label("runtime-status-antigravity", "Installed");
+    ui.wait_for_label("runtime-open-antigravity", "Configure…");
+    ui.click("runtime-open-antigravity");
+    ui.wait_for_label("runtime-login-antigravity", "Sign in…");
+    assert_eq!(ui.fake().agent_sign_in_asks(Runtime::Antigravity), 0);
+    ui.click("settings-back");
+    ui.click("runtime-choose-models");
+    ui.wait_until("Rho's default model", |window, _, _| {
+        is_visible(window, "setting-model")
+    });
+}

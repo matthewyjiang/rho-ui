@@ -282,8 +282,8 @@ fn antigravity_models_appear_after_its_first_turn() {
     });
     ui.open_draft();
     ui.click("config-panel");
-    ui.wait_until("Antigravity's default", |window, _, _| {
-        is_visible(window, "model-runtime-antigravity")
+    ui.wait_until("the runtimes", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code")
     });
     ui.act(|window, cx| window.input("antigravity", cx));
     ui.wait_until("default alone", |window, _, _| {
@@ -563,9 +563,14 @@ fn lead_on_rho_alone(daemon: FakeDaemon) {
         is_visible(window, "config-scope-started")
     });
     ui.click("config-scope-started");
+    ui.wait_until("the child session models", |window, _, _| {
+        is_visible(window, "model-runtime-rho")
+    });
+    ui.click("model-runtime-rho");
     ui.wait_until("Claude Code for the sessions it starts", |window, _, _| {
         is_visible(window, "model-runtime-claude-code")
     });
+    ui.click("model-runtime-rho");
     ui.click("config-scope-own");
     ui.wait_until("rho's models alone for the lead", |window, _, _| {
         is_visible(window, "model-fake/small") && !is_visible(window, "model-runtime-claude-code")
@@ -612,7 +617,7 @@ fn a_session_shows_its_runtimes_mark() {
     ui.open_draft();
     ui.click("config-panel");
     ui.wait_until("the runtimes", |window, _, _| {
-        is_visible(window, "model-runtime-antigravity")
+        is_visible(window, "model-runtime-claude-code")
     });
     ui.act(|window, cx| window.input("antigravity", cx));
     ui.wait_until("Antigravity's models", |window, _, _| {

@@ -186,6 +186,10 @@ fn a_draft_devin_refuses_goes_back_to_rho() {
     shots(&mut ui, "in-bypass");
 
     ui.click("config-panel");
+    ui.wait_until("the model picker", |window, _, _| {
+        is_visible(window, "model-runtime-devin")
+    });
+    ui.act(|window, cx| window.input("large", cx));
     ui.wait_until("a Rho model", |window, _, _| {
         is_usable(window, "model-fake/large")
     });
