@@ -502,7 +502,10 @@ fn a_lead_can_uncheck_a_project_while_cloning_it() {
     ui.click("lead-missing-uncheck");
     ui.wait_until("unchecked", |w, _, _| !is_visible(w, "lead-missing"));
     remote.daemon.release(Answers::Clones);
-    let root = remote.home.path().join(".rho/projects/widgets");
+    // The daemon answers with the real path, and macOS keeps its temporary
+    // folders behind a symlink.
+    let home = rho_ui_core::platform::canonicalize(remote.home.path()).unwrap();
+    let root = home.join(".rho/projects/widgets");
     ui.wait_until("clone finished", |_, cx, app| {
         app.projects(cx)
             .contains(&Place::new(machine.clone(), &root))

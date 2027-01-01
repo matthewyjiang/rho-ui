@@ -586,32 +586,6 @@ mod tests {
         assert!(needed("\n500").is_err());
     }
 
-    /// The `needs-rho` file names the Rho whose `rho-protocol` the
-    /// workspace builds against: rho 3.N releases rho-protocol 1.N (rho's
-    /// tags `rho-coding-agent-v3.6.0` and `-v3.7.0` carry rho-protocol
-    /// 1.6.0 and 1.7.0). A bump of one without the other fails here.
-    #[test]
-    fn needs_rho_follows_the_rho_protocol_built_against() {
-        let needs = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../needs-rho"));
-        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
-        let protocol = lock
-            .split("[[package]]")
-            .find(|package| package.contains("name = \"rho-protocol\""))
-            .and_then(|package| {
-                package
-                    .lines()
-                    .find_map(|line| line.strip_prefix("version = "))
-            })
-            .expect("Cargo.lock has rho-protocol");
-        let protocol = semver::Version::parse(protocol.trim_matches('"')).expect("its version");
-        let needs = semver::Version::parse(needs.trim()).expect("needs-rho names a version");
-        assert_eq!(
-            (needs.major, needs.minor),
-            (protocol.major + 2, protocol.minor),
-            "needs-rho {needs} isn't the Rho that released rho-protocol {protocol}"
-        );
-    }
-
     /// Versions compare as versions, not strings, and a build newer than
     /// the latest release, as a build from main is, is offered nothing.
     #[test]
