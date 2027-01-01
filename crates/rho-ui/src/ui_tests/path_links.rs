@@ -70,7 +70,7 @@ fn paths_link_to_the_files_they_name() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send(PROMPT);
     ui.wait_for_session("the reply", |session| {
@@ -195,7 +195,7 @@ fn a_markdown_link_opens_its_file() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("file link");
     ui.wait_for_session("the reply", |session| {
@@ -246,8 +246,8 @@ fn a_leads_paths_link_to_files_in_its_projects() {
             ..Machines::default()
         },
     );
-    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
-    ui.click("new-lead");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Lead");
     let row: &'static str = format!("project-{}:{}", MachineId::local(), api.display()).leak();
     ui.wait_until(
         "the lead's draft, its project window open",

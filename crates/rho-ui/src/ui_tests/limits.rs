@@ -260,7 +260,7 @@ fn background_launch_while_comparing() {
         Some(daemon),
         Projects::of([main.clone()]),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.click(format!("project-local:{}", main.display()).leak());
     ui.wait_until("draft", in_checkout(&main, Checkout::Local));
     ui.click("project-checkout");

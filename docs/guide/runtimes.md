@@ -2,13 +2,13 @@
 title: Claude Code, Antigravity and previews
 ---
 
-A session can run on Claude Code, Antigravity, Devin or Kiro instead of Rho's own loop. The model picker lists each runtime's models under its name. Pick one of Claude Code's in a new session to open it there. It runs Rho's prompt and tools there.
+A session can run on Claude Code, Antigravity, Devin or Kiro instead of Rho's own loop. In the model picker, **In Rho** uses your provider sign-ins. **In other agents** uses the chosen agent's own account on the session's machine.
 
 ## Starting with an agent
 
 First-run setup can continue with an agent already there. Rho UI remembers it on this device, and new sessions there start on it while its Rho has no model. Leads do on Claude Code alone.
 
-Until an agent signs in, its turns fail. Rho UI can sign Claude Code and Antigravity in, on a remote machine too. Or use a terminal there:
+Until an agent signs in, its turns fail. Sign in to Claude Code or Antigravity under **Settings → Runtimes** on the chosen machine. **Installed** doesn't mean you're signed in. Checking Antigravity can renew its login, so opening Settings doesn't check it. Or use a terminal on that machine:
 
 ```bash
 claude-agent-acp --cli auth login

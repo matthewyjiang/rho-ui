@@ -72,7 +72,7 @@ fn the_project_window_keeps_its_ways_on_in_a_short_window() {
         Some(daemon),
         Projects::of(projects),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-picker")
     });

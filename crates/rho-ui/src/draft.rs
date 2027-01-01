@@ -752,6 +752,10 @@ impl DraftView {
         window.focus(&self.focus_target(window, cx), cx);
     }
 
+    pub(crate) fn departure(&self, cx: &App) -> Option<crate::motion::Departure> {
+        self.composer.read(cx).departure(cx)
+    }
+
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }

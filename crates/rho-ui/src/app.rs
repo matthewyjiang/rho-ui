@@ -45,7 +45,6 @@ use futures::{channel::oneshot, future::RemoteHandle};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent},
     h_flex,
     input::Search,
     ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
@@ -1981,8 +1980,6 @@ impl RhoApp {
                     cx,
                 );
             }
-            SidebarEvent::NewSession => self.new_session(window, cx),
-            SidebarEvent::NewLead => self.new_lead(window, cx),
             SidebarEvent::OpenDraft(id) => self.open_draft(*id, window, cx),
             SidebarEvent::DiscardDraft(id) => self.discard_draft(*id, window, cx),
             SidebarEvent::OpenClone(picker) => self.open_clone(*picker, window, cx),
@@ -2031,6 +2028,7 @@ impl RhoApp {
         self.close_limits(window, cx);
         self.uncover(window, cx);
         let app = settings_view::AppState {
+            onboarding: self.onboarding.clone(),
             machines: self.machines.clone(),
             rho_settings: self.rho_settings.clone(),
             auths: self.auths.clone(),
@@ -2884,10 +2882,15 @@ impl RhoApp {
         self.new_draft(Kind::Session, None, None, window, cx);
     }
 
+    fn new_bot(&mut self, _: &crate::NewBot, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.uncover(window, cx);
+        settings_view::new_bot(&self.bots, &self.machines, window, cx);
+    }
+
     /// Shows a draft for a new lead and opens its session right away, with
     /// the project window over it to pick the lead's projects, as for a new
     /// session.
-    fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn new_lead(&mut self, _: &crate::NewLead, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.new_draft(Kind::Lead, None, None, window, cx);
         self.choose_draft_project(window, cx);
     }
@@ -3719,7 +3722,13 @@ impl RhoApp {
         }
         let started = self.drafts.iter().find(|open| open.view == *draft);
         let started = started.map(|open| (open.id.clone(), draft.read(cx).saved(cx)));
-        let view = self.open_new_session(daemon, cwd, session, prompt, window, cx);
+        let view = self.open_new_session(daemon, cwd, session, window, cx);
+        view.update(cx, |view, cx| {
+            if shown {
+                view.send_from(draft.read(cx).departure(cx), cx);
+            }
+            view.submit(prompt, window, cx);
+        });
         if let Some(open) = self.sessions.iter_mut().find(|open| open.view == view) {
             open.draft = started;
         }
@@ -4121,6 +4130,7 @@ impl RhoApp {
         if let Pane::Session(view) = &self.pane {
             view.update(cx, |view, cx| {
                 view.leave_videos(cx);
+                view.stop_arrivals(cx);
             });
         }
     }
@@ -4343,14 +4353,12 @@ impl RhoApp {
         window.focus(&handle, cx);
     }
 
-    /// Opens a view for a session just made and sends `prompt` as its
-    /// first.
+    /// Opens a view for a session just made.
     fn open_new_session(
         &mut self,
         daemon: Daemon,
         cwd: &Place,
         session: Session,
-        prompt: Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<SessionView> {
@@ -4379,7 +4387,6 @@ impl RhoApp {
             .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id, view.clone(), window, cx);
-        view.update(cx, |view, cx| view.submit(prompt, window, cx));
         view
     }
 
@@ -5264,29 +5271,11 @@ impl RhoApp {
                 // elsewhere the sidebar says it, but for a shut one.
                 let says = self.machines.read(cx).in_page() || Room::of(window) == Room::Page;
                 let notice = says.then(|| server_notice::render(&self.machines, cx));
-                untitled(
-                    notice
-                        .flatten()
-                        .unwrap_or_else(|| Self::render_no_session(cx).into_any_element()),
-                )
+                untitled(notice.flatten().unwrap_or_else(|| {
+                    crate::new_menu::empty(&self.focus_handle, window, cx).into_any_element()
+                }))
             }
         }
-    }
-
-    fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
-        Empty::new()
-            .h_full()
-            .child(crate::brand::landscape(cx))
-            .child(
-                EmptyContent::new().child(
-                    Button::new("empty-new-session")
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label("New session")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
-                ),
-            )
-            .child(div().flex_1().min_h_0())
     }
 }
 
@@ -5665,9 +5654,8 @@ impl Render for RhoApp {
             return root.child(onboarding).into_any_element();
         }
         let root = root
-            .on_action(
-                cx.listener(|this, _: &crate::NewLead, window, cx| this.new_lead(window, cx)),
-            )
+            .on_action(cx.listener(Self::new_lead))
+            .on_action(cx.listener(Self::new_bot))
             .on_action(cx.listener(|this, _: &crate::ShowCommands, window, cx| {
                 this.show_commands(window, cx);
             }))

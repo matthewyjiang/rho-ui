@@ -91,7 +91,7 @@ fn a_draft_comes_back_as_it_was_left() {
     ui.act(|window, cx| window.hover(discarded.clone(), cx));
     ui.click("discard-draft");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the new session", |window, _, _| {
         is_visible(window, "draft-view")
     });

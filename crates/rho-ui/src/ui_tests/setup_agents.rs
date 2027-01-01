@@ -110,13 +110,17 @@ fn this_machine_continues_with_claude_code() {
     shots(&mut ui, "session");
 
     let mut ui = ui.reopen("setup-agents-again");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_draft(&mut ui, &local, Runtime::ClaudeCode);
     close_project_window(&mut ui);
 
     ui.fake().sign_in_login();
     ui.fake().add_models("fake", &[("large", "Large")]);
     ui.click("config-panel");
+    ui.wait_until("the model picker", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code")
+    });
+    ui.act(|window, cx| window.input("large", cx));
     ui.wait_until("the provider's model", |window, _, _| {
         is_visible(window, "model-fake/large")
     });
@@ -241,7 +245,7 @@ fn a_remote_machine_offers_its_own_agents() {
     let machines = with_workstation(&remote);
     let mut ui = Harness::open_with("setup-agents-remote", local.target(), Some(local), machines);
     ui.click("session-workstation-s1");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_row(&mut ui, "onboarding-agent-antigravity", Row::Picked);
     ui.act(|window, _| assert!(!is_visible(window, "onboarding-agent-claude-code")));
     shots(&mut ui, "found");
@@ -257,7 +261,7 @@ fn a_remote_machine_offers_its_own_agents() {
     wait_for_draft(&mut ui, &workstation, Runtime::Antigravity);
 
     ui.click("session-local-s1");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::Rho);
 }
 
@@ -288,7 +292,7 @@ fn a_draft_that_cannot_open_opens_the_setup() {
     wait_for_draft(&mut ui, &local, Runtime::ClaudeCode);
     close_project_window(&mut ui);
 
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     close_project_window(&mut ui);
     ui.wait_until("the lead refused", |window, _, _| {
         is_visible(window, "draft-open-setup")
@@ -306,7 +310,7 @@ fn a_draft_that_cannot_open_opens_the_setup() {
 
     ui.fake()
         .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the session refused", |window, _, _| {
         is_visible(window, "draft-open-setup")
@@ -396,7 +400,7 @@ fn bypass_agreed_for_devin_ends_with_it() {
     // A draft with a message is left as it is, for a new one.
     ui.type_in("Port the lexer.");
     open_in(ui.fake(), "auto");
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the refusal", |window, _, _| {
         is_usable(window, "use-in-bypass")

@@ -2521,7 +2521,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
 /// Starts a new session from the one on screen, as `what`, which opens in
 /// the folder rho-ui was launched with.
 fn start_outside(ui: &mut Harness, what: &'static str) {
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.settle();
     ui.wait_until(what, |_, cx, app| {
         app.draft().is_some_and(|draft| {
@@ -2563,7 +2563,7 @@ fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
     ui.wait_for_session("the chat again", |session| {
         *session.id() == chat && !session.is_replaying()
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("a draft in no project", |_, cx, app| {
         app.draft().is_some_and(|draft| {
             let draft = draft.read(cx);

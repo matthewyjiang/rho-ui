@@ -196,11 +196,33 @@ fn setup_offers_a_preview_only_while_switched_on() {
 
     // Another app opens with every switch off.
     let mut ui = ui.reopen("experimental-setup-again");
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_draft(&mut ui, &local, Runtime::Kiro);
     let (setup, remembered) = ui.cx.update(|cx| {
         let app = ui.app.read(cx);
         (onboarding(cx, app, &local), SetupAgents::of(&local, cx))
     });
     assert_eq!((setup, remembered), (false, Some(Runtime::Kiro)));
+}
+
+#[test]
+fn runtime_settings_keeps_only_the_remembered_agent_when_switched_off() {
+    let mut ui = Harness::start("experimental-runtime-settings", Script::default());
+    scale_window(&mut ui, 100, (1200., 1600.));
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Runtimes");
+    let (devin, kiro) = ("runtime-status-devin", "runtime-status-kiro");
+    ui.wait_for_label("runtime-status-antigravity", "Installed");
+    ui.act(|window, _| assert!(!is_visible(window, devin) && !is_visible(window, kiro)));
+    offer(&mut ui, Runtime::Devin);
+    offer(&mut ui, Runtime::Kiro);
+    ui.wait_for_label(devin, "Installed");
+    ui.wait_for_label(kiro, "Installed");
+    ui.cx
+        .update(|cx| SetupAgents::set(&MachineId::local(), Some(Runtime::Kiro), cx));
+    withdraw(&mut ui, Runtime::Kiro);
+    withdraw(&mut ui, Runtime::Devin);
+    ui.wait_until("only the remembered agent remains", |window, _, _| {
+        is_visible(window, kiro) && !is_visible(window, devin)
+    });
 }

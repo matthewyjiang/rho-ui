@@ -44,7 +44,7 @@ impl Work {
             },
         };
         let app = ui.app.clone();
-        ui.click("new-session");
+        ui.choose_new("Session");
         pick_project(ui, format!("project-{machine}:/w/b").leak());
         ui.wait_until("the draft", draft_at(work.machine.clone(), "/w/b"));
         ui.type_in(DRAFT);

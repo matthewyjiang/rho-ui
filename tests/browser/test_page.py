@@ -705,6 +705,8 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 def test_a_tap_leaves_no_tooltip_behind(page):
     """After a tap on Queue, the model button expands under the finger.
     Its tooltip would show the full name of the model."""
+    # The comparison area includes the placeholder, which fades in after Send.
+    page.tab.emulate_media(reduced_motion="reduce")
     page.resize(320, 700)
     open_session_on_a_phone(page)
     for prompt, button in (("sleep", "composer-send"), ("more", "composer-queue")):

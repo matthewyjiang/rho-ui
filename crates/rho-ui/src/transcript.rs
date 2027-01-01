@@ -73,8 +73,6 @@ use std::{
     time::Duration,
 };
 
-use web_time::Instant;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
 use gpui_kit::component::{
@@ -301,6 +299,11 @@ fn reply_style(room: Room, cx: &App) -> TextViewStyle {
 /// `text_sm`, 0.875 rem.
 pub(crate) fn small_text(cx: &App) -> Pixels {
     cx.theme().font_size * 0.875
+}
+
+/// Kit 1.1's `BubbleContent` uses relative(1.625) for its line height.
+pub(crate) fn bubble_line(cx: &App) -> Pixels {
+    small_text(cx) * 1.625
 }
 
 /// How long a copy button shows a check after it copies, as Kit's own
@@ -606,9 +609,8 @@ pub(crate) struct Transcript {
     older: Older,
     /// What element IDs call its entries, turns and runs of work.
     names: Names,
-    /// The newest user message this client saw arrive, by its ID, and when
-    /// on the app's clock: it rises into place as it comes.
-    entered: Option<(String, Instant)>,
+    /// A flight that began before the prompt joined the transcript.
+    entered: HashMap<String, motion::Departure>,
     /// The messages the conversation doesn't have yet.
     tail: tail::Tail,
     /// The user messages that stood in the tail as they came, by ID.
@@ -634,7 +636,7 @@ pub(crate) struct Transcript {
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
     sending: HashMap<String, bool>,
-    arrivals: Vec<(String, Instant)>,
+    arrivals: Vec<(String, web_time::Instant)>,
     avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, crate::bot_face::Portrait)>,
@@ -699,7 +701,7 @@ impl Transcript {
             refused: None,
             read: TreeRead::Stale,
             older: Older::None,
-            entered: None,
+            entered: HashMap::new(),
             tail: tail::Tail::default(),
             stood: HashMap::new(),
             feed: Feed::Replay,
@@ -1096,12 +1098,29 @@ impl Transcript {
         }
     }
 
+    fn prompt_arrived(&mut self, message: &UserMessage, cx: &App) {
+        let departure = if let Some((stood, departure)) = self.tail.stands(message.text(), cx) {
+            self.stood.insert(message.id().to_owned(), stood);
+            departure
+        } else if message.origin().is_none() && self.scroll.follows(cx) {
+            motion::Arrival::now(cx).map(|at| motion::Departure { at, origin: None })
+        } else {
+            None
+        };
+        if let Some(sent) = departure {
+            self.scroll.shift(sent, cx);
+            self.entered
+                .retain(|_, flight| flight.at.sample(cx).is_some());
+            self.entered.insert(message.id().to_owned(), sent);
+        }
+    }
+
     /// Places entries added since the last call in rows, which came as
     /// `feed` says. A user message among them is one this client saw arrive
     /// only if the last call's came live too: the entries of the call that
     /// ends a replay, and of the first after a rebuild, are history.
     pub(crate) fn sync(&mut self, entries: &[Entry], feed: Feed, cx: &mut App) {
-        let live = self.feed == Feed::Live;
+        let live = self.feed == Feed::Live && feed == Feed::Live;
         self.feed = feed;
         let synced = self.timeline.sync(entries);
         if let Some(row) = synced.grew {
@@ -1119,14 +1138,7 @@ impl Transcript {
         for (ix, entry) in entries.iter().enumerate().skip(seen_entries) {
             match entry {
                 Entry::User(message) if live => {
-                    let id = message.id().to_owned();
-                    if let Some(stood) = self.tail.stands(message.text()) {
-                        // It is on screen already.
-                        self.stood.insert(id, stood);
-                    } else {
-                        let now = cx.background_executor().now();
-                        self.entered = Some((id, now));
-                    }
+                    self.prompt_arrived(message, cx);
                 }
                 _ => {}
             }
@@ -1189,6 +1201,13 @@ impl Transcript {
         self.child_at(row, entries).is_none() || self.box_below(row, entries).is_none()
     }
 
+    pub(crate) fn stop_arrivals(&mut self) {
+        self.arrivals.clear();
+        self.entered.clear();
+        self.tail.stop_arrivals();
+        self.scroll.stop_shift();
+    }
+
     /// Drops the rows from entry `from` on, for a replay to build them again.
     pub(crate) fn rebuild_from(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
         self.scroll.rebuilds();
@@ -1205,7 +1224,7 @@ impl Transcript {
         self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
-        self.arrivals.clear();
+        self.stop_arrivals();
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
         self.details.truncate(from);
@@ -1489,7 +1508,7 @@ impl Transcript {
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
         // Keep known previews until resume_posts reconciles the replayed turn.
-        self.arrivals.clear();
+        self.stop_arrivals();
         match &mut self.followed_again {
             Some(attach) => *attach = (elapsed, now),
             None => self.clock.attached(elapsed, now),
@@ -1865,31 +1884,6 @@ impl Transcript {
         stood.map_or(PROMPT_GAP, |stood| stood.gap)
     }
 
-    /// The row of `message`, which rises into place if it is the user's
-    /// message that just came. Drawn again after that, as when scrolled
-    /// back to, it is at rest, under the same ID: were that to go as the
-    /// entrance ends, the IDs in the row would change, and its menu, if
-    /// open, would shut.
-    fn with_entrance(&self, message: &Entry, row: AnyElement, cx: &App) -> AnyElement {
-        let Entry::User(message) = message else {
-            return row;
-        };
-        let entering = self.entered.as_ref().is_some_and(|(id, at)| {
-            let ago = cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(*at);
-            id == message.id() && motion::still_entering(ago, cx)
-        });
-        let id = ElementId::Name(format!("enter-{}", message.id()).into());
-        let row = div().w_full().child(row);
-        if entering {
-            motion::enter(id, row, cx).into_any_element()
-        } else {
-            row.id(id).into_any_element()
-        }
-    }
-
     /// The card of the child `call` started, entry `entry`, at `row`.
     fn render_child(
         &self,
@@ -1926,6 +1920,15 @@ impl Transcript {
             Phase::Live
         } else {
             Phase::Settled
+        }
+    }
+
+    fn departure(&self, entry: &Entry) -> Option<motion::Departure> {
+        match entry {
+            Entry::User(user) if !self.scroll.reading_above() => {
+                self.entered.get(user.id()).copied()
+            }
+            _ => None,
         }
     }
 
@@ -1975,6 +1978,7 @@ impl Transcript {
                 message => {
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
+                        departure: self.departure(message),
                         offer: offer.as_ref(),
                         videos: self.shown_videos(*entry, part),
                         text: self.text(*entry, part),
@@ -1991,7 +1995,7 @@ impl Transcript {
                     let reactions =
                         self.render_reaction(*entry, window, MessageAlignment::Start, cx);
                     let ix = self.ix(*entry);
-                    let row = render_message(
+                    render_message(
                         message,
                         ix,
                         &shown,
@@ -1999,8 +2003,7 @@ impl Transcript {
                         self.controls(ix, entries, handlers, room),
                         handlers,
                         cx,
-                    );
-                    self.with_entrance(message, row, cx)
+                    )
                 }
             },
             Row::Work(run) => {
@@ -2183,6 +2186,7 @@ fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> Any
 
 /// What a message row draws besides its entry.
 struct Shown<'a> {
+    departure: Option<motion::Departure>,
     /// The moves it offers, if any.
     offer: Option<&'a Offer<'a>>,
     videos: Option<&'a video::Source>,
@@ -2356,6 +2360,7 @@ fn reply_part(
         videos,
         attachments: _,
         gap: _,
+        departure: _,
         search,
         pictures,
         links,
@@ -2468,6 +2473,7 @@ fn user_bubble(
         message.arrived(),
         cx,
     );
+    let more = more.when_some(shown.departure, |more, sent| more.after(sent.at));
     let said = (bubble, switcher);
     own_row(
         format!("user-{ix}").into(),
@@ -2569,20 +2575,17 @@ fn render_message(
             let quote = rho_ui_core::chat::quote(message.about())
                 .map(|a| message_actions::quote(ix, a, handlers, cx));
             let text = (text.is_some() || quote.is_some()).then(|| {
-                Bubble::new()
-                    .with_variant(BubbleVariant::Muted)
-                    .children(quote)
-                    .children(text.map(|text| {
-                        div()
-                            .id(SharedString::from(format!("user-{ix}")))
-                            .test_support()
-                            .child(wide_tables::draw_in_bubble(
-                                message_text(text, ix.now, None, pictures, links, search),
-                                text,
-                                message_style(small_text(cx), cx),
-                                cx,
-                            ))
-                    }))
+                Bubble::new().children(quote).children(text.map(|text| {
+                    div()
+                        .id(SharedString::from(format!("user-{ix}")))
+                        .test_support()
+                        .child(wide_tables::draw_in_bubble(
+                            message_text(text, ix.now, None, pictures, links, search),
+                            text,
+                            message_style(small_text(cx), cx),
+                            cx,
+                        ))
+                }))
             });
             let mut switcher = offer.and_then(|offer| {
                 offer
@@ -2594,9 +2597,8 @@ fn render_message(
             let mut files = files;
             let body = text
                 .map(|bubble| {
-                    bubble
-                        .when_some(reactions.take(), Bubble::reactions)
-                        .into_any_element()
+                    let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
+                    motion::bubble(bubble, BubbleVariant::Muted, shown.departure, cx)
                 })
                 .or_else(|| {
                     controls.as_ref()?;

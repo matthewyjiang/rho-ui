@@ -114,6 +114,11 @@ impl RhoApp {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_link(&self) -> Option<&SessionKey> {
+        self.restore.link.as_ref().map(|asked| &asked.link)
+    }
+
     /// Whether the sidebar lists session `id` as its machine does.
     fn lists(&self, id: &SessionKey, cx: &App) -> bool {
         let row = self.sidebar.read(cx).row(id);

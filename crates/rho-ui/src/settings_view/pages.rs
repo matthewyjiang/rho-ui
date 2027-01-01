@@ -21,6 +21,7 @@ pub(super) enum Tab {
     Providers,
     Defaults,
     Lists,
+    Runtimes,
     Behavior,
     YourAgents,
     Skills,
@@ -48,7 +49,8 @@ const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static 
 
 use self::Tab::{
     Advanced, Appearance, Behavior, Bots, Defaults, General, Hooks, Lists, Machines, Mcp, Plugins,
-    Prompts, Providers, Skills, SourceControl, Triggers, WebSearch, Worktrees, YourAgents,
+    Prompts, Providers, Runtimes, Skills, SourceControl, Triggers, WebSearch, Worktrees,
+    YourAgents,
 };
 const APP: &[Page] = &[
     page("General", Lucide::Settings, &[(General, "General")]),
@@ -64,6 +66,11 @@ const MACHINE: &[Page] = &[
             (Defaults, "Defaults"),
             (Lists, "Shown models"),
         ],
+    ),
+    page(
+        "Runtimes",
+        Lucide::SquareTerminal,
+        &[(Runtimes, "Runtimes")],
     ),
     page(
         "Agents",
@@ -166,6 +173,7 @@ impl Tab {
 impl SettingsView {
     /// Opens Settings on `tab`.
     pub(super) fn start_on(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
+        self.runtimes.detail = None;
         self.show_page();
         // Kit's reveal_item would tint the whole page.
         let page = SelectIndex {
@@ -400,7 +408,10 @@ impl SettingsView {
             General => self.general(front, cx),
             Appearance => self.appearance_page(cx),
             Machines => unreachable!("custom inspector"),
-            Providers => self.providers_page(window, cx),
+            Providers => self
+                .providers_page(window, cx)
+                .group(Self::runtimes_link(cx)),
+            Runtimes => self.runtimes_page(cx),
             Lists => {
                 let machine = self.machine(cx);
                 let section = unreachable_section(self.machine_list.read(cx), &machine)
@@ -432,6 +443,9 @@ impl SettingsView {
         let selected = Tab::selected(&self.panel, cx);
         let query = self.panel.read(cx).query(cx);
         let lower = query.to_lowercase();
+        if selected != Runtimes || !query.is_empty() || scope == Scope::All {
+            self.runtimes.detail = None;
+        }
         let mut matches = Vec::new();
         let mut content = Vec::new();
         for tab in tabs() {

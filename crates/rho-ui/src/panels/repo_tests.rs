@@ -6,14 +6,14 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::Command,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
+use async_io::{Async, Timer};
 use futures::{
-    channel::oneshot,
     executor::block_on,
     future::{select, Either},
-    FutureExt as _,
+    AsyncReadExt as _, FutureExt as _,
 };
 use rho_ui_core::{
     panel::{PanelCall, PanelChange, PanelsChanged},
@@ -23,8 +23,7 @@ use serde_json::{json, Value};
 
 use super::{folder::Here, program, repo};
 
-/// Long enough for a child to start or end on a busy machine, but less than
-/// the time limit that ends a `read` too.
+/// Tripwire for the exchange with a child that has connected.
 const WAIT: Duration = Duration::from_secs(15);
 
 /// A repository of a panel, and an empty panels folder.
@@ -290,14 +289,14 @@ fn what_ssh_says_is_explained() {
 /// test, and answers once.
 struct Starts {
     rig: Rig,
-    calls: TcpListener,
+    calls: Async<TcpListener>,
 }
 
 impl Starts {
     fn new() -> Self {
         let rig = Rig::new();
-        let calls = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = calls.local_addr().unwrap().port();
+        let calls = Async::<TcpListener>::bind(([127, 0, 0, 1], 0)).unwrap();
+        let port = calls.get_ref().local_addr().unwrap().port();
         rig.commit(
             "child.py",
             "import socket, sys\n\
@@ -328,23 +327,14 @@ impl Starts {
     }
 
     /// The program's child, once it runs.
-    fn child(calls: &TcpListener) -> TcpStream {
-        calls.set_nonblocking(true).unwrap();
-        let limit = Instant::now() + WAIT;
-        let mut child = loop {
-            match calls.accept() {
-                Ok((child, _)) => break child,
-                Err(why) => {
-                    let late = Instant::now() >= limit;
-                    assert!(!late, "it doesn't run: {why}");
-                }
-            }
-            // timing-ok: the poll interval inside the tripwire
-            std::thread::sleep(Duration::from_millis(10));
-        };
+    async fn child(&self) -> TcpStream {
+        let (mut child, _) = self.calls.accept().await.unwrap();
+        let mut ready = [0];
+        child.read_exact(&mut ready).await.unwrap();
+        assert_eq!(ready, *b"x");
+        let child = child.into_inner().unwrap();
         child.set_nonblocking(false).unwrap();
         child.set_read_timeout(Some(WAIT)).unwrap();
-        child.read_exact(&mut [0]).unwrap();
         child
     }
 }
@@ -356,7 +346,13 @@ impl Starts {
 fn a_program_cut_short_takes_its_children_with_it() {
     let starts = Starts::new();
     assert_eq!(block_on(starts.run(PanelCall::Show)), Ok(json!(1)));
-    let mut left = Starts::child(&starts.calls);
+    // `show` has exited, but its child may still be starting Python.
+    let limit = PanelCall::Show.deadline() + WAIT;
+    // timing-ok: tripwire if the detached child never signals readiness
+    let mut left = match block_on(select(starts.child().boxed_local(), Timer::after(limit))) {
+        Either::Left((child, _)) => child,
+        Either::Right(_) => panic!("the child left by show did not connect within {limit:?}"),
+    };
     left.write_all(b"x").unwrap();
     left.read_exact(&mut [0]).expect("it lives");
 
@@ -367,12 +363,9 @@ fn a_program_cut_short_takes_its_children_with_it() {
     }));
     assert_eq!(failed, Err("no login".to_owned()));
 
-    let (runs, running) = oneshot::channel();
-    let calls = starts.calls.try_clone().unwrap();
-    std::thread::spawn(move || runs.send(Starts::child(&calls)));
     let read = starts.run(PanelCall::Read { name, args }).boxed_local();
-    let mut child = match block_on(select(read, running)) {
-        Either::Right((child, _read)) => child.expect("it runs"),
+    let mut child = match block_on(select(read, starts.child().boxed_local())) {
+        Either::Right((child, _read)) => child,
         Either::Left((answer, _)) => panic!("it answered: {answer:?}"),
     };
     let ended = match child.read(&mut [0]) {

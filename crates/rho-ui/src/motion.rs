@@ -17,11 +17,16 @@ use std::time::Duration;
 use gpui_kit::base::motion::{
     transition_with_status, Easing, MotionStatus, Transition, TransitionState,
 };
-use gpui_kit::component::{text::TextViewMotion, ActiveTheme as _};
+use gpui_kit::component::{
+    bubble::{Bubble, BubbleContent, BubbleVariant},
+    text::TextViewMotion,
+    ActiveTheme as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Animation, AnimationElement, AnimationExt as _, AnyView, App, Div, ElementId, Hsla,
-    IntoElement, ParentElement as _, Rems, StyleRefinement, Styled, Window,
+    div, point, Animation, AnimationElement, AnimationExt as _, AnyElement, AnyView, App, Bounds,
+    Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    ParentElement as _, Pixels, Point, Rems, StyleRefinement, Styled, Window,
 };
 
 /// Where a pane that opens and shuts is headed.
@@ -334,6 +339,247 @@ pub(crate) fn still_entering(ago: Duration, cx: &App) -> bool {
 /// first draw up to one whole entrance late (180 ms, 11 frames at 60 Hz)
 /// still ends in place, rather than jumping there.
 const ENTRANCE_SLACK: u32 = 2;
+
+/// A live change, timed from the event rather than the lifetime of a list
+/// element. The same clock follows a prompt from the queue into history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Arrival(web_time::Instant);
+
+impl Arrival {
+    pub(crate) fn now(cx: &App) -> Option<Self> {
+        (!cx.reduce_motion()).then(|| Self(cx.background_executor().now()))
+    }
+
+    /// Fade a companion of the message without changing its layout or
+    /// letting a remount restart the delay.
+    pub(crate) fn reveal_after(self, delay: Duration, window: &Window, cx: &App) -> f32 {
+        let age = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.0);
+        let duration = cx.theme().motion_tokens().duration_normal;
+        if cx.reduce_motion() || age >= delay + duration {
+            return 1.;
+        }
+        window.request_animation_frame();
+        let t = age.saturating_sub(delay).as_secs_f32() / duration.as_secs_f32();
+        t * t * (3. - 2. * t)
+    }
+
+    pub(crate) fn sample(self, cx: &App) -> Option<Progress> {
+        let age = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.0);
+        let tokens = cx.theme().motion_tokens();
+        let duration = tokens.duration_normal * 2;
+        (!cx.reduce_motion() && age < duration).then(|| {
+            let through = age.as_secs_f32() / duration.as_secs_f32();
+            Progress {
+                through,
+                remaining: 1. - tokens.easing_move.sample(through).clamp(0., 1.),
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Departure {
+    pub(crate) at: Arrival,
+    /// None for a live message sent from another client.
+    pub(crate) origin: Option<Point<Pixels>>,
+}
+
+pub(crate) fn bubble(
+    bubble: Bubble,
+    variant: BubbleVariant,
+    departure: Option<Departure>,
+    cx: &App,
+) -> AnyElement {
+    let bubble = bubble.with_variant(variant);
+    let Some((progress, origin)) =
+        departure.and_then(|sent| Some((sent.at.sample(cx)?, sent.origin)))
+    else {
+        return bubble.into_any_element();
+    };
+    match origin {
+        Some(from) => progress.sent(bubble, variant, from, cx),
+        None => progress.plain(bubble, cx).into_any_element(),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Progress {
+    through: f32,
+    remaining: f32,
+}
+
+impl Progress {
+    pub(crate) fn plain<E: Styled>(self, element: E, cx: &App) -> E {
+        let rise = cx.theme().motion_tokens().distance_short;
+        element
+            .relative()
+            .top(rise * self.remaining)
+            .opacity(1. - self.remaining)
+    }
+
+    pub(crate) fn position(self, from: Pixels, to: Pixels) -> Pixels {
+        to + (from - to) * self.remaining
+    }
+
+    pub(crate) fn placeholder(self) -> f32 {
+        // Let the text clear the field before its hint comes back.
+        (self.through * 2. - 100. / 180.).clamp(0., 1.)
+    }
+
+    pub(crate) fn row(
+        self,
+        child: AnyElement,
+        top: Option<Pixels>,
+        carry: Rc<Cell<Option<Pixels>>>,
+    ) -> AnyElement {
+        Travel {
+            child: Some(child),
+            from: FromPlace::Row { top, carry },
+            progress: self,
+        }
+        .into_any_element()
+    }
+
+    fn sent(
+        self,
+        bubble: Bubble,
+        variant: BubbleVariant,
+        from: Point<Pixels>,
+        cx: &App,
+    ) -> AnyElement {
+        let opacity = (self.through * 2.).min(1.);
+        let surface = BubbleContent::new();
+        let surface = if variant == BubbleVariant::Outline {
+            surface
+                .bg(cx.theme().background.opacity(opacity))
+                .border_color(cx.theme().border.opacity(opacity))
+        } else {
+            surface.bg(cx.theme().muted.opacity(opacity))
+        };
+        let bubble = bubble.content(surface);
+        Travel {
+            child: Some(bubble.into_any_element()),
+            from: FromPlace::Input(from),
+            progress: self,
+        }
+        .into_any_element()
+    }
+}
+
+enum FromPlace {
+    Row {
+        top: Option<Pixels>,
+        carry: Rc<Cell<Option<Pixels>>>,
+    },
+    Input(Point<Pixels>),
+}
+
+/// Kit's transitions animate style, but cannot cross a scroller's clip.
+/// Keep the child's layout ID and move only its presentation. The list
+/// measures the final row, even on the first frame.
+struct Travel {
+    child: Option<AnyElement>,
+    from: FromPlace,
+    progress: Progress,
+}
+
+impl Element for Travel {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            self.child
+                .as_mut()
+                .expect("not yet deferred")
+                .request_layout(window, cx),
+            (),
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let left = self.progress.remaining;
+        match self.from {
+            FromPlace::Row { top, ref carry } => {
+                // The list prepaints from the top. Appended rows move by the
+                // same distance as their predecessor, regardless of height.
+                // If the batch filled the viewport, enter from its lower edge.
+                let dy = top
+                    .map(|from| (from - bounds.top()) * left)
+                    .or_else(|| carry.get())
+                    .unwrap_or_else(|| {
+                        (window.content_mask().bounds.bottom() - bounds.top()) * left
+                    });
+                carry.set(Some(dy));
+                if let Some(child) = &mut self.child {
+                    window.with_element_offset(point(Pixels::ZERO, dy), |window| {
+                        child.prepaint(window, cx)
+                    });
+                }
+            }
+            FromPlace::Input(origin) => {
+                // Kit's BubbleContent: px_3 and py_2 inside border_1.
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "Kit's border_1 is one physical pixel"
+                )]
+                let border = gpui_kit::px(1.);
+                let inset = point(
+                    window.rem_size() * 0.75 + border,
+                    window.rem_size() * 0.5 + border,
+                );
+                let delta = origin - inset - bounds.origin;
+                let offset = window.element_offset() + point(delta.x * left, delta.y * left);
+                window.request_animation_frame();
+                if let Some(child) = self.child.take() {
+                    window.defer_draw(child, offset, 0, None);
+                }
+            }
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = &mut self.child {
+            child.paint(window, cx);
+        }
+    }
+}
 
 /// How far an item of a joined group, keyed by `id`, is drawn selected
 /// this frame, from `0.` to `1.`, on its way to `target`, one of those:

@@ -77,6 +77,7 @@ mod menus;
 mod missing_hooks;
 mod model_refresh;
 mod motion;
+mod new_menu;
 mod no_project;
 mod on_reach;
 mod onboarding;
@@ -218,9 +219,9 @@ fn bind_app_keys(cx: &mut App) {
     // A browser opens a window with these, private with Shift.
     if !in_tab(cx) {
         cx.bind_keys([
-            shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
-            // Ctrl+Shift+N once chose the project first, as Ctrl+N does now.
+            // Keep the old shortcut first: Kit shows the last one in New.
             shortcut("secondary-shift-n", NewSession, Some("RhoApp"), cx),
+            shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
         ]);
     }
     if in_page(cx) && mac {
@@ -269,6 +270,8 @@ gpui_kit::actions!(
         NewSession,
         /// Start a lead.
         NewLead,
+        /// Choose a name, look and machine for a new bot.
+        NewBot,
         /// Choose an app command.
         ShowCommands,
         /// Filter sessions by title or name.

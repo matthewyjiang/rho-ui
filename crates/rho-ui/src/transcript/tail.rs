@@ -4,7 +4,7 @@
 //! join it. One whose turn starts comes first, before the live line; the
 //! ones that wait are under it, outlined, with a line that says what for.
 
-use std::{ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -14,7 +14,7 @@ use gpui_kit::component::{
     h_flex,
     message::{Message, MessageAlignment, MessageContent},
     text::TextViewState,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -30,6 +30,7 @@ use super::{
 };
 use crate::attachments::Preview;
 use crate::design::{space, Touch as _, CONTENT_WIDTH, FINGER, TOOL};
+use crate::motion::{Arrival, Departure};
 use crate::{wide_tables, window_fit::Room};
 
 /// How strong the text of a message that waits is.
@@ -67,10 +68,26 @@ pub(crate) enum TakeBack {
 pub(crate) type TakeBackHandler = Rc<dyn Fn(usize, TakeBack, &mut Window, &mut App)>;
 
 struct Drawn {
+    departure: Option<Departure>,
+    waiting_at: Rc<Cell<Option<gpui_kit::Point<Pixels>>>>,
     message: Unread,
     text: Option<Entity<TextViewState>>,
     previews: Vec<Preview>,
     _relayout: Option<Subscription>,
+}
+
+impl Drawn {
+    // A quick echo continues the same flight. Once a queued message has
+    // settled, its next move starts where the queue last drew it.
+    fn leaving(&self, cx: &App) -> Option<Departure> {
+        if let Some(sent) = self.departure.filter(|sent| sent.at.sample(cx).is_some()) {
+            return Some(sent);
+        }
+        Some(Departure {
+            at: Arrival::now(cx)?,
+            origin: Some(self.waiting_at.get()?),
+        })
+    }
 }
 
 /// What a message's row keeps from its time in the tail.
@@ -83,12 +100,26 @@ pub(super) struct Stood {
 
 #[derive(Default)]
 pub(super) struct Tail {
+    next: Option<Departure>,
     /// The one whose turn starts, and how far it is from the row above.
     going: Option<(Drawn, Rems)>,
     waiting: Vec<Drawn>,
 }
 
 impl Tail {
+    pub(super) fn stop_arrivals(&mut self) {
+        self.next = None;
+        for drawn in self
+            .going
+            .iter_mut()
+            .map(|(drawn, _)| drawn)
+            .chain(&mut self.waiting)
+        {
+            drawn.departure = None;
+            drawn.waiting_at.set(None);
+        }
+    }
+
     fn drawn(&self) -> impl Iterator<Item = &Drawn> {
         let going = self.going.iter().map(|(drawn, _)| drawn);
         going.chain(&self.waiting)
@@ -108,21 +139,34 @@ impl Tail {
 
     /// What the row of a message that reads `source` keeps, if it is one of
     /// these. A command that runs may read otherwise than it was typed.
-    pub(super) fn stands(&self, source: &str) -> Option<Stood> {
+    pub(super) fn stands(&self, source: &str, cx: &App) -> Option<(Stood, Option<Departure>)> {
         let reads = |drawn: &&Drawn| drawn.message.prompt.text() == source;
         let gap = match &self.going {
             Some((_, gap)) => *gap,
             None => APART,
         };
         let drawn = self.drawn().find(reads);
-        (self.going.is_some() || drawn.is_some()).then(|| Stood {
-            gap,
-            text: drawn.and_then(|drawn| drawn.text.clone()),
+        let departure = drawn.and_then(|drawn| drawn.leaving(cx));
+        (self.going.is_some() || drawn.is_some()).then(|| {
+            (
+                Stood {
+                    gap,
+                    text: drawn.and_then(|drawn| drawn.text.clone()),
+                },
+                departure,
+            )
         })
     }
 }
 
 impl Transcript {
+    pub(crate) fn sending_prompt(&mut self, departure: Option<Departure>, cx: &App) {
+        self.tail.next = departure;
+        if let Some(sent) = departure {
+            self.scroll.shift(sent, cx);
+        }
+    }
+
     /// Whether `item` is after the last row's.
     pub(crate) fn is_tail(&self, item: usize) -> bool {
         item >= self.items.borrow().rows_end()
@@ -152,7 +196,17 @@ impl Transcript {
             .map(|(drawn, _)| drawn)
             .collect();
         old.append(&mut self.tail.waiting);
-        self.tail.going = going.map(|message| (self.draw(message, &mut old, cx), gap));
+        self.tail.going = going.map(|message| {
+            let mut drawn = self.draw(message, &mut old, cx);
+            if drawn.waiting_at.get().is_some() {
+                drawn.departure = drawn.leaving(cx);
+                drawn.waiting_at.set(None);
+                if let Some(sent) = drawn.departure {
+                    self.scroll.shift(sent, cx);
+                }
+            }
+            (drawn, gap)
+        });
         self.tail.waiting = (waiting.into_iter())
             .map(|message| self.draw(message, &mut old, cx))
             .collect();
@@ -168,14 +222,13 @@ impl Transcript {
 
     /// `message` with its parsed text, as one of `old` has it if it was
     /// shown before.
-    fn draw(&self, message: Unread, old: &mut Vec<Drawn>, cx: &mut App) -> Drawn {
+    fn draw(&mut self, message: Unread, old: &mut Vec<Drawn>, cx: &mut App) -> Drawn {
         let same = |drawn: &Drawn| drawn.message.prompt == message.prompt;
         // Of two that read the same, the row of the first keeps its text.
         if let Some(at) = old.iter().rposition(same) {
-            return Drawn {
-                message,
-                ..old.remove(at)
-            };
+            let mut drawn = old.remove(at);
+            drawn.message = message;
+            return drawn;
         }
         let source = message.prompt.text();
         let text = (!source.is_empty()).then(|| cx.new(|cx| TextViewState::markdown(source, cx)));
@@ -191,6 +244,8 @@ impl Transcript {
             })
         });
         Drawn {
+            departure: self.tail.next.take(),
+            waiting_at: Rc::default(),
             previews: (message.prompt.attachments().iter())
                 .filter_map(Preview::new)
                 .collect(),
@@ -305,18 +360,24 @@ impl Transcript {
             None => BubbleVariant::Muted,
         };
         let bubble = (text.is_some() || attached.is_some()).then(|| {
-            Bubble::new()
-                .with_variant(variant)
+            let waiting_at = Rc::clone(&drawn.waiting_at);
+            let bubble = Bubble::new()
                 .when_some(most_wide(window), Bubble::max_w)
                 .child(
                     v_flex()
                         .id(SharedString::from(format!("{id}-text")))
                         .test_support()
                         // Kit's text takes no color from around it.
-                        .when(waits.is_some(), |text| text.opacity(UNREAD))
+                        .when(waits.is_some(), |text| {
+                            text.opacity(UNREAD).on_prepaint(move |bounds, _, _| {
+                                waiting_at.set(Some(bounds.origin));
+                            })
+                        })
                         .children(text)
                         .children(attached),
-                )
+                );
+            let departure = drawn.departure.filter(|_| !self.scroll.reading_above());
+            crate::motion::bubble(bubble, variant, departure, cx)
         });
         let buttons = waits
             .filter(|_| !message.take_backs.is_empty())

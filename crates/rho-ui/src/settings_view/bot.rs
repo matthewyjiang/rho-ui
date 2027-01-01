@@ -26,7 +26,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SelectIndex, SettingItem},
+    setting::{RenderOptions, SelectIndex, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
 };
@@ -39,8 +39,8 @@ use gpui_kit::{
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord, SessionId};
 
 use super::{
-    controls::more_button, navigation::add_button, outdated_item, unreachable_section, value,
-    Destination, Section, SettingsView, Tab, Tone,
+    controls::more_button, navigation::add_button, outdated_item, unreachable_section, Destination,
+    Section, SettingsView, Tab, Tone,
 };
 use crate::{
     app::ChannelSessions,
@@ -117,6 +117,99 @@ impl BotFields {
     }
 }
 
+fn bot_hosts(machines: &Machines, selected: Option<&MachineId>, cx: &App) -> Vec<MachineId> {
+    let mut hosts: Vec<_> = machines
+        .iter()
+        .map(|machine| (machine.id.clone(), machine.label.to_lowercase()))
+        .collect();
+    // A browser doesn't list the machines reached over a bridge.
+    for remote in &cx.global::<Settings>().machines {
+        let id = remote.id();
+        if machines.get(&id).is_none() {
+            hosts.push((id, remote.shown_label().to_lowercase()));
+        }
+    }
+    if let Some(selected) = selected {
+        hosts.sort_by(|(a, left), (b, right)| (a != selected, left).cmp(&(b != selected, right)));
+    }
+    hosts.into_iter().map(|(id, _)| id).collect()
+}
+
+enum RosterStatus {
+    Loading,
+    Failed(String),
+    Listed(MachineId),
+    Offline,
+}
+
+/// Older machines can only keep the first bot. Wait until we know there
+/// isn't already one elsewhere, including on a machine that's away.
+fn availability(
+    bots: &Bots,
+    machines: &Machines,
+    hosts: &[MachineId],
+) -> (Vec<MachineId>, RosterStatus) {
+    let ids = || hosts.iter().filter(|id| machines.get(id).is_some());
+    let loading = ids().any(|id| match bots.listing(id) {
+        Some(listing) => matches!(listing, Listing::Reading),
+        None => {
+            machines.status(id) == Some(&MachineStatus::Connecting)
+                && machines.said_outage(id).is_none()
+        }
+    });
+    let failed = ids().find_map(|id| match bots.listing(id) {
+        Some(Listing::Failed(why)) => Some(why),
+        _ => None,
+    });
+    let known = hosts.iter().any(|id| {
+        !matches!(bots.listing(id), Some(Listing::TooOld)) && bots.keys(id).next().is_some()
+    });
+    let first = !known && !loading && failed.is_none();
+    let can: Vec<_> = ids()
+        .filter(|id| {
+            let Some(Listing::Read(roster)) = bots.listing(id) else {
+                return false;
+            };
+            (first && roster.is_empty())
+                || bots
+                    .daemon(id)
+                    .is_some_and(|daemon| daemon.info().multiple_bots())
+        })
+        .cloned()
+        .collect();
+    let status = if let Some(why) = failed {
+        RosterStatus::Failed(format!("Couldn't read: {why}"))
+    } else if loading {
+        RosterStatus::Loading
+    } else if let Some(id) = ids().find(|id| bots.listing(id).is_some()) {
+        RosterStatus::Listed(id.clone())
+    } else {
+        RosterStatus::Offline
+    };
+    (can, status)
+}
+
+pub(crate) fn new_bot(
+    bots: &Entity<Bots>,
+    machines: &Entity<Machines>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (known, hosts) = (bots.read(cx), machines.read(cx));
+    let ids = bot_hosts(hosts, None, cx);
+    let (can, status) = availability(known, hosts, &ids);
+    if !can.is_empty() {
+        return add::open(bots, machines, &can, window, cx);
+    }
+    let why = match status {
+        RosterStatus::Loading => "Loading…".to_owned(),
+        RosterStatus::Failed(why) => why,
+        RosterStatus::Listed(id) => update_for_bot(&id),
+        RosterStatus::Offline => "Not connected".to_owned(),
+    };
+    crate::failure::explain(why, window, cx);
+}
+
 impl SettingsView {
     /// Opens on the channels of `bot`, the first unfolded.
     pub(super) fn start_on_channels(
@@ -127,7 +220,7 @@ impl SettingsView {
     ) {
         self.start_on(Tab::Bots, cx);
         // As its page lists them, each in a section.
-        let hosts = self.bot_hosts(cx);
+        let hosts = bot_hosts(self.machine_list.read(cx), Some(&self.machine(cx)), cx);
         let bots = self.bot.bots.read(cx);
         let section = (hosts.iter().flat_map(|host| bots.keys(host)))
             .filter(|key| self.shown_bot(key, cx).is_some())
@@ -147,52 +240,29 @@ impl SettingsView {
         }
     }
 
-    /// The machines whose bots the page shows, the selected one first.
-    fn bot_hosts(&self, cx: &App) -> Vec<MachineId> {
-        let machines = self.machine_list.read(cx);
-        let selected = self.machine(cx);
-        let mut hosts: Vec<_> = machines
-            .iter()
-            .map(|machine| (machine.id.clone(), machine.label.to_lowercase()))
-            .collect();
-        // A browser doesn't list the machines reached over a bridge.
-        for remote in &cx.global::<Settings>().machines {
-            let id = remote.id();
-            if machines.get(&id).is_none() {
-                hosts.push((id, remote.shown_label().to_lowercase()));
-            }
-        }
-        hosts.sort_by(|(a, left), (b, right)| (a != &selected, left).cmp(&(b != &selected, right)));
-        hosts.into_iter().map(|(id, _)| id).collect()
-    }
-
     /// Keep bots on other hosts in reach, with the selected host first.
     pub(super) fn bot_page(&self, cx: &Context<'_, Self>) -> Destination {
         let bots = self.bot.bots.read(cx);
         let machines = self.machine_list.read(cx);
-        let mut hosts = self.bot_hosts(cx);
+        let hosts = bot_hosts(machines, Some(&self.machine(cx)), cx);
         let shown: Vec<_> = hosts
             .iter()
             .flat_map(|id| bots.keys(id))
             .filter_map(|key| self.shown_bot(key, cx))
             .collect();
         // Only listed hosts can answer requests or take a new bot.
-        hosts.retain(|id| machines.get(id).is_some());
-        let ids = || hosts.iter();
+        let ids = || hosts.iter().filter(|id| machines.get(id).is_some());
         let mut page = Destination::new();
         let mut held = Vec::new();
-        let mut can = Vec::new();
+        let (can, status) = availability(bots, machines, &hosts);
+        let can_add = !can.is_empty();
+        if can_add {
+            page = page.action(&["Add a bot"], self.add_bot(can));
+        }
         for machine in ids() {
             let Some(Listing::Read(roster)) = bots.listing(machine) else {
                 continue;
             };
-            if bots
-                .daemon(machine)
-                .is_some_and(|daemon| daemon.info().multiple_bots())
-                || (shown.is_empty() && roster.is_empty())
-            {
-                can.push(machine.clone());
-            }
             for (id, entry) in roster {
                 let Some(why) = entry
                     .removal_waits
@@ -214,47 +284,37 @@ impl SettingsView {
         }
         if !shown.is_empty() {
             page = shown.into_iter().fold(page, Destination::group);
-            if !can.is_empty() {
-                page = page.action(&["Add a bot"], self.add_bot(can));
-            }
             return if held.is_empty() {
                 page
             } else {
                 page.group(Section::new().items(held))
             };
         }
-        let said = |text: String| SettingItem::new("Status", value(text, Tone::Muted));
-        let listings: Vec<_> = ids()
-            .filter_map(|id| Some((id, bots.listing(id)?)))
-            .collect();
-        // One that hasn't said yet may have a bot.
-        let unsaid = |id: &MachineId| match bots.listing(id) {
-            Some(listing) => matches!(listing, Listing::Reading),
-            // Once its outage is said, one being dialed again is away.
-            None => {
-                machines.status(id) == Some(&MachineStatus::Connecting)
-                    && machines.said_outage(id).is_none()
-            }
+        let said = |text: String| {
+            let text = SharedString::from(text);
+            SettingItem::new(
+                "Status",
+                SettingField::render(move |_, _, cx| {
+                    Tone::Muted
+                        .text(text.clone(), cx)
+                        .id("bot-list-status")
+                        .test_support()
+                        .aria_label(text.clone())
+                }),
+            )
         };
         let one = |item| Section::new().item(item);
         let reading = || one(said("Loading…".to_owned())).reading();
-        let section = if ids().any(unsaid) {
-            reading()
-        } else if let Some(why) = listings.iter().find_map(|(_, listing)| match listing {
-            Listing::Failed(why) => Some(why),
-            _ => None,
-        }) {
-            one(said(format!("Couldn't read: {why}")))
-        } else if !can.is_empty() || !held.is_empty() {
-            if !can.is_empty() {
-                page = page.action(&["Add a bot"], self.add_bot(can));
+        let section = match status {
+            RosterStatus::Loading => reading(),
+            RosterStatus::Failed(why) => one(said(why)),
+            RosterStatus::Listed(_) if can_add || !held.is_empty() => {
+                one(said("No bot".to_owned()))
             }
-            one(said("No bot".to_owned()))
-        } else if let Some((machine, _)) = listings.first() {
-            one(too_old(machine))
-        } else {
-            let unreachable = ids().find_map(|id| unreachable_section(machines, id));
-            unreachable.unwrap_or_else(reading)
+            RosterStatus::Listed(machine) => one(too_old(&machine)),
+            RosterStatus::Offline => ids()
+                .find_map(|id| unreachable_section(machines, id))
+                .unwrap_or_else(reading),
         };
         page.group(section.items(held))
     }
@@ -440,10 +500,13 @@ fn add_channel(bots: &Entity<Bots>, machine: &BotKey, window: &mut Window, cx: &
 }
 
 /// That Rho on `machine` is too old for a bot, with what updates it.
-fn too_old(machine: &MachineId) -> SettingItem {
+fn update_for_bot(machine: &MachineId) -> String {
     let on = pull_requests::on(machine);
-    let text = format!("Update Rho on {on} to add a bot here.");
-    outdated_item("bot-too-old", text, machine)
+    format!("Update Rho on {on} to add a bot here.")
+}
+
+fn too_old(machine: &MachineId) -> SettingItem {
+    outdated_item("bot-too-old", update_for_bot(machine), machine)
 }
 
 /// The row of `bot` as it was last, and `why` it isn't known as it is.
