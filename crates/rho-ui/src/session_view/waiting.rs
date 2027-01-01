@@ -118,6 +118,13 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Whether the daemon has yet to answer the prompt just sent, so the
+    /// next message waits behind it. With the connection down, the next is
+    /// refused instead.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(..)))
+    }
+
     /// Why the composer's message can't go, if that still holds.
     pub(super) fn send_refusal(&self, cx: &App) -> Option<SharedString> {
         let (why, _) = self.refused.as_ref()?;

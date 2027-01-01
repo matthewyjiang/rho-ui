@@ -1871,13 +1871,6 @@ impl SessionView {
         self.outgoing.is_some() || self.turn_runs()
     }
 
-    /// Whether the daemon has yet to answer the prompt just sent, so the
-    /// next message waits behind it. With the connection down, the next is
-    /// refused instead.
-    pub(crate) fn awaits_answer(&self) -> bool {
-        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(..)))
-    }
-
     /// The handoff of a model change that writes its summary now, between
     /// turns, and that a stop here reaches.
     fn handing_off(&self) -> Option<HandoffId> {
@@ -3008,7 +3001,9 @@ impl SessionView {
                 (daemon.prompt_during(&id, &prompt, &key, during).await).map(Some)
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.is_outgoing(&prompt) { return; }
+                if !this.is_outgoing(&prompt) {
+                    return;
+                }
                 this.outgoing = None;
                 // A stop that came before the turn may not have reached it,
                 // so Stop works again while the turn runs.
