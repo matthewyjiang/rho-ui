@@ -348,6 +348,7 @@ fn a_program_cut_short_takes_its_children_with_it() {
     assert_eq!(block_on(starts.run(PanelCall::Show)), Ok(json!(1)));
     // `show` has exited, but its child may still be starting Python.
     let limit = PanelCall::Show.deadline() + WAIT;
+    // timing-ok: tripwire if the detached child never signals readiness
     let mut left = match block_on(select(starts.child().boxed_local(), Timer::after(limit))) {
         Either::Left((child, _)) => child,
         Either::Right(_) => panic!("the child left by show did not connect within {limit:?}"),
