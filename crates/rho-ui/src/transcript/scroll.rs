@@ -5,7 +5,7 @@
 
 use std::{
     cell::{Cell, Ref, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     rc::Rc,
 };
@@ -28,6 +28,7 @@ use gpui_kit::{
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::fold::Folding;
+use crate::motion::Arrival;
 use crate::parts::{Edit, Items};
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;
@@ -138,10 +139,16 @@ pub(crate) fn pad_row<E: Styled>(row: E) -> E {
     row.px_4()
 }
 
+struct Shift {
+    at: Arrival,
+    rows: BTreeMap<usize, Bounds<Pixels>>,
+}
+
 /// The transcript's scroller, and where it last drew its items.
 #[derive(Clone)]
 pub(super) struct Scroll {
     scroller: Entity<MessageScrollerState>,
+    shift: Rc<RefCell<Option<Shift>>>,
     /// The items on screen.
     drawn: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     /// Where the scroller shows them.
@@ -187,6 +194,7 @@ impl Scroll {
     pub(super) fn new(scroller: Entity<MessageScrollerState>) -> Self {
         Self {
             scroller,
+            shift: Rc::default(),
             drawn: Rc::default(),
             view: Rc::default(),
             put: Rc::default(),
@@ -208,10 +216,69 @@ impl Scroll {
         }
     }
 
+    /// The list is mutably borrowed while its items render. Read the
+    /// position recorded just before layout, not the list itself.
+    pub(super) fn reading_above(&self) -> bool {
+        self.up.get()
+    }
+
+    pub(super) fn shift(&self, at: Arrival, cx: &App) {
+        let mut shift = self.shift.borrow_mut();
+        if !self.follows(cx)
+            || at.sample(cx).is_none()
+            || shift.as_ref().is_some_and(|last| last.at == at)
+        {
+            return;
+        }
+        // A second change starts at the positions still on screen.
+        let mut rows = self.drawn().clone();
+        if let Some(last) = shift.as_ref() {
+            if let Some(progress) = last.at.sample(cx) {
+                for (item, row) in &mut rows {
+                    if let Some(from) = last.rows.get(item) {
+                        row.origin.y = progress.position(from.top(), row.top());
+                    }
+                }
+            }
+        }
+        *shift = Some(Shift { at, rows });
+    }
+
+    pub(super) fn stop_shift(&self) {
+        self.shift.borrow_mut().take();
+    }
+
     /// The items are about to be drawn anew.
     pub(super) fn redraws(&self, cx: &App) {
+        if !self.follows(cx)
+            || self
+                .shift
+                .borrow()
+                .as_ref()
+                .is_some_and(|shift| shift.at.sample(cx).is_none())
+        {
+            self.stop_shift();
+        }
         self.drawn.borrow_mut().clear();
         self.up.set(self.is_scrolled_up(cx));
+    }
+
+    fn moving_rows(&self, build: BuildItem) -> BuildItem {
+        if self.shift.borrow().is_none() {
+            return build;
+        }
+        let shift = Rc::clone(&self.shift);
+        Rc::new(move |item, window, cx| {
+            let row = build(item, window, cx);
+            let start = shift
+                .borrow()
+                .as_ref()
+                .and_then(|s| Some((s.at.sample(cx)?, s.rows.get(&item)?.top())));
+            match start {
+                Some((progress, top)) => progress.row(row, top),
+                None => row,
+            }
+        })
     }
 
     /// `row`, what item `item` draws, noting where.
@@ -253,6 +320,7 @@ impl Scroll {
         if !rewraps {
             return;
         }
+        self.stop_shift();
         if self.wrap.replace(Some(wrap)).is_none() {
             return;
         }
@@ -584,11 +652,16 @@ impl Scroll {
             last: (last.0, moved(last.1)),
             ..self.wheel.get()
         });
-        let mut drawn = self.drawn.borrow_mut();
-        *drawn = std::mem::take(&mut *drawn)
-            .into_iter()
-            .filter_map(|(item, at)| Some((edit.moved(item)?, at)))
-            .collect();
+        let remap = |rows: &mut BTreeMap<usize, Bounds<Pixels>>| {
+            *rows = std::mem::take(rows)
+                .into_iter()
+                .filter_map(|(item, at)| Some((edit.moved(item)?, at)))
+                .collect();
+        };
+        remap(&mut self.drawn.borrow_mut());
+        if let Some(shift) = self.shift.borrow_mut().as_mut() {
+            remap(&mut shift.rows);
+        }
     }
 
     /// The reader opens or shuts something: its line stays where it is,
@@ -896,6 +969,16 @@ impl Transcript {
         }
     }
 
+    /// Kit drops an item as soon as its final position leaves the list.
+    /// Keep drawing it until the last of it has moved past the upper edge.
+    pub(crate) fn leaving_above(&self, first: usize) -> BTreeSet<usize> {
+        let shift = self.scroll.shift.borrow();
+        let Some(shift) = shift.as_ref() else {
+            return BTreeSet::new();
+        };
+        shift.rows.range(..first).map(|(&item, _)| item).collect()
+    }
+
     /// Whether the view can lose `height` at its bottom, or gain any there,
     /// and nothing in it moves: all that is loaded fits in the rest. `None`
     /// if that takes laying out what is new first, which the next frame does.
@@ -997,6 +1080,7 @@ impl Transcript {
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
         let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
+        let build = self.scroll.moving_rows(build);
         let (noting, held) = (holder.clone(), Rc::clone(&build));
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
             if item < items.borrow().lead() {

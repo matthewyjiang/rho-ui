@@ -2725,6 +2725,23 @@ impl SessionView {
         self.send_message(CommandCheck::Check, During::Wait, window, cx);
     }
 
+    pub(crate) fn send_from(&mut self, departure: Option<crate::motion::Departure>, cx: &mut App) {
+        self.composer.update(cx, |composer, _| {
+            composer.sent = departure.map(|sent| sent.at)
+        });
+        self.transcript.sending_prompt(departure, cx);
+    }
+
+    pub(crate) fn stop_arrivals(&mut self, cx: &mut App) {
+        self.composer.update(cx, |composer, _| composer.sent = None);
+        self.transcript.stop_arrivals();
+    }
+
+    fn take_for_send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Prompt {
+        self.send_from(self.composer.read(cx).departure(cx), cx);
+        self.take_message(window, cx)
+    }
+
     /// Sends the composer's message, `during` a turn as that says, checking
     /// a command it names against the session's list as `check` says.
     fn send_message(
@@ -2776,9 +2793,7 @@ impl SessionView {
                 self.refuse_send(SendRefusal::Unanswered, cx);
                 return;
             }
-            let prompt = self
-                .composer
-                .update(cx, |composer, cx| composer.take(window, cx));
+            let prompt = self.take_for_send(window, cx);
             self.transcript.jump_to_end(cx);
             self.send_prompt(Unsent::new(prompt, During::Steer, cx), window, cx);
             return;
@@ -2817,9 +2832,7 @@ impl SessionView {
         if check == CommandCheck::Check && self.waits_for_commands(&current, window, cx) {
             return;
         }
-        let prompt = self
-            .composer
-            .update(cx, |composer, cx| composer.take(window, cx));
+        let prompt = self.take_for_send(window, cx);
         self.transcript.jump_to_end(cx);
         if self.follows_up() {
             self.follow_up(prompt, window, cx);

@@ -95,10 +95,22 @@ fn a_message_joins_the_conversation_where_it_showed() {
         ui.settle();
         ui.fake().hold(Answers::Prompts);
         ui.send("stream");
-        let place = places(&mut ui, "stream");
-        assert_eq!(place.len(), 1, "it shows at once");
+        let start = places(&mut ui, "stream");
+        assert_eq!(start.len(), 1, "it shows at once");
+        ui.halfway();
+        let moving = places(&mut ui, "stream")[0];
+        assert!(moving.left() > start[0].left() && moving.top() < start[0].top());
         ui.fake().release(Answers::Prompts);
-        joins(&mut ui, "stream", Some(place[0]));
+        ui.wait_for_session("the echo", |s| {
+            user_texts(s).iter().any(|said| said == "stream")
+        });
+        assert_eq!(
+            places(&mut ui, "stream"),
+            [moving],
+            "the echo must not restart the flight"
+        );
+        ui.settle();
+        assert!(places(&mut ui, "stream")[0].top() < moving.top());
 
         let id = SessionId::from("s1");
         ui.fake()
@@ -131,8 +143,17 @@ fn a_message_joins_the_conversation_where_it_showed() {
 fn a_steer_read_under_a_conversation_moves_nothing() {
     let mut ui = Harness::start("unread-covered", Script::default());
     open_session(&mut ui);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
     ui.send("stream");
+    let at_send = places(&mut ui, "stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.settle();
+    assert_eq!(
+        places(&mut ui, "stream"),
+        at_send,
+        "reduced motion lands at once"
+    );
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
     let id = SessionId::from("s1");
     for part in [
         StreamPart::Reply("I'll ask about the parser."),

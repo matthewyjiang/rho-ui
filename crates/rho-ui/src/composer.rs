@@ -42,6 +42,7 @@ pub(crate) use mcp::McpLink;
 pub(crate) use quotes::{add_to_prompt, follow, offer_anew, render_bar, Quoted, Quotes};
 
 use std::{
+    cell::Cell,
     collections::{HashSet, VecDeque},
     ops::{Range, RangeInclusive},
     rc::Rc,
@@ -143,6 +144,8 @@ impl Delivery {
 /// owner subscribes to [`Self::input`] for Enter, and observes this entity,
 /// which notifies when the attachments change.
 pub(crate) struct ComposerState {
+    text_origin: Rc<Cell<gpui_kit::Point<Pixels>>>,
+    pub(crate) sent: Option<crate::motion::Arrival>,
     input: Entity<TextareaState>,
     attachments: Vec<Item>,
     /// What is quoted, in the order added.
@@ -371,6 +374,8 @@ impl ComposerState {
         });
         Self {
             input,
+            text_origin: Rc::default(),
+            sent: None,
             attachments: Vec::new(),
             quotes: Vec::new(),
             reply: None,
@@ -875,6 +880,13 @@ impl ComposerState {
     fn remove_quote(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         self.quotes.retain(|quote| quote.id != id);
         cx.notify();
+    }
+
+    pub(crate) fn departure(&self, cx: &App) -> Option<crate::motion::Departure> {
+        Some(crate::motion::Departure {
+            at: crate::motion::Arrival::now(cx)?,
+            origin: self.text_origin.get(),
+        })
     }
 
     /// Takes the message out, leaving the composer empty.
@@ -1864,8 +1876,19 @@ impl Composer {
             state.word(suggestion.as_ref(), window, cx);
             state.set_rows(rows, cx);
         });
+        let state = self.state.read(cx);
+        let origin = Rc::clone(&state.text_origin);
+        let fade = state
+            .sent
+            .and_then(|at| at.sample(cx))
+            .filter(|_| state.input.read(cx).value().is_empty());
         div()
             .relative()
+            .on_prepaint(move |bounds, _, _| origin.set(bounds.origin))
+            .when_some(fade, |field, progress| {
+                window.request_animation_frame();
+                field.opacity(progress.placeholder())
+            })
             .child(self.render_text_box(suggestion.clone(), cx))
             .children(key.map(|text| self.render_take(text, window, cx)))
             .children(offer)

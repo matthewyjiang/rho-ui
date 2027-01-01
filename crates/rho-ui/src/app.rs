@@ -3700,7 +3700,13 @@ impl RhoApp {
         }
         let started = self.drafts.iter().find(|open| open.view == *draft);
         let started = started.map(|open| (open.id.clone(), draft.read(cx).saved(cx)));
-        let view = self.open_new_session(daemon, cwd, session, prompt, window, cx);
+        let view = self.open_new_session(daemon, cwd, session, window, cx);
+        view.update(cx, |view, cx| {
+            if shown {
+                view.send_from(draft.read(cx).departure(cx), cx);
+            }
+            view.submit(prompt, window, cx);
+        });
         if let Some(open) = self.sessions.iter_mut().find(|open| open.view == view) {
             open.draft = started;
         }
@@ -4097,6 +4103,7 @@ impl RhoApp {
         if let Pane::Session(view) = &self.pane {
             view.update(cx, |view, cx| {
                 view.leave_videos(cx);
+                view.stop_arrivals(cx);
             });
         }
     }
@@ -4319,14 +4326,12 @@ impl RhoApp {
         window.focus(&handle, cx);
     }
 
-    /// Opens a view for a session just made and sends `prompt` as its
-    /// first.
+    /// Opens a view for a session just made.
     fn open_new_session(
         &mut self,
         daemon: Daemon,
         cwd: &Place,
         session: Session,
-        prompt: Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<SessionView> {
@@ -4355,7 +4360,6 @@ impl RhoApp {
             .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id, view.clone(), window, cx);
-        view.update(cx, |view, cx| view.submit(prompt, window, cx));
         view
     }
 
