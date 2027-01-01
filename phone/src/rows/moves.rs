@@ -1,7 +1,7 @@
 //! The held row may move or be recycled while its sheet is open.
 use super::{Current, Live, session_mark};
 use crate::design::{BODY, GROUP, PART, SIBLING, SMALL, ink, quiet};
-use nsh_base::{SheetEvent, button, sheet, theme, toast};
+use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::{AccessibilityActionDef, prelude::*};
 use rho_mobile_core::{
     ClientError, ListRow,
@@ -137,43 +137,22 @@ impl Actions {
                 .on_layout(move |bounds: &Bounds<Points>| self.height.set(bounds.size.height));
             if let Some(notice) = self.notice.get() {
                 set_timeout(Duration::from_secs(6), move || self.notice.set(None));
-                area = area.child(
-                    toast()
-                        .accessibility_label(notice.message)
-                        .on_dismiss_request(move || self.notice.set(None))
+                let undo = notice.undo.map(|(key, back)| {
+                    button()
+                        .accessibility_label("Undo")
+                        .min_h(px(48.))
+                        .px_4()
+                        .justify_center()
+                        .on_press(move || self.apply(key.clone(), back.step, Some(back.clone())))
                         .child(
-                            view()
-                                .bg(ink)
-                                .rounded(GROUP)
-                                .min_h(px(54.))
-                                .flex_row()
-                                .items_center()
-                                .pl_4()
-                                .child(
-                                    text(notice.message)
-                                        .py(SIBLING)
-                                        .flex_1()
-                                        .text_size(BODY)
-                                        .text_color(|| theme().background),
-                                )
-                                .children(notice.undo.map(|(key, back)| {
-                                    button()
-                                        .accessibility_label("Undo")
-                                        .min_h(px(48.))
-                                        .px_4()
-                                        .justify_center()
-                                        .on_press(move || {
-                                            self.apply(key.clone(), back.step, Some(back.clone()))
-                                        })
-                                        .child(
-                                            text("Undo")
-                                                .text_size(BODY)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(|| theme().background),
-                                        )
-                                })),
-                        ),
-                );
+                            text("Undo")
+                                .text_size(BODY)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(|| theme().background),
+                        )
+                });
+                let dismiss = move || self.notice.set(None);
+                area = area.child(crate::controls::notice(notice.message, dismiss, undo));
             }
             area
         })

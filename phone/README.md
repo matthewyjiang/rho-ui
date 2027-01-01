@@ -20,6 +20,8 @@ A shell expires after seven days disconnected. Restarting Rho or revoking the pa
 
 In a bot chat, press and hold a message to copy or select text, copy its ID or see when it was sent. In a private chat with a supported version of Rho, you can also reply to either person’s message or react to a bot message. Tap the quote in a sent reply to go back to the original. Choose **Show details** from the chat menu to see the bot’s notes and steps. In a channel, the menu also opens Discord. You can answer input cards there, but the message box and its settings are only for ordinary sessions and private chats.
 
+Open a machine in Settings to add a bot there or change one’s name and look: its shape, color, eyes, material and depth. In a bot chat, the chat menu opens the same page. If the bot is on Discord, **Update Discord picture** replaces its picture there too. Older versions of Rho let you rename a bot, and add one with one of six faces.
+
 Other platforms start unpaired. From this directory on Linux with GTK 4 development libraries:
 
 ```sh

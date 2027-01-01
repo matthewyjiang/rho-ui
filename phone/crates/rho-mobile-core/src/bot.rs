@@ -494,23 +494,25 @@ impl TryFrom<BotChannelEdit> for BotChannelChange {
 /// Per-machine bot state kept inside `Client`.
 #[derive(Debug, Default)]
 pub(crate) struct Bots {
-    machines: BTreeMap<String, MachineBotState>,
+    pub(crate) machines: BTreeMap<String, MachineBotState>,
 }
 
 #[derive(Debug)]
-struct MachineBotState {
-    generation: u64,
+pub(crate) struct MachineBotState {
+    pub(crate) generation: u64,
+    /// How often this connection's only bot went away.
+    pub(crate) removals: u64,
     shares_folders: bool,
     daemon_id: Option<DaemonId>,
     /// True once `DaemonEvent::BotChanged` arrived on this connection: an
     /// in-flight `bot()` answer that finishes later is stale and ignored.
     received_event: bool,
-    multiple: bool,
-    roster: Roster,
+    pub(crate) multiple: bool,
+    pub(crate) roster: Roster,
 }
 
 #[derive(Debug, PartialEq)]
-enum Roster {
+pub(crate) enum Roster {
     Reading,
     TooOld,
     Failed(String),
@@ -527,6 +529,7 @@ impl Bots {
         };
         let state = MachineBotState {
             generation,
+            removals: 0,
             shares_folders: info.shares_folders(),
             daemon_id: info.identity().map(|id| id.id.clone()),
             received_event: false,
@@ -703,6 +706,10 @@ fn apply_state(entry: &mut MachineBotState, state: BotState) -> bool {
             .map(|item| (Some(item.id), (item.bot, item.removal_waits)))
             .collect()
     } else {
+        let had = matches!(&entry.roster, Roster::Known(bots) if bots.values().any(|(bot, _)| bot.is_some()));
+        if had && state.bot.is_none() {
+            entry.removals += 1;
+        }
         BTreeMap::from([(None, (state.bot, state.removal_waits))])
     };
     let next = Roster::Known(roster);
@@ -913,6 +920,7 @@ mod tests {
             "devbox".to_owned(),
             MachineBotState {
                 generation: 1,
+                removals: 0,
                 shares_folders: true,
                 daemon_id: None,
                 received_event: false,

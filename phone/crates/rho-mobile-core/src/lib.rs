@@ -16,6 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 mod android;
 mod bot;
 mod bot_chat;
+mod bot_edit;
 mod client;
 mod devices;
 mod event;
@@ -42,6 +43,9 @@ pub use bot::{
     BotAccountSummary, BotChannelEdit, BotChannelSummary, BotConnectionState, BotDiscordSummary,
     BotFace, BotFolderSummary, BotLevel, BotListing, BotLook, BotPartKind, BotRemovalSummary,
     BotSummary, BotVisibleChannelSummary, MachineBotEntry,
+};
+pub use bot_edit::{
+    BotChange, BotEditor, BotSaveError, BotSaved, BotTarget, ListedBot, MachineBots,
 };
 pub use client::conversation::{ConversationMessage, MessageContact, MessageLine, Speaker};
 pub use client::icons::ProjectBadge;

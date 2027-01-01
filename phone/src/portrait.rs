@@ -69,6 +69,25 @@ impl Portrait {
     }
 }
 
+/// The look of one of the six faces.
+pub(crate) fn original(face: BotFace) -> Look {
+    let (shape, body) = match face {
+        BotFace::Chat => (Shape::Chat, [0x8b, 0x5c, 0xf6]),
+        BotFace::Cat => (Shape::Cat, [0xf8, 0xa0, 0x1c]),
+        BotFace::Bunny => (Shape::Bunny, [0xec, 0x48, 0x99]),
+        BotFace::Cloud => (Shape::Cloud, [0x14, 0xb3, 0xa5]),
+        BotFace::Shield => (Shape::Shield, [0x1f, 0x7c, 0xf2]),
+        BotFace::Sprout => (Shape::Sprout, [0x1f, 0xbf, 0x68]),
+    };
+    Look {
+        shape,
+        material: Material::Flat,
+        body,
+        eyes: rho_ui_mascot::automatic_eyes(body, Material::Flat),
+        depth: 6,
+    }
+}
+
 /// A picture of a portrait that never changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Pose {
@@ -242,7 +261,7 @@ fn painter(portrait: Portrait) -> impl FnMut(Duration) -> MascotFrame {
 // while its replacement loads. NSH reports no source ID, so key each request
 // to its own native node, including after a cancelled load.
 #[derive(Clone, Copy)]
-struct Layers {
+pub(crate) struct Layers {
     cache: Cache,
     worker: Stored<Arc<tokio::sync::Mutex<()>>>,
     front: Signal<u64>,
@@ -251,6 +270,17 @@ struct Layers {
 }
 
 impl Layers {
+    /// Keeps nothing for other views.
+    pub(crate) fn empty() -> Self {
+        Self {
+            cache: stored(HashMap::new()),
+            worker: stored(Arc::default()),
+            front: signal(0),
+            frames: signal(Vec::new()),
+            completion: stored(None),
+        }
+    }
+
     /// Shows `first` from the start if it was painted before.
     fn new(first: (Portrait, Pose)) -> Self {
         let cache = use_context::<Cache>().unwrap_or_else(|| stored(HashMap::new()));
@@ -288,7 +318,7 @@ impl Layers {
         .await
     }
 
-    async fn show(self, src: ImageSrc) {
+    pub(crate) async fn show(self, src: ImageSrc) {
         let shown = |frames: &Vec<(u64, ImageSrc)>| matches!(frames.as_slice(), [(id, last)] if *last == src && *id == self.front.get_untracked());
         if self.frames.with_untracked(shown) {
             return;
@@ -307,7 +337,7 @@ impl Layers {
         }
     }
 
-    fn view(self) -> impl IntoElement {
+    pub(crate) fn view(self) -> impl IntoElement {
         view().size_full().child(each(
             self.frames,
             |(id, _)| *id,

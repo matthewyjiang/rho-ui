@@ -4912,6 +4912,7 @@ dependencies = [
  "bot-mascot-core",
  "bot-mascot-cpu",
  "bot-mascot-render",
+ "image",
  "serde_json",
  "tiny-skia",
 ]
