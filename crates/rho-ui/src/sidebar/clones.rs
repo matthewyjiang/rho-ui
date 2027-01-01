@@ -7,8 +7,8 @@ use gpui_kit::component::{
     h_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window,
+    div, rems, AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window,
 };
 
 use super::{
@@ -17,15 +17,13 @@ use super::{
 };
 use crate::{
     design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
-    projects::Cloning,
+    project_picker::AddProject,
 };
 
 impl SidebarView {
     /// What the sidebar says of `clone`, which runs.
-    fn clone_line(&self, clone: &Cloning, cx: &App) -> SharedString {
-        let on = (self.machines.read(cx).tag(&clone.machine))
-            .map_or_default(|tag| format!(" on {}", tag.label));
-        format!("Cloning {}{on}…", clone.source.folder()).into()
+    fn clone_line(clone: &Entity<AddProject>, cx: &App) -> SharedString {
+        clone.read(cx).progress(cx)
     }
 
     /// A line for each clone that runs, as its project window may be
@@ -34,9 +32,10 @@ impl SidebarView {
         let line = IconLine::of(rems(0.75), window, cx);
         let clones = self.projects.read(cx).clones().iter();
         clones
-            .map(|clone| {
-                let (text, picker) = (self.clone_line(clone, cx), clone.picker);
-                let id = format!("clone-{}:{}", clone.machine, clone.source.url);
+            .filter_map(|clone| {
+                let (text, picker) = (Self::clone_line(clone, cx), clone.entity_id());
+                let view = clone.read(cx);
+                let id = format!("clone-{}:{}", view.machine(), view.cloning()?.url);
                 let button = Button::new(SharedString::from(id))
                     .ghost()
                     .with_size(TOOL)
@@ -61,7 +60,7 @@ impl SidebarView {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SidebarEvent::OpenClone(picker));
                     }));
-                div().px(PANE_INSET).child(button).into_any_element()
+                Some(div().px(PANE_INSET).child(button).into_any_element())
             })
             .collect()
     }
@@ -72,7 +71,7 @@ impl SidebarView {
     pub(super) fn clones_mark(&self, cx: &App) -> Option<Mark> {
         let label = match self.projects.read(cx).clones() {
             [] => return None,
-            [clone] => self.clone_line(clone, cx),
+            [clone] => Self::clone_line(clone, cx),
             several => format!("Cloning {} projects…", several.len()).into(),
         };
         Some(Mark {

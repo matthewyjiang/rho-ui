@@ -10,6 +10,8 @@ use gpui_kit::{
     Window,
 };
 
+gpui_kit::actions!(projects, [AddProject]);
+
 /// Whether shortcuts take Cmd, as on a Mac and on an iPad's or iPhone's
 /// keyboard, rather than Ctrl. GPUI's `secondary-` and `is_mac` leave the
 /// last two out.

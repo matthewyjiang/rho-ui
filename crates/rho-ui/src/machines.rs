@@ -1034,6 +1034,24 @@ impl Machines {
         self.list.iter().map(|entry| &entry.machine)
     }
 
+    /// Machines seen only through a link can run sessions for a peer, but
+    /// host calls such as cloning need a direct connection from Rho UI.
+    pub(crate) fn indirect(&self, cx: &App) -> Vec<MachineId> {
+        let mut known: std::collections::HashSet<_> = self
+            .iter()
+            .filter_map(|m| KnownDaemons::of(&m.id, cx))
+            .collect();
+        self.iter()
+            .filter_map(|m| self.mesh.get(&m.id))
+            .flat_map(|mesh| &mesh.links)
+            .filter(|link| {
+                !matches!(link.state, rho_ui_core::LinkState::Unlinked { .. })
+                    && known.insert(link.machine.clone())
+            })
+            .map(|link| MachineId::linked(&link.machine))
+            .collect()
+    }
+
     /// Follows the settings: `wanted` in their order. A machine kept keeps
     /// its status until its connection says otherwise.
     pub(crate) fn set(&mut self, wanted: Vec<Machine>) {

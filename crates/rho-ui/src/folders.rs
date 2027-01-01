@@ -1,8 +1,6 @@
-//! A machine's folders, as the project search and the folder chooser read
-//! them: what a path typed in the search names ([`look`]: the project of
-//! the folder typed, if it is there, and the folders the path can go on
-//! to), a folder's subfolders with their git checkouts ([`list`]), and the
-//! project a chosen folder belongs to ([`resolve`]). A path follows its
+//! A machine's folders, as the folder chooser reads them: subfolders with
+//! their git checkouts ([`list`]), and the project a chosen folder belongs
+//! to ([`resolve`]). A path follows its
 //! machine's rules ([`PathStyle`]): native here, as reported by the daemon
 //! across a link. Every
 //! machine's folders are read through its daemon's host calls, one call
@@ -220,26 +218,18 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 
-/// A typed path, split where the user is typing.
+/// A path typed in project search or in added directories.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Typed {
     /// The folder the path names.
     pub(crate) path: PathBuf,
-    /// The folder whose subfolders it can go on to: the path itself after
-    /// a trailing separator, else its parent.
-    pub(crate) browse: PathBuf,
-    /// What follows the last separator, which those subfolders' names
-    /// start with.
-    pub(crate) prefix: String,
-    /// The rules of the machine it is on.
-    style: PathStyle,
 }
 
 impl Typed {
     /// The path `text` names on a machine whose paths follow `style`, if
     /// it is one: absolute, `~`, or under `~` and a separator (`~/`, and
     /// on Windows `~\` too), with `home` as the machine's home
-    /// directory. Whether it exists is for [`look`] to find out.
+    /// directory.
     pub(crate) fn parse(text: &str, home: Option<&Path>, style: PathStyle) -> Option<Self> {
         let under_home = text
             .strip_prefix('~')
@@ -253,73 +243,10 @@ impl Typed {
         } else {
             return None;
         };
-        let path = style.tidy(&path);
-        let at_folder = text == "~" || text.ends_with(|c: char| style.is_separator(c));
-        let split = if at_folder { None } else { style.split(&path) };
-        match split {
-            Some((browse, name)) => Some(Self {
-                path,
-                browse,
-                prefix: name.to_string_lossy().into_owned(),
-                style,
-            }),
-            None => Some(Self {
-                browse: path.clone(),
-                path,
-                prefix: String::new(),
-                style,
-            }),
-        }
+        Some(Self {
+            path: style.tidy(&path),
+        })
     }
-
-    /// Whether the path can go on to `folder`: it is in the browse folder,
-    /// and its name starts with the prefix, ignoring case. A hidden folder
-    /// only when the prefix starts with `.`.
-    pub(crate) fn leads_to(&self, folder: &Path) -> bool {
-        self.style
-            .split(folder)
-            .is_some_and(|(parent, name)| parent == self.browse && self.matches(&name))
-    }
-
-    fn matches(&self, name: &OsStr) -> bool {
-        matches_prefix(name, &self.prefix)
-    }
-}
-
-/// The project of a typed folder that is there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Found {
-    /// Its folder (see [`repo::Repo::root`]), resolved.
-    pub(crate) root: PathBuf,
-    /// The folder as typed, when that spelling differs, as through a
-    /// symlink: the project list may hold either.
-    pub(crate) alias: Option<PathBuf>,
-}
-
-impl Found {
-    /// The project at `root` of a folder typed as `typed`, which resolves
-    /// to `real`. Typed at the project's own folder, the alias is its
-    /// spelling as typed; typed below it, git gives no other.
-    fn new(root: PathBuf, real: &Path, typed: &Path) -> Self {
-        let alias =
-            (real == root.as_path() && typed != root.as_path()).then(|| typed.to_path_buf());
-        Self { root, alias }
-    }
-
-    /// Each spelling of its folder.
-    pub(crate) fn spellings(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.root.as_path()).chain(self.alias.as_deref())
-    }
-}
-
-/// What a [`Typed`] path names.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Lookup {
-    /// The project of the folder typed, if it is there.
-    pub(crate) found: Option<Found>,
-    /// The subfolders the path can go on to (see [`Typed::leads_to`]),
-    /// sorted by name.
-    pub(crate) next: Vec<PathBuf>,
 }
 
 /// Why a machine that isn't connected can't be read.
@@ -519,49 +446,6 @@ impl Resolved {
     }
 }
 
-/// Looks `typed` up through `host`.
-///
-/// # Errors
-///
-/// Says why if the machine can't be read.
-pub(crate) async fn look(
-    host: Result<Host, NoHost>,
-    typed: Typed,
-    executor: BackgroundExecutor,
-) -> Result<Lookup, ReadError> {
-    let host = host?;
-    pause(typed.style, &executor).await;
-    let looked = host.look(Some(&typed.path), Some(&typed.browse)).await?;
-    Ok(Lookup::new(
-        &typed,
-        Resolved::new(looked.resolved),
-        looked.listing.map(Listing::new),
-    ))
-}
-
-impl Lookup {
-    /// What `typed` names, from what was read of its path and browse
-    /// folder. The search lists no subfolders it can't read.
-    fn new(
-        typed: &Typed,
-        folder: Option<Resolved>,
-        listed: Option<Result<Listing, Unlisted>>,
-    ) -> Self {
-        let subfolders = match listed {
-            Some(Ok(listing)) => listing.subfolders,
-            Some(Err(_)) | None => Vec::new(),
-        };
-        Self {
-            found: folder.map(|folder| Found::new(folder.root, &folder.real, &typed.path)),
-            next: subfolders
-                .into_iter()
-                .filter(|subfolder| typed.matches(&subfolder.name))
-                .map(|subfolder| typed.style.join(&typed.browse, &subfolder.name))
-                .collect(),
-        }
-    }
-}
-
 /// Lists `folder`'s subfolders, with git roots and branches, through
 /// `host`, or says why they can't be, on a machine whose paths follow
 /// `style`. On a remote machine, after [`REMOTE_PAUSE`]: a folder chooser
@@ -606,9 +490,8 @@ pub(crate) async fn listing(
 pub(crate) async fn resolve(
     host: Result<Host, NoHost>,
     folder: PathBuf,
-) -> Result<Option<Found>, ReadError> {
-    let found = real(&host?, &folder).await?;
-    Ok(found.map(|found| Found::new(found.root, &found.real, &folder)))
+) -> Result<Option<Resolved>, ReadError> {
+    real(&host?, &folder).await
 }
 
 /// `folder` through `host`, resolved, with its project; `None` if it isn't
@@ -647,35 +530,25 @@ mod tests {
 
     use super::*;
 
-    /// A typed path follows its machine's rules and browses its folder
-    /// after a separator, else its parent.
+    /// Even on a different OS a path follows the chosen machine's rules.
     #[test]
-    fn a_typed_path_browses_its_folder_after_a_slash_else_its_parent() {
-        type Case = (
-            &'static str,
-            Option<(&'static str, &'static str, &'static str)>,
-        );
+    fn a_typed_path_follows_the_machine() {
+        type Case = (&'static str, Option<&'static str>);
         let check = |cases: &[Case], home: &str, style| {
             for &(text, want) in cases {
-                let got = Typed::parse(text, Some(Path::new(home)), style).map(|typed| {
-                    let shown = |path: &Path| path.display().to_string();
-                    (shown(&typed.path), shown(&typed.browse), typed.prefix)
-                });
-                let want = want.map(|(path, browse, prefix)| {
-                    (path.to_owned(), browse.to_owned(), prefix.to_owned())
-                });
-                assert_eq!(got, want, "{text:?} as {style:?}");
+                let got = Typed::parse(text, Some(Path::new(home)), style).map(|typed| typed.path);
+                assert_eq!(got.as_deref(), want.map(Path::new), "{text:?} as {style:?}");
             }
         };
         let remote: &[Case] = &[
-            ("~/co", Some(("/home/me/co", "/home/me", "co"))),
-            ("~/code/", Some(("/home/me/code", "/home/me/code", ""))),
-            ("~", Some(("/home/me", "/home/me", ""))),
-            ("/srv/x", Some(("/srv/x", "/srv", "x"))),
-            ("/srv//x/./", Some(("/srv/x", "/srv/x", ""))),
+            ("~/co", Some("/home/me/co")),
+            ("~/code/", Some("/home/me/code")),
+            ("~", Some("/home/me")),
+            ("/srv/x", Some("/srv/x")),
+            ("/srv//x/./", Some("/srv/x")),
             // A last `..` browses the folder it names, as `std::path` has it.
-            ("/srv/app/..", Some(("/srv/app/..", "/srv/app/..", ""))),
-            ("/", Some(("/", "/", ""))),
+            ("/srv/app/..", Some("/srv/app/..")),
+            ("/", Some("/")),
             ("rho-ui", None),
             (r"C:\code", None),
             (r"~\x", None),
@@ -684,16 +557,13 @@ mod tests {
         let (windows_home, windows): (&str, &[Case]) = (
             r"C:\Users\me",
             &[
-                (r"C:\code\", Some((r"C:\code", r"C:\code", ""))),
-                (
-                    r"\\server\share\repo",
-                    Some((r"\\server\share\repo", r"\\server\share\", "repo")),
-                ),
-                (r"\\?\C:\code", Some((r"\\?\C:\code", r"\\?\C:\", "code"))),
-                ("C:/code", Some((r"C:\code", r"C:\", "code"))),
-                (r"C:\code\..", Some((r"C:\code\..", r"C:\code\..", ""))),
-                (r"~\x", Some((r"C:\Users\me\x", r"C:\Users\me", "x"))),
-                ("~/x", Some((r"C:\Users\me\x", r"C:\Users\me", "x"))),
+                (r"C:\code\", Some(r"C:\code")),
+                (r"\\server\share\repo", Some(r"\\server\share\repo")),
+                (r"\\?\C:\code", Some(r"\\?\C:\code")),
+                ("C:/code", Some(r"C:\code")),
+                (r"C:\code\..", Some(r"C:\code\..")),
+                (r"~\x", Some(r"C:\Users\me\x")),
+                ("~/x", Some(r"C:\Users\me\x")),
                 ("/srv/x", None),
                 ("rho-ui", None),
             ],
@@ -709,9 +579,9 @@ mod tests {
         let (home, here): (&str, &[Case]) = (
             "/home/me",
             &[
-                ("~/co", Some(("/home/me/co", "/home/me", "co"))),
-                ("/srv/app/..", Some(("/srv/app/..", "/srv/app/..", ""))),
-                ("/", Some(("/", "/", ""))),
+                ("~/co", Some("/home/me/co")),
+                ("/srv/app/..", Some("/srv/app/..")),
+                ("/", Some("/")),
                 (r"C:\code", None),
                 (r"~\x", None),
             ],
@@ -788,63 +658,6 @@ mod tests {
         assert_eq!(
             PathStyle::Posix.split_typed("~/code/ap"),
             Some(("~/code/", "ap")),
-        );
-    }
-
-    /// A typed path finds its folder's project as the daemon resolved it,
-    /// with the spelling typed when that differs, and goes on to the
-    /// subfolders its prefix starts, sorted, hidden ones only after a dot.
-    #[test]
-    fn a_lookup_names_the_project_and_the_folders_to_go_on_to() {
-        let typed = |text: &str| Typed::parse(text, None, PathStyle::Posix).unwrap();
-        let folder = |real: &str, root: &str| {
-            Some(Resolved {
-                real: PathBuf::from(real),
-                root: PathBuf::from(root),
-            })
-        };
-        let listing = |names: &[&str]| {
-            let subfolders = names.iter().map(|name| FsSubfolder::new(*name, None));
-            Some(Listing::new(FsListing::Listed {
-                real: None,
-                subfolders: subfolders.collect(),
-            }))
-        };
-        let found = |root: &str, alias: Option<&str>| {
-            Some(Found {
-                root: PathBuf::from(root),
-                alias: alias.map(PathBuf::from),
-            })
-        };
-
-        let below = Lookup::new(&typed("/w/app/docs"), folder("/w/app/docs", "/w/app"), None);
-        assert_eq!(
-            below.found,
-            found("/w/app", None),
-            "a folder below its project"
-        );
-        let link = Lookup::new(&typed("/w/link"), folder("/w/app", "/w/app"), None);
-        assert_eq!(
-            link.found,
-            found("/w/app", Some("/w/link")),
-            "a symlink to the project keeps its spelling"
-        );
-
-        let next = Lookup::new(
-            &typed("/w/p"),
-            None,
-            listing(&["Plain", "zz", "plink", ".p", "app"]),
-        );
-        assert_eq!(next.found, None);
-        assert_eq!(
-            next.next,
-            [PathBuf::from("/w/Plain"), PathBuf::from("/w/plink")],
-            "matching names, ignoring case, sorted"
-        );
-        let hidden = Lookup::new(&typed("/w/.p"), None, listing(&["Plain", ".p", ".pq"]));
-        assert_eq!(
-            hidden.next,
-            [PathBuf::from("/w/.p"), PathBuf::from("/w/.pq")]
         );
     }
 

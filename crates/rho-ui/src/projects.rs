@@ -14,24 +14,15 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::EntityId;
+use gpui_kit::{App, Entity, EntityId};
 use rho_ui_core::platform;
 
 use crate::{
     cloning::Source,
     machines::{MachineId, Place},
+    project_picker::AddProject,
     store::StateDb,
 };
-
-/// A repository being cloned to a machine, a project once it lands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Cloning {
-    pub(crate) machine: MachineId,
-    pub(crate) source: Source,
-    /// The project picker that started it, which starts one at a time. Its
-    /// draft may be gone.
-    pub(crate) picker: EntityId,
-}
 
 /// The user's projects.
 #[derive(Debug)]
@@ -44,7 +35,7 @@ pub(crate) struct Projects {
     /// The machines whose clone folder has been read.
     read: Vec<MachineId>,
     /// The clones that run, the newest last.
-    clones: Vec<Cloning>,
+    clones: Vec<Entity<AddProject>>,
     db: StateDb,
 }
 
@@ -131,32 +122,31 @@ impl Projects {
     }
 
     /// The clones that run, the newest last.
-    pub(crate) fn clones(&self) -> &[Cloning] {
+    pub(crate) fn clones(&self) -> &[Entity<AddProject>] {
         &self.clones
     }
 
-    /// The clone that `picker` started, while it runs.
-    pub(crate) fn clone_of(&self, picker: EntityId) -> Option<&Cloning> {
-        self.clones.iter().find(|clone| clone.picker == picker)
+    pub(crate) fn running(
+        &self,
+        machine: &MachineId,
+        source: &Source,
+        cx: &App,
+    ) -> Option<Entity<AddProject>> {
+        self.clones
+            .iter()
+            .find(|view| {
+                let view = view.read(cx);
+                view.machine() == machine && view.cloning().is_some_and(|s| s.same_repo(source))
+            })
+            .cloned()
     }
 
-    /// Whether the repository at `url`, however it is spelled, is being
-    /// cloned to `machine`, from any draft.
-    pub(crate) fn is_cloning(&self, machine: &MachineId, url: &str) -> bool {
-        Source::new(url).is_some_and(|source| {
-            (self.clones.iter())
-                .any(|clone| clone.machine == *machine && clone.source.name == source.name)
-        })
+    pub(crate) fn clone_started(&mut self, view: Entity<AddProject>) {
+        self.clones.push(view);
     }
 
-    /// Lists `clone`, which starts.
-    pub(crate) fn clone_started(&mut self, clone: Cloning) {
-        self.clones.push(clone);
-    }
-
-    /// Takes `clone` off the list, as it landed or failed.
-    pub(crate) fn clone_ended(&mut self, clone: &Cloning) {
-        self.clones.retain(|running| running != clone);
+    pub(crate) fn clone_ended(&mut self, id: EntityId) {
+        self.clones.retain(|view| view.entity_id() != id);
     }
 
     /// Forgets the machine's projects without touching their folders, and
@@ -168,7 +158,6 @@ impl Projects {
         );
         self.found.retain(|root| root.machine != *machine);
         self.read.retain(|known| known != machine);
-        self.clones.retain(|clone| clone.machine != *machine);
         let theirs = |root: &mut Place| root.machine == *machine;
         self.roots.extract_if(.., theirs).collect()
     }

@@ -194,6 +194,7 @@ pub(crate) struct Continued {
 
 #[derive(PartialEq, Eq)]
 struct Destination {
+    cloning: Option<gpui_kit::EntityId>,
     checkout: Checkout,
     projects: Vec<PathBuf>,
     selection: u64,
@@ -638,6 +639,28 @@ impl DraftView {
         match event {
             PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
+            PickerEvent::CloneStopped => {
+                if self
+                    .queued
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.cloning.is_some())
+                {
+                    self.queued = None;
+                    cx.notify();
+                }
+            }
+            PickerEvent::Cloned(start, operation) => {
+                let queued = self.queued.take();
+                let send = queued.is_some_and(|(prompt, mut at)| {
+                    at.cloning.take() == Some(*operation)
+                        && prompt == self.composer.read(cx).prompt(cx)
+                        && at == self.destination(cx)
+                });
+                self.move_to(start.clone(), window, cx);
+                if send {
+                    self.send(cx);
+                }
+            }
             PickerEvent::Dismissed => window.focus(&self.focus_target(window, cx), cx),
         }
     }
@@ -786,11 +809,6 @@ impl DraftView {
         let back = self.focus_target(window, cx);
         self.picker
             .update(cx, |picker, cx| picker.open_window(&back, window, cx));
-    }
-
-    /// Its project picker.
-    pub(crate) fn picker(&self) -> &Entity<ProjectPicker> {
-        &self.picker
     }
 
     /// Moves a session's draft to the project at `root`, as the sidebar's
@@ -969,6 +987,7 @@ impl DraftView {
 
     fn destination(&self, cx: &App) -> Destination {
         Destination {
+            cloning: self.picker.read(cx).pending_clone(cx),
             checkout: self.picker.read(cx).checkout(cx),
             projects: self.added_dirs(cx),
             selection: self.composer.read(cx).selection(),
@@ -1587,6 +1606,13 @@ impl DraftView {
     }
 
     fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|(_, to)| to.cloning.is_some())
+        {
+            return;
+        }
         let Some((prompt, destination)) = self.queued.take() else {
             return;
         };
@@ -1602,6 +1628,11 @@ impl DraftView {
         }
         let prompt = self.composer.read(cx).prompt(cx);
         if !self.composer.read(cx).can_send(cx) {
+            return;
+        }
+        if self.kind == Kind::Session && self.picker.read(cx).pending_clone(cx).is_some() {
+            self.queued = Some((prompt, self.destination(cx)));
+            cx.notify();
             return;
         }
         if let SessionState::Open { daemon, .. } = &self.state {
@@ -1972,7 +2003,15 @@ impl Render for DraftView {
         let missing =
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
         let hooks = self.render_missing_hooks(cx);
+        let waiting = (self.queued.is_some() && self.picker.read(cx).pending_clone(cx).is_some())
+            .then(|| {
+                div()
+                    .text_sm()
+                    .child("Waiting for the clone…")
+                    .into_any_element()
+            });
         let above: Vec<AnyElement> = (error.into_iter())
+            .chain(waiting)
             .chain(sign_in)
             .chain(missing)
             .chain(hooks)
