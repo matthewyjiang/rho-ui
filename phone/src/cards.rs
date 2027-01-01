@@ -3,8 +3,7 @@ use crate::{
     controls::{self, Mark},
     design::{
         BLOCK, BODY, GROUP, PART, REPLY_RISE, ROW, SIBLING, SMALL, SMALL_LINE, SWAP_MS, chat_fill,
-        ink,
-        main_button, outline_button, quiet,
+        ink, main_button, outline_button, quiet,
     },
     session::Open,
 };
@@ -23,19 +22,12 @@ struct Stack {
     /// The height of a request that nothing limits. The scroll view starts
     /// from it: what it gets of that is the request's limit in turn.
     request: Signal<Option<Points>>,
-    open: Open,
 }
 
 impl Stack {
     /// What isn't the request.
     fn rest(self) -> Points {
-        self.extras.get()
-            + GROUP
-            + if self.open.writable() {
-                px(0.)
-            } else {
-                safe_area().bottom + GROUP
-            }
+        self.extras.get() + GROUP
     }
 }
 
@@ -47,7 +39,6 @@ pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
         viewport: signal(px(0.)),
         extras: signal(px(0.)),
         request: signal(None),
-        open,
     };
     provide_context(stack);
     let current = computed(move || open.inputs.with(|q| q.first().map(|p| p.id)));
@@ -338,13 +329,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
             card.mt(GROUP)
                 .ml(|| safe_area().left + GROUP)
                 .mr(|| safe_area().right + GROUP)
-                .mb(move || {
-                    if has_composer() {
-                        px(0.)
-                    } else {
-                        safe_area().bottom + GROUP
-                    }
-                })
+                .mb(move || if has_composer() { px(0.) } else { GROUP })
                 .rounded(px(22.))
                 .bg(chat_fill)
                 // In a stack, all of it scrolls with the rest.
