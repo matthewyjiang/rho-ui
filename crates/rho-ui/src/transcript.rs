@@ -1811,15 +1811,8 @@ impl Transcript {
         // under a later call, or was deleted, takes no room here.
         if let Some(shown) = self.surface_row(row, entries) {
             let panel = surfaces.panel(shown).map(|panel| {
-                let entrance = panel
-                    .read(cx)
-                    .entering()
-                    .filter(|&at| self.scroll.animates_card(at))
-                    .and_then(|at| at.sample(cx));
-                div()
-                    .pb_3()
-                    .child(panel.clone())
-                    .when_some(entrance, |row, progress| progress.plain(row, cx))
+                panel.read(cx).limit_entrance(|at| self.scroll.animates(at));
+                div().pb_3().child(panel.clone())
             });
             return measure.children(panel).children(ending).into_any_element();
         }

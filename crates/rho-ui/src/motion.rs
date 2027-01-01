@@ -432,10 +432,15 @@ impl Progress {
         t * t * (3. - 2. * t)
     }
 
-    pub(crate) fn moving(self, child: AnyElement, from: Point<Pixels>) -> AnyElement {
+    pub(crate) fn moving(
+        self,
+        child: AnyElement,
+        from: Point<Pixels>,
+        base: Rc<Cell<Option<Point<Pixels>>>>,
+    ) -> AnyElement {
         Travel {
             child: Some(child),
-            from: FromPlace::Component(from),
+            from: FromPlace::Component(from, base),
             progress: self,
         }
         .into_any_element()
@@ -530,7 +535,7 @@ impl Progress {
 }
 
 enum FromPlace {
-    Component(Point<Pixels>),
+    Component(Point<Pixels>, Rc<Cell<Option<Point<Pixels>>>>),
     Dots(Point<Pixels>),
     Row {
         top: Option<Pixels>,
@@ -603,8 +608,9 @@ impl Element for Travel {
                     });
                 }
             }
-            FromPlace::Component(origin) => {
-                let delta = (origin - bounds.origin).map(|n| n * left);
+            FromPlace::Component(origin, ref base) => {
+                let delta =
+                    (base.get().unwrap_or_default() + origin - bounds.origin).map(|n| n * left);
                 if let Some(child) = &mut self.child {
                     window.with_element_offset(delta, |window| child.prepaint(window, cx));
                 }

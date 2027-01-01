@@ -5,12 +5,14 @@ use crate::{
     motion::{Arrival, Progress},
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::{Transition, TransitionState};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
+    IntoElement, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text, TextStyle};
 use std::{
@@ -20,16 +22,16 @@ use std::{
 };
 
 type Rect = Bounds<Pixels>;
+type Parts = HashMap<Target, Part>;
+/// The row owns scrolling. Keep only card-local positions and the height
+/// Kit is showing, independent of where the list places the row.
 #[derive(Default)]
-pub(super) struct Changes {
-    parts: Rc<RefCell<HashMap<Target, Part>>>,
-    before: Option<Before>,
-    progress: Option<Progress>,
-}
-struct Before {
-    at: Arrival,
-    bounds: Option<Rect>,
-    parts: HashMap<Target, Part>,
+pub(super) struct Shown {
+    entered: Cell<Option<Arrival>>,
+    height: TransitionState<Pixels>,
+    origin: Rc<Cell<Option<Point<Pixels>>>>,
+    parts: Rc<RefCell<Parts>>,
+    from: Option<(Arrival, Parts)>,
 }
 #[derive(Clone, Copy)]
 enum Kind {
@@ -39,6 +41,7 @@ enum Kind {
 }
 
 struct Part {
+    opacity: f32,
     retained: Cell<bool>,
     bounds: Rect,
     label: String,
@@ -46,33 +49,17 @@ struct Part {
 }
 
 impl SurfacePanel {
-    pub(crate) fn entering(&self) -> Option<Arrival> {
-        let before = self.changes.before.as_ref()?;
-        before.bounds.is_none().then_some(before.at)
+    pub(crate) fn limit_entrance(&self, allow: impl FnOnce(Arrival) -> bool) {
+        let start = &self.changes.entered;
+        start.set(start.get().filter(|at| allow(*at)));
     }
 
     pub(super) fn changing(&self) -> bool {
-        self.changes.before.is_some()
+        self.changes.entered.get().is_some() || self.changes.from.is_some()
     }
 
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
-        // Several calls can arrive before the panel paints again. Only a
-        // painted frame can replace the origin of the next transition.
-        let mut bounds = self.waits.bounds();
-        let progress = self.changes.progress.take();
-        if let (Some(_), Some(before)) = (at, &self.changes.before) {
-            let Some(progress) = progress else {
-                return;
-            };
-            if let (Some(from), Some(shown)) = (before.bounds, &mut bounds) {
-                shown.size.height = progress.position(from.size.height, shown.size.height);
-            }
-        }
-        self.changes.before = at.map(|at| Before {
-            at,
-            bounds,
-            parts: self.changes.parts.take(),
-        });
+        self.changes.change(at.filter(|_| self.tree.is_some()));
     }
 
     pub(crate) fn has_receipt(&self) -> bool {
@@ -111,7 +98,7 @@ impl SurfacePanel {
         }
         let previous = self
             .changes
-            .previous(&button.target)
+            .previous(&button.target, cx)
             .filter(|(_, part)| matches!(part.kind, Kind::Button(_)));
         let shown = previous.map_or(1., |(p, _)| p.opacity());
         let line = h_flex()
@@ -150,130 +137,122 @@ impl SurfacePanel {
             button.label.text.clone(),
             Kind::Answer,
             line,
+            cx,
         ))
     }
 }
 
-impl Changes {
+impl Shown {
+    fn change(&mut self, at: Option<Arrival>) {
+        let Some(at) = at else {
+            *self = Self::default();
+            return;
+        };
+        if self.origin.take().is_some() {
+            self.from = Some((at, self.parts.take()));
+        } else if self.from.is_none() && self.entered.get().is_none() {
+            self.entered.set(Some(at));
+        }
+    }
+
+    pub(super) fn locate(&self) -> impl FnOnce(Rect, &mut Window, &mut App) + use<> {
+        let origin = self.origin.clone();
+        move |bounds, _, _| origin.set(Some(bounds.origin))
+    }
+
     pub(super) fn frame(&mut self, window: &Window, cx: &App) {
-        self.progress = self.before.as_ref().and_then(|before| before.at.sample(cx));
-        if self.progress.is_none() {
-            self.before = None;
-        } else if self.resizing() {
+        self.entered
+            .set(self.entered.get().filter(|t| t.sample(cx).is_some()));
+        self.from = self.from.take().filter(|(t, _)| t.sample(cx).is_some());
+        if self.entered.get().is_some() || self.from.is_some() {
             window.request_animation_frame();
         }
         self.parts.borrow_mut().clear();
     }
 
-    pub(super) fn resizing(&self) -> bool {
-        self.before.as_ref().is_some_and(|old| old.bounds.is_some())
-    }
-
-    pub(super) fn button(&self, button: &Button, child: AnyElement) -> AnyElement {
+    pub(super) fn button(&self, button: &Button, child: AnyElement, cx: &App) -> AnyElement {
         self.part(
             &button.target,
             button.label.text.clone(),
             Kind::Button(button.variant),
             child,
+            cx,
         )
     }
 
     pub(super) fn text(&self, text: &Text, child: AnyElement, cx: &App) -> AnyElement {
-        let child = if let Some((p, old)) = self
-            .previous(&text.target)
-            .filter(|(_, old)| old.label != text.text)
-        {
-            let ghost = crate::decoded::markdown(
-                gpui_kit::SharedString::from(format!("old-{:?}", text.target)),
-                old.label.clone(),
-            );
-            let ghost = match old.kind {
-                Kind::Text(TextStyle::Caption) => div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ghost),
-                _ => div()
-                    .text_sm()
-                    .child(ghost.style(crate::transcript::message_style(cx.theme().font_size, cx))),
-            };
-            div()
-                .relative()
-                .min_w_0()
-                .child(div().opacity(p.opacity()).child(child))
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(old.bounds.size.width)
-                        .opacity(1. - p.opacity())
-                        .child(ghost),
-                )
-                .into_any_element()
-        } else {
-            child
-        };
         self.part(
             &text.target,
             text.text.clone(),
             Kind::Text(text.style),
             child,
+            cx,
         )
     }
 
-    fn previous(&self, target: &Target) -> Option<(Progress, &Part)> {
-        Some((self.progress?, self.before.as_ref()?.parts.get(target)?))
+    fn previous(&self, target: &Target, cx: &App) -> Option<(Progress, &Part)> {
+        let (at, parts) = self.from.as_ref()?;
+        Some((at.sample(cx)?, parts.get(target)?))
     }
 
-    fn part(&self, target: &Target, label: String, kind: Kind, child: AnyElement) -> AnyElement {
-        let parts = Rc::clone(&self.parts);
-        let key = target.clone();
+    fn part(
+        &self,
+        target: &Target,
+        label: String,
+        kind: Kind,
+        child: AnyElement,
+        cx: &App,
+    ) -> AnyElement {
+        let old = self.previous(target, cx);
+        let opacity = old.map_or(1., |(p, part)| {
+            let same = part.label == label;
+            part.retained.set(same);
+            let start = if same { part.opacity } else { 0. };
+            start + (1. - start) * p.opacity()
+        });
+        let (parts, origin, key) = (self.parts.clone(), self.origin.clone(), target.clone());
         let child = div()
             .min_w_0()
             .when(
                 matches!(kind, Kind::Button(_)),
                 gpui_kit::Styled::flex_shrink_0,
             )
+            .opacity(opacity)
             .child(child)
-            .on_prepaint(move |bounds, _, _| {
+            .on_prepaint(move |mut bounds, _, _| {
+                bounds.origin -= origin.get().unwrap_or_default();
                 parts.borrow_mut().insert(
                     key,
                     Part {
-                        retained: Cell::new(false),
+                        retained: Cell::default(),
                         bounds,
                         label,
                         kind,
+                        opacity,
                     },
                 );
-            });
-        match self.previous(target) {
-            Some((p, old)) => {
-                old.retained.set(true);
-                p.moving(child.into_any_element(), old.bounds.origin)
-            }
-            None => child.into_any_element(),
+            })
+            .into_any_element();
+        match old {
+            Some((p, part)) => p.moving(child, part.bounds.origin, self.origin.clone()),
+            None => child,
         }
     }
 
     pub(super) fn present(
         &self,
         panel: ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>,
-        framed: Option<&Target>,
+        framed: bool,
         cx: &App,
-    ) -> ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
-        let Some((p, before)) = self.progress.zip(self.before.as_ref()) else {
-            return panel;
-        };
-        let Some(from) = before.bounds else {
-            return panel;
-        };
-        // Kit's GroupBox always draws its final border. While the height
-        // changes, paint that border at the interpolated edge instead.
+    ) -> impl IntoElement + use<> {
+        let height = self.height.clone();
+        let tokens = cx.theme().motion_tokens();
+        let policy = Transition::new(tokens.duration_normal * 2).easing(tokens.easing_move);
         let frame = canvas(
-            |_, _, _| (),
-            move |mut bounds, (), window, cx| {
-                bounds.size.height = p.position(from.size.height, bounds.size.height);
-                window.paint_quad(
+            move |bounds, w, cx| height.sample(bounds.size.height, policy, w, cx).value,
+            |mut bounds, h, w, cx| {
+                bounds.size.height = h;
+                w.paint_quad(
                     outline(bounds, cx.theme().border, BorderStyle::Solid)
                         .corner_radii(cx.theme().radius),
                 );
@@ -281,40 +260,52 @@ impl Changes {
         )
         .absolute()
         .inset_0();
-        let ghosts = before
-            .parts
-            .values()
-            .filter(|old| !old.retained.take())
-            .map(|old| {
-                let line = h_flex()
-                    .absolute()
-                    .left(old.bounds.left() - from.left())
-                    .top(old.bounds.top() - from.top())
-                    .w(old.bounds.size.width)
-                    .h(old.bounds.size.height)
-                    .opacity(1. - p.opacity());
-                match old.kind {
-                    Kind::Button(variant) => line
-                        .justify_center()
-                        .rounded(cx.theme().radius)
-                        .when(variant == ButtonVariant::Primary, |line| {
-                            line.bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
-                        })
-                        .when(variant == ButtonVariant::Default, |line| {
-                            line.border_1().border_color(cx.theme().border)
-                        })
-                        .child(old.label.clone()),
-                    Kind::Text(TextStyle::Caption) => line
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(old.label.clone()),
-                    Kind::Answer | Kind::Text(TextStyle::Body) => line.child(old.label.clone()),
-                }
-            });
-        panel
+        let panel = panel
             .relative()
-            .when(framed.is_some(), |panel| panel.child(frame))
-            .children(ghosts)
+            .when(framed, |panel| panel.child(frame))
+            .when_some(self.entered.get().and_then(|t| t.sample(cx)), |panel, p| {
+                p.plain(panel, cx)
+            });
+        let Some((at, parts)) = &self.from else {
+            return panel;
+        };
+        let Some(p) = at.sample(cx) else {
+            return panel;
+        };
+        panel.children(
+            parts
+                .values()
+                .filter(|part| !part.retained.take())
+                .map(|old| {
+                    let line = h_flex()
+                        .absolute()
+                        .left(old.bounds.left())
+                        .top(old.bounds.top())
+                        .w(old.bounds.size.width)
+                        .h(old.bounds.size.height)
+                        .opacity(old.opacity * (1. - p.opacity()));
+                    match old.kind {
+                        Kind::Button(variant) => line
+                            .justify_center()
+                            .rounded(cx.theme().radius)
+                            .when(variant == ButtonVariant::Primary, |d| {
+                                d.bg(cx.theme().primary)
+                            })
+                            .when(variant == ButtonVariant::Default, |d| {
+                                d.border_1().border_color(cx.theme().border)
+                            })
+                            .child(old.label.clone()),
+                        Kind::Text(style) => line
+                            .when(style == TextStyle::Caption, |d| {
+                                d.text_xs().text_color(cx.theme().muted_foreground)
+                            })
+                            .child(crate::decoded::markdown(
+                                gpui_kit::SharedString::from(format!("old-{:?}", old.bounds)),
+                                old.label.clone(),
+                            )),
+                        Kind::Answer => line.child(old.label.clone()),
+                    }
+                }),
+        )
     }
 }

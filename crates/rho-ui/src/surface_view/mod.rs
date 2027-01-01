@@ -139,7 +139,7 @@ fn emit(panel: &Handle, event: SurfaceEvent, cx: &mut App) {
 
 /// One surface, as drawn.
 pub(crate) struct SurfacePanel {
-    changes: changes::Changes,
+    changes: changes::Shown,
     focus: FocusHandle,
     surface: String,
     tree: Option<SurfaceTree>,
@@ -186,7 +186,7 @@ impl SurfacePanel {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
-            changes: changes::Changes::default(),
+            changes: changes::Shown::default(),
             focus: cx.focus_handle(),
             surface,
             tree: None,
@@ -327,12 +327,13 @@ impl Render for SurfacePanel {
             .mx_auto()
             .text_sm()
             .gap_3()
+            .on_prepaint(self.waits.notes_top())
+            .on_prepaint(self.changes.locate())
             .children(root)
             .when(self.framed().is_none(), |panel| {
                 panel.children(self.status(cx))
             })
-            .on_prepaint(self.waits.notes_top())
-            .map(|panel| self.changes.present(panel, self.framed(), cx))
+            .map(|panel| self.changes.present(panel, self.framed().is_some(), cx))
     }
 }
 

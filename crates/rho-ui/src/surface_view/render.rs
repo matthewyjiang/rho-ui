@@ -193,9 +193,11 @@ impl SurfacePanel {
                 let block = Block::measure(iter::once(section), canvas.window, cx);
                 self.render_section(section, &block, canvas, cx)
             }
-            Node::Button(button) => self
-                .changes
-                .button(button, self.render_button(button, panel, Fit::Label, cx)),
+            Node::Button(button) => self.changes.button(
+                button,
+                self.render_button(button, panel, Fit::Label, cx),
+                cx,
+            ),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
             Node::Choices(choices) => self.render_choices(choices, panel, cx),
@@ -261,7 +263,7 @@ impl SurfacePanel {
         let group = GroupBox::new().id(self.id(Part::Control(&card.target)));
         let group = if !root && self.framed().is_some() {
             group.fill()
-        } else if root && self.changes.resizing() {
+        } else if root {
             group.outline().content_style(
                 gpui_kit::StyleRefinement::default().border_color(cx.theme().transparent),
             )

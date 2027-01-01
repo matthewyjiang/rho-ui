@@ -147,8 +147,6 @@ pub(super) enum Rows {
 }
 
 struct Shift {
-    /// The first arrival since the last interruption, even across overlapping shifts.
-    started: Arrival,
     at: Arrival,
     move_rows: Rows,
     carry: Rc<Cell<Option<Pixels>>>,
@@ -236,16 +234,6 @@ impl Scroll {
         !self.up.get() && self.settled.get().is_none_or(|through| at > through)
     }
 
-    /// Unlike messages, a new card uses the list's frame clock. When a
-    /// rewrap stops the rows, show the finished card on that same frame.
-    pub(super) fn animates_card(&self, at: Arrival) -> bool {
-        self.shift
-            .borrow()
-            .as_ref()
-            .is_some_and(|shift| at >= shift.started)
-            && self.animates(at)
-    }
-
     pub(super) fn shift(&self, sent: Departure, cx: &App) {
         let rows = if sent.origin.is_some() {
             Rows::Previous
@@ -278,7 +266,6 @@ impl Scroll {
             }
         }
         *shift = Some(Shift {
-            started: shift.as_ref().map_or(at, |last| last.started),
             at,
             rows,
             move_rows,
