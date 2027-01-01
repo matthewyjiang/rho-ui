@@ -1,6 +1,6 @@
 //! The session's suggested next message in the empty composer.
 
-use gpui_kit::{point, MouseButton};
+use gpui_kit::{point, InputEvent as _, MouseButton, ScrollDelta, ScrollEvent};
 
 use super::{history::tap_at, panel_focus::composer_focused, *};
 use crate::{keys::AsPage, window_fit::on_phone::OnPhone};
@@ -113,12 +113,15 @@ fn the_end_of_a_tall_preview_is_in_reach() {
     let text = ui.bounds_of("suggestion-words");
     assert!(text.bottom() > preview.bottom());
     ui.act(|window, cx| {
-        window.pointer_move(preview.center(), None, cx);
-        window.scroll(
-            "suggestion-preview",
-            gpui_kit::ScrollDelta::Pixels(point(px(0.), -text.size.height)),
-            cx,
-        );
+        // Straight up from the key, over the preview's Tab hint.
+        let position = point(key.x, preview.center().y);
+        window.pointer_move(position, None, cx);
+        let scroll = ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), -text.size.height)),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
     });
     ui.settle();
     ui.shot("end");
