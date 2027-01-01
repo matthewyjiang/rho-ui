@@ -50,6 +50,8 @@ use crate::{
 pub(crate) enum CardPart {
     /// Who it is from, whom it @s, or the question it answers.
     Chip,
+    /// One name in a chat’s outgoing messages.
+    Recipient(usize),
     /// What it says.
     Text,
 }

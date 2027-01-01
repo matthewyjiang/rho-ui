@@ -109,6 +109,10 @@ impl Transcript {
         whom.iter().map(party).collect()
     }
 
+    pub(super) fn names_each(&self, line: usize, whom: &[Contact]) -> bool {
+        self.is_plain_chat() && line == 0 && whom.len() > 1
+    }
+
     /// The line of messages to or from `whom`, the `n`th of those at entry
     /// `ix`: `verb`, then their marks and name, or how many they are.
     pub(super) fn exchange_line(
@@ -123,6 +127,41 @@ impl Transcript {
         let kind = if n == 0 { "messaged" } else { "from" };
         let id = SharedString::from(format!("{kind}-{}", self.ix(ix)));
         let parties = self.parties(whom, entries, cx);
+        if self.names_each(n, whom) {
+            let names = whom
+                .iter()
+                .zip(parties)
+                .enumerate()
+                .map(|(index, (of, party))| {
+                    let field = Field::Card(n, CardPart::Recipient(index));
+                    let marks = self.find.marks(self.ix(ix), field, cx);
+                    let link = Link::Messages(of.session.clone(), of.entry);
+                    let open = Rc::clone(open);
+                    let text = h_flex()
+                        .min_w_0()
+                        .text_xs()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(marks.label(party.name.clone(), cx)),
+                        )
+                        .when(index + 1 < whom.len(), |name| name.child(","));
+                    Button::new(SharedString::from(format!("{id}-{index}")))
+                        .custom(design::quiet(cx))
+                        .small()
+                        .max_w_full()
+                        .accessibility_label(party.name)
+                        .child(text)
+                        .on_click(move |_, window, cx| open(&link, window, cx))
+                });
+            return aside(id.to_string(), &verb, cx)
+                .flex_wrap()
+                .gap_0()
+                .child(verb)
+                .children(names)
+                .into_any_element();
+        }
         let name = named(&parties);
         let label = format!("{verb} {name}");
         let field = Field::Card(n, CardPart::Text);

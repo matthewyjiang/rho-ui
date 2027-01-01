@@ -363,19 +363,31 @@ impl Grouping<'_> {
         (turn, first..end)
     }
 
-    /// Whether nothing shows of a daemon turn but what it was told, so that
-    /// the next one's news goes on from its own.
-    fn is_silent(&self, (turn, rows): &(Range<usize>, Range<usize>), entries: &[Entry]) -> bool {
-        let cut = |turn| self.timeline.cut_short(turn, entries).is_some();
-        let is_post = |row: usize| matches!(self.timeline.rows()[row], Row::Message(ix) if posted_to(&entries[ix]).is_some());
-        let shows = |row| {
+    /// News carries over a silent turn. In a plain chat it can also join
+    /// a message or post at the end of a turn, up to the last bubble.
+    fn carries_over(&self, (turn, rows): &(Range<usize>, Range<usize>), entries: &[Entry]) -> bool {
+        if turn
+            .end
+            .checked_sub(1)
+            .is_some_and(|turn| self.timeline.cut_short(turn, entries).is_some())
+        {
+            return false;
+        }
+        for row in rows.clone().rev() {
             if self.is_told(row, entries) {
-                is_post(row)
-            } else {
-                !self.view.detail(row, entries)
+                if let Row::Message(ix) = self.timeline.rows()[row] {
+                    let entry = &entries[ix];
+                    if posted_to(entry).is_some()
+                        || (self.plain_chat && self.messaged(entry).is_some())
+                    {
+                        return self.plain_chat;
+                    }
+                }
+            } else if !self.view.detail(row, entries) {
+                return false;
             }
-        };
-        !(turn.end.checked_sub(1)).is_some_and(cut) && !rows.clone().any(shows)
+        }
+        true
     }
 
     /// The complete set of blocks that can affect this row.
@@ -384,12 +396,12 @@ impl Grouping<'_> {
         while let Some(above) = turns[0].1.start.checked_sub(1) {
             let above = self.daemon_turn(above, entries);
             let goes_on = self.is_told(turns[0].1.start, entries);
-            if !goes_on || !self.is_silent(&above, entries) {
+            if !goes_on || !self.carries_over(&above, entries) {
                 break;
             }
             turns.push_front(above);
         }
-        while let Some(last) = turns.back().filter(|last| self.is_silent(last, entries)) {
+        while let Some(last) = turns.back().filter(|last| self.carries_over(last, entries)) {
             let below = last.1.end;
             if !self.is_told(below, entries) {
                 break;

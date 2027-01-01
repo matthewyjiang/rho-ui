@@ -4217,9 +4217,10 @@ impl SessionView {
                     .overflow_y_scroll()
                     .px_4()
                     .pb_3()
-                    .children(
-                        tail.map(|item| self.transcript.render_tail(item, &take_back, window, cx)),
-                    ),
+                    .children(tail.map(|item| {
+                        self.transcript
+                            .render_tail(item, &[], &take_back, window, cx)
+                    })),
             )
             .into_any_element()
     }
@@ -4253,7 +4254,13 @@ impl SessionView {
             Some(view) => {
                 let this = view.read(cx);
                 if this.transcript.is_tail(ix) {
-                    return this.transcript.render_tail(ix, &take_back, window, cx);
+                    return this.transcript.render_tail(
+                        ix,
+                        this.loading.drawn(&this.session).unwrap_or_default(),
+                        &take_back,
+                        window,
+                        cx,
+                    );
                 }
                 this.transcript.render_item(
                     ix,

@@ -302,6 +302,34 @@ fn a_bots_chat_is_told_nothing_while_the_bot_says_nothing() {
     ui.shot("lines");
 }
 
+/// Work hidden between two turns doesn't separate the recipients, but each
+/// name still opens just the messages exchanged with that session.
+#[test]
+fn a_bots_adjacent_messages_open_separate_conversations() {
+    let (mut ui, id) = bot::open_chat("told-recipients");
+    let first = [
+        Delivered::Prompt("Check in."),
+        tell(SCROLL),
+        Delivered::Tool("ls"),
+    ];
+    told(&mut ui, &id, &first, "");
+    let second = [
+        from(MENU, "Fixed."),
+        tell(MENU),
+        Delivered::Post("", "Done.", Ok(())),
+    ];
+    told(&mut ui, &id, &second, "");
+    assert_eq!(lines(&mut ui).len(), 1);
+    ui.shot("joined");
+    for (name, first) in [(SCROLL.1, "Go on."), (MENU.1, "Fixed.")] {
+        click_label(&mut ui, name);
+        ui.wait_for_label("said-0", first);
+        ui.click("messages-close");
+    }
+    bot::show_details(&mut ui);
+    assert_eq!(lines(&mut ui).len(), 2);
+}
+
 /// A page of history that brings the start of a turn takes no line from the
 /// turns below it.
 #[test]

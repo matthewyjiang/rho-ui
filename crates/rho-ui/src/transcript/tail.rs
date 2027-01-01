@@ -22,7 +22,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
 };
-use rho_ui_core::Prompt;
+use rho_ui_core::{Entry, Prompt};
 
 use super::{
     attachment_cell, attachment_row, message_style, message_text, small_text, Transcript,
@@ -204,6 +204,7 @@ impl Transcript {
     pub(crate) fn render_tail(
         &self,
         item: usize,
+        entries: &[Entry],
         take_back: &TakeBackHandler,
         window: &Window,
         cx: &App,
@@ -218,7 +219,10 @@ impl Transcript {
                 Room::Page => REACH_LINE,
             };
             return column
-                .pt(*gap)
+                .when(
+                    !self.is_plain_chat() || !self.after_told(item, entries),
+                    |row| row.pt(*gap),
+                )
                 .pb(below)
                 .child(self.render_unread("going".into(), going, None, window, cx))
                 .into_any_element();

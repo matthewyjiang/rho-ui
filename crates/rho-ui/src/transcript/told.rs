@@ -288,6 +288,17 @@ impl Transcript {
         scope.blocks.get(&row).cloned()
     }
 
+    /// Hidden chat rows take no items. Look at the preceding item, not the
+    /// preceding entry, to keep just the usual row gap after a quiet line.
+    pub(super) fn after_told(&self, item: usize, entries: &[Entry]) -> bool {
+        let above = item
+            .checked_sub(1)
+            .and_then(|item| self.items.borrow().locate(item));
+        above.is_some_and(|place| {
+            self.is_told(place.row, entries) && !self.is_in_block(place.row, entries)
+        })
+    }
+
     /// Whether `row` shows nothing, as a block above it has what it tells, or
     /// only Rho needs it.
     pub(super) fn is_in_block(&self, row: usize, entries: &[Entry]) -> bool {
@@ -383,10 +394,20 @@ impl Transcript {
                 _ => Vec::new(),
             };
         };
-        let whom = [&block.to, &block.from].into_iter().enumerate();
-        let whom = whom
-            .filter(|(_, whom)| !whom.is_empty())
-            .map(|(n, whom)| (n, named(&self.parties(whom, entries, cx))));
+        let mut names = Vec::new();
+        for (n, whom) in [&block.to, &block.from].into_iter().enumerate() {
+            if whom.is_empty() {
+                continue;
+            }
+            let parties = self.parties(whom, entries, cx);
+            if self.names_each(n, whom) {
+                names.extend(parties.into_iter().enumerate().map(|(index, party)| {
+                    (Field::Card(n, CardPart::Recipient(index)), party.name)
+                }));
+            } else {
+                names.push((Field::Card(n, CardPart::Text), named(&parties)));
+            }
+        }
         let news = block
             .listed()
             .enumerate()
@@ -395,10 +416,11 @@ impl Transcript {
             .posts
             .iter()
             .map(|posts| (0, self.channel(&posts.channel)));
-        whom.chain(news)
-            .chain(posts)
-            .map(|(n, name)| (Field::Card(n, CardPart::Text), name))
-            .collect()
+        names.extend(
+            news.chain(posts)
+                .map(|(n, name)| (Field::Card(n, CardPart::Text), name)),
+        );
+        names
     }
 
     /// The entries whose posts the line of entry `ix` stands for.
