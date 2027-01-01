@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{design::touch_size, emoji, menus::fit_popover, window_fit::popup_room};
 
-use rho_ui_core::chat::QUICK;
+const QUICK: [&str; 8] = ["👍", "👀", "❤️", "😂", "🎉", "👍🏽", "👩‍💻", "🇯🇵"];
 
 struct Picker {
     trigger: Bounds<Pixels>,
@@ -343,10 +343,7 @@ impl Panel {
 
 fn glyph(s: SharedString, window: &Window, cx: &App) -> AnyElement {
     let side = window.rem_size() * 1.25;
-    match emoji::AS_IMAGES
-        .then(|| emoji::image(&s, side, cx.theme().foreground, window, cx))
-        .flatten()
-    {
+    match emoji::image(&s, side, cx.theme().foreground, window, cx) {
         Some(bitmap) => img(bitmap).size(side).into_any_element(),
         None => div()
             .text_size(side)

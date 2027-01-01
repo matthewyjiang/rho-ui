@@ -2446,3 +2446,55 @@ fn a_link_in_the_private_chat_opens_a_pr_nobody_has() {
     ui.settle();
     assert_eq!(ui.fake().pull_requests_read().len(), read);
 }
+
+#[test]
+fn reaction_ink_probe() {
+    for (i, emoji) in ["🎉", "👍", "❤️", "😂", "👀", "👍🏽", "👩‍💻", "🇯🇵"]
+        .into_iter()
+        .enumerate()
+    {
+        let (mut ui, id) = open_chat("ink");
+        ui.fake().deliver_messages(
+            &id,
+            &[
+                Delivered::Prompt("What did John want?"),
+                Delivered::Post("", "He asked about the fix.", Ok(())),
+                Delivered::Prompt("Thanks"),
+                Delivered::React(emoji, Ok(())),
+            ],
+            "I told them about John.",
+        );
+        ui.wait_until("mark", |w, _, _| is_visible(w, "reaction-2"));
+        ui.wait_for_session("idle", |s| !s.state().is_busy());
+        ui.settle();
+        hover(&mut ui, "post-1".into());
+        ui.click("React-1");
+        ui.settle();
+        for scale in [1., 1.25, 1.5, 2.] {
+            ui.cx.simulate_window_scale_factor_change(ui.window, scale);
+            ui.settle();
+            let b = ui.bounds_of(emoji);
+            ui.save_shot(&format!(
+                "{i}-{scale}-bar-{}-{}-{}",
+                f32::from(b.center().x) * scale,
+                f32::from(b.center().y) * scale,
+                f32::from(b.size.width) * scale
+            ));
+        }
+        ui.click(emoji);
+        ui.wait_until("the mark", |w, _, _| is_visible(w, "reaction-1"));
+        for scale in [1., 1.25, 1.5, 2.] {
+            ui.cx.simulate_window_scale_factor_change(ui.window, scale);
+            ui.settle();
+            let a = ui.bounds_of("reaction-1").center();
+            let b = ui.bounds_of("reaction-2").center();
+            ui.save_shot(&format!(
+                "{i}-{scale}-both-{}-{}-{}-{}",
+                f32::from(a.x) * scale,
+                f32::from(a.y) * scale,
+                f32::from(b.x) * scale,
+                f32::from(b.y) * scale
+            ));
+        }
+    }
+}

@@ -502,21 +502,15 @@ impl Transcript {
     ) -> Option<BubbleReactions> {
         let reaction = self.reactions.get(ix)?;
         let emoji = &reaction.emoji;
-        // As much as there is of one emoji: it may be any text.
-        let shown: String = emoji.chars().take(12).collect();
-        let mark = if emoji::AS_IMAGES && emoji::is_emoji(&shown) {
-            let side = REACTION.to_pixels(window.rem_size());
-            match emoji::image(&shown, side, cx.theme().foreground, window, cx) {
-                Some(image) => img(image).size(REACTION).into_any_element(),
-                // No font here has it.
-                None => Icon::new(Lucide::FaceSlightlySmiling)
-                    .small()
-                    .into_any_element(),
-            }
+        let side = REACTION.to_pixels(window.rem_size());
+        let bitmap = emojis::get(emoji).and_then(|glyph| {
+            emoji::image(glyph.as_str(), side, cx.theme().foreground, window, cx)
+        });
+        let mark = if let Some(image) = bitmap {
+            img(image).size(REACTION).into_any_element()
         } else {
-            // An emoji is as big as the images, and its font may make it
-            // wider than its size (`Segoe UI Emoji` by a third): only text
-            // too long for the badge is cut.
+            // A reaction can also be arbitrary text.
+            let shown: String = emoji.chars().take(12).collect();
             div()
                 .text_size(rems(REACTION.0 / 1.25))
                 .line_height(REACTION)
