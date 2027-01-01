@@ -334,7 +334,8 @@ impl SidebarView {
             row.status_for_starter()
         } else {
             row.status()
-        };
+        }
+        .filter(|status| *status != Status::Watching || Self::shows_pr(row));
         match status {
             Some(status) => {
                 let (icon, color) = status_icon(status, theme);

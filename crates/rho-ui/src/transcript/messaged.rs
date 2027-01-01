@@ -124,44 +124,12 @@ impl Transcript {
         open: &OpenHandler,
         cx: &App,
     ) -> AnyElement {
+        if self.names_each(n, whom) {
+            return self.recipients(ix, verb, whom, entries, open, cx);
+        }
         let kind = if n == 0 { "messaged" } else { "from" };
         let id = SharedString::from(format!("{kind}-{}", self.ix(ix)));
         let parties = self.parties(whom, entries, cx);
-        if self.names_each(n, whom) {
-            let names = whom
-                .iter()
-                .zip(parties)
-                .enumerate()
-                .map(|(index, (of, party))| {
-                    let field = Field::Card(n, CardPart::Recipient(index));
-                    let marks = self.find.marks(self.ix(ix), field, cx);
-                    let link = Link::Messages(of.session.clone(), of.entry);
-                    let open = Rc::clone(open);
-                    let text = h_flex()
-                        .min_w_0()
-                        .text_xs()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(marks.label(party.name.clone(), cx)),
-                        )
-                        .when(index + 1 < whom.len(), |name| name.child(","));
-                    Button::new(SharedString::from(format!("{id}-{index}")))
-                        .custom(design::quiet(cx))
-                        .small()
-                        .max_w_full()
-                        .accessibility_label(party.name)
-                        .child(text)
-                        .on_click(move |_, window, cx| open(&link, window, cx))
-                });
-            return aside(id.to_string(), &verb, cx)
-                .flex_wrap()
-                .gap_0()
-                .child(verb)
-                .children(names)
-                .into_any_element();
-        }
         let name = named(&parties);
         let label = format!("{verb} {name}");
         let field = Field::Card(n, CardPart::Text);
@@ -236,6 +204,54 @@ impl Transcript {
             .w_full()
             .justify_center()
             .child(button)
+            .into_any_element()
+    }
+
+    /// Each name opens its own exchange, including across hidden turns.
+    fn recipients(
+        &self,
+        ix: usize,
+        verb: SharedString,
+        whom: &[Contact],
+        entries: &[Entry],
+        open: &OpenHandler,
+        cx: &App,
+    ) -> AnyElement {
+        let id = format!("messaged-{}", self.ix(ix));
+        let parties = self.parties(whom, entries, cx);
+        let names = whom
+            .iter()
+            .zip(parties)
+            .enumerate()
+            .map(|(index, (of, party))| {
+                let field = Field::Card(0, CardPart::Recipient(index));
+                let marks = self.find.marks(self.ix(ix), field, cx);
+                let link = Link::Messages(of.session.clone(), of.entry);
+                let open = Rc::clone(open);
+                let text = h_flex()
+                    .min_w_0()
+                    .text_xs()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(marks.label(party.name.clone(), cx)),
+                    )
+                    .when(index + 1 < whom.len(), |name| name.child(","));
+                Button::new(SharedString::from(format!("{id}-{index}")))
+                    .custom(design::quiet(cx))
+                    .small()
+                    .max_w_full()
+                    .px(space::PART)
+                    .accessibility_label(party.name)
+                    .child(text)
+                    .on_click(move |_, window, cx| open(&link, window, cx))
+            });
+        aside(id.clone(), &verb, cx)
+            .flex_wrap()
+            .gap_0()
+            .child(verb)
+            .children(names)
             .into_any_element()
     }
 

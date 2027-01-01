@@ -154,8 +154,12 @@ impl SidebarView {
     }
 
     /// A bot can watch many PRs, none the PR of its chat or channel.
+    pub(super) fn shows_pr(row: &Row) -> bool {
+        row.bot.is_none() && !row.in_channel
+    }
+
     pub(super) fn row_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
-        if row.bot.is_some() || row.in_channel {
+        if !Self::shows_pr(row) {
             return None;
         }
         self.prs.read(cx).card_mark(&row.id)
@@ -329,6 +333,13 @@ impl SidebarView {
         (Some(names), project_stack::names(projects, self.naming()))
     }
 
+    fn row_headline(&self, row: &Row) -> Headline {
+        match self.list.headline(row) {
+            Headline::Is(Status::Watching) if !Self::shows_pr(row) => Headline::Rests,
+            headline => headline,
+        }
+    }
+
     /// What `row` says of its state, and of those under it as one: a word
     /// with its icon and color, else its age. No clock: only the age of a
     /// row at rest counts on. Where others under it wait for the user, it
@@ -344,7 +355,7 @@ impl SidebarView {
                 .aria_label(words)
                 .into_any_element();
         }
-        let headline = self.list.headline(row);
+        let headline = self.row_headline(row);
         let [words, _] = self.row_says(row, clock, cx);
         let (Some(status), Some(words)) = (headline.status(), &words) else {
             return div()
@@ -395,7 +406,7 @@ impl SidebarView {
     pub(super) fn state_words(&self, row: &Row, clock: Clock, cx: &App) -> Option<SharedString> {
         match self.says_for_starter(row, cx) {
             Some((words, ..)) => Some(words),
-            None => headline_words(self.list.headline(row), row, clock),
+            None => headline_words(self.row_headline(row), row, clock),
         }
     }
 
@@ -407,7 +418,7 @@ impl SidebarView {
         row: &Row,
         cx: &App,
     ) -> Option<(SharedString, Option<Lucide>, Hsla)> {
-        if !row.is_started() || self.list.headline(row) != Headline::Is(Status::Done) {
+        if !row.is_started() || self.row_headline(row) != Headline::Is(Status::Done) {
             return None;
         }
         let theme = cx.theme();
