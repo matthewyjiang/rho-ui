@@ -106,6 +106,7 @@ pub fn tokens_text(count: u64) -> String {
 pub(crate) struct Listed {
     /// Its runtimes, each with its models, as the model picker offers them.
     pub(crate) runtimes: Vec<RuntimeChoice>,
+    pub(crate) leads_on_claude: bool,
     /// The providers it signs in to, which name the logo of one newer than
     /// rho-ui-core's table.
     providers: Vec<ProviderEntry>,
@@ -119,6 +120,8 @@ impl Listed {
         Ok(Self {
             runtimes: start::runtimes(daemon, &models).await?,
             providers: daemon.providers().await.unwrap_or_default(),
+            leads_on_claude: daemon.info().switch_keeps_agent()
+                && daemon.leads_run_on_claude_code().await.unwrap_or(false),
         })
     }
 }

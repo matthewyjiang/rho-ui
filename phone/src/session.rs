@@ -302,6 +302,11 @@ impl Open {
             })
         })
     }
+    /// Whether a model change writes its summary, which Stop cancels.
+    pub(crate) fn handing_off(self) -> bool {
+        self.timeline
+            .with(|t| t.as_ref().is_some_and(|t| t.composing.handing_off))
+    }
     fn failed(self, error: ClientError) {
         self.error.set(match error {
             ClientError::NotConnected { .. } | ClientError::Closed => "Disconnected".into(),
@@ -1187,6 +1192,7 @@ mod tests {
                     composing: rho_mobile_core::Composing {
                         queued: None,
                         waiting: vec![],
+                        handing_off: false,
                         writer: SessionWriter::Person,
                         agent: None,
                         model: None,

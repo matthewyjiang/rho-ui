@@ -178,6 +178,9 @@ pub struct Composing {
     pub queued: Option<String>,
     /// The person's messages waiting for this turn to read them, oldest first.
     pub waiting: Vec<String>,
+    /// Whether a model change writes its summary now. That is no turn, so
+    /// [`TurnState`] doesn't say it, but Stop cancels it.
+    pub handing_off: bool,
     /// Who writes it, and so what the person can send it.
     pub writer: SessionWriter,
     /// The agent it runs as, as the session says it, `default` included:

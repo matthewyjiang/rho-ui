@@ -493,6 +493,8 @@ fn picker(choices: &StartChoices) -> Option<SessionSettings> {
     Some(SessionSettings {
         runtime: Runtime::Rho,
         summarizes: false,
+        one_way: Vec::new(),
+        hidden_tools: None,
         others: Vec::new(),
         fixed: None,
         mode: choices.mode,

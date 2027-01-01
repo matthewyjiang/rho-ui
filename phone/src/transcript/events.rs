@@ -329,7 +329,13 @@ pub(super) fn rule(label: String) -> AnyElement {
         .gap(SIBLING)
         .py(SIBLING)
         .child(divider())
-        .child(text(label).text_size(SMALL).text_color(quiet))
+        .child(
+            text(label)
+                .flex_shrink_1()
+                .text_center()
+                .text_size(SMALL)
+                .text_color(quiet),
+        )
         .child(divider())
         .into_element()
 }
@@ -346,37 +352,35 @@ pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
                 Some(from) => format!("{} → {name}", from.name),
                 None => format!("Handed off to {name}"),
             };
-            let seam = rule(format!(
-                "{change} · {} → {} tokens",
-                tokens_text(before),
-                tokens_text(after)
-            ));
+            let seam = rule(change);
             let direct = computed(move || {
                 open.messaging.get() == rho_mobile_core::Messaging::Direct
                     && open
                         .timeline
                         .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
             });
-            if !direct.get() {
-                return seam;
-            }
-            let (machine, id) = open.target.get();
-            let Some(summary) = open
-                .client
+            let summary = direct
                 .get()
-                .handoff_summary(&machine, &id, row.entry)
-                .filter(|body| !body.trim().is_empty())
-            else {
-                return seam;
-            };
-            view()
-                .child(seam)
-                .child(disclosure(
+                .then(|| {
+                    let (machine, id) = open.target.get();
+                    open.client.get().handoff_summary(&machine, &id, row.entry)
+                })
+                .flatten()
+                .filter(|body| !body.trim().is_empty());
+            let counts = format!("{} → {} tokens", tokens_text(before), tokens_text(after));
+            let detail = match summary {
+                Some(summary) => disclosure(
                     text("Summary").text_size(SMALL).text_color(quiet),
-                    summary,
+                    format!("{counts}\n\n{summary}"),
                     "handoff-summary",
-                ))
-                .into_element()
+                ),
+                None => text(counts)
+                    .text_center()
+                    .text_size(SMALL)
+                    .text_color(quiet)
+                    .into_element(),
+            };
+            view().child(seam).child(detail).into_element()
         }
     }
 }
@@ -434,6 +438,7 @@ mod tests {
                     composing: Composing {
                         queued: None,
                         waiting: vec![],
+                        handing_off: false,
                         writer: SessionWriter::Person,
                         agent: None,
                         model: None,
@@ -681,7 +686,8 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
         app.wait_for("text:Queued")?;
         app.press("id:chat")?;
-        app.wait_for("text:Handed off to Large · 800 → 100 tokens")?;
+        app.wait_for("text:Handed off to Large")?;
+        app.wait_for("text:800 → 100 tokens")?;
         assert!(!app.screen().matches("id:handoff-summary")?);
         app.press("id:details")?;
         app.wait_for("text:Review changes")?;

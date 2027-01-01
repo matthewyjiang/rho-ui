@@ -275,17 +275,13 @@ fn panel(
         }
         if !s.levels.is_empty() {
             rows = rows.child(heading("Reasoning"));
-            for levels in s.levels.chunks(2) {
-                let mut pair = view().flex_row().gap(GROUP);
-                for &level in levels {
-                    pair = pair.child(view().flex_1().child(choice(
-                        level.label().into(),
-                        Some(level) == s.reasoning,
-                        true,
-                        move || change(Setting::Reasoning(level)),
-                    )));
-                }
-                rows = rows.child(pair);
+            for level in s.levels {
+                rows = rows.child(choice(
+                    level.label().into(),
+                    Some(level) == s.reasoning,
+                    true,
+                    move || change(Setting::Reasoning(level)),
+                ));
             }
         }
         rows
@@ -377,10 +373,14 @@ fn panel(
                 "Switch"
             };
             let when = if s.running { "After this turn, " } else { "" };
-            let warning = if target.is_some() {
-                " You can’t switch back to Rho."
-            } else {
-                ""
+            let warning = match (target, s.hidden_tools) {
+                (Some(r), _) if s.one_way.contains(&r.runtime) => {
+                    " You can’t switch back to Rho.".to_owned()
+                }
+                (Some(_), Some(left)) => {
+                    format!(" {}’s tool calls no longer show in the chat.", left.name())
+                }
+                _ => String::new(),
             };
             let consequence = if target.is_some() && !s.summarizes {
                 warning.trim().to_owned()
@@ -530,6 +530,65 @@ mod tests {
         app.wait_for_gone("label:Switch after turn", Duration::from_secs(5))?;
         app.wait_for("text:Small → Sonnet after turn")?;
         app.press("label:Cancel switch")?;
+        app.wait_for("text:Small · Medium")?;
+        Ok(())
+    }
+
+    /// A lead's sheet offers the way to Claude Code and back, each question
+    /// saying what that way costs. Stop cancels a switch in between.
+    #[test]
+    fn a_lead_switches_runtime_and_stops_a_switch() -> Result<(), String> {
+        let desk = FakeMachine::start_switching_leads();
+        desk.save_lead("trail", "Plan the ridge walk");
+        let mut app = phone(&desk, None);
+        app.set_viewport(Size {
+            width: px(390.),
+            height: px(844.),
+        })?;
+        app.wait_for("label:Plan the ridge walk")?;
+        app.press("label:Plan the ridge walk")?;
+        app.wait_for("text:Small · Medium")?;
+        app.type_text("id:composer", "move")?;
+        app.press("id:send")?;
+        app.wait_until("the reply", Duration::from_secs(5), |s| {
+            desk.prompts("trail") == 1 && s.matches("label:Stop") == Ok(false)
+        })?;
+
+        desk.hold_model_switch("trail");
+        app.press("id:settings-picker")?;
+        app.wait_for("label:Sonnet")?;
+        assert!(!app.screen().matches("text:Antigravity")?);
+        app.scroll("id:settings-list", px(700.))?;
+        app.press("label:Sonnet")?;
+        app.wait_for("text:Sonnet will get a summary, not the full conversation.")?;
+        app.press("label:Switch")?;
+        app.wait_for("text:Handing off to Claude Code · Sonnet")?;
+        app.wait_for("label:Stop")?;
+        app.press("label:Stop")?;
+        app.wait_for_gone(
+            "text:Handing off to Claude Code · Sonnet",
+            Duration::from_secs(5),
+        )?;
+        app.wait_for_gone("label:Stop", Duration::from_secs(5))?;
+
+        app.press("id:settings-picker")?;
+        app.wait_for("label:Sonnet")?;
+        app.scroll("id:settings-list", px(700.))?;
+        app.press("label:Sonnet")?;
+        app.wait_for("label:Switch")?;
+        app.press("label:Switch")?;
+        app.wait_for("text:Sonnet")?;
+        app.type_text("id:composer", "move")?;
+        app.press("id:send")?;
+        app.wait_until("Claude Code's reply", Duration::from_secs(5), |s| {
+            desk.prompts("trail") == 2 && s.matches("label:Stop") == Ok(false)
+        })?;
+        app.press("id:settings-picker")?;
+        app.wait_for("label:Small")?;
+        app.press("label:Small")?;
+        app.wait_for("text:Switch to Rho?")?;
+        app.wait_for("text:Small will get a summary, not the full conversation. Claude Code’s tool calls no longer show in the chat.")?;
+        app.press("label:Switch")?;
         app.wait_for("text:Small · Medium")?;
         Ok(())
     }
