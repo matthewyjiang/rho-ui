@@ -26,6 +26,7 @@ use std::rc::Rc;
 use crate::settings_view::{Destination, Section};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingItem},
     tooltip::Tooltip,
@@ -351,8 +352,8 @@ impl SettingsView {
         }
         let machine = &head.spot.machine;
         let shown = head.shown();
+        let fields = &self.configured;
         if tab == super::Tab::Mcp {
-            let fields = &self.configured;
             let session = fields
                 .shown
                 .as_ref()

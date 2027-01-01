@@ -72,8 +72,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 
 use crate::design::space;

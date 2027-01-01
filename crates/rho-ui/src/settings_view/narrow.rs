@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Rems, SharedString, Stateful, StyleRefinement, Styled, Window,
+    ParentElement as _, Pixels, Rems, Stateful, StyleRefinement, Styled, Window,
 };
 
 use super::{dialog_size, page_header, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
