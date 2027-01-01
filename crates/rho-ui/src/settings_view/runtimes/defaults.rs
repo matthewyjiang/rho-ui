@@ -85,15 +85,21 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let read = daemon.runtime_defaults(runtime).await;
-            let _ = this.update(cx, |this, cx| {
-                this.state = match read {
-                    Ok(read) => State::Ready(Box::new(read)),
-                    Err(error) => State::Failed(error.to_string()),
-                };
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.finish(read, cx));
         })
         .detach();
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<RuntimeDefaults, rho_ui_core::DaemonError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.state = match result {
+            Ok(defaults) => State::Ready(Box::new(defaults)),
+            Err(err) => State::Failed(err.to_string()),
+        };
+        cx.notify();
     }
 
     fn pick(&mut self, field: &Field, value: &str, cx: &mut Context<'_, Self>) {
@@ -133,13 +139,7 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = read.save(&daemon, model, options).await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => this.load(cx),
-                Err(error) => {
-                    this.state = State::Failed(error.to_string());
-                    cx.notify();
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.finish(result, cx));
         })
         .detach();
     }
@@ -185,6 +185,8 @@ impl Editor {
                     .map(ToString::to_string),
                 items,
             ));
+        } else if let Some(saved) = read.model() {
+            rows.push(saved_row(editor, Field::Model, "Model", saved.model()));
         }
         for option in read.info.options() {
             let items = option
@@ -204,12 +206,50 @@ impl Editor {
                 items,
             ));
         }
+        for (id, value) in read.options() {
+            if !read.info.options().iter().any(|option| option.id == *id) {
+                rows.push(saved_row(editor, Field::Option(id.clone()), id, value));
+            }
+        }
         if rows.is_empty() {
             rows.push(nothing(format!(
                 "Models and options appear here after your first session with {name}."
             )));
         }
+        if matches!(listed, RuntimeModels::Unlisted)
+            && read.info.options().is_empty()
+            && (read.model().is_some() || !read.options().is_empty())
+        {
+            rows.push(nothing(format!(
+                "Other choices appear after your first session with {name}."
+            )));
+        }
         section.items(rows)
+    }
+}
+
+fn saved_row(editor: &Entity<Editor>, field: Field, label: &str, saved: &str) -> SettingItem {
+    let weak = editor.downgrade();
+    let reset = SettingField::<SharedString>::render(move |options, _, _| {
+        let weak = weak.clone();
+        let field = field.clone();
+        Button::new(format!("{}-reset", field.id()))
+            .outline()
+            .label("Reset")
+            .with_size(options.size())
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |editor, cx| editor.pick(&field, "", cx));
+            })
+    });
+    SettingItem::new(label.to_owned(), reset).description(saved.to_owned())
+}
+
+impl Field {
+    fn id(&self) -> SharedString {
+        match self {
+            Self::Model => "runtime-default-model".into(),
+            Self::Option(id) => format!("runtime-default-option-{id}").into(),
+        }
     }
 }
 
@@ -221,10 +261,6 @@ fn row(
     saved: Option<String>,
     mut items: Vec<Choice>,
 ) -> SettingItem {
-    let id = match &field {
-        Field::Model => "runtime-default-model".to_owned(),
-        Field::Option(id) => format!("runtime-default-option-{id}"),
-    };
     let mut current: SharedString = saved.unwrap_or_default().into();
     items.insert(
         0,
@@ -240,7 +276,7 @@ fn row(
     });
     let weak = editor.downgrade();
     let picker = choices::field(
-        id.into(),
+        field.id(),
         label.to_owned().into(),
         &editor.entity_id(),
         items,

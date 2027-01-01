@@ -210,6 +210,7 @@ pub(super) async fn write(
     target
         .set_config_table(table.config(), revision, changes)
         .await
+        .map(|_| ())
 }
 
 /// `item`'s row of a revert: unchanged while the target's entry is still

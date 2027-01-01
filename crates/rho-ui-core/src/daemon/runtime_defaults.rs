@@ -40,27 +40,25 @@ impl RuntimeDefaults {
     /// # Errors
     /// Fails on a concurrent edit, invalid choice or lost connection.
     pub async fn save(
-        &self,
+        mut self,
         daemon: &Daemon,
         model: Option<ModelRef>,
         options: BTreeMap<String, String>,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Self, DaemonError> {
         let key = self.info.runtime().session_agent().to_owned();
-        let change = if model.is_none() && options.is_empty() {
+        self.entry = Entry { model, options };
+        let change = if self.entry.model.is_none() && self.entry.options.is_empty() {
             TableChange::Remove { key }
         } else {
             TableChange::Put {
                 key,
-                value: serde_json::json!(Entry { model, options }),
+                value: serde_json::json!(self.entry),
             }
         };
-        daemon
-            .set_config_table(
-                ConfigTable::RuntimeDefaults,
-                self.revision.clone(),
-                vec![change],
-            )
-            .await
+        self.revision = daemon
+            .set_config_table(ConfigTable::RuntimeDefaults, self.revision, vec![change])
+            .await?;
+        Ok(self)
     }
 }
 

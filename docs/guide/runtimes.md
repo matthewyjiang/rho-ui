@@ -19,6 +19,8 @@ rho login antigravity
 
 To add a provider, sign in under **Settings → Models → Providers**, then pick one of its models in a new session. Once you set Rho's conversation model under **Models → Defaults**, new sessions start on Rho.
 
+Under **Settings → Runtimes**, each agent has its own default model and options for new sessions on that machine, without making new sessions start there. Some choices appear only after a first run. Explicit session or agent settings win, and unavailable saved values fall back to the program's default.
+
 ## How they differ
 
 - **A session on another runtime stays there.** Its picker lists only its own runtime's models. A Rho session can [switch to another runtime](./switching-models#switching-to-claude-code-or-antigravity), but not back.

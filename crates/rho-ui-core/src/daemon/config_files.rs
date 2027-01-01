@@ -74,7 +74,7 @@ impl Daemon {
     }
 
     /// Writes `changes` to `table`, all of them or none, against
-    /// `revision`.
+    /// `revision`, and returns the new revision for the next edit.
     ///
     /// # Errors
     ///
@@ -86,12 +86,13 @@ impl Daemon {
         table: ConfigTable,
         revision: ConfigRevision,
         changes: Vec<TableChange>,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<ConfigRevision, DaemonError> {
         let params = ConfigTableSetParams::new(table, revision, changes);
-        self.client
+        let written = self
+            .client
             .request::<methods::ConfigTableSet>(&params)
             .await?;
-        Ok(())
+        Ok(written.revision)
     }
 
     /// Sets rho `provider`'s address, `base_url`, in its entry of the
@@ -158,6 +159,7 @@ impl Daemon {
         };
         self.set_config_table(ConfigTable::Providers, change.revision.clone(), vec![put])
             .await
+            .map(|_| ())
     }
 
     /// Puts back the entry `change` replaced, or removes one it added,
@@ -185,7 +187,7 @@ impl Daemon {
             match written {
                 // Another entry changed, perhaps: read this one again.
                 Err(DaemonError::Conflict(_)) => {}
-                written => return written,
+                written => return written.map(|_| ()),
             }
         }
     }
