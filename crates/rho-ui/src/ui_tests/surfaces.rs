@@ -1131,6 +1131,7 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
         !is_drawn(w, &first) && is_drawn(w, &picked)
     });
     ui.cx.advance_clock(Duration::from_millis(50));
+    ui.frame();
     let moving = ui.bounds_of(picked.clone());
     ui.settle();
     let settled = ui.bounds_of(picked.clone());

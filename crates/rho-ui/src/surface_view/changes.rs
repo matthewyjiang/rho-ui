@@ -71,7 +71,7 @@ impl SurfacePanel {
             match self.controls[&button.target].status.get()? {
                 Status::Alternative => {}
                 Status::Sent if sent.is_none() && !button.label.text.is_empty() => {
-                    sent = Some(button)
+                    sent = Some(button);
                 }
                 _ => return None,
             }
@@ -197,7 +197,7 @@ impl Changes {
         let key = target.clone();
         let child = div()
             .min_w_0()
-            .when(button.is_some(), |d| d.flex_shrink_0())
+            .when(button.is_some(), gpui_kit::Styled::flex_shrink_0)
             .child(child)
             .on_prepaint(move |bounds, _, _| {
                 parts.borrow_mut().insert(
