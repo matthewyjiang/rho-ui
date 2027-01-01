@@ -436,6 +436,40 @@ pub(crate) enum StoreFailure {
     Refused,
 }
 
+impl SignIn {
+    /// Only an idle form submits. A status arriving just before the click
+    /// blocks submission too; a store choice has its own controls.
+    fn submit(self, method: &Method, facts: &Facts) -> (Self, Option<Effect>) {
+        if facts.store_failure.is_some() && method.needs_store() {
+            return (self, None);
+        }
+        let (state, effect) = match self {
+            Self::Key { .. } => (
+                Self::Saving,
+                Effect::SaveKey {
+                    auth: method.auth.clone(),
+                },
+            ),
+            Self::Login(Login::Idle { .. }) => (
+                Self::Login(Login::Starting),
+                Effect::StartLogin {
+                    auth: method.auth.clone(),
+                },
+            ),
+            Self::Endpoint(Connect::Idle { .. }) => (
+                Self::Endpoint(Connect::Connecting),
+                Effect::SetEndpoint(EndpointSetup {
+                    provider: method.provider.clone(),
+                    auth: method.auth.clone(),
+                    key: method.takes_key(),
+                }),
+            ),
+            _ => return (self, None),
+        };
+        (state, Some(effect))
+    }
+}
+
 /// A login's progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Login {
@@ -1101,9 +1135,9 @@ fn sign_in_next(
                 None => (with(provider, method, state), None),
             }
         }
-        // A status arriving just before a click also gates submission.
-        (state, Event::Continue) if facts.store_failure.is_some() && method.needs_store() => {
-            (with(provider, method, state), None)
+        (state, Event::Continue) => {
+            let (state, effect) = state.submit(&method, facts);
+            (with(provider, method, state), effect)
         }
         (SignIn::Saving | SignIn::Endpoint(Connect::Connecting), Event::StoreRefused { auth })
             if auth == method.auth =>
@@ -1144,17 +1178,6 @@ fn sign_in_next(
             None,
         ),
 
-        (SignIn::Endpoint(Connect::Idle { .. }), Event::Continue) => {
-            let effect = Effect::SetEndpoint(EndpointSetup {
-                provider: method.provider.clone(),
-                auth: method.auth.clone(),
-                key: method.takes_key(),
-            });
-            (
-                with(provider, method, SignIn::Endpoint(Connect::Connecting)),
-                Some(effect),
-            )
-        }
         (SignIn::Endpoint(Connect::Connecting), Event::EndpointAnswered(answer)) => match answer {
             Ok(()) => (Some(signed_in(provider, method, facts)), None),
             Err(why) => (
@@ -1167,21 +1190,6 @@ fn sign_in_next(
             ),
         },
 
-        (SignIn::Key { .. }, Event::Continue) => {
-            let auth = method.auth.clone();
-            (
-                with(provider, method, SignIn::Saving),
-                Some(Effect::SaveKey { auth }),
-            )
-        }
-
-        (SignIn::Login(Login::Idle { .. }), Event::Continue) => {
-            let auth = method.auth.clone();
-            (
-                with(provider, method, SignIn::Login(Login::Starting)),
-                Some(Effect::StartLogin { auth }),
-            )
-        }
         (
             SignIn::Login(Login::Starting | Login::Prompted(_)),
             Event::LoginPrompted { auth, prompt },
