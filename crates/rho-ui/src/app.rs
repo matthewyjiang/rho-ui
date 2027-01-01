@@ -56,11 +56,10 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, session_list, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
-    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
-    DaemonTarget, Detached, Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState,
-    Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
-    RESTART_DEADLINE,
+    server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus, DaemonTarget, Detached,
+    Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState, Session, SessionId,
+    SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -95,6 +94,7 @@ mod unsent;
 pub(crate) mod views;
 
 use attention::Attention;
+use drafts::{Drafts, Origin};
 use relist::{relist_after, rest_after, Missing};
 #[cfg(test)]
 pub(crate) use relist::{RELIST, REREAD};
@@ -110,7 +110,7 @@ use crate::{
     composer::ComposerState,
     configured::Configured,
     copy_image,
-    draft::{self, Continued, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
+    draft::{Continued, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
     kinetic::Kinetic,
@@ -120,7 +120,6 @@ use crate::{
     },
     missing_hooks::{self, OpenHooksFile},
     motion::{self, Anchor, Pace},
-    no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent, SetupAgents, Stuck},
     project_picker::Pick,
     projects::Projects,
@@ -131,7 +130,7 @@ use crate::{
         OpenPanel, OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
         TerminalShortcut, MIN_PANE_REMS,
     },
-    session_list::{BotSeat, DraftRow, LiveSession},
+    session_list::{BotSeat, LiveSession},
     session_search::{self, OpenHit},
     session_view::{under_live, By, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
@@ -574,29 +573,6 @@ enum Pane {
     Session(Entity<SessionView>),
 }
 
-/// A new session before its first message, with the subscriptions that
-/// answer its requests and keep its sidebar row in step.
-struct OpenDraft {
-    /// Names it across runs.
-    id: DraftId,
-    view: Entity<DraftView>,
-    standing: Standing,
-    _subscriptions: [Subscription; 2],
-}
-
-/// What becomes of a draft off screen.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    /// It hasn't been left yet, and goes once it is, if empty.
-    New,
-    /// The user left it with a message, so the sidebar lists it.
-    Listed,
-    /// The user discarded it, and may still undo that ([`discarded`]). It
-    /// follows its session and its machine's connection meanwhile, so it
-    /// comes back as it was.
-    Discarded,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
     /// Takes part in it, which loads it in the daemon.
@@ -720,8 +696,6 @@ pub(crate) struct RhoApp {
     workspaces: Entity<Workspaces>,
     /// The projects a new session can start in.
     projects: Entity<Projects>,
-    /// Where the last new session started, for the next one.
-    last_project: Option<Place>,
     sidebar: Entity<SidebarView>,
     /// The panel at the right, laid out while [`PanelLayout`].
     panel: Entity<RightPanel>,
@@ -738,10 +712,7 @@ pub(crate) struct RhoApp {
     /// as the user opens sessions by hand.
     sessions: Vec<OpenSession>,
     views: views::Views,
-    /// The draft on screen, if any, those left with a message, the one
-    /// left last at the end, and those whose discard can be undone. An
-    /// empty draft goes once it is left.
-    drafts: Vec<OpenDraft>,
+    drafts: Drafts,
     /// What is typed in the drafts and sessions, kept across runs.
     unsent: unsent::Saving,
     unsaved_files: Entity<UnsavedFiles>,
@@ -875,13 +846,12 @@ impl RhoApp {
             next_epoch: 0,
             workspaces,
             projects,
-            last_project: None,
             sidebar,
             panel,
             row: None,
             sessions: Vec::new(),
             views: views::Views::default(),
-            drafts: Vec::new(),
+            drafts: Drafts::default(),
             unsent: unsent::Saving::default(),
             unsaved_files,
             pane: Pane::Empty,
@@ -1048,13 +1018,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .last_project
-            .as_ref()
-            .is_some_and(|project| project.machine == *machine)
-        {
-            self.last_project = None;
-        }
+        self.drafts.forget_project(machine);
         self.rho_settings
             .update(cx, |settings, cx| settings.forget(machine, cx));
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
@@ -1400,7 +1364,7 @@ impl RhoApp {
         }
         self.refresh_sessions(machine, cx);
         // Drafts asked for a session while this machine connected.
-        for draft in self.drafts_on(machine, cx) {
+        for draft in self.drafts.on(machine, cx) {
             let waits = {
                 let draft = draft.read(cx);
                 draft.awaits(draft.request().1)
@@ -1778,7 +1742,7 @@ impl RhoApp {
         }
         if let Some(open) = self.opened(session) {
             open.view.update(cx, SessionView::detached);
-        } else if let Some(draft) = self.draft_with(session, cx) {
+        } else if let Some(draft) = self.drafts.with_session(session, cx) {
             draft.update(cx, |draft, _| draft.detached());
         } else if let Some(held) = self
             .connection_mut(&session.machine)
@@ -1854,7 +1818,7 @@ impl RhoApp {
                         open.view
                             .update(cx, |view, cx| view.apply(update, window, cx));
                     }
-                } else if let Some(draft) = self.draft_with(&session, cx) {
+                } else if let Some(draft) = self.drafts.with_session(&session, cx) {
                     draft.update(cx, |draft, cx| draft.apply(update, window, cx));
                 } else if let Some(held) = self
                     .connection_mut(machine)
@@ -2773,6 +2737,83 @@ impl RhoApp {
         }
     }
 
+    fn new_session_start(&self, cx: &App) -> Pick {
+        self.drafts.start(
+            &self.pane,
+            &self.launch.dir,
+            &self.projects,
+            &self.workspaces,
+            cx,
+        )
+    }
+
+    /// Where a new session would start in no project
+    /// ([`Self::new_session_start`]), `rho-ui DIR` makes DIR the first
+    /// project instead, for New session to start in.
+    fn first_project(&mut self, cx: &mut App) -> Option<Place> {
+        let LaunchDir::Given(dir) = &self.launch.dir else {
+            return None;
+        };
+        if !matches!(self.new_session_start(cx), Pick::NoProject(_)) {
+            return None;
+        }
+        let root = Place::new(MachineId::local(), dir.clone());
+        self.projects.update(cx, |projects, cx| {
+            if projects.add(root.clone()) {
+                cx.notify();
+            }
+        });
+        Some(root)
+    }
+
+    /// Opens a session or lead, reusing the empty draft on screen when
+    /// possible. Only an explicit `start` moves a reused draft.
+    fn new_draft(
+        &mut self,
+        kind: Kind,
+        runtime: Option<Runtime>,
+        start: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A clone or a folder made since the last New session is a project
+        // now, for a session to start in or a lead to work in.
+        for connection in &self.connections {
+            self.find_projects(&connection.machine, cx);
+        }
+        let fresh = start
+            .clone()
+            .map_or_else(|| self.new_session_start(cx), Pick::Folder);
+        if let Some(view) =
+            drafts::reusable(&self.pane, kind, runtime, &fresh, &self.rho_settings, cx)
+        {
+            if let Some(start) = start {
+                view.update(cx, |draft, cx| draft.move_to_project(start, window, cx));
+            }
+            self.show(Pane::Draft(view), window, cx);
+        } else {
+            self.make_draft(kind, runtime, fresh, window, cx);
+        }
+    }
+
+    /// Shows the draft `id` the sidebar lists.
+    fn open_draft(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.drafts.get(id) {
+            self.show(Pane::Draft(view), window, cx);
+        }
+    }
+
+    fn sync_drafts(&mut self, cx: &mut Context<'_, Self>) {
+        self.note_unsent(cx);
+        let shown = match &self.pane {
+            Pane::Draft(view) => Some(view.entity_id()),
+            Pane::Empty | Pane::Session(_) => None,
+        };
+        let rows = self.drafts.rows(cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_drafts(rows, shown, cx));
+    }
+
     /// The project the sidebar's filter keeps to, on a machine still there.
     fn filtered_project(&self, cx: &App) -> Option<Place> {
         self.sidebar
@@ -2808,13 +2849,6 @@ impl RhoApp {
         if self.onboarding.read(cx).journey(machine).is_none() {
             view.update(cx, |draft, cx| draft.choose_project(window, cx));
         }
-    }
-
-    /// Shows a draft for a new session in the project of the session or
-    /// draft on screen, with no project window: the session title bar's
-    /// project does.
-    fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Session, None, None, window, cx);
     }
 
     fn new_bot(&mut self, _: &crate::NewBot, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2859,7 +2893,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
-        let view = self.register_draft(kind, runtime, start, None, window, cx);
+        let view = self.register_draft(kind, runtime, start, Origin::New, window, cx);
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view.clone()), window, cx);
         view
@@ -2898,7 +2932,7 @@ impl RhoApp {
             })
             .collect();
         let start = Pick::NoProject(machine);
-        let view = self.register_draft(Kind::Lead, Some(runtime), start, None, window, cx);
+        let view = self.register_draft(Kind::Lead, Some(runtime), start, Origin::New, window, cx);
         // Before its session opens, which opens in the mode.
         view.update(cx, |draft, cx| {
             draft.continue_lead(lead, projects, window, cx);
@@ -2912,10 +2946,15 @@ impl RhoApp {
         kind: Kind,
         runtime: Option<Runtime>,
         start: Pick,
-        recovered: Option<Entity<ComposerState>>,
+        origin: Origin,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
+        let (restored, recovered) = match origin {
+            Origin::New => (None, None),
+            Origin::Restored(id) => (Some(id), None),
+            Origin::Recovered(composer) => (None, Some(composer)),
+        };
         let (workspaces, projects, machines) = (&self.workspaces, &self.projects, &self.machines);
         let auths = self.auths.clone();
         let rho_settings = self.rho_settings.clone();
@@ -2982,12 +3021,7 @@ impl RhoApp {
             // A listed draft's row follows its message and project.
             cx.observe(&view, |this, _, cx| this.sync_drafts(cx)),
         ];
-        self.drafts.push(OpenDraft {
-            id: DraftId::generate(),
-            view: view.clone(),
-            standing: Standing::New,
-            _subscriptions: subscriptions,
-        });
+        self.drafts.register(view.clone(), restored, subscriptions);
         if let Some(runtime) = runtime {
             view.update(cx, |draft, cx| draft.pick_runtime(runtime, window, cx));
         }
@@ -3003,7 +3037,14 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
-        let view = self.register_draft(Kind::Session, None, start, Some(composer), window, cx);
+        let view = self.register_draft(
+            Kind::Session,
+            None,
+            start,
+            Origin::Recovered(composer),
+            window,
+            cx,
+        );
         view.update(cx, |draft, cx| {
             draft.fail(
                 "The destination changed. Check the conversation and choose where to send again."
@@ -3011,7 +3052,7 @@ impl RhoApp {
                 cx,
             );
         });
-        self.leave_draft(&view, cx);
+        self.drafts.leave(&view, cx);
         self.sync_drafts(cx);
         // Before its old owner's copy goes.
         self.save_unsent(cx);
@@ -3049,7 +3090,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        for draft in self.drafts_on(machine, cx) {
+        for draft in self.drafts.on(machine, cx) {
             draft.update(cx, DraftView::disconnected);
             self.open_draft_session(&draft, window, cx);
         }
@@ -3063,14 +3104,14 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.drop_discarded(machine, window, cx);
-        let gone = self.drafts_on(machine, cx);
+        let gone = self.drafts.on(machine, cx);
         for draft in &gone {
             if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
                 self.forget_unsent_draft(draft);
             }
         }
-        self.drafts.retain(|open| !gone.contains(&open.view));
+        self.drafts.remove(&gone);
         if matches!(&self.pane, Pane::Draft(view) if gone.contains(view)) {
             self.replace_pane(Pane::Empty, window, cx);
         } else {
@@ -3356,7 +3397,7 @@ impl RhoApp {
         }
         let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
         let followed = attached.is_ok();
-        if let Some(draft) = self.draft_with(id, cx) {
+        if let Some(draft) = self.drafts.with_session(id, cx) {
             draft.update(cx, |draft, cx| draft.attached(attached, window, cx));
         } else if let Some(open) = self.opened(id) {
             let view = open.view.clone();
@@ -3524,13 +3565,7 @@ impl RhoApp {
             self.sync_drafts(cx);
             return;
         };
-        // The project, not a worktree the daemon added in it; a session in
-        // no project leaves the last one.
-        if !draft.read(cx).in_no_project(cx) {
-            self.last_project = Some(draft.read(cx).cwd().clone());
-        }
-        let started = self.drafts.iter().find(|open| open.view == *draft);
-        let started = started.map(|open| (open.id.clone(), draft.read(cx).saved(cx)));
+        let started = self.drafts.started(draft, cx);
         let view = self.open_new_session(daemon, cwd, session, window, cx);
         view.update(cx, |view, cx| {
             if shown {
@@ -3541,7 +3576,7 @@ impl RhoApp {
         if let Some(open) = self.sessions.iter_mut().find(|open| open.view == view) {
             open.draft = started;
         }
-        self.drafts.retain(|open| open.view != *draft);
+        self.drafts.remove(std::slice::from_ref(draft));
         if shown {
             self.replace_pane(Pane::Session(view), window, cx);
         } else {
@@ -3946,7 +3981,7 @@ impl RhoApp {
 
     /// Puts `pane` in the main area, marks its row in the sidebar, and
     /// shows its session in the right panel, leaving the keyboard where it
-    /// is. A draft it replaces is left; see [`Self::leave_draft`].
+    /// is. A draft it replaces is left; see [`Drafts::leave`].
     fn set_pane(&mut self, pane: Pane, cx: &mut Context<'_, Self>) {
         self.restore = restore::Waits::default();
         let session = match &pane {
@@ -3969,7 +4004,7 @@ impl RhoApp {
         self.show_address(cx);
         if let Pane::Draft(left) = left {
             if !matches!(&self.pane, Pane::Draft(view) if *view == left) {
-                self.leave_draft(&left, cx);
+                self.drafts.leave(&left, cx);
             }
         }
         self.sync_drafts(cx);
@@ -4800,7 +4835,7 @@ impl RhoApp {
                 }
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
-                SessionEvent::NewSession => this.new_session_here(window, cx),
+                SessionEvent::NewSession => this.new_draft(Kind::Session, None, None, window, cx),
                 SessionEvent::StartFresh(runtime) => this.start_fresh(view, *runtime, window, cx),
                 SessionEvent::FollowAgain => {
                     let id = view.read(cx).key();
@@ -4875,7 +4910,7 @@ impl RhoApp {
                 window,
                 |this, _, event, window, cx| match event {
                     OnboardingEvent::SetUp(machine) => {
-                        for draft in this.drafts_on(machine, cx) {
+                        for draft in this.drafts.on(machine, cx) {
                             draft.update(cx, DraftView::set_up);
                         }
                     }
@@ -4911,7 +4946,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        for draft in self.drafts_on(machine, cx) {
+        for draft in self.drafts.on(machine, cx) {
             if draft.read(cx).takes_agent(cx) {
                 draft.update(cx, DraftView::set_up);
             }

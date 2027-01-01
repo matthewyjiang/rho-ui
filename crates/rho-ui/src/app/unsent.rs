@@ -10,7 +10,7 @@ use rho_ui_core::{
     DaemonId, SessionListing,
 };
 
-use super::{OpenDraft, OpenSession, RhoApp, Standing};
+use super::{drafts::Origin, OpenSession, RhoApp};
 use crate::typed::restart_loses_text;
 use crate::{
     draft::{DraftView, SavedDraft},
@@ -129,19 +129,18 @@ impl RhoApp {
     pub(super) fn save_unsent(&mut self, cx: &App) {
         self.unsent.timer = None;
         let kept = &mut self.unsent.kept;
-        let live = |open: &&OpenDraft| open.standing != Standing::Discarded;
-        for open in self.drafts.iter().filter(live) {
-            let draft = open.view.read(cx);
+        for (id, view) in self.drafts.kept() {
+            let draft = view.read(cx);
             match draft.unsent(cx) {
                 Some((saved, message)) => {
                     let whose = Whose::Draft {
-                        id: open.id.clone(),
+                        id: id.clone(),
                         machine: draft.cwd().machine.clone(),
                         draft: Box::new(saved),
                     };
                     kept.put(whose, message);
                 }
-                None => kept.remove(&Owner::Draft(open.id.clone())),
+                None => kept.remove(&Owner::Draft(id.clone())),
             }
         }
         for open in &self.sessions {
@@ -179,8 +178,7 @@ impl RhoApp {
         kept.retain(|owner| match owner {
             Owner::Draft(id) => {
                 let started = |open| unsaved(open, cx).is_some_and(|(from, _)| from == id);
-                drafts.iter().filter(live).any(|open| open.id == *id)
-                    || sessions.iter().any(started)
+                drafts.kept().any(|(kept, _)| kept == id) || sessions.iter().any(started)
             }
             Owner::Session(_) => true,
         });
@@ -246,14 +244,10 @@ impl RhoApp {
             message,
         } = kept;
         let start = draft.start(&machine);
-        let view = self.register_draft(draft.kind(), None, start, None, window, cx);
+        let view = self.register_draft(draft.kind(), None, start, Origin::Restored(id), window, cx);
         view.update(cx, |view, cx| {
             view.restore(&machine, draft, message, window, cx);
         });
-        if let Some(open) = self.drafts.last_mut() {
-            open.id = id;
-            open.standing = Standing::Listed;
-        }
     }
 
     /// The first messages `machine`'s daemon hasn't taken, each as the
@@ -304,8 +298,8 @@ impl RhoApp {
 
     /// Forgets the message of `draft`, which moved to another.
     pub(super) fn forget_unsent_draft(&mut self, draft: &Entity<DraftView>) {
-        if let Some(open) = self.drafts.iter().find(|open| open.view == *draft) {
-            self.unsent.kept.remove(&Owner::Draft(open.id.clone()));
+        if let Some(id) = self.drafts.id(draft) {
+            self.unsent.kept.remove(&Owner::Draft(id.clone()));
         }
     }
 
@@ -477,11 +471,7 @@ impl RhoApp {
         let sessions = self.sessions.iter();
         sessions
             .filter_map(|open| open.view.read(cx).holds_restart(cx))
-            .chain(
-                (self.drafts.iter())
-                    .any(|open| open.view.read(cx).sending())
-                    .then_some(Hold::Message),
-            )
+            .chain(self.drafts.sending(cx).then_some(Hold::Message))
             .chain(self.loses_text(cx).then_some(Hold::Text))
             .chain(MachineWork::is_under_way(cx).then_some(Hold::Machine))
             .chain((self.installs.read(cx).any_changing()).then_some(Hold::Rho))

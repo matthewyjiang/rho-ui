@@ -400,11 +400,11 @@ impl RhoApp {
             return;
         }
         let shown = match &self.pane {
-            Pane::Draft(view) => self.drafts.iter().find(|open| open.view == *view),
+            Pane::Draft(view) => self.drafts.id(view),
             Pane::Empty | Pane::Session(_) => None,
         };
         match shown {
-            Some(open) => self.own.set(Key::LastDraft, open.id.as_str()),
+            Some(id) => self.own.set(Key::LastDraft, id.as_str()),
             None => self.own.remove(Key::LastDraft),
         }
     }
@@ -416,9 +416,7 @@ impl RhoApp {
             return false;
         }
         let last = self.own.get(Key::LastDraft);
-        let shown = (self.drafts.iter())
-            .find(|open| last.as_deref() == Some(open.id.as_str()))
-            .map(|open| open.view.entity_id());
+        let shown = last.as_deref().and_then(|id| self.drafts.in_tab(id));
         if let Some(id) = shown {
             // Once the window has the app in it, for the dialogs and notices.
             cx.defer_in(window, move |this, window, cx| {
