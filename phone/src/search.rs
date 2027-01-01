@@ -3,7 +3,9 @@
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, icon, ink, on_primary, quiet};
+use crate::design::{
+    BODY, GROUP, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, on_primary, quiet,
+};
 use crate::live::Live;
 #[derive(Clone, PartialEq)]
 pub enum Filter {
@@ -162,126 +164,137 @@ fn editor(
         let font = format!("{}px system-ui", BODY.0 * font_scale());
         nsh_core::element::text_metrics(&font, "Search").height
     });
-    let stacked = font_scale() > 1.3;
-    let layout = if stacked {
-        view()
-    } else {
-        view().flex_row().items_center()
-    };
-    let search = card().flex_col();
-    let search = if stacked { search } else { search.flex_1() };
-    layout
-        .gap(SIBLING)
-        .child(
-            search
-                .child(when(
-                    move || filter.get().is_some(),
-                    move || {
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .pl(px(14.))
-                            .child(
-                                text(move || {
-                                    SharedString::from(
-                                        filter.get().map(Filter::label).unwrap_or_default(),
-                                    )
-                                })
-                                .flex_1()
-                                .text_size(SMALL)
-                                .line_height(px(20.))
-                                .truncate()
-                                .text_color(ink),
-                            )
-                            .child(clear("Clear filter", move || filter.set(None)))
-                    },
-                ))
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .pl(px(14.0))
-                        .gap(GROUP)
-                        .child(icon(Icon::Search, 20.0, quiet))
-                        .child(
-                            input()
-                                .element_ref(&field)
-                                .test_id("search-input")
-                                .label("Search")
-                                .auto_focus(true)
-                                .auto_capitalize(AutoCapitalize::None)
-                                .return_key_type(ReturnKeyType::Search)
-                                .value(query)
-                                .on_change(move |s: &str| query.set(s.to_owned()))
-                                .placeholder("Search")
-                                .placeholder_color(|| color(quiet()))
-                                .caret_color(|| color(theme().primary))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h(field_height)
-                                .py(move || (field_height() - line.get()).max(px(0.)) * 0.5)
-                                .text_size(BODY)
-                                .text_color(ink),
-                        )
-                        .child(when(
-                            move || query.with(|s| !s.is_empty()),
-                            move || {
-                                clear("Clear search", move || {
-                                    query.set(String::new());
-                                    field.commit_composition();
-                                    field.focus();
-                                })
-                            },
-                        )),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
+    dynamic(move || {
+        let stacked = font_scale() > 1.3;
+        untracked(|| {
+            let layout = if stacked {
+                view()
+            } else {
+                view().flex_row().items_center()
+            };
+            let search = card().flex_col();
+            let search = if stacked { search } else { search.flex_1() };
+            layout
                 .gap(SIBLING)
                 .child(
-                    button()
-                        .accessibility_label("Filter")
-                        .size(HEIGHT)
-                        .rounded(HEIGHT * 0.5)
-                        .bg(chat_fill)
-                        .items_center()
-                        .justify_center()
-                        .active(|s| s.opacity(0.7))
-                        .on_press(move || {
-                            field.blur();
-                            showing.set(true);
-                        })
+                    search
+                        .child(when(
+                            move || filter.get().is_some(),
+                            move || {
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .items_center()
+                                    .pl(px(14.))
+                                    .child(
+                                        text(move || {
+                                            SharedString::from(
+                                                filter.get().map(Filter::label).unwrap_or_default(),
+                                            )
+                                        })
+                                        .flex_1()
+                                        .text_size(SMALL)
+                                        .line_height(px(20.))
+                                        .truncate()
+                                        .text_color(ink),
+                                    )
+                                    .child(clear("Clear filter", move || filter.set(None)))
+                            },
+                        ))
                         .child(
-                            image(asset!("search/list-filter.svg"))
-                                .size(px(20.))
-                                .tint_color(ink),
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .pl(px(14.0))
+                                .gap(GROUP)
+                                .child(icon(Icon::Search, 20.0, quiet))
+                                .child(
+                                    input()
+                                        .element_ref(&field)
+                                        .test_id("search-input")
+                                        .label("Search")
+                                        .auto_focus(true)
+                                        .auto_capitalize(AutoCapitalize::None)
+                                        .return_key_type(ReturnKeyType::Search)
+                                        .value(query)
+                                        .on_change(move |s: &str| query.set(s.to_owned()))
+                                        .placeholder("Search")
+                                        .placeholder_color(|| color(quiet()))
+                                        .caret_color(|| color(theme().primary))
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .h(field_height)
+                                        .py(move || (field_height() - line.get()).max(px(0.)) * 0.5)
+                                        .text_size(BODY)
+                                        .text_color(ink),
+                                )
+                                .child(when(
+                                    move || query.with(|s| !s.is_empty()),
+                                    move || {
+                                        clear("Clear search", move || {
+                                            query.set(String::new());
+                                            field.commit_composition();
+                                            field.focus();
+                                        })
+                                    },
+                                )),
                         ),
                 )
                 .child(
-                    button()
-                        .accessibility_label("Cancel")
-                        .min_h(HEIGHT)
-                        .min_w(px(44.0))
-                        .justify_center()
-                        .active(|s| s.opacity(0.7))
-                        .on_press(move || {
-                            query.set(String::new());
-                            field.blur();
-                            searching.set(false);
-                        })
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(SIBLING)
                         .child(
-                            text("Cancel")
-                                .line_height(px(22.))
-                                .text_size(BODY)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ink),
+                            card().child(
+                                button()
+                                    .accessibility_label("Filter")
+                                    .w(field_height)
+                                    .h(field_height)
+                                    .items_center()
+                                    .justify_center()
+                                    .active(|s| s.opacity(0.7))
+                                    .on_press(move || {
+                                        field.blur();
+                                        showing.set(true);
+                                    })
+                                    .child(
+                                        image(asset!("search/list-filter.svg"))
+                                            .size(px(20.))
+                                            .flex_shrink_0()
+                                            .tint_color(ink),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            card().child(
+                                button()
+                                    .accessibility_label("Cancel")
+                                    .min_h(field_height)
+                                    .min_w(px(44.0))
+                                    .px(GROUP)
+                                    .items_center()
+                                    .justify_center()
+                                    .active(|s| s.opacity(0.7))
+                                    .on_press(move || {
+                                        query.set(String::new());
+                                        field.blur();
+                                        searching.set(false);
+                                    })
+                                    .child(
+                                        text("Cancel")
+                                            .line_height(px(22.))
+                                            .text_size(BODY)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ink)
+                                            .number_of_lines(1),
+                                    ),
+                            ),
                         ),
-                ),
-        )
+                )
+        })
+    })
 }
 
 fn choices(filter: Signal<Option<Filter>>, showing: Signal<bool>) -> impl IntoElement {
@@ -321,21 +334,31 @@ fn choices(filter: Signal<Option<Filter>>, showing: Signal<bool>) -> impl IntoEl
                     button()
                         .accessibility_label(name.clone())
                         .selected(selected.clone())
-                        .min_h(px(48.0))
+                        .min_h(|| px(48.0).max(BODY * font_scale() + GROUP))
+                        .py(PART)
                         .flex_row()
                         .items_center()
+                        .gap(SIBLING)
                         .active(|s| s.opacity(0.7))
                         .on_press(move || {
                             filter.set(Some(choice.clone()));
                             showing.set(false);
                         })
-                        .child(text(name).flex_1().text_size(BODY).text_color(ink))
+                        .child(
+                            text(name)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(BODY)
+                                .text_color(ink),
+                        )
                         .child(when(selected, || {
-                            text("✓").text_size(BODY).text_color(|| theme().primary)
+                            icon(Icon::Check, 20.0, || theme().primary)
                         })),
                 );
             }
         }
-        scroll().max_h(|| window().height * 0.6).child(rows)
+        scroll()
+            .max_h(|| window().height * 0.6)
+            .child(rows.pb(GROUP))
     })
 }

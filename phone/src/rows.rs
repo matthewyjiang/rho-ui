@@ -863,11 +863,29 @@ pub fn connections(live: Live) -> impl IntoElement {
                                 .with(|ids| ids.contains(&machine.saved.id)) =>
                         {
                             return Some(
-                                text(format!("Can't read bots on {name}."))
+                                view()
+                                    .flex_row()
+                                    .items_center()
                                     .px_4()
-                                    .text_color(crate::design::ink)
-                                    .text_size(BODY)
-                                    .line_height(px(22.))
+                                    .py(SIBLING)
+                                    .gap(scale(SIBLING))
+                                    .bg(WARNING.opacity(0.09))
+                                    .border_b_1()
+                                    .border_color(WARNING.opacity(0.22))
+                                    .child(
+                                        image(asset!("rows/info.svg"))
+                                            .size(scale(px(16.)))
+                                            .flex_shrink_0()
+                                            .tint_color(WARNING),
+                                    )
+                                    .child(
+                                        text(format!("Can't read bots on {name}."))
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_color(crate::design::ink)
+                                            .text_size(SMALL)
+                                            .line_height(px(20.)),
+                                    )
                                     .into_element(),
                             );
                         }

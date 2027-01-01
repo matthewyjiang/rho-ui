@@ -36,7 +36,7 @@ mod settings;
 mod terminal;
 mod transcript;
 
-use design::{BODY, Icon, SIBLING, SMALL, icon, ink, quiet};
+use design::{BODY, GROUP, Icon, SIBLING, SMALL, XSMALL, icon, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
@@ -596,16 +596,27 @@ fn conversation(
             open,
             page_notices(open).child(when(move || writable.get(), move || composer::extras(open))),
         ))
-        .child(when(
-            move || writable.get(),
-            move || {
-                view()
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        open.message_box.set(bounds.size.height);
-                    })
-                    .child(composer::composer(open, list, owner))
-            },
-        ))
+        .child(
+            when(
+                move || writable.get(),
+                move || {
+                    view()
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            open.message_box.set(bounds.size.height);
+                        })
+                        .child(composer::composer(open, list, owner))
+                },
+            )
+            .otherwise(|| {
+                view().h(move || {
+                    if keyboard_height() > px(0.) {
+                        px(0.)
+                    } else {
+                        safe_area().bottom
+                    }
+                })
+            }),
+        )
 }
 
 fn page_notices(open: session::Open) -> View {
@@ -614,19 +625,53 @@ fn page_notices(open: session::Open) -> View {
         .child(when(
             move || queued().is_some(),
             move || {
-                text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
-                    .px_4()
-                    .text_size(SMALL)
-                    .text_color(quiet)
-                    .truncate()
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(SIBLING)
+                    .mx_4()
+                    .mt(SIBLING)
+                    .px(GROUP)
+                    .py(SIBLING)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().secondary)
+                    .child(
+                        text("Queued")
+                            .text_size(XSMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(quiet)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(SMALL)
+                            .text_color(ink)
+                            .truncate(),
+                    )
             },
         ))
         .child(when(
             move || !open.error.get().is_empty(),
             move || {
-                text(move || open.error.get())
-                    .text_color(|| theme().destructive)
+                view()
+                    .test_id("session-error")
+                    .flex_row()
+                    .items_center()
+                    .gap(SIBLING)
                     .px_4()
+                    .py(SIBLING)
+                    .child(icon(Icon::Failed, 16., || theme().destructive))
+                    .child(
+                        text(move || open.error.get())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(SMALL)
+                            .text_color(|| theme().destructive),
+                    )
             },
         ))
 }
@@ -1052,6 +1097,73 @@ mod tests {
         app.press("id:send")?;
         app.wait_for("label:Stop")?;
         assert_eq!(desk.prompts("atlas"), 1);
+        Ok(())
+    }
+
+    /// A channel has no composer, so the last message must sit above the home
+    /// indicator instead of under it.
+    #[test]
+    fn a_read_only_channel_clears_the_bottom_safe_area() -> Result<(), String> {
+        let desk = FakeMachine::two_bots();
+        desk.save_session("garden", "Garden");
+        desk.post("garden", "The gate is open.");
+        let mut app = phone(&desk, None);
+        app.set_viewport(size(px(393.), px(852.)))?;
+        app.set_environment("safe-area", |e| {
+            e.safe_area.top = px(59.);
+            e.safe_area.bottom = px(34.);
+        })?;
+        app.wait_for("label:Pine")?;
+        app.press("label:Search")?;
+        app.type_text("id:search-input", "garden")?;
+        app.wait_for("label:/[Gg]arden/")?;
+        app.press("label:/[Gg]arden/")?;
+        app.wait_for("id:chat-details")?;
+        app.wait_for("text:The gate is open.")?;
+        assert!(!app.screen().matches("id:composer")?);
+        let transcript = app.screen().layout("id:transcript")?.unwrap().bounds;
+        assert!(
+            transcript.bottom() <= px(852. - 34.),
+            "read-only transcript intrudes into bottom safe area: {transcript:?}"
+        );
+        Ok(())
+    }
+
+    /// Search, Filter and Cancel stay on screen when Dynamic Type is large.
+    #[test]
+    fn search_controls_fit_the_viewport_at_standard_and_large_type() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = phone(&desk, None);
+        app.set_viewport(size(px(393.), px(852.)))?;
+        app.wait_for("label:Search")?;
+        app.press("label:Search")?;
+        app.wait_for("id:search-input")?;
+        let cancel = app.screen().layout("label:Cancel")?.unwrap().bounds;
+        let filter = app.screen().layout("label:Filter")?.unwrap().bounds;
+        assert!(cancel.right() <= px(393.), "Cancel overflows: {cancel:?}");
+        assert!(
+            filter.right() <= cancel.left(),
+            "Filter overlaps Cancel: {filter:?} {cancel:?}"
+        );
+
+        app.set_environment("xxl", |e| e.font_scale = 2.5)?;
+        app.wait_for("id:search-input")?;
+        let input = app.screen().layout("id:search-input")?.unwrap().bounds;
+        let filter = app.screen().layout("label:Filter")?.unwrap().bounds;
+        let cancel = app.screen().layout("label:Cancel")?.unwrap().bounds;
+        assert!(
+            filter.top() >= input.bottom(),
+            "Filter ({filter:?}) should stack below Search ({input:?}) at XXL"
+        );
+        assert!(
+            cancel.right() <= px(393.),
+            "Cancel overflows viewport at XXL: {cancel:?}"
+        );
+        assert!(
+            filter.size.height > px(48.),
+            "Filter should grow with Dynamic Type: {filter:?}"
+        );
         Ok(())
     }
 
