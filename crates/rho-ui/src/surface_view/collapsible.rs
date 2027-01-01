@@ -362,7 +362,7 @@ impl SurfacePanel {
     ) -> AnyElement {
         let panel = canvas.panel;
         match action {
-            Node::Button(button) => self.render_button(button, panel, Fit::Share, cx),
+            Node::Button(button) => self.render_button(button, canvas, Fit::Share, cx),
             Node::Modal(modal) => self.render_modal(modal, panel, Fit::Share, cx),
             Node::CheckBox(checkbox) => {
                 let title = &self.sections[&details.target].title.text;

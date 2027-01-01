@@ -191,7 +191,7 @@ impl SurfacePanel {
                 let block = Block::measure(iter::once(section), canvas.window, cx);
                 self.render_section(section, &block, canvas, cx)
             }
-            Node::Button(button) => self.render_button(button, panel, Fit::Label, cx),
+            Node::Button(button) => self.render_button(button, canvas, Fit::Label, cx),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
             Node::Choices(choices) => self.render_choices(choices, panel, cx),
@@ -212,10 +212,17 @@ impl SurfacePanel {
                     .into_any_element()
             }
         };
-        if canvas.in_dialog {
-            child
-        } else {
-            self.changes.part(node, child, cx)
+        match node {
+            Node::Text(t) if !canvas.in_dialog => self.changes.track(
+                (
+                    &t.target,
+                    t.text.clone(),
+                    super::changes::Kind::Text(t.style),
+                ),
+                child,
+                cx,
+            ),
+            _ => child,
         }
     }
 
@@ -477,7 +484,7 @@ impl SurfacePanel {
     pub(super) fn render_button(
         &self,
         button: &SurfaceButton,
-        panel: &Handle,
+        canvas: &Canvas<'_>,
         fit: Fit,
         cx: &App,
     ) -> AnyElement {
@@ -528,28 +535,23 @@ impl SurfacePanel {
         } else {
             Carries::Nothing
         };
-        let panel = panel.clone();
+        let panel = canvas.panel.clone();
         let disabled = pressed.is_none() || self.stale.is_some() || status.is_some();
+        let tint = disabled.then(|| {
+            if sent {
+                cx.theme().foreground
+            } else {
+                cx.theme().muted_foreground
+            }
+        });
         let kit = kit
             .when(!button.label.text.is_empty(), |kit| {
-                // Kit dims disabled primary fills to 15% (ButtonVariant::disabled).
-                let fill = match button.variant {
-                    ButtonVariant::Primary if disabled => cx.theme().button_primary.opacity(0.15),
-                    ButtonVariant::Primary => cx.theme().button_primary,
-                    _ => cx.theme().transparent,
-                };
-                let ink = self.changes.button_ink(button.target.clone(), fill, status);
+                let ink = self.changes.button_ink(button.target.clone());
                 kit.child(button_label(&button.label, fit, status, cx).on_prepaint(ink))
             })
             .loading(busy && has_icon)
             .disabled(disabled)
-            .when(disabled, |button| {
-                button.text_color(if sent {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                })
-            })
+            .when_some(tint, gpui_kit::Styled::text_color)
             .when_some(pressed, |kit, (target, action)| {
                 let (original, press) = (Rc::clone(control), Rc::clone(press));
                 kit.on_click(move |event, _, cx| {
@@ -564,8 +566,14 @@ impl SurfacePanel {
                     emit(&panel, event, cx);
                 })
             });
-        self.pointer
+        let child = self
+            .pointer
             .guard(kit, press, Does::Sends)
-            .into_any_element()
+            .into_any_element();
+        if fit == Fit::Share || canvas.in_dialog {
+            child
+        } else {
+            self.changes.button(button, status, tint, child, cx)
+        }
     }
 }
