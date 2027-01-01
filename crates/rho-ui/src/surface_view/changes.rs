@@ -14,8 +14,8 @@ use gpui_kit::{
 };
 use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text};
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
@@ -25,7 +25,6 @@ pub(super) struct Changes {
     parts: Rc<RefCell<HashMap<Target, Part>>>,
     before: Option<Before>,
     progress: Option<Progress>,
-    shown: RefCell<HashSet<Target>>,
 }
 struct Before {
     at: Arrival,
@@ -33,6 +32,7 @@ struct Before {
     parts: HashMap<Target, Part>,
 }
 struct Part {
+    retained: Cell<bool>,
     bounds: Rect,
     label: String,
     button: Option<ButtonVariant>,
@@ -42,6 +42,7 @@ impl SurfacePanel {
     pub(super) fn changing(&self) -> bool {
         self.changes.before.is_some()
     }
+
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
         self.changes.before = at.map(|at| Before {
             at,
@@ -56,16 +57,10 @@ impl SurfacePanel {
             .any(|c| c.status.get() == Some(Status::Sent))
     }
 
+    /// Only collapse a complete row of mutually exclusive answers, never
+    /// a form whose fields still need their original controls.
     pub(super) fn receipt(&self, stack: &Stack, cx: &App) -> Option<AnyElement> {
-        if stack.axis != Axis::Horizontal
-            || !self.has_receipt()
-            || self.tree.as_ref()?.root.descendants().any(|node| {
-                matches!(
-                    node,
-                    Node::Field(_) | Node::CheckBox(_) | Node::Slider(_) | Node::Choices(_)
-                )
-            })
-        {
+        if stack.axis != Axis::Horizontal {
             return None;
         }
         let mut sent = None;
@@ -82,15 +77,28 @@ impl SurfacePanel {
             }
         }
         let button = sent?;
+        if self.tree.as_ref()?.root.descendants().any(|node| {
+            matches!(
+                node,
+                Node::Field(_) | Node::CheckBox(_) | Node::Slider(_) | Node::Choices(_)
+            )
+        }) {
+            return None;
+        }
+        let previous = self
+            .changes
+            .previous(&button.target)
+            .filter(|(_, part)| part.button.is_some());
+        let shown = previous.map_or(1., |(p, _)| p.opacity());
         let line = h_flex()
             .id(self.id(super::Part::Control(&button.target)))
             .test_support()
             .aria_label(button.accessible_name.clone())
             .gap(space::PART)
             .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(IconName::Check).small())
+            .child(Icon::new(IconName::Check).small().opacity(shown))
             .child(button.label.text.clone());
-        let line = if let Some((p, old)) = self.changes.previous(&button.target) {
+        let line = if let Some((p, old)) = previous {
             let shrinking = div()
                 .absolute()
                 .top_0()
@@ -98,8 +106,13 @@ impl SurfacePanel {
                 .w(p.position(old.bounds.size.width, cx.theme().font_size))
                 .h(p.position(old.bounds.size.height, cx.theme().font_size))
                 .rounded(cx.theme().radius)
-                .bg(cx.theme().primary)
-                .opacity(1. - p.opacity());
+                .when(button.variant == ButtonVariant::Primary, |d| {
+                    d.bg(cx.theme().primary)
+                })
+                .when(button.variant == ButtonVariant::Default, |d| {
+                    d.border_1().border_color(cx.theme().border)
+                })
+                .opacity(1. - shown);
             div()
                 .relative()
                 .child(shrinking)
@@ -124,11 +137,12 @@ impl Changes {
             self.before = None;
         }
         self.parts.borrow_mut().clear();
-        self.shown.borrow_mut().clear();
     }
+
     pub(super) fn resizing(&self) -> bool {
         self.before.as_ref().is_some_and(|old| old.bounds.is_some())
     }
+
     pub(super) fn button(&self, button: &Button, child: AnyElement) -> AnyElement {
         self.part(
             &button.target,
@@ -137,6 +151,7 @@ impl Changes {
             child,
         )
     }
+
     pub(super) fn text(&self, text: &Text, child: AnyElement, cx: &App) -> AnyElement {
         let child = if let Some((p, old)) = self
             .previous(&text.target)
@@ -166,9 +181,11 @@ impl Changes {
         };
         self.part(&text.target, text.text.clone(), None, child)
     }
+
     fn previous(&self, target: &Target) -> Option<(Progress, &Part)> {
         Some((self.progress?, self.before.as_ref()?.parts.get(target)?))
     }
+
     fn part(
         &self,
         target: &Target,
@@ -176,9 +193,6 @@ impl Changes {
         button: Option<ButtonVariant>,
         child: AnyElement,
     ) -> AnyElement {
-        if self.before.is_some() {
-            self.shown.borrow_mut().insert(target.clone());
-        }
         let parts = Rc::clone(&self.parts);
         let key = target.clone();
         let child = div()
@@ -189,6 +203,7 @@ impl Changes {
                 parts.borrow_mut().insert(
                     key,
                     Part {
+                        retained: Cell::new(false),
                         bounds,
                         label,
                         button,
@@ -196,10 +211,14 @@ impl Changes {
                 );
             });
         match self.previous(target) {
-            Some((p, old)) => p.moving(child.into_any_element(), old.bounds.origin),
+            Some((p, old)) => {
+                old.retained.set(true);
+                p.moving(child.into_any_element(), old.bounds.origin)
+            }
             None => child.into_any_element(),
         }
     }
+
     pub(super) fn present(
         &self,
         panel: ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>,
@@ -228,9 +247,9 @@ impl Changes {
         .inset_0();
         let ghosts = before
             .parts
-            .iter()
-            .filter(|(target, _)| !self.shown.borrow().contains(*target))
-            .map(|(_, old)| {
+            .values()
+            .filter(|old| !old.retained.take())
+            .map(|old| {
                 let line = h_flex()
                     .absolute()
                     .left(old.bounds.left() - from.left())
