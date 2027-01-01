@@ -68,6 +68,21 @@ fn wait_for_readings(ui: &mut Harness) {
     ui.wait_until("new readings", |w, _, _| is_usable(w, "limits-refresh"));
 }
 
+fn check_toolbar(ui: &mut Harness) {
+    ui.shot("all");
+    shots(ui, "providers");
+    scale_window(ui, 100, (390., 844.));
+    shots(ui, "providers-phone");
+    scale_window(ui, 100, (1200., 800.));
+    let heading = ui.bounds_of("limits-provider-0");
+    for id in ["limits-filter", "limits-refresh"] {
+        assert!(
+            ui.bounds_of(id).bottom() < heading.top(),
+            "{id} belongs above all providers"
+        );
+    }
+}
+
 /// Collapsed meters must not collapse the underlying refreshes. A slow
 /// reply can split a match but never change the filter or authorize a sibling.
 #[test]
@@ -97,7 +112,7 @@ fn compare_and_refresh_selection() {
     });
     assert_eq!(ui.label("limits-workstation-0-0"), None);
     wait_for_readings(&mut ui);
-    ui.shot("all");
+    check_toolbar(&mut ui);
     ui.click("limits-local-0-match");
     ui.wait_until("both sources", |w, _, _| {
         is_visible(w, "source-limits-workstation-0")
