@@ -293,7 +293,7 @@ pub(crate) struct SessionSettings {
     runtimes_task: Option<Task<()>>,
     /// Whether the panel opened during that request, whose answer may say
     /// what was so before: they are listed again once it lands.
-    list_again: bool,
+    picker_queued: bool,
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
@@ -383,9 +383,18 @@ pub(crate) enum Fetched {
     Failed(DaemonError),
 }
 
+enum ListFor {
+    Background,
+    PickerOpen,
+}
+
 impl Fetched {
-    async fn read(daemon: &Daemon) -> Self {
-        match daemon.list_runtimes().await {
+    async fn read(daemon: &Daemon, reason: ListFor) -> Self {
+        let listed = match reason {
+            ListFor::Background => daemon.list_runtimes().await,
+            ListFor::PickerOpen => daemon.discover_runtimes().await,
+        };
+        match listed {
             Ok(Some(runtimes)) => Self::Listed(runtimes, daemon.list_models().await.ok()),
             Ok(None) => Self::Unsupported,
             Err(error) => Self::Failed(error),
@@ -439,7 +448,7 @@ impl SessionSettings {
             runtimes: RuntimeList::Listing,
             listed_names: Rc::from([]),
             runtimes_task: None,
-            list_again: false,
+            picker_queued: false,
             installs,
             _installs: changed,
             started_install: InstallFocus::new(cx),
@@ -467,7 +476,7 @@ impl SessionSettings {
             level_cut: Cut::default(),
         };
         settings.sync(options, window, cx);
-        settings.list_runtimes(window, cx);
+        settings.list_runtimes(ListFor::Background, window, cx);
         settings
     }
 
@@ -476,16 +485,16 @@ impl SessionSettings {
     /// picker keeps the session's own models alone; a first list that
     /// fails does too until the panel opens again, and a later one keeps
     /// the runtimes listed before.
-    fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn list_runtimes(&mut self, reason: ListFor, window: &mut Window, cx: &mut Context<'_, Self>) {
         let daemon = self.daemon.clone();
-        self.list_again = false;
+        self.picker_queued = false;
         self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let fetched = Fetched::read(&daemon).await;
+            let fetched = Fetched::read(&daemon, reason).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.runtimes_task = None;
                 this.show_runtimes(fetched, window, cx);
-                if this.list_again {
-                    this.list_runtimes(window, cx);
+                if this.picker_queued {
+                    this.list_runtimes(ListFor::PickerOpen, window, cx);
                 } else {
                     this.ask_models(window, cx);
                 }
@@ -636,7 +645,7 @@ impl SessionSettings {
         let task = cx.spawn_in(window, async move |this, cx| {
             // A refresh refused leaves them unlisted, as a failed probe does.
             let _ = daemon.refresh_models().await;
-            let fetched = Fetched::read(&daemon).await;
+            let fetched = Fetched::read(&daemon, ListFor::Background).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asked_models = ModelAsk::Asked;
                 this.show_runtimes(fetched, window, cx);
@@ -1351,6 +1360,7 @@ impl SessionSettings {
         }
         self.daemon = daemon;
         self.runtimes_task = None;
+        self.picker_queued = false;
         // Antigravity's models are asked for once per connection.
         self.asked_models = ModelAsk::Unasked;
         if self.runtimes == RuntimeList::Unsupported {
@@ -1360,7 +1370,7 @@ impl SessionSettings {
         self.show_catalog(window, cx);
         // An open panel hears what is so now; a closed one asks as it opens.
         if self.open.is_some() {
-            self.list_runtimes(window, cx);
+            self.list_runtimes(ListFor::Background, window, cx);
         }
     }
 
@@ -1562,7 +1572,7 @@ impl SessionSettings {
             let done = ModelRefresh::finish(daemon.refresh_models()).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 set_refresh(&list, refresh(done), cx);
-                this.list_runtimes(window, cx);
+                this.list_runtimes(ListFor::Background, window, cx);
             });
         })
         .detach();
@@ -1728,9 +1738,9 @@ impl SessionSettings {
         }
         self.open = Some(place);
         if self.runtimes_task.is_some() {
-            self.list_again = true;
+            self.picker_queued = true;
         } else if self.runtimes != RuntimeList::Unsupported {
-            self.list_runtimes(window, cx);
+            self.list_runtimes(ListFor::PickerOpen, window, cx);
         }
         if let (Scope::Lead, Some(config)) = (self.scope, &self.config) {
             (config.settings).update(cx, |settings, cx| settings.read_leads(&config.machine, cx));
@@ -2385,7 +2395,8 @@ fn new_model_picker(
 }
 
 /// Lists `catalog` in place of the picker's, if it differs, searched again
-/// for what was typed, with the keyboard on the choice in effect. A search
+/// for what was typed. Keep the highlighted model across runtime updates;
+/// otherwise return the keyboard to the choice in effect. A search
 /// that leaves that choice out keeps its own first match. A row that
 /// installs keeps the keyboard while it shows, and never leaves it on the
 /// model that takes its place; from its buttons, the search takes it.
@@ -2399,6 +2410,9 @@ fn set_catalog(
     let before = shown.delegate().install_row();
     let selected = before.is_some() && shown.selected_index() == before;
     let on_button = shown.delegate().install_focused(window, cx);
+    let model = shown
+        .selected_index()
+        .and_then(|ix| shown.delegate().model_to_keep(ix, &catalog));
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
@@ -2431,7 +2445,11 @@ fn set_catalog(
         }
     }
     let delegate = list.read(cx).delegate();
-    if delegate.query.is_empty() || delegate.checked_row().is_some() {
+    if let Some(row) = model.as_ref().and_then(|pick| delegate.row_for(pick)) {
+        list.update(cx, |list, cx| {
+            list.set_selected_index(Some(row), window, cx)
+        });
+    } else if delegate.query.is_empty() || delegate.checked_row().is_some() {
         select_checked(list, window, cx);
     }
 }

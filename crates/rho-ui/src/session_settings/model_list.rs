@@ -1605,6 +1605,30 @@ impl ModelList {
         }
     }
 
+    /// A late runtime list may move the model under the keyboard. Keep the
+    /// pick, not the row number, unless the choice in effect changed too.
+    pub(super) fn model_to_keep(&self, ix: IndexPath, next: &Catalog) -> Option<Pick> {
+        if self.catalog.current != next.current
+            || self.catalog.queued != next.queued
+            || self.catalog.own_runtime != next.own_runtime
+            || self.catalog.runtimes == next.runtimes
+            || self.catalog.target != next.target
+            || !matches!(self.row(ix), Some(Row::Model { .. }))
+        {
+            return None;
+        }
+        self.pick_at(ix)
+    }
+
+    pub(super) fn row_for(&self, pick: &Pick) -> Option<IndexPath> {
+        self.shown.iter().enumerate().find_map(|(section, rows)| {
+            let row = rows.iter().position(
+                |row| matches!(row, Row::Model { pick: Some(candidate), .. } if candidate == pick),
+            )?;
+            Some(IndexPath::default().section(section).row(row))
+        })
+    }
+
     /// Where the row in effect is among the rows shown, which the list
     /// checks.
     pub(super) fn checked_row(&self) -> Option<IndexPath> {

@@ -6,6 +6,8 @@ A session can run on Claude Code, Antigravity, Devin or Kiro instead of Rho's ow
 
 ## Starting with an agent
 
+If you installed an agent while Rho was running, reopen the model picker. For missing programs, Rho checks the machine's current `PATH` (the login shell's on Linux and macOS).
+
 First-run setup can continue with an agent already there. Rho UI remembers it on this device, and new sessions there start on it while its Rho has no model. Leads do on Claude Code alone.
 
 Until an agent signs in, its turns fail. Sign in to Claude Code or Antigravity under **Settings → Runtimes** on the chosen machine. Signing Claude Code out in Settings also signs it out outside Rho, while keeping your sessions. **Installed** doesn't mean you're signed in. Checking Antigravity can renew its login, so opening Settings doesn't check it. Or use a terminal on that machine:

@@ -30,7 +30,7 @@ use gpui_kit::{
 use rho_ui_core::{Connection, Daemon, DaemonError, Runtime};
 
 use super::model_list::{lane, runtime_id, ModelList};
-use super::{Availability, Fetched};
+use super::{Availability, Fetched, ListFor};
 use crate::design::{space, TOOL};
 use crate::previews;
 
@@ -166,7 +166,7 @@ impl RuntimeInstalls {
         });
         cx.spawn(async move |this, cx| {
             let ended = match daemon.install_runtime(runtime).await {
-                Ok(()) => match Fetched::read(&daemon).await {
+                Ok(()) => match Fetched::read(&daemon, ListFor::Background).await {
                     // Trying again lists them again: the install is there.
                     Fetched::Failed(error) => Err(error),
                     listed => Ok(listed),
