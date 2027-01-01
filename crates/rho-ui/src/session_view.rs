@@ -45,8 +45,8 @@
 //! its key once the session is followed again, so it runs once.
 //!
 //! The session's running background work is listed above the box, with a
-//! button to stop each piece; what ended is behind a button in the title
-//! bar. What ended before the session attached comes from the daemon, which
+//! button to stop each piece; what ended is in the right
+//! panel. What ended before the session attached comes from the daemon, which
 //! keeps each session's ended work ([`Session::ended_background`]).
 
 mod back;

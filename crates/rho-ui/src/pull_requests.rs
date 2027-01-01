@@ -627,7 +627,7 @@ pub(crate) struct PullRequests {
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
     /// The sets each machine's last connection left, until the next one's
-    /// first list: what the title bar and the sidebar say meanwhile, so a
+    /// first list: what the sidebar and child cards say meanwhile, so a
     /// link that drops for a moment takes no mark away.
     left: HashMap<MachineId, HashMap<SessionId, SessionPullRequests>>,
     connections: u64,

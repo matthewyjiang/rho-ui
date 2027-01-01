@@ -37,7 +37,8 @@ const WIDE: f32 = 1600.;
 /// the window pushed them out ([`crate::window_fit`]).
 const NARROWEST: u16 = 720;
 
-/// A lead on a remote machine, in two long-named projects, with the right panel open: at each width, the title bar's parts keep
+/// A lead on a remote machine, in two long-named projects, with the right
+/// panel open: at each width, the title bar's parts keep
 /// apart, inside the bar, and the bar keeps out of the panel. The project
 /// names give way harder than the title. At the narrowest, only the ⋯
 /// menu stays; widened again, the bar is whole.
@@ -248,7 +249,7 @@ fn assert_parts_apart(window: &Window, width: &str, step: Step) {
             "{width}: {tab} {tab_bounds:?} runs out of the panel {panel:?}"
         );
     }
-    let shown = |part: &&str| step != Step::Bare || **part == "session-menu";
+    let shown = |part: &&str| step != Step::Bare || *part == "session-menu";
     let (parts, gone): (Vec<&str>, Vec<&str>) = PARTS.into_iter().partition(shown);
     for part in gone {
         assert!(!is_visible(window, part), "{width}: {part} shows");

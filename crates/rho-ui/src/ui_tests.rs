@@ -9973,6 +9973,16 @@ fn a_subagents_session_opens_nested_under_its_parent() {
         );
     });
     ui.fake().unlist_subagent("sub-1");
+    advance_until(
+        &mut ui,
+        Duration::from_secs(1),
+        "the run in Background work",
+        |ui| {
+            agents_tab::header_menu(ui)
+                .iter()
+                .any(|label| label == "Background work")
+        },
+    );
     open_from_menu(&mut ui, "Background work");
     ui.wait_until("the ended run", |window, _, _| {
         is_visible(window, "panel-ended-0")
