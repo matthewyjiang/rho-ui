@@ -353,10 +353,10 @@ impl Draft {
                                 .on_press(move || choose(id.clone(), folders.project.clone())),
                         );
                 }
-                // Beside Browse, with its icon.
-                header = header.child(controls::sheet_title_beside("Project", || {
-                    controls::sheet_action_width("Browse") + px(18.) + SIBLING
-                }));
+                let lead = self.lead.get();
+                // Very large words leave no room for Browse beside Done.
+                let beside = rows.len() == 1 && !(lead && font_scale() > 1.3);
+                let mut browse_beside = None;
                 let map = offers.get();
                 let selected = self.destination.get();
                 let mut projects = Vec::new();
@@ -387,8 +387,8 @@ impl Draft {
                             .on_press(move || browse(id.clone()))
                             .child(icon(Icon::Folder, 18., quiet))
                             .child(controls::row_title(action));
-                        if rows.len() == 1 {
-                            header = header.child(button);
+                        if beside {
+                            browse_beside = Some(button);
                         } else {
                             list = list.child(button);
                         }
@@ -407,9 +407,18 @@ impl Draft {
                         ));
                     }
                 }
-                if self.lead.get() {
-                    header = header.child(controls::sheet_done(move || showing.set(false)));
-                }
+                let browses = browse_beside.is_some();
+                let taken = move || {
+                    let browse =
+                        browses.then(|| controls::sheet_action_width("Browse") + px(18.) + SIBLING);
+                    let done = lead.then(|| controls::sheet_action_width("Done"));
+                    let gap = if browses && lead { GROUP } else { px(0.) };
+                    browse.unwrap_or_default() + gap + done.unwrap_or_default()
+                };
+                header = header
+                    .child(controls::sheet_title_beside("Project", taken))
+                    .children(browse_beside)
+                    .children(lead.then(|| controls::sheet_done(move || showing.set(false))));
                 body = body.child(header);
                 if projects.len() > 4 {
                     body = body.child(controls::search_field(
