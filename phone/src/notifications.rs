@@ -241,7 +241,7 @@ mod tests {
         app.press("label:Settings")?;
         app.wait_for("id:theme")?;
         app.press("id:theme")?;
-        app.wait_for("id:appearance-System")?;
+        app.wait_for("label:System")?;
         app.press("label:request")?;
         app.wait_for("id:composer")?;
         app.press("label:wrong pairing")?;

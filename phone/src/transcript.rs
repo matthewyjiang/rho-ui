@@ -1204,12 +1204,11 @@ fn fact(fact: &ToolFact) -> Option<AnyElement> {
 }
 
 fn code_fill() -> AdaptiveColor {
-    let page = color(theme().background);
     let fill = theme().secondary;
-    if page.contrast_ratio(page.blend(color(fill))) < 1.08 {
-        design::chat_fill()
-    } else {
+    if design::shows_on(color(theme().background), color(fill)) {
         fill
+    } else {
+        design::chat_fill()
     }
 }
 

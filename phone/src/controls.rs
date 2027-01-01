@@ -8,6 +8,75 @@ use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet};
 /// The side margin of a page.
 pub(crate) const MARGIN: Points = px(16.);
 
+/// The width between a page's side margins.
+pub(crate) fn page_width() -> Points {
+    window().width - safe_area().left - safe_area().right - MARGIN * 2.
+}
+
+/// Keeps what is in `element` between a page's side margins.
+pub(crate) fn sides<E: Styled>(element: E) -> E {
+    element
+        .pl(|| safe_area().left + MARGIN)
+        .pr(|| safe_area().right + MARGIN)
+}
+
+/// What scrolls under a page's header, down to the screen's bottom edge.
+pub(crate) fn page_scroll(content: View) -> Scroll {
+    scroll()
+        .flex_1()
+        .fading_edge_length(|| nsh_core::FadingEdge {
+            start: GROUP,
+            end: px(0.),
+        })
+        .child(content.pb(|| safe_area().bottom + GROUP))
+}
+
+/// A line of a page, its content between the side margins. As a button, all
+/// of it is the target.
+pub(crate) fn row<E: Styled>(element: E) -> E {
+    sides(element)
+        .flex_row()
+        .items_center()
+        .min_h(px(48.))
+        .py(px(9.))
+}
+
+/// What a row is about.
+pub(crate) fn row_title(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .text_size(BODY)
+        .line_height(px(22.))
+        .text_color(ink)
+}
+
+/// A row's second line, or what stands at its end.
+pub(crate) fn row_detail(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .text_size(SMALL)
+        .line_height(px(20.))
+        .text_color(quiet)
+}
+
+/// A row's leading icon, in the column that icons share.
+pub(crate) fn row_icon(mark: impl IntoElement) -> View {
+    view()
+        .w(px(22.))
+        .mr(px(14.))
+        .flex_shrink_0()
+        .items_center()
+        .child(mark)
+}
+
+/// The end of a row that opens something. Its tip, not its empty square, ends
+/// at the margin.
+pub(crate) fn row_chevron() -> View {
+    view()
+        .ml(px(6.))
+        .mr(px(-5.))
+        .flex_shrink_0()
+        .child(icon(Icon::Folded, 16., quiet))
+}
+
 /// A text field's outline and fill, around its input.
 pub(crate) fn field_frame(
     fill: fn() -> AdaptiveColor,
@@ -61,7 +130,7 @@ pub(crate) fn field_input(input: Input) -> Input {
 }
 
 /// The words over a group of rows.
-pub(crate) fn section_heading(label: &'static str) -> Text {
+pub(crate) fn section_heading(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .text_size(SMALL)
         .line_height(px(20.))

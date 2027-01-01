@@ -7,11 +7,16 @@ const DEVICE: &str = "Android phone";
 const DEVICE: &str = "iPhone";
 
 use crate::{
-    design::{self, BODY, Icon, SMALL, icon, ink, quiet},
+    controls::{
+        field_frame, field_height, field_input, page_scroll, row, row_chevron, row_detail,
+        row_icon, row_title, section_heading, sides,
+    },
+    design::{self, BODY, GROUP, Icon, PART, SIBLING, icon, ink, quiet},
     live::{Live, LiveMachine},
     machines,
+    rows::WARNING,
 };
-use nsh_base::{button, nav_page, theme};
+use nsh_base::{ButtonElement, button, nav_page, theme};
 use nsh_core::{
     platform::{Lifecycle, Os},
     prelude::*,
@@ -22,27 +27,29 @@ use scan::Scan;
 pub(crate) fn unreadable(retry: impl Fn() + 'static) -> impl IntoElement {
     view()
         .flex_1()
-        .bg(design::chrome)
+        .bg(|| theme().background)
         .items_center()
         .justify_center()
         .gap_2()
-        .child(
-            text("Can't read saved machines.")
-                .text_color(ink)
-                .text_size(BODY),
-        )
-        .child(
-            button()
-                .accessibility_label("Try again")
-                .min_h(px(48.))
-                .justify_center()
-                .on_press(retry)
-                .child(
-                    text("Try again")
-                        .text_size(BODY)
-                        .text_color(|| theme().primary),
-                ),
-        )
+        .child(centered("Can't read saved machines."))
+        .child(quiet_button("Try again", retry))
+}
+
+fn centered(line: &'static str) -> Text {
+    row_title(line).text_center()
+}
+
+/// A button without a fill.
+fn quiet_button(label: &'static str, press: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .accessibility_label(label)
+        .min_h(px(48.))
+        .min_w(px(44.))
+        .items_center()
+        .justify_center()
+        .active(|s| s.opacity(0.65))
+        .on_press(press)
+        .child(row_title(label).font_weight(FontWeight::MEDIUM))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -113,77 +120,67 @@ impl Pair {
     }
 
     pub fn settings(self, live: Live, themes: impl Fn() + Copy + 'static) -> impl IntoElement {
-        scroll()
-            .flex_1()
-            .child(view().px_4().pt_4().child(crate::palette::row(themes)))
-            .child(dynamic(move || {
-                let machines = live.machines().get();
-                view()
-                    .px_4()
-                    .pb_4()
-                    .pt_2()
-                    .gap_2()
-                    .child(
-                        text(format!("Machines · {}", machines.len()))
-                            .text_color(quiet)
-                            .text_size(SMALL),
-                    )
-                    .children(machines.into_iter().map(move |m| self.row(m)))
-                    .child(
-                        button()
-                            .accessibility_label("Pair a machine")
-                            .flex_row()
-                            .items_center()
-                            .min_h(px(52.))
-                            .gap_3()
-                            .on_press(move || self.show(None))
-                            .child(
-                                image(asset!("icons/plus.svg"))
-                                    .size(px(22.))
-                                    .tint_color(|| theme().primary),
-                            )
-                            .child(
-                                text("Pair a machine")
-                                    .flex_1()
-                                    .text_size(BODY)
-                                    .text_color(|| theme().primary),
-                            ),
-                    )
-            }))
+        page_scroll(
+            view()
+                .pt(GROUP)
+                .child(crate::palette::row(themes))
+                .child(dynamic(move || {
+                    let machines = live.machines().get();
+                    let heading = section_heading(format!("Machines · {}", machines.len()));
+                    view()
+                        .child(sides(view()).pt(px(24.)).pb(PART).child(heading))
+                        .children(machines.into_iter().map(move |m| self.machine_row(m)))
+                        .child(
+                            row(button())
+                                .accessibility_label("Pair a machine")
+                                .min_h(px(52.))
+                                .active(|s| s.opacity(0.65))
+                                .on_press(move || self.show(None))
+                                .child(row_icon(
+                                    view()
+                                        .size(px(24.))
+                                        .flex_shrink_0()
+                                        .rounded(px(12.))
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(|| theme().primary)
+                                        .child(icon(Icon::Plus, 16., design::on_primary)),
+                                ))
+                                .child(
+                                    row_title("Pair a machine")
+                                        .flex_1()
+                                        .font_weight(FontWeight::MEDIUM),
+                                ),
+                        )
+                })),
+        )
     }
 
-    fn row(self, machine: LiveMachine) -> impl IntoElement {
-        let (label, glyph, color) = connection(&machine.state);
+    fn machine_row(self, machine: LiveMachine) -> impl IntoElement {
+        let state = connection(&machine.state);
         let saved = machine.saved;
-        let row = view()
-            .flex_row()
-            .items_center()
+        row(button())
+            .accessibility_label(format!("{}, {}", saved.label, state.label))
             .min_h(px(60.))
-            .gap_3()
-            .child(
-                image(asset!("rows/laptop.svg"))
-                    .size(px(22.))
-                    .tint_color(quiet),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .gap_1()
-                    .child(text(saved.label.clone()).text_color(ink).text_size(BODY))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(image(glyph).size(SMALL).tint_color(color))
-                            .child(text(label).text_size(SMALL).text_color(color)),
-                    ),
-            )
-            .child(icon(Icon::Folded, 18., quiet));
-        button()
-            .accessibility_label(format!("{}, {label}", saved.label))
+            .active(|s| s.opacity(0.65))
             .on_press(move || self.machine.show(saved.id.clone()))
-            .child(row)
+            .child(row_icon(icon(Icon::Laptop, 22., quiet)))
+            .child(
+                view().flex_1().child(row_title(saved.label)).child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(
+                            image(state.glyph)
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .tint_color(state.color),
+                        )
+                        .child(row_detail(state.label).text_color(move || state.word)),
+                ),
+            )
+            .child(row_chevron())
     }
 
     pub fn page(self, live: Live, done: impl Fn() + Copy + 'static) -> impl IntoElement {
@@ -203,21 +200,28 @@ impl Pair {
                     view()
                         .flex_1()
                         .bg(|| theme().background)
-                        .pb(|| keyboard_height().max(safe_area().bottom))
-                        .child(crate::header("Pair a machine".into(), back, None))
-                        .child(dynamic(move || {
-                            let step = self.step.get();
-                            if step == Step::Manual {
-                                return manual(move |code| self.submit(live, done, code))
-                                    .into_element();
-                            }
-                            panel(step, false, move || self.start(live, done))
-                                .child(when(
-                                    move || !matches!(step, Step::Pairing | Step::Scanning),
-                                    move || enter(move || self.step.set(Step::Manual)),
-                                ))
-                                .into_element()
-                        })),
+                        .pb(keyboard_height)
+                        .child(
+                            view()
+                                .style_when(move || cramped(self.step.get()), |s| s.hidden())
+                                .child(crate::header("Pair a machine".into(), back, None)),
+                        )
+                        .child(steps(
+                            self.step,
+                            dynamic(move || {
+                                let step = self.step.get();
+                                if step == Step::Manual {
+                                    return manual(move |code| self.submit(live, done, code))
+                                        .into_element();
+                                }
+                                panel(step, false, move || self.start(live, done))
+                                    .children(
+                                        (!matches!(step, Step::Pairing | Step::Scanning))
+                                            .then(|| enter(move || self.step.set(Step::Manual))),
+                                    )
+                                    .into_element()
+                            }),
+                        )),
                 )
             },
         )
@@ -280,76 +284,126 @@ impl Pair {
     }
 }
 
-fn connection(state: &ConnectionState) -> (&'static str, ImageAsset, AdaptiveColor) {
+struct Connection {
+    label: &'static str,
+    glyph: ImageAsset,
+    /// Of the glyph.
+    color: AdaptiveColor,
+    /// Of the label.
+    word: AdaptiveColor,
+}
+
+fn connection(state: &ConnectionState) -> Connection {
     use ConnectionState::*;
-    match state {
+    let (label, glyph, color, word) = match state {
         Connected => (
             "Connected",
             asset!("rows/circle-check.svg"),
             design::added(),
+            quiet(),
         ),
-        Connecting => ("Connecting", asset!("rows/circle-dashed.svg"), quiet()),
-        Stalled | Reconnecting => ("Reconnecting", asset!("rows/circle-dashed.svg"), quiet()),
-        Suspended => ("Offline", asset!("rows/circle-dashed.svg"), quiet()),
+        Connecting | Stalled | Reconnecting | Suspended => (
+            match state {
+                Connecting => "Connecting",
+                Suspended => "Offline",
+                _ => "Reconnecting",
+            },
+            asset!("rows/circle-dashed.svg"),
+            quiet(),
+            quiet(),
+        ),
         Failed {
             failure: ConnectionFailure::Refused(BridgeRefusal::NoToken | BridgeRefusal::Token),
-        } => (
-            "Pair again",
-            asset!("rows/info.svg"),
-            AdaptiveColor::rgb(0xa35a00, 0xffbd68),
+        } => ("Pair again", asset!("rows/info.svg"), WARNING, WARNING),
+        Failed { .. } => (
+            "Failed",
+            asset!("icons/circle-x.svg"),
+            design::removed(),
+            design::removed(),
         ),
-        Failed { .. } => ("Failed", asset!("icons/circle-x.svg"), design::removed()),
+    };
+    Connection {
+        label,
+        glyph,
+        color,
+        word,
     }
 }
 
+/// Whether the keyboard leaves no room for the code under the header: on its
+/// side, with large text.
+fn cramped(step: Step) -> bool {
+    let left = window().height
+        - keyboard_height()
+        - safe_area().top
+        - crate::composer::header_height()
+        - px(32.);
+    step == Step::Manual && keyboard_height() > px(0.) && left < field_height()
+}
+
+/// A step fills the page, and scrolls where it is higher than that.
+fn steps(step: Signal<Step>, body: impl IntoElement) -> impl IntoElement {
+    let viewport = signal(px(0.));
+    let page = element_ref();
+    effect(move || {
+        step.get();
+        page.scroll_to_offset(px(0.), false);
+    });
+    scroll()
+        .element_ref(&page)
+        .flex_1()
+        .keyboard_taps(KeyboardTaps::Handled)
+        .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
+        .child(
+            view()
+                .min_h(move || viewport.get())
+                .pb(|| {
+                    if keyboard_height() > px(0.) {
+                        px(0.)
+                    } else {
+                        safe_area().bottom
+                    }
+                })
+                .child(body),
+        )
+}
+
 fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::element::View {
-    let body = view().flex_1().p_4();
+    let body = sides(view()).flex_1().py_4();
     let center = view().flex_1().items_center().justify_center().gap_4();
-    let (center, line) = match step {
-        Step::Denied => {
-            return body.child(
-                center
-                    .child(text("Camera access is off").text_size(BODY).text_color(ink))
-                    .child(
-                        button()
-                            .accessibility_label("Open Settings")
-                            .min_h(px(48.))
-                            .justify_center()
-                            .on_press(|| {
-                                drop(open_app_settings());
-                            })
-                            .child(
-                                text("Open Settings")
-                                    .text_size(BODY)
-                                    .text_color(|| theme().primary),
-                            ),
-                    ),
-            );
-        }
-        Step::Manual | Step::Scanning => return center,
-        Step::Pairing => (
-            center.child(
-                image(asset!("rows/circle-dashed.svg"))
-                    .size(px(34.))
-                    .tint_color(quiet),
+    let (center, line) =
+        match step {
+            Step::Denied => {
+                return body.child(center.child(centered("Camera access is off")).child(
+                    quiet_button("Open Settings", || {
+                        drop(open_app_settings());
+                    }),
+                ));
+            }
+            Step::Manual | Step::Scanning => return center,
+            Step::Pairing => (
+                center.child(
+                    image(asset!("rows/circle-dashed.svg"))
+                        .size(px(34.))
+                        .tint_color(quiet),
+                ),
+                "Pairing…",
             ),
-            "Pairing…",
-        ),
-        Step::Failed(line) => (center.child(icon(Icon::Failed, 38., design::removed)), line),
-        Step::Ready => (
-            center.child(
-                image(asset!("rows/laptop.svg"))
-                    .size(px(44.))
-                    .tint_color(|| theme().primary),
+            Step::Failed(line) => (center.child(icon(Icon::Failed, 38., design::removed)), line),
+            Step::Ready => (
+                center.child(
+                    image(asset!("rows/laptop.svg"))
+                        .size(px(44.))
+                        .tint_color(|| theme().primary),
+                ),
+                if empty {
+                    "No machines yet"
+                } else {
+                    "On desktop: Machines → Pair device"
+                },
             ),
-            if empty {
-                "No machines yet"
-            } else {
-                "On desktop: Machines → Pair device"
-            },
-        ),
-    };
-    let body = body.child(center.child(text(line).text_size(BODY).text_color(ink)));
+        };
+    let body = body.child(center.child(centered(line)));
     if step == Step::Pairing {
         return body;
     }
@@ -373,60 +427,24 @@ fn panel(step: Step, empty: bool, press: impl Fn() + 'static) -> nsh_core::eleme
             ),
         )
     };
-    body.child(
-        button()
-            .accessibility_label(title)
-            .min_h(px(54.))
-            .rounded(px(18.))
-            .bg(|| theme().primary)
-            .flex_row()
-            .gap_2()
-            .items_center()
-            .justify_center()
-            .active(|s| s.opacity(0.65))
-            .on_press(press)
-            .child(
-                image(glyph)
-                    .size(px(20.))
-                    .tint_color(|| theme().primary_foreground),
-            )
-            .child(
-                text(title)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(BODY)
-                    .text_color(|| theme().primary_foreground),
-            ),
-    )
+    body.child(design::main_button(title.into(), Some(glyph)).on_press(press))
 }
 
 fn enter(press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .accessibility_label("Enter code")
-        .mt_2()
-        .min_h(px(54.))
-        .rounded(px(18.))
-        .bg(design::chrome)
-        .flex_row()
-        .gap_2()
-        .items_center()
-        .justify_center()
-        .active(|s| s.opacity(0.65))
-        .on_press(press)
-        .child(
-            image(asset!("icons/clip.svg"))
-                .size(px(20.))
-                .tint_color(ink),
-        )
-        .child(
-            text("Enter code")
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(BODY)
-                .text_color(ink),
-        )
+    design::wide_button(
+        "Enter code".into(),
+        Some(asset!("icons/clip.svg").into()),
+        design::chat_fill,
+        ink,
+    )
+    .mt(SIBLING)
+    .on_press(press)
 }
 
 fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
+    const CODE: &str = "Pairing code";
     let code = signal(String::new());
+    let focused = signal(false);
     let editor = element_ref();
     request_animation_frame(move |_| editor.focus());
     let send = move |value: &str| {
@@ -434,81 +452,53 @@ fn manual(submit: impl Fn(String) + Copy + 'static) -> impl IntoElement {
             submit(value.to_owned());
         }
     };
-    view()
-        .p_4()
+    let empty = move || code.with(|code| code.trim().is_empty());
+    sides(view())
+        .py_4()
         .gap_4()
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .bg(design::chrome)
-                .rounded(design::GROUP)
-                .px(design::GROUP)
+            field_frame(design::chat_fill, move || focused.get(), || false)
+                // Paste goes under a code it leaves no room for.
+                .flex_wrap()
+                .justify_end()
                 .child(
-                    nsh_base::input()
+                    field_input(nsh_base::input())
                         .element_ref(&editor)
                         .test_id("pair-code")
                         // Android already reads the placeholder as the field name.
-                        .when(os() != Os::Android, |field| field.label("Pairing code"))
-                        .placeholder("Pairing code")
-                        .placeholder_color(|| color(quiet()))
+                        .when(os() != Os::Android, |field| field.label(CODE))
+                        .placeholder(CODE)
+                        .min_w(|| {
+                            let font = format!("{}px system-ui", BODY.0 * font_scale());
+                            nsh_core::element::text_metrics(&font, CODE).width + px(30.)
+                        })
                         .masked(true)
                         .auto_capitalize(AutoCapitalize::None)
-                        .text_size(BODY)
-                        .text_color(ink)
-                        .h(px(54.))
-                        .flex_1()
                         .value(move || code.get())
                         .on_change(move |v: &str| code.set(v.into()))
+                        .on_focus(move || focused.set(true))
+                        .on_blur(move || focused.set(false))
                         .on_submit(send),
                 )
                 .child(
-                    button()
-                        .accessibility_label("Paste")
-                        .min_h(px(48.))
-                        .min_w(px(48.))
-                        .justify_center()
-                        .items_center()
-                        .on_press(move || {
-                            let before = code.get();
-                            spawn(async move {
-                                let pasted = clipboard_text().await;
-                                if !pasted.trim().is_empty() && code.get() == before {
-                                    code.set(pasted);
-                                }
-                            });
-                        })
-                        .child(
-                            text("Paste")
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(BODY)
-                                .text_color(|| theme().primary),
-                        ),
+                    quiet_button("Paste", move || {
+                        let before = code.get();
+                        spawn(async move {
+                            let pasted = clipboard_text().await;
+                            if !pasted.trim().is_empty() && code.get() == before {
+                                code.set(pasted);
+                            }
+                        });
+                    })
+                    .min_h(px(44.))
+                    .px(GROUP),
                 ),
         )
         .child(
-            button()
-                .accessibility_label("Pair")
-                .min_h(px(54.))
-                .rounded(px(18.))
-                .bg(design::chrome)
-                .items_center()
-                .justify_center()
-                .active(|s| s.opacity(0.65))
-                .disabled(move || code.get().trim().is_empty())
-                .on_press(move || send(&code.get()))
-                .child(
-                    text("Pair")
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(BODY)
-                        .text_color(move || {
-                            if code.with(|s| s.trim().is_empty()) {
-                                quiet()
-                            } else {
-                                ink()
-                            }
-                        }),
-                ),
+            design::main_button("Pair".into(), None)
+                .disabled(empty)
+                .opacity(move || if empty() { 0.5 } else { 1_f32 })
+                .on_press(move || send(&code.get())),
         )
 }
 

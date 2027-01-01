@@ -54,7 +54,7 @@ impl Page {
                             return view();
                         };
                         if self.revoking.with(|ids| ids.contains(&m.saved.id)) {
-                            return pending();
+                            return sides(view()).child(pending());
                         }
                         let mut rows = view();
                         #[cfg(target_os = "ios")]
@@ -67,32 +67,21 @@ impl Page {
                         match m.state {
                             ConnectionState::Connected => {
                                 rows = rows.child(
-                                    button()
+                                    row(button())
                                         .accessibility_label("Paired devices")
-                                        .min_h(px(60.))
-                                        .flex_row()
-                                        .items_center()
+                                        .active(|s| s.opacity(0.65))
                                         .on_press(move || {
                                             self.problem.set(None);
                                             self.listing.set(true)
                                         })
-                                        .child(
-                                            text("Paired devices")
-                                                .flex_1()
-                                                .text_size(BODY)
-                                                .text_color(ink),
-                                        )
-                                        .child(view().mr(px(-5.)).child(icon(
-                                            Icon::Folded,
-                                            16.,
-                                            quiet,
-                                        ))),
+                                        .child(row_title("Paired devices").flex_1())
+                                        .child(row_chevron()),
                                 );
-                                rows = rows.child(crate::bot_editor::section(
+                                rows = rows.child(sides(view()).child(crate::bot_editor::section(
                                     live,
                                     m.saved.id.clone(),
                                     m.saved.label.clone(),
-                                ))
+                                )))
                             }
                             ConnectionState::Failed {
                                 failure:
@@ -101,33 +90,39 @@ impl Page {
                                     ),
                             } => {
                                 let address = m.saved.address.clone();
-                                rows = rows.child(action("Pair again", ink, move || {
-                                    pair.show(Some(address.clone()))
-                                }))
+                                rows = rows.child(action(
+                                    row_title("Pair again").font_weight(FontWeight::MEDIUM),
+                                    "Pair again",
+                                    move || pair.show(Some(address.clone())),
+                                ))
+                            }
+                            ConnectionState::Failed { .. } => {
+                                rows = rows.child(
+                                    row(button())
+                                        .accessibility_label("Paired devices, Failed, reconnect")
+                                        .active(|s| s.opacity(0.65))
+                                        .on_press(move || live.retry())
+                                        .child(unavailable(connection(&m.state).label).flex_1())
+                                        .child(
+                                            image(asset!("rows/rotate-cw.svg"))
+                                                .size(px(18.))
+                                                .ml(SIBLING)
+                                                .flex_shrink_0()
+                                                .tint_color(quiet),
+                                        ),
+                                );
                             }
                             state => {
-                                let (label, _, _) = connection(&state);
                                 rows = rows.child(
-                                    view()
-                                        .flex_row()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .py_4()
-                                        .child(
-                                            text("Paired devices")
-                                                .text_size(BODY)
-                                                .text_color(quiet),
-                                        )
-                                        .child(text(label).text_size(SMALL).text_color(quiet)),
+                                    row(view())
+                                        .child(unavailable(connection(&state).label).flex_1()),
                                 );
                             }
                         }
                         let saved = m.saved;
-                        rows.child(view().pt_4().child(action(
+                        rows.child(view().pt(px(24.)).child(action(
+                            row_title("Remove machine…").text_color(design::removed),
                             "Remove machine…",
-                            design::removed,
                             move || self.confirm(live, saved.clone(), None, removed),
                         )))
                         .children(problem.map(message))
@@ -184,17 +179,19 @@ impl Page {
                             return view();
                         };
                         if self.revoking.with(|ids| ids.contains(&m.saved.id)) {
-                            return pending();
+                            return sides(view()).child(pending());
                         }
                         let mut rows = view().children(self.problem.get().map(message));
                         if m.state != ConnectionState::Connected {
                             return rows.child(message("Not connected."));
                         }
                         match list.get() {
-                            None => rows.child(text("Loading…").text_size(SMALL).text_color(quiet)),
+                            None => rows.child(sides(row_detail("Loading…"))),
                             Some(Err(())) => rows
                                 .child(message("Can’t read paired devices."))
-                                .child(action("Retry", ink, move || refresh.update(|v| *v = !*v))),
+                                .child(action(row_title("Retry"), "Retry", move || {
+                                    refresh.update(|v| *v = !*v)
+                                })),
                             Some(Ok(list)) => {
                                 if !list.revokes_on_the_bridge {
                                     rows = rows.child(message(&format!(
@@ -203,9 +200,9 @@ impl Page {
                                     )));
                                 }
                                 if list.devices.is_empty() {
-                                    return rows.child(
-                                        text("No paired devices").text_size(BODY).text_color(quiet),
-                                    );
+                                    return rows.child(sides(
+                                        row_title("No paired devices").text_color(quiet),
+                                    ));
                                 }
                                 rows.children(list.devices.into_iter().map(move |device| {
                                     let saved = m.saved.clone();
@@ -314,31 +311,38 @@ fn page(
     nav_page().header_visible(false).on_dismiss(back).child(
         view()
             .flex_1()
-            .bg(design::chrome)
-            .pb(move || safe_area().bottom)
+            .bg(|| theme().background)
             .child(crate::header(title, back, None))
-            .child(scroll().flex_1().child(view().p_4().child(body))),
+            .child(page_scroll(view().pt(GROUP).child(body))),
     )
 }
-fn action(
-    label: &'static str,
-    color: fn() -> AdaptiveColor,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .min_h(px(48.))
-        .justify_center()
-        .accessibility_label(label)
-        .on_press(press)
-        .child(text(label).text_color(color).text_size(BODY))
+/// What a machine shows instead of its devices while it isn't connected.
+fn unavailable(state: &'static str) -> View {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x(SIBLING)
+        .child(
+            row_title("Paired devices")
+                .flex_shrink_1()
+                .text_color(quiet),
+        )
+        .child(row_detail(state))
 }
-fn pending() -> View {
-    view().child(text("Revoking…").text_size(BODY).text_color(quiet))
+fn action(words: Text, label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
+    row(button())
+        .accessibility_label(label)
+        .active(|s| s.opacity(0.65))
+        .on_press(press)
+        .child(words.flex_1())
+}
+fn pending() -> Text {
+    row_title("Revoking…").text_color(quiet)
 }
 fn message(s: &str) -> impl IntoElement + use<> {
-    text(s.to_owned())
-        .text_size(SMALL)
-        .text_color(design::removed)
+    sides(row_detail(s.to_owned())).text_color(design::removed)
 }
 fn device_row(
     d: PairedDevice,
@@ -359,27 +363,26 @@ fn device_row(
             "Offline".to_owned()
         }
     };
-    let mut row = view().min_h(px(76.)).py_2().gap_2();
-    let mut info = view().gap_1();
+    let mut row = row(view()).min_h(px(60.)).gap(SIBLING);
+    let mut info = view();
     if font_scale() <= 1.3 {
-        row = row.flex_row().items_center();
         info = info.flex_1();
+    } else {
+        row = row.flex_col().items_stretch();
     }
     row.child(
-        info.child(text(name.clone()).text_size(BODY).text_color(ink))
-            .child(text(status).text_size(SMALL).text_color(if d.connected {
-                design::added
-            } else {
-                quiet
-            })),
+        info.child(row_title(name.clone()))
+            .child(row_detail(status).text_color(if d.connected { design::added } else { quiet })),
     )
     .child(
         button()
-            .min_h(px(48.))
+            .min_h(px(44.))
+            .min_w(px(44.))
             .justify_center()
+            .active(|s| s.opacity(0.65))
             .accessibility_label(format!("Revoke {name}"))
             .on_press(move || revoke(d.clone()))
-            .child(text("Revoke…").text_size(BODY).text_color(quiet)),
+            .child(row_title("Revoke…")),
     )
 }
 

@@ -401,8 +401,6 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                                     body.child(conversation(title.get(), open.get(), owner, back))
                                 }
                                 Page::Settings => body
-                                    .bg(design::chrome)
-                                    .pb(move || safe_area().bottom)
                                     .child(header("Settings".into(), back, None))
                                     .child(pair.settings(live, move || themes.set(true))),
                             }
@@ -464,8 +462,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                 nav_page().header_visible(false).on_dismiss(leave).child(
                     view()
                         .flex_1()
-                        .bg(design::chrome)
-                        .pb(move || safe_area().bottom)
+                        .bg(|| theme().background)
                         .child(header("Theme".into(), leave, None))
                         .child(palette::page()),
                 )
@@ -653,46 +650,48 @@ fn header(
     session: Option<session::Open>,
 ) -> impl IntoElement {
     let chat = session.is_some();
+    let row = session
+        .map_or_else(view, |open| open.menu.fade(view()))
+        .flex_row()
+        .items_center()
+        .bg(|| theme().background)
+        .pl(|| safe_area().left)
+        .pr(|| safe_area().right + px(10.));
     let row = if let Some(open) = session {
-        open.menu
-            .fade(view())
-            .flex_row()
-            .items_center()
-            .bg(|| theme().background)
-            .pl(|| safe_area().left)
-            .pr(|| safe_area().right + px(10.))
-            .min_h(move || {
-                if composer::compact(open) {
-                    px(44.)
-                } else {
-                    composer::header_height()
-                }
-            })
-            .style_when(move || composer::hide_header(open), |s| s.hidden())
+        row.min_h(move || {
+            if composer::compact(open) {
+                px(44.)
+            } else {
+                composer::header_height()
+            }
+        })
+        .style_when(move || composer::hide_header(open), |s| s.hidden())
     } else {
-        header_row()
+        row.flex_shrink_0()
+            .pt(|| safe_area().top)
+            .min_h(|| safe_area().top + composer::header_height())
     };
     row.child(
         button()
             .accessibility_label("Back")
-            .size(px(if chat { 44. } else { 48. }))
-            .when(chat, |b| b.mr(px(4.)))
+            .size(px(44.))
+            .mr(px(4.))
             .items_center()
             .justify_center()
             .active(|s| s.opacity(0.65))
             .on_press(back)
-            .child(icon(Icon::Back, if chat { 22. } else { 23. }, ink)),
+            .child(icon(Icon::Back, 22., ink)),
     )
-    .child(if session.is_some() {
+    .child(if chat {
         bot_chat::heading(session, title).into_element()
     } else {
         text(title)
             .flex_1()
-            .py(SIBLING)
             .text_size(BODY)
+            .line_height(px(20.))
             .text_color(ink)
             .font_weight(FontWeight::SEMIBOLD)
-            .number_of_lines(2)
+            .number_of_lines(1)
             .into_element()
     })
     .children(session.map(terminal_button))

@@ -137,60 +137,59 @@ pub(crate) fn row(
     machine: &crate::live::LiveMachine,
     problem: nsh_core::prelude::Signal<Option<&'static str>>,
 ) -> Option<nsh_core::prelude::View> {
-    use crate::design::{BODY, Icon, SMALL, icon, ink, quiet};
+    use crate::{
+        controls::{row, row_chevron, row_detail, row_title},
+        design::{SIBLING, ink},
+    };
     use nsh_base::{button, switch, theme};
     use nsh_core::prelude::*;
     let registration = live.registration;
     let client = live.client.get();
     let saved = machine.saved.clone();
     let pairing = client.machine_pairing(&saved.id)?;
-    let label = || text("Notifications").text_color(ink).text_size(BODY);
+    let label = || row_title("Notifications");
     if !saved.push_on
         && machine.state == rho_mobile_core::ConnectionState::Connected
         && !client.sends_push(&saved.id)
     {
         return Some(
-            view()
-                .flex_row()
+            row(view())
                 .flex_wrap()
-                .items_center()
-                .min_h(px(60.))
                 .justify_between()
-                .gap_2()
+                .gap_x(SIBLING)
                 .child(label())
-                .child(text("Unavailable").text_size(SMALL).text_color(quiet)),
+                .child(row_detail("Unavailable")),
         );
     }
     if registration.permission.get() == Permission::Denied {
         return Some(
             view().child(
-                button()
+                row(button())
+                    .active(|s| s.opacity(0.65))
                     .on_press(apple::settings)
-                    .flex_row()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .min_h(px(60.))
-                    .child(label())
                     .child(
                         view()
+                            .flex_1()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
+                            .justify_between()
+                            .gap_x(SIBLING)
+                            .child(label())
                             .child(
-                                text("Off in iOS Settings")
-                                    .text_color(|| theme().primary)
-                                    .text_size(SMALL),
-                            )
-                            .child(icon(Icon::Folded, 18., quiet)),
-                    ),
+                                row_detail("Off in iOS Settings")
+                                    .flex_shrink_1()
+                                    .text_color(ink),
+                            ),
+                    )
+                    .child(row_chevron()),
             ),
         );
     }
     let checked = saved.push_on;
     Some(
         view().child(
-            switch()
+            row(switch())
                 .checked(checked)
                 .disabled(registration.asking.get())
                 .on_change(move |next: &bool| {
@@ -198,9 +197,7 @@ pub(crate) fn row(
                 })
                 .flex_row_reverse()
                 .justify_between()
-                .min_h(px(60.))
-                .items_center()
-                .gap_2()
+                .gap(SIBLING)
                 .track_style(|s| {
                     s.w(px(44.))
                         .p(px(2.))
