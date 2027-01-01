@@ -2128,7 +2128,10 @@ fn check_small_question(ui: &mut Harness) {
     low_page::scroll_at(ui, "input-card-body", -body.size.height);
     let moved = reason.top() - ui.bounds_of("question-reason-text").top();
     assert!(moved > px(0.));
-    assert_eq!(moved, first.top() - ui.bounds_of("question-lang-rust").top());
+    assert_eq!(
+        moved,
+        first.top() - ui.bounds_of("question-lang-rust").top()
+    );
 
     // A field being edited stays visible when the reason rejoins the page.
     scale_window(ui, 100, (1200., 844.));
@@ -2140,7 +2143,10 @@ fn check_small_question(ui: &mut Harness) {
     scale_window(ui, 100, (320., 568.));
     let field = ui.bounds_of("question-lang-other");
     let body = ui.bounds_of("input-card-body");
-    assert!(field.top() >= body.top() && field.bottom() <= body.bottom(), "{field:?} outside {body:?}");
+    assert!(
+        field.top() >= body.top() && field.bottom() <= body.bottom(),
+        "{field:?} outside {body:?}"
+    );
 }
 
 /// The transcript scrolls where the question was. Reopening it returns

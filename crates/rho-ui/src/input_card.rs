@@ -253,8 +253,9 @@ pub(crate) struct InputCard {
     control: control::ControlParts,
     /// The card's middle, which scrolls between its header and its answers.
     middle: InView<Control>,
-    /// The middle's height in the last frame.
-    middle_height: Pixels,
+    /// The last frame's viewport height and whether the explanation scrolled
+    /// separately. Either can change the position of the focused answer.
+    middle_layout: (Pixels, bool),
     /// Whether the end of the middle has shown: what the bot asks isn't
     /// allowed by someone who saw only how it begins.
     read_whole: bool,
@@ -316,7 +317,7 @@ impl InputCard {
             machine,
             control: control::ControlParts::default(),
             middle: InView::default(),
-            middle_height: Pixels::ZERO,
+            middle_layout: (Pixels::ZERO, false),
             read_whole: false,
             asker: None,
             focus_handle: cx.focus_handle(),
@@ -519,7 +520,7 @@ impl InputCard {
     fn take_shape(&mut self, shape: Shape) {
         // The answers move into the middle, which can stay as high as it was.
         if matches!(shape, Shape::Alone) && !matches!(self.shape, Shape::Alone) {
-            self.middle_height = Pixels::ZERO;
+            self.middle_layout = (Pixels::ZERO, false);
         }
         self.shape = shape;
     }
@@ -739,8 +740,13 @@ impl InputCard {
     /// Keeps the control with the keyboard in view as the middle loses
     /// height, as when a phone's own keyboard rises over the page, or as the
     /// card opens alone.
-    fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
-        let before = std::mem::replace(&mut self.middle_height, height);
+    fn middle_resized(
+        &mut self,
+        layout: (Pixels, bool),
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let before = std::mem::replace(&mut self.middle_layout, layout);
         let answers_scroll = self.answers_scroll(window);
         let last = match &self.body {
             Body::Questions { last_answer, .. } => last_answer.clone(),
@@ -756,7 +762,7 @@ impl InputCard {
             Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
         let shown = last.is_some_and(|(control, focus)| {
-            (answers_scroll || height < before)
+            (answers_scroll || layout.0 < before.0 || layout.1 != before.1)
                 && focus.is_focused(window)
                 && self.middle.reveal(&control)
         });
@@ -1176,13 +1182,7 @@ impl InputCard {
                 .selectable(true),
         );
         let prose = div().id(id).test_support();
-        if matches!(
-            self.body,
-            Body::Questions {
-                split_reason: true,
-                ..
-            }
-        ) {
+        if self.split_reason() {
             let scroll = self.control.reason_scroll();
             let page = div()
                 .id("question-reason-scroll")
@@ -1443,6 +1443,16 @@ impl InputCard {
         }
     }
 
+    fn split_reason(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Questions {
+                split_reason: true,
+                ..
+            }
+        )
+    }
+
     fn has_question_reason(&self) -> bool {
         matches!(self.body, Body::Questions { .. }) && self.prose.is_some()
     }
@@ -1488,7 +1498,8 @@ impl InputCard {
             .px_3()
             .gap(space::SIBLING)
             .children(parts);
-        let (card, height) = (cx.entity().downgrade(), self.middle_height);
+        let (card, before) = (cx.entity().downgrade(), self.middle_layout);
+        let split = self.split_reason();
         let unread = self.has_unread();
         Some(
             div()
@@ -1500,12 +1511,13 @@ impl InputCard {
                             let _ = card.update(cx, |this, cx| this.note_read(window, cx));
                         });
                     }
-                    if bounds.size.height != height {
+                    let layout = (bounds.size.height, split);
+                    if layout != before {
                         // Once the frame is drawn, so where each answer is
                         // now is known.
                         window.defer(cx, move |window, cx| {
                             let _ = card.update(cx, |this, cx| {
-                                this.middle_resized(bounds.size.height, window, cx);
+                                this.middle_resized(layout, window, cx);
                             });
                         });
                     }
