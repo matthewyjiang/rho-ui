@@ -89,8 +89,7 @@ fn composer_has_keyboard(ui: &mut Harness) -> bool {
 }
 
 /// On a phone, whose keyboard may have no key that sends, a tap on Send
-/// sends, and steers a running turn, which Stop can still end. The return
-/// key does as Send with says. A computer keeps Stop alone.
+/// sends, steers or queues. A double tap must not stop the turn.
 #[test]
 fn a_phone_sends_by_tap_whichever_key_sends() {
     let send_with = |ui: &mut Harness, send_key| {
@@ -125,15 +124,17 @@ fn a_phone_sends_by_tap_whichever_key_sends() {
     // The fake's model never reads the steer "wait", so the turn goes on.
     ui.cx.update(App::remove_global::<AsPage>);
     ui.type_in("wa");
-    assert!(!shows(&mut ui, "composer-send"), "on a computer");
+    assert!(shows(&mut ui, "composer-send"));
+    assert!(!shows(&mut ui, "composer-queue"), "on a computer");
     ui.cx.update(|cx| cx.set_global(AsPage));
     ui.type_in("it");
-    let stop = ui.bounds_of("composer-stop");
+    let steer = ui.bounds_of("composer-send");
     shots(&mut ui, "steer");
-    finger(&mut ui, "composer-send", TAP);
+    finger_at(&mut ui, steer.center(), TAP);
+    finger_at(&mut ui, steer.center(), TAP);
     ui.wait_for_daemon("the steer", |fake| fake.steers("s1") == ["wait".into()]);
     assert_eq!(ui.composer_text(), "");
-    assert_eq!(ui.bounds_of("composer-stop"), stop);
+    assert_eq!(ui.bounds_of("composer-stop"), steer);
 
     send_with(&mut ui, SendKey::Enter);
     ui.type_in("wait");
@@ -141,7 +142,16 @@ fn a_phone_sends_by_tap_whichever_key_sends() {
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_daemon("the steer by key", |fake| fake.steers("s1").len() == 2);
 
+    ui.wait_for_answer();
     ui.type_in("later");
+    finger(&mut ui, "composer-queue", TAP);
+    ui.wait_for_session("queued", |session| {
+        session
+            .queue()
+            .messages
+            .iter()
+            .any(|m| !m.steer && m.text == "later")
+    });
     finger(&mut ui, "composer-stop", TAP);
     ui.wait_for_session("the turn stopped", |session| !session.state().is_busy());
     assert_eq!(ui.fake().steers("s1").len(), 2, "Stop sends nothing");

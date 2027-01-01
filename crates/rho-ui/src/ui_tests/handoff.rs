@@ -59,7 +59,7 @@ fn find_opens(ui: &mut Harness, summary_text: &'static str) {
 
 /// Stop cancels a switch while its summary is written, though no turn runs:
 /// the session keeps its model, and nothing says the switch failed, as the
-/// user stopped it. A draft typed meanwhile leaves Stop in reach and stays.
+/// user stopped it. A draft sent meanwhile can be taken back.
 /// The next switch goes ahead.
 #[test]
 fn stop_cancels_a_model_switch() {
@@ -73,13 +73,12 @@ fn stop_cancels_a_model_switch() {
     ui.wait_until("Stop while the summary is written", |window, _, _| {
         is_usable(window, "composer-stop")
     });
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
     ui.type_in("and then the tests");
     assert_eq!(ui.composer_text(), "and then the tests");
-    ui.wait_until("Stop beside the draft", |window, _, _| {
-        is_usable(window, "composer-stop")
-    });
-    ui.shot("stop");
-    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_label("composer-queue", "Send when done");
+    ui.shot("queue");
+    super::narrow_window::finger(&mut ui, "composer-queue", super::narrow_window::TAP);
     assert_eq!(ui.composer_text(), "");
     ui.click("composer-stop");
     assert_eq!(ui.composer_text(), "and then the tests");
@@ -87,7 +86,7 @@ fn stop_cancels_a_model_switch() {
         handoffs(&ui.session())[..],
         [(_, HandoffState::Running)]
     ));
-    ui.click("composer-stop");
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_session("the handoff to go", |session| handoffs(session).is_empty());
     ui.wait_until("Send again, on the old model", |window, _, _| {
         !is_visible(window, "composer-stop")

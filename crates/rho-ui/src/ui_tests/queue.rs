@@ -113,11 +113,35 @@ fn unread_steers_come_back_after_a_reopen_and_a_stop() {
     open_session(&mut ui, "session-local-s1");
     ui.send("stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.send("Wait for the tests");
+    ui.wait_for_answer();
+    ui.type_in("Wait for the tests");
+    ui.wait_for_label("composer-send", "Send after this step");
+    let at = ui.bounds_of("composer-send").center();
+    ui.click("composer-send");
     ui.wait_until("the first", |window, _, _| {
         is_visible(window, "edit-unread-0")
     });
-    queue(&mut ui, "then sort them", "edit-unread-1");
+    // The second click of a double-click lands on Stop.
+    second_click(&mut ui, at);
+    ui.wait_for_answer();
+    ui.type_in("then sort them");
+    let alt = gpui_kit::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    ui.act(|window, cx| {
+        use gpui_kit::InputEvent as _;
+        let held = gpui_kit::ModifiersChangedEvent {
+            modifiers: alt,
+            ..Default::default()
+        };
+        window.dispatch_event(held.to_platform_input(), cx);
+    });
+    ui.wait_for_label("composer-queue", "Send when done");
+    ui.act(|window, cx| window.click_with_modifiers("composer-queue", alt, cx));
+    ui.wait_for_session("the turn still running with both messages", |session| {
+        session.state().is_busy() && session.queue().messages.len() == 2
+    });
     ui.send("Wait for the review");
     ui.wait_until("all three", |window, _, _| {
         is_visible(window, "edit-unread-2")
@@ -131,7 +155,7 @@ fn unread_steers_come_back_after_a_reopen_and_a_stop() {
     });
     shots(&mut ui, "waiting");
     ui.type_in("typed since");
-    ui.click("composer-stop");
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("both in the box", |_, cx, app| {
         app.active_session().is_some_and(|view| {
             view.read(cx).composer_text(cx)

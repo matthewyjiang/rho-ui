@@ -212,7 +212,7 @@ fn waits_for_loaders(name: &'static str) -> Harness {
 fn a_queued_message_from_a_session_shows_once() {
     let mut ui = waits_for_loaders("unread-from");
     ui.wait_until("who it is from", |window, _, _| {
-        label_of(window, "waits-for-0").as_deref() == Some("From Loader · Sends after this turn")
+        label_of(window, "waits-for-0").as_deref() == Some("From Loader · Sends when done")
     });
     shots(&mut ui, "waiting");
     let id = SessionId::from("s1");

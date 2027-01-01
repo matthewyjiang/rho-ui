@@ -4560,6 +4560,36 @@ impl SessionView {
         )
     }
 
+    /// Once a draft can go, offer the same send as the send key. Before
+    /// the last prompt's answer we don't know whether it will steer or start a turn.
+    fn draft_mode(&self, cx: &App) -> ComposerMode {
+        let mode = self.composer_mode();
+        if mode != ComposerMode::Stop || !self.has_composer() {
+            return mode;
+        }
+        let Some(prompt) = self.composer.read(cx).sendable(cx) else {
+            return mode;
+        };
+        if self.is_busy() && self.session.command_of(prompt.text()).is_some() {
+            return mode;
+        }
+        if self.outgoing.is_some() {
+            return if self.awaits_answer()
+                && prompt.about().is_none()
+                && side_question(prompt.text()).is_none()
+            {
+                ComposerMode::Send
+            } else {
+                mode
+            };
+        }
+        if self.turn_runs() && self.can_steer(&prompt) {
+            ComposerMode::During(During::Steer)
+        } else {
+            ComposerMode::During(During::Wait)
+        }
+    }
+
     fn render_message_bar(
         &self,
         shape: Shape,
@@ -4573,7 +4603,7 @@ impl SessionView {
         };
         let composer = Composer::new(
             &self.composer,
-            self.composer_mode(),
+            self.draft_mode(cx),
             move |window, cx| {
                 let _ = send_view.update(cx, |this, cx| this.send(window, cx));
             },
@@ -5325,9 +5355,12 @@ impl Render for SessionView {
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
             .capture_key_up(cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)))
             // macOS tells of no key let go while Cmd is held.
-            .on_modifiers_changed(
-                cx.listener(|this, _, window, cx| this.offer_all_selected(window, cx)),
-            )
+            .on_modifiers_changed(cx.listener(|this, _, window, cx| {
+                this.offer_all_selected(window, cx);
+                if this.offers_queue() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {

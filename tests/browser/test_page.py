@@ -702,21 +702,21 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 
 @on_a_phone
 def test_a_tap_leaves_no_tooltip_behind(page):
-    """Once a steer is sent, the model's button is where Send was. This narrow,
-    its name is cut short, which its tooltip says in full."""
+    """After a tap on Queue, the model button expands under the finger.
+    Its tooltip would show the full name of the model."""
     page.resize(320, 700)
     open_session_on_a_phone(page)
-    for prompt in ("sleep", "more"):
+    for prompt, button in (("sleep", "composer-send"), ("more", "composer-queue")):
         left, top, *_ = page.find("composer")["box"]
         page.tab.touchscreen.tap(left + 60, top + 20)
         page.wait("the keyboard", page.keyboard_is_up)
         page.tab.keyboard.type(prompt)
         page.wait("the text", lambda: page.value("composer") == prompt)
-        send = middle(page.find("composer-send")["box"])
-        page.tap("composer-send")
-        page.wait("it to go", lambda: not page.find("composer-send"))
+        tapped = middle(page.wait_still("the send action", lambda: page.find(button))["box"])
+        page.tap(button)
+        page.wait("it to go", lambda: not page.find(button))
     left, under, right, _ = page.find("config-panel")["box"]
-    assert left < send[0] < right
+    assert left < tapped[0] < right
     above = {"x": left, "y": top, "width": right - left, "height": under - top}
     before = page.tab.screenshot(clip=above)
     time.sleep(1)  # Twice what a tooltip waits.

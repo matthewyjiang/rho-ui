@@ -14,8 +14,8 @@ use rho_ui_core::{During, Entry, Origin, Prompt, QueuedMessage, SteerId, TurnId,
 use super::{Link, Outgoing, SessionView, TICK};
 use crate::transcript::tail::{TakeBack, TakeBackHandler, Unread};
 
-const FOR_THE_AGENT: &str = "Waiting for the agent";
-const AFTER_THIS_TURN: &str = "Sends after this turn";
+const AFTER_STEP: &str = "Sends after this step";
+const WHEN_DONE: &str = "Sends when done";
 
 /// The messages on their way, as [`SessionView::sync_unread`] left them.
 #[derive(Default)]
@@ -437,7 +437,7 @@ impl SessionView {
             } else {
                 Back::No
             };
-            waiting.push((waits(steer.prompt(), FOR_THE_AGENT), back));
+            waiting.push((waits(steer.prompt(), AFTER_STEP), back));
         }
         let running = self.session.running_turn();
         let this = &*self;
@@ -452,7 +452,7 @@ impl SessionView {
                 Some(turn) => running != Some(turn),
             })
         };
-        waiting.extend(early(Role::Steers).map(|early| (early.unread(FOR_THE_AGENT), Back::No)));
+        waiting.extend(early(Role::Steers).map(|early| (early.unread(AFTER_STEP), Back::No)));
         if let Some(wait) = wait {
             if self.waits_a_moment(cx) {
                 going = going.or(Some(waits(wait.prompt, "")));
@@ -466,7 +466,7 @@ impl SessionView {
             }
         }
         if let Some(held) = self.session.held() {
-            waiting.push((waits(held, self.held_for(cx)), Back::Held));
+            waiting.push((waits(held, self.held_for()), Back::Held));
         }
         let queue = self.session.queue();
         for (at, message) in queue.messages.iter().enumerate() {
@@ -480,8 +480,8 @@ impl SessionView {
             let why = match problem {
                 Some(problem) => problem.as_str(),
                 None if queue.held => "Sends after your next message",
-                None if message.steer => FOR_THE_AGENT,
-                None => AFTER_THIS_TURN,
+                None if message.steer => AFTER_STEP,
+                None => WHEN_DONE,
             };
             let why = match &message.from {
                 Some(origin) => format!("{} · {why}", from(origin)),
@@ -499,7 +499,7 @@ impl SessionView {
             };
             waiting.push((unread, back));
         }
-        waiting.extend(early(Role::Queues).map(|early| (early.unread(AFTER_THIS_TURN), Back::No)));
+        waiting.extend(early(Role::Queues).map(|early| (early.unread(WHEN_DONE), Back::No)));
         let (waiting, backs) = (waiting.into_iter())
             .map(|(mut unread, back): (Unread, Back)| {
                 unread.take_backs = back.offers();
@@ -521,20 +521,10 @@ impl SessionView {
         self.link == Link::Following && self.settings.read(cx).changing() && waited < TICK
     }
 
-    /// What the held message waits for. One behind a prompt rho has yet to
-    /// answer most often steers its turn a moment later.
-    fn held_for(&self, cx: &App) -> &'static str {
-        let behind = matches!(
-            self.outgoing,
-            Some(Outgoing::Sent(_) | Outgoing::Waiting(_))
-        );
-        let now = cx.background_executor().now();
-        let just =
-            (self.held_since).is_some_and(|since| now.saturating_duration_since(since) < TICK);
-        match (behind, just) {
-            (true, true) => FOR_THE_AGENT,
-            (true, false) => "Sends after the last message",
-            (false, _) => AFTER_THIS_TURN,
+    fn held_for(&self) -> &'static str {
+        match self.outgoing {
+            Some(Outgoing::Sent(_) | Outgoing::Waiting(_)) => "Sends after the last message",
+            _ => WHEN_DONE,
         }
     }
 

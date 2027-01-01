@@ -189,13 +189,16 @@ fn a_finger_hits_a_phones_answers_footer_and_top_row() {
                 "questions-next",
             ],
         );
-        // Where the page is used by touch, Send stays beside Stop.
+        // Touch has no Alt key: both ways to send must fit.
         ui.cx.update(|cx| cx.set_global(AsPage));
         ui.type_in("wait");
-        let both = ["composer-send", "composer-stop", "config-panel"];
+        let both = ["composer-queue", "composer-send", "config-panel"];
         a_finger_hits_each(&mut ui, "steer", &both);
-        let [send, stop] = ["composer-send", "composer-stop"].map(|id| ui.bounds_of(id));
-        assert!(stop.left() - send.right() >= px(4.), "{send:?} by {stop:?}");
+        let [queue, steer] = ["composer-queue", "composer-send"].map(|id| ui.bounds_of(id));
+        assert!(
+            steer.left() - queue.right() >= px(4.),
+            "{queue:?} by {steer:?}"
+        );
         let model = ui.bounds_of("config-panel").size.width;
         assert!(model >= px(80.), "{model} for some of the model's name");
     }

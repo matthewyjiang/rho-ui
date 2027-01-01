@@ -163,7 +163,7 @@ fn a_request_can_be_answered_over_a_phones_keyboard() {
             );
             assert_whole(
                 &mut ui,
-                &["input-header", "composer", "composer-stop", "config-mode"],
+                &["input-header", "composer", "composer-send", "config-mode"],
             );
 
             tap(&mut ui, &"input-header".into());
@@ -765,7 +765,7 @@ fn a_message_takes_one_row_under_a_request_on_a_phones_side() {
             })
         });
         assert_takes(&mut ui, &format!("{beside}-draft"), 5., 1.);
-        assert_whole(&mut ui, &["composer-stop"]);
+        assert_whole(&mut ui, &["composer-queue"]);
         let low = ui.bounds_of("composer").size.height;
 
         ui.click("approval-allow-once");
