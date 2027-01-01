@@ -1123,7 +1123,8 @@ fn a_tall_form_shows_its_end_immediately() {
     assert!(ui.bounds_of("transcript").contains(&first.center()));
     ui.settle();
     assert_eq!(first, ui.bounds_of(button));
-    assert!(ui.fake().surface_actions(&session).is_empty());
+    let sent = ui.fake().surface_actions(&session);
+    assert!(sent.is_empty(), "opening sends nothing: {sent:?}");
 }
 
 /// A choice row turns into the picked answer, not a second set of live
