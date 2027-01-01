@@ -294,10 +294,8 @@ const INSPECTOR_LEAST: Rems = rems(CONTROL_REMS + 7.);
 /// 47 px wide (measured in the UI tests' shots), and a gap.
 const HIDE_ROOM: Rems = rems(3.5);
 
-/// Beside the view, between the dialog's sides, 224 pixels, as measured:
-/// the page list and the page's padding ([`PAGE_PADDING`]) either side.
-/// The graph's UI test fails when it drifts.
-const BESIDE_VIEW: Rems = rems(14.);
+/// Sidebar and Kit's page padding on each side of the graph.
+const BESIDE_VIEW: Rems = rems(super::PAGES_REMS + PAGE_PADDING.0 * 2.);
 
 /// Around the view, from the dialog's top and to its bottom, 141 pixels,
 /// as measured: the page's title, a toolbar of one row, and the space

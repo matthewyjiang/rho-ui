@@ -221,7 +221,7 @@ impl SettingRef {
         // Auto and its classifier are one policy in Rho. Older machines
         // without the classifier setting can still accept Auto on its own.
         if key.as_str() == "behavior.permission_mode"
-            && matches!(&value,SettingValue::Text(mode) if mode=="auto")
+            && matches!(&value, SettingValue::Text(mode) if mode == "auto")
         {
             let classifier = Self {
                 key: SettingKey::new("internal_agents.permission-classifier"),

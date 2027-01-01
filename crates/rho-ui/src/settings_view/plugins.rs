@@ -6,7 +6,7 @@
 //! install, or removes the plugin once the user confirms. Add plugin…
 //! installs one ([`add`]); Update all fetches every git install again.
 //!
-//! The page shows the machine and project MCP & hooks shows, from the same
+//! The page shows the machine and project Tools shows, from the same
 //! read, which every change reads again, as a plugin's MCP servers change
 //! with it. Changes apply to sessions opened afterwards.
 

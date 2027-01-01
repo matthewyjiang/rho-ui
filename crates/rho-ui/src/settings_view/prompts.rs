@@ -7,7 +7,7 @@
 //! are only shown. A template another one overrides says which, and the files
 //! rho skips are listed last, with why.
 //!
-//! The machine and project shown are MCP & hooks', from the same read. The
+//! The machine and project shown are the Tools tabs', from the same read. The
 //! project decides only which templates its own override.
 //!
 //! Its element IDs are `instructions/{part}`, `prompt/{file}/{part}` and

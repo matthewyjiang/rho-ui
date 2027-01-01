@@ -9,7 +9,7 @@
 //! viewed. New agent… starts a session that asks what the agent is for and
 //! writes its file.
 //!
-//! The page shows the machine and project MCP & hooks and Plugins show,
+//! The page shows the machine and project the Tools tabs show,
 //! from the same read, which every change reads again.
 //!
 //! Its element IDs are `agent-def-{id}/{part}` for an agent's row, which

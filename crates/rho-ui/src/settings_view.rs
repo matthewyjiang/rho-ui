@@ -1,22 +1,8 @@
-//! Settings, opened with Ctrl+, or the gear at the bottom of the sidebar, in a
-//! dialog over the window. Built from GPUI Kit's `Settings` component: pages
-//! on the left with a search, groups of items on the right. Each change
-//! applies at once and is saved. rho-ui's own settings come first, kept in
-//! its settings file: Appearance, whose themes are in [`appearance`] and
-//! [`theme_picker`], Notifications, the Machines page in [`machines`],
-//! which also syncs settings between machines, the user's own panels, in
-//! [`panels`], and the forges of each machine in [`source_control`].
-//! Then come rho's own: each machine's sign-ins to providers, in
-//! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
-//! page per category its daemon describes, saved in that machine's
-//! `config.toml`: see [`rho`], the MCP servers and hooks its
-//! configuration sets up, in [`configured`], its triggers, in
-//! [`triggers`], its agent plugins, which
-//! [`plugins`] manages, the skills its sessions find, in [`skills`], the
-//! user's global instructions and prompt templates, in [`prompts`], and the
-//! agents its sessions load, in [`agents`].
-//! [`about`] shows the versions of rho-ui and of Rho on each machine, and
-//! [`experimental`] switches the previews rho-ui offers.
+//! Settings, opened with Ctrl+, or the gear at the bottom of the sidebar.
+//! [`pages`] orders the sidebar and tabs. Each tab is a Kit settings page,
+//! so search, links, scrolling and reset all operate on the same rows.
+//! [`rho`] distributes a machine's schema among those tabs. [`navigation`]
+//! keeps each section's heading with its controls when filtering.
 
 mod about;
 mod agents;
@@ -134,8 +120,7 @@ const MIN_HEIGHT_REMS: f32 = 24.;
 /// The widest dialog, 1024 px at 100%: wider only spreads each label further
 /// from its control.
 const MAX_WIDTH_REMS: f32 = 64.;
-/// The page list on the panel's left: room for "Source control" beside
-/// its icon and submenu caret.
+/// Room for “On this machine” and the machine name with its icon and caret.
 const PAGES_REMS: f32 = 14.;
 /// The border Kit's dialog draws inside its width, on each side.
 #[expect(
@@ -152,11 +137,11 @@ const CLOSE_ROOM_REMS: f32 = 3.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
     FirstPage,
-    /// The switch that trusts projects' hooks, on MCP & hooks.
+    /// The switch that trusts projects' hooks, on Tools → Hooks.
     HookTrust,
     /// The bot, on whichever machine it lives.
     Bot,
-    /// A hooks file with something wrong in it, on MCP & hooks.
+    /// A hooks file with something wrong in it, on Tools → Hooks.
     HooksFile(OpenHooksFile),
     /// The page to add a machine, on Machines.
     AddMachine,
@@ -260,7 +245,7 @@ pub(crate) struct AppState {
     /// and hooks show first.
     pub(crate) project: Option<Place>,
     /// The session on screen, in `project`, whose MCP mark says how it
-    /// sees each server, which MCP & hooks shows until rho says how
+    /// sees each server, which Tools → MCP shows until rho says how
     /// sessions saw each.
     pub(crate) session: Option<Entity<SessionView>>,
     /// The user's projects, to read MCP servers and hooks for.
@@ -971,8 +956,7 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 }
 
 impl SettingsView {
-    /// The Appearance page: the mode and themes, the scale, the fonts, whether
-    /// scrolling glides, and which Enter sends.
+    /// The Appearance page: mode, themes, scale and fonts.
     fn appearance_page(&self, cx: &App) -> Destination {
         let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
             .into_iter()

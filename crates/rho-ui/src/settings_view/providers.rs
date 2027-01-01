@@ -56,7 +56,7 @@ use crate::{
 
 /// The page's own state: the profiles being added.
 pub(super) struct ProvidersFields {
-    /// Every machine's sign-ins, which MCP & hooks signs servers in with
+    /// Every machine's sign-ins, which Tools → MCP signs servers in with
     /// too.
     pub(super) auths: Entity<Auths>,
     adding: BTreeMap<MachineId, Vec<Adding>>,

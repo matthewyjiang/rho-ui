@@ -27,7 +27,7 @@ pub(super) struct Section {
     title: Option<SharedString>,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
-    /// What the search finds it by in place of its page's title.
+    /// Another name for the section, such as its former page.
     subject: Option<&'static str>,
     /// Whether it stands in for what is still being read.
     is_reading: bool,
@@ -65,8 +65,7 @@ impl Section {
         }
     }
 
-    /// Has the search find it by `subject` alone, not by its page's whole
-    /// title, which names another subject too.
+    /// Include `subject` in searches for every item in this section.
     pub(super) fn about(mut self, subject: &'static str) -> Self {
         self.subject = Some(subject);
         self
@@ -91,6 +90,28 @@ impl Section {
         }));
         self.keywords = keywords;
         self
+    }
+
+    /// Kit virtualizes the groups. Count only the space known before drawing:
+    /// page.rs pads a group by one rem each way, group_box.rs spaces its
+    /// children one rem apart, and each separator has a gap on both sides.
+    fn minimum_height(&self) -> f32 {
+        if self.items.is_empty() {
+            return 0.;
+        }
+        let mut height = if self.title.is_some() { 4. } else { 2. };
+        for (index, item) in self.items.iter().enumerate() {
+            if index > 0 {
+                height += 2.;
+            }
+            if let SettingItem::Item { description, .. } = item {
+                height += crate::design::ROW_LINE.0;
+                if description.is_some() {
+                    height += crate::design::ROW_LINE.0;
+                }
+            }
+        }
+        height
     }
 
     fn into_group(
@@ -135,10 +156,7 @@ impl Section {
         rows.extend(heading);
         for (index, item) in self.items.into_iter().enumerate() {
             if index > 0 && query.is_empty() {
-                // The two half-gaps leave Kit's usual gap around the line.
-                rows.push(SettingItem::render(|_, _, _| {
-                    div().my_neg_2().child(Separator::horizontal())
-                }));
+                rows.push(SettingItem::render(|_, _, _| Separator::horizontal()));
             }
             rows.push(item);
         }
@@ -316,11 +334,8 @@ impl Destination {
         self.terms.extend([name, tab.title()]);
         self.terms.extend(tab.aliases(query));
         let mut found = false;
-        let count = self
-            .sections
-            .iter()
-            .map(|s| s.items.len() + usize::from(s.title.is_some()))
-            .sum::<usize>();
+        let height: f32 = self.sections.iter().map(Section::minimum_height).sum();
+        let browsing = query.is_empty();
         let mut links = Vec::new();
         for (index, section) in self.sections.into_iter().enumerate() {
             if let Some(title) = &section.title {
@@ -355,9 +370,8 @@ impl Destination {
                 .gap(space::SIBLING)
                 .pl(space::SIBLING)
                 .font_weight(FontWeight::NORMAL);
-            // A control and its vertical padding take at least two rems.
-            let screens = dialog_size(window, cx).height / window.rem_size();
-            if links.len() > 1 && count > screens as usize {
+            let screen = dialog_size(window, cx).height / window.rem_size();
+            if browsing && links.len() > 1 && height > 2. * screen {
                 let panel = panel.clone();
                 let links = links.clone();
                 row = row.child(

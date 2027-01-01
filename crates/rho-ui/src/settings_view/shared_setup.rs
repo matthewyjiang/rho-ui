@@ -1,4 +1,4 @@
-//! Settings → Experimental → Sync settings: its entry on that page, and the
+//! Settings → General → Experimental → Sync settings: its entry on that page, and the
 //! page behind "Set up…", which compares the machines' settings and asks
 //! which value each difference gets. Comparing only reads: what was picked
 //! here is gone when the page closes, and nothing changes anywhere until

@@ -1,4 +1,4 @@
-//! The MCP & hooks page: what the chosen machine's rho configuration sets
+//! The MCP and Hooks tabs: what the chosen machine's rho configuration sets
 //! up for a session in the chosen project (see [`crate::configured`]). Its
 //! MCP servers, from `config.toml` and the plugins that apply, each with
 //! how a session reaches it and how it stands, which `config.toml`'s can
@@ -70,7 +70,7 @@ pub(super) enum Reveal {
     File(PathBuf),
 }
 
-/// The top of a page of what a machine's rho reads, as MCP & hooks,
+/// The top of a page of what a machine's rho reads, as Tools,
 /// Plugins and Agents each start: the machine and project pickers and
 /// Refresh, over the read the page shows.
 pub(super) struct Head<'a> {

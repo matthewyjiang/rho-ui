@@ -11,6 +11,7 @@ use gpui_kit::component::{
     tab::{Tab as TabItem, TabBar},
     v_flex,
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Tab {
@@ -333,6 +334,42 @@ impl SettingsView {
             .groups(about.sections)
     }
 
+    /// File-only records have no category. Tables with an editor already
+    /// appear on that editor's tab; the rest link to Rho's guide.
+    fn setting_guides(&self, scope: &Scope, cx: &App) -> HashMap<Tab, Vec<SettingItem>> {
+        let mut guides = HashMap::<Tab, Vec<SettingItem>>::new();
+        let Scope::One(machine) = scope else {
+            return guides;
+        };
+        let Some(Loaded::Ready(settings)) = self.rho_settings(cx).loaded(machine) else {
+            return guides;
+        };
+        for (key, label, path) in settings.file_only() {
+            let tab = match key {
+                "model.aliases" | "model.favorite_models" => Lists,
+                "internal_agents" | "providers" | "mcp" | "forges" | "prompt_templates" => continue,
+                _ => Advanced,
+            };
+            let Some(path) = path.strip_prefix('/') else {
+                continue;
+            };
+            let url = format!("https://matthewyjiang.github.io/rho/{path}");
+            let id = SharedString::from(format!("setting-guide-{key}"));
+            let guide = SettingField::<SharedString>::render(move |_, _, _| {
+                let url = url.clone();
+                Button::new(id.clone())
+                    .link()
+                    .label("Guide")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            });
+            guides.entry(tab).or_default().push(
+                SettingItem::new(label.to_owned(), guide)
+                    .keywords([key.to_owned(), "Rho".to_owned()]),
+            );
+        }
+        guides
+    }
+
     fn destination(
         &mut self,
         tab: Tab,
@@ -370,6 +407,7 @@ impl Render for SettingsView {
         let front = self.front(window);
         let mut schema = self.rho_groups(window, cx);
         let scope = self.rho_scope(cx);
+        let mut guides = self.setting_guides(&scope, cx);
         let selected = Tab::selected(&self.panel, cx);
         let query = self.panel.read(cx).query(cx);
         let lower = query.to_lowercase();
@@ -407,41 +445,8 @@ impl Render for SettingsView {
             if let Some(groups) = schema.remove(&tab) {
                 dest.sections.splice(0..0, groups);
             }
-            if let Scope::One(machine) = &scope {
-                if let Some(Loaded::Ready(settings)) = self.rho_settings(cx).loaded(machine) {
-                    let docs = settings
-                        .file_only()
-                        .filter_map(|(key, label, path)| {
-                            let place = match key {
-                                "model.aliases" | "model.favorite_models" => Lists,
-                                "internal_agents" | "providers" | "mcp" | "forges"
-                                | "prompt_templates" => return None,
-                                _ => Advanced,
-                            };
-                            if tab != place || !path.starts_with('/') {
-                                return None;
-                            }
-                            let url = format!("https://matthewyjiang.github.io/rho{path}");
-                            let id = SharedString::from(format!("setting-guide-{key}"));
-                            Some(
-                                SettingItem::new(
-                                    label.to_owned(),
-                                    SettingField::<SharedString>::render(move |_, _, _| {
-                                        let url = url.clone();
-                                        Button::new(id.clone())
-                                            .link()
-                                            .label("Guide")
-                                            .on_click(move |_, _, cx| cx.open_url(&url))
-                                    }),
-                                )
-                                .keywords([key.to_owned(), "Rho".to_owned()]),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    if !docs.is_empty() {
-                        dest = dest.group(Section::new().items(docs));
-                    }
-                }
+            if let Some(links) = guides.remove(&tab) {
+                dest = dest.group(Section::new().items(links));
             }
             if dest.sections.is_empty() {
                 dest = dest.group(Section::new().item(SettingItem::render(|_, _, _| {

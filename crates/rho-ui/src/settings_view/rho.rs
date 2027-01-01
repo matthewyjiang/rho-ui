@@ -979,7 +979,7 @@ fn inactive(spec: &SettingSpec, settings: &AgentSettings) -> Option<&'static str
     let advisor = "behavior.advisor_mode";
     let permission = "behavior.permission_mode";
     match spec.key.as_str() {
-        "internal_agents.permission-classifier.reasoning" if matches!(settings.value(&SettingKey::new(permission)),Some(SettingValue::Text(mode)) if mode!="auto") => {
+        "internal_agents.permission-classifier.reasoning" if matches!(settings.value(&SettingKey::new(permission)), Some(SettingValue::Text(mode)) if mode != "auto") => {
             Some(permission)
         }
         "internal_agents.advisor" | "internal_agents.advisor.reasoning"
@@ -1111,6 +1111,11 @@ fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<S
         "behavior.advisor_mode" => Some("A second model to ask"),
         "compaction.compact_threshold_percent" => Some("When to summarize older messages"),
         "compaction.compact_target_percent" => Some("How much to keep after summarizing"),
+        "behavior.provider_max_retries" => Some("Times to try again after a temporary failure"),
+        "behavior.max_peer_conversation_hops" => {
+            Some("Replies between unrelated sessions before you step in")
+        }
+        "behavior.max_session_depth" => Some("How many levels of child sessions are allowed"),
         "behavior.rtk" => Some("Shorten command output before the model reads it"),
         "codemode.mode" => Some("Call several tools in one script"),
         _ if settings.can_be_automatic(&spec.key) => Some(spec.help.as_str()),

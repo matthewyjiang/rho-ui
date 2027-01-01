@@ -1,4 +1,4 @@
-//! Settings → Experimental: a switch for each of [`FEATURES`], which says
+//! Settings → General → Experimental: a switch for each of [`FEATURES`], which says
 //! whether rho-ui offers it for something new. A setting of rho-ui's own, so
 //! the page has no machine.
 

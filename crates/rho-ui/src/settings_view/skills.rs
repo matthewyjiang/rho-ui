@@ -5,7 +5,7 @@
 //! ([`add`]), edited and, once they confirm, deleted ([`delete`]) here; any
 //! other, and a linked one, is viewed ([`file`]).
 //!
-//! The machine and project shown are MCP & hooks', from the same read.
+//! The machine and project shown are the Tools tabs', from the same read.
 //!
 //! Its element IDs are `skill/{source}/{name}/{part}`, with a source's folder
 //! or plugin in it where it has one ([`ids`]).
