@@ -129,6 +129,11 @@ impl Rows {
     }
 }
 
+/// A lead's own subagents are separate from its workstream tree.
+fn delegated<'a>(list: &'a SessionList, lead: &'a Row) -> impl Iterator<Item = &'a Row> {
+    list.agents_of(&lead.id).filter(|row| row.is_delegated())
+}
+
 /// The Agents surface of [`RightPanel`], for one session.
 pub(in crate::right_panel) struct AgentsSurface {
     session: SessionKey,
@@ -307,7 +312,7 @@ impl AgentsSurface {
                 let row = list.row_at(line.row);
                 (!self.filters.active()
                     || Agent::of(list, row, prs, &open)
-                        .is_some_and(|agent| self.filters.matches(&agent, prs)))
+                        .is_some_and(|agent| self.filters.matches(row, &agent, prs)))
                     && (self.contains(&row.display_title())
                         || self.contains(&sidebar::question(list, row, &row.asks[line.ask])))
             });
@@ -331,13 +336,16 @@ impl AgentsSurface {
                 }
             }
         }
+        let matching = |row: &Row| {
+            Agent::of(list, row, prs, &open).filter(|agent| {
+                self.filters.matches(row, agent, prs) && self.matches(row, agent.rollup, cx)
+            })
+        };
         for row in list.agents_of(&self.session) {
             if tree.is_some() && !row.is_delegated() {
                 continue;
             }
-            if let Some(agent) = Agent::of(list, row, prs, &open).filter(|agent| {
-                self.filters.matches(agent, prs) && self.matches(row, agent.rollup, cx)
-            }) {
+            if let Some(agent) = matching(row) {
                 let stage = agent.stage();
                 let item = self.agent_item(agent, cx);
                 match stage {
@@ -352,6 +360,11 @@ impl AgentsSurface {
             for lead in list.leads_started_by(&self.session) {
                 let mut items = Vec::new();
                 if self.kind == Family::Bot {
+                    items.extend(
+                        delegated(list, lead)
+                            .filter_map(matching)
+                            .map(|agent| self.agent_item(agent, cx)),
+                    );
                     if let Some(tree) = list.lead_tree(&lead.id) {
                         questions(&tree, &mut rows.needs_you);
                         for stream in tree.active.iter().chain(&tree.done) {
@@ -434,7 +447,7 @@ impl AgentsSurface {
         let passes = |row| {
             !self.filters.active()
                 || Agent::of(list, row, prs, open)
-                    .is_some_and(|agent| self.filters.matches(&agent, prs))
+                    .is_some_and(|agent| self.filters.matches(row, &agent, prs))
         };
         let mut workers = stream
             .workers
@@ -602,8 +615,14 @@ impl AgentsSurface {
             let heading = div()
                 .when(self.kind.controls(), |slot| slot.line_height(rems(1.)))
                 .child(header);
+            // The line already leaves 1.5–3.5 px below its ink at 100%.
+            // Add 3 px before the first row’s hover area, even for Finished.
             v_flex()
-                .when(!self.kind.controls(), Styled::gap_1p5)
+                .gap(if self.kind.controls() {
+                    rems(0.1875)
+                } else {
+                    rems(0.375)
+                })
                 .child(heading)
                 .child(rows)
         });
@@ -611,12 +630,12 @@ impl AgentsSurface {
             .id("agents")
             .test_support()
             .gap_4()
-            .py_3()
+            .pb_3()
             .map(|list| {
                 if self.kind.controls() {
-                    list.px_3()
+                    list.px_3().pt_4()
                 } else {
-                    list.px_4()
+                    list.px_4().pt_3()
                 }
             })
             .children(parts);

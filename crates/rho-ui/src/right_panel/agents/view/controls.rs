@@ -44,17 +44,18 @@ impl Filters {
         usize::from(self.stage.is_some()) + usize::from(self.pr != PrFilter::Any)
     }
 
-    pub(super) fn matches(self, agent: &Agent, prs: &PullRequests) -> bool {
-        self.stage.is_none_or(|stage| stage == agent.stage())
-            && match self.pr {
-                PrFilter::Any => true,
-                PrFilter::Without => {
-                    agent.child.is_delegated()
-                        || (agent.pr.is_none()
-                            && prs.of(&agent.id).is_none_or(|set| set.linked.is_empty()))
-                }
-                PrFilter::State(state) => agent.pr.as_ref().is_some_and(|pr| pr.state == state),
+    pub(super) fn matches(self, row: &Row, agent: &Agent, prs: &PullRequests) -> bool {
+        self.stage.is_none_or(|stage| {
+            stage == agent.stage() && (!row.is_channels() || stage == Stage::NeedsYou)
+        }) && match self.pr {
+            PrFilter::Any => true,
+            PrFilter::Without => {
+                agent.child.is_delegated()
+                    || (agent.pr.is_none()
+                        && prs.of(&agent.id).is_none_or(|set| set.linked.is_empty()))
             }
+            PrFilter::State(state) => agent.pr.as_ref().is_some_and(|pr| pr.state == state),
+        }
     }
 
     fn menu(self, mut menu: PopupMenu, view: &gpui_kit::WeakEntity<AgentsSurface>) -> PopupMenu {

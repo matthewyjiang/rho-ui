@@ -3,7 +3,7 @@
 //! the rows it shows, including questions that wrap.
 
 use gpui_kit::component::{button::ButtonVariants as _, h_flex, ElementExt as _};
-use gpui_kit::{list, ListAlignment, ListState, Pixels};
+use gpui_kit::{list, ListAlignment, ListOffset, ListState, Pixels};
 
 use super::super::parts::question_text;
 use super::*;
@@ -68,7 +68,17 @@ impl Board {
         for group in self.lanes.chunks(self.columns) {
             for lane in group {
                 if let Some(ix) = lane.cards.iter().position(|agent| agent.id == *id) {
-                    self.scroll.scroll_to_reveal_item(start + ix);
+                    let item_ix = start + ix;
+                    // A height estimate can miss a lane heading or a wrapped question.
+                    // Anchor an unmeasured row by index rather than its estimated bottom.
+                    if self.scroll.bounds_for_item(item_ix).is_some() {
+                        self.scroll.scroll_to_reveal_item(item_ix);
+                    } else {
+                        self.scroll.scroll_to(ListOffset {
+                            item_ix,
+                            offset_in_item: Pixels::ZERO,
+                        });
+                    }
                     return;
                 }
             }
@@ -114,12 +124,8 @@ impl AgentsSurface {
             let Some(agent) = Agent::of(list, row, prs, &open) else {
                 return;
             };
-            if self.filters.matches(&agent, prs)
+            if self.filters.matches(row, &agent, prs)
                 && (self.matches(row, agent.rollup, cx)
-                    || row
-                        .asks
-                        .iter()
-                        .any(|ask| self.contains(&sidebar::question(list, row, ask)))
                     || row
                         .folds_under()
                         .filter(|id| **id != self.session)
@@ -148,6 +154,7 @@ impl AgentsSurface {
         }
         if self.kind == Family::Bot {
             for lead in list.leads_started_by(&self.session) {
+                delegated(list, lead).for_each(&mut add);
                 if let Some(tree) = list.lead_tree(&lead.id) {
                     for ix in tree_rows(&tree) {
                         add(list.row_at(ix));

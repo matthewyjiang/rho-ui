@@ -2210,6 +2210,12 @@ fn a_bot_has_agents_beside_memory() {
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_label("agents-finished", "Finished · 1");
     ui.act(|window, _| assert!(!is_visible(window, "agents-item-local-docs")));
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Finished");
+    ui.wait_until("no idle channel among finished sessions", |w, _, _| {
+        is_visible(w, "agents-item-local-docs") && w.try_find("agents-channels").is_none()
+    });
+    ui.click("agents-clear-stage");
     ui.click("agents-show-board");
     ui.wait_for_label("agents-in-progress", "In progress · 2");
     ui.act(|window, _| {
@@ -2253,6 +2259,43 @@ fn a_bot_has_agents_beside_memory() {
     ui.fake().say_sessions_changed();
     ui.wait_for_label("agents-ask-local-deep-0-question", "Include whitespace?");
     ui.shot("phone");
+}
+
+/// A bot's two layouts find both a question from a direct child and a
+/// subagent delegated by a lead. Neither is a workstream of that lead.
+#[test]
+fn a_bot_searches_questions_and_a_leads_subagents() {
+    let (mut ui, bot) = open_chat("bot-search");
+    let fake = ui.fake();
+    fake.start_session(bot.as_str(), "lead", "Release", Started::Idle);
+    fake.set_agent("lead", LEAD_AGENT);
+    ui.send_from_elsewhere("lead", "subagent", Send::Prompt);
+    ui.toggle_pane("toggle-right-panel");
+    ui.click("panel-tab-agents");
+    let task = rho_ui_core::fake_daemon::SUBAGENT_TASK;
+    ui.wait_for_label("agents-item-local-sub-1-rollup", "Working");
+    ui.fake()
+        .start_session(bot.as_str(), "review", "Review code", Started::Working);
+    ui.fake()
+        .pose("review", Pose::Question("Include whitespace?"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-needs-you", "Needs you");
+    ui.click("agents-search");
+    ui.act(|w, cx| w.input("whitespace", cx));
+    ui.wait_until("matching question", |w, _, _| {
+        is_visible(w, "agents-item-local-review") && w.try_find("agents-leads").is_none()
+    });
+    ui.click("agents-show-board");
+    ui.wait_for_label("agents-needs-you", "Needs you · 1");
+    ui.click("agents-search");
+    ui.act(|w, cx| {
+        w.press("secondary-a", cx);
+        w.input(task, cx);
+    });
+    ui.wait_for_label("agents-item-local-sub-1", task);
+    ui.click("agents-show-list");
+    ui.wait_for_label("agents-leads", "Leads");
+    ui.act(|w, _| assert!(is_visible(w, "agents-item-local-sub-1")));
 }
 
 /// The bot keeps one memory, which the person opens from any of its chats,
