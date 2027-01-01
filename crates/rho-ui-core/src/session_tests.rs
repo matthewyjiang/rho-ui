@@ -1259,11 +1259,11 @@ fn an_attach_answered_late_keeps_the_settings_changed_meanwhile() {
     session.set_options(picked.clone());
     session.attached(attach_response(JobState::Idle, 0));
     assert_eq!(model(&session), Some(ModelRef::new("a", "picked")));
-    session.reattach();
+    session.reattach(None);
     session.attached(attach_response(JobState::Idle, 0));
     assert_eq!(model(&session), Some(ModelRef::new("a", "org/x")));
 
-    session.reattach();
+    session.reattach(None);
     session.set_options(picked);
     session.apply(update(newer));
     session.attached(attach_response(JobState::Idle, 0));
@@ -1514,10 +1514,10 @@ fn a_new_daemon_says_anew_which_steers_were_taken() {
     session.attached(attach("before"));
     session.apply(update(json!({"type": "steering_delivered", "id": "t2"})));
     assert!(delivered(&session), "the provider has it");
-    session.reattach();
+    session.reattach(None);
     session.attached(attach("before"));
     assert!(delivered(&session), "the same daemon says no more of it");
-    session.reattach();
+    session.reattach(None);
     session.attached(attach("after"));
     assert!(!delivered(&session));
 }
@@ -1717,7 +1717,7 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
         json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
     ));
 
-    session.reattach();
+    session.reattach(None);
     let mut tail = attach_response(JobState::Idle, 2);
     tail.answer.response.replay = Replay::Tail;
     assert_eq!(session.attached(tail), Continuity::Kept);
@@ -1862,7 +1862,7 @@ fn a_reattached_session_settles_its_background_work_once_caught_up() {
         ("replayed", "running"),
         ("still", "running")
     ])})));
-    session.reattach();
+    session.reattach(None);
     let mut response = attach_response(JobState::Idle, 2);
     response.answer.response.background =
         serde_json::from_value(listed(&[("still", "running"), ("told", "completed")]))
@@ -2019,7 +2019,7 @@ fn a_resume_after_an_entry_forgets_a_deleted_starter() {
     assert!(session.started_sessions_source().is_some());
     let mut resumed = attach_response(JobState::Idle, 0);
     resumed.answer.response.replay = Replay::Tail;
-    resumed.answer.resumed_after = session.reattach().unwrap().entry;
+    resumed.answer.resumed_after = session.reattach(None).unwrap().entry;
     assert!(resumed.answer.resumed_after.is_some());
     session.attached(resumed);
     assert!(session.started_sessions_source().is_none());
@@ -2082,7 +2082,7 @@ fn a_resume_after_an_entry_shows_each_entry_once() {
             json!({"type": "agent_message_chunk", "message": "m2", "text": "Lost"}),
         ));
 
-        let cursor = session.reattach().expect("events arrived");
+        let cursor = session.reattach(None).expect("events arrived");
         assert_eq!(cursor.entry, Some(EntryId::new("e1")), "{case}");
         let mut resumed = attach_response(JobState::Idle, u64::try_from(replay.len()).unwrap());
         resumed.answer.response.replay = Replay::Tail;
@@ -2125,7 +2125,7 @@ fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
             "content": [{"type": "text", "text": "u1"}]}))
     });
 
-    session.reattach().expect("events arrived");
+    session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
     resumed.answer.response.replay = Replay::Tail;
     resumed.answer.resumed_after = Some(EntryId::new("e1"));
@@ -2188,7 +2188,7 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     let shown = [("user", "u0".to_owned()), ("user", "u1".to_owned())];
     assert_eq!(texts(&session), shown);
 
-    session.reattach().expect("events arrived");
+    session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
     resumed.answer.response.replay = Replay::Tail;
     resumed.answer.resumed_after = Some(EntryId::new("e0"));
@@ -2328,7 +2328,7 @@ fn a_call_split_by_a_page_of_older_history_shows_once() {
         assert_eq!(texts(&session), texts(&whole), "{case}");
         assert_eq!(calls(&session), calls(&whole), "{case}");
 
-        session.reattach().expect("events arrived");
+        session.reattach(None).expect("events arrived");
         let mut resumed = attach_response(JobState::Idle, 0);
         resumed.answer.response.replay = Replay::Tail;
         resumed.answer.resumed_after = Some(EntryId::new("e0"));
@@ -2991,13 +2991,13 @@ fn a_fetched_item_fills_its_call_again_after_a_replay_and_in_a_page() {
     assert_eq!(session.fill_output(&item, fetched), [0]);
     assert_eq!(shown(&session).as_deref(), Some("the log"));
 
-    session.reattach();
+    session.reattach(None);
     session.attached(attach_response(JobState::Idle, 1));
     session.apply(update(call()));
     assert_eq!(shown(&session).as_deref(), Some("the log"), "replayed");
 
     // A windowed reset leaves the call out, for a page to bring back.
-    session.reattach();
+    session.reattach(None);
     let mut windowed = attach_response(JobState::Idle, 1);
     windowed.answer.earlier = Some(EntryId::new("e0"));
     session.attached(windowed);
@@ -3685,7 +3685,7 @@ fn a_resume_tells_the_ends_it_missed() {
     });
     session.apply(prompt_at(10, "u2"));
 
-    session.reattach().expect("events arrived");
+    session.reattach(None).expect("events arrived");
     let replay = [
         prompt_at(10, "u2"),
         reply_at(12, "m2"),

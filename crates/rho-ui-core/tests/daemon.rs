@@ -2158,7 +2158,7 @@ fn a_session_that_fell_behind_carries_on_from_its_cursor() {
         // The daemon's own turn, while nothing follows the session.
         fake.finish_background(session.id(), 0);
 
-        let cursor = session.reattach();
+        let cursor = session.reattach(None);
         assert!(cursor.is_some(), "events arrived, so there is a place");
         let attached = daemon.attach(session.id(), cursor.as_ref()).await.unwrap();
         assert_eq!(session.attached(attached), Continuity::Kept);
@@ -2211,7 +2211,7 @@ fn a_suggestion_lasts_as_long_as_rho_has_it() {
         fake.fall_behind(session.id());
         until_detached(&mut events, &mut session).await;
         fake.suggest(session.id(), None);
-        let cursor = session.reattach();
+        let cursor = session.reattach(None);
         session.attached(daemon.attach(session.id(), cursor.as_ref()).await.unwrap());
         until(&mut events, &mut session, |s| !s.is_replaying()).await;
         assert_eq!(session.suggestion(), None);
@@ -2269,7 +2269,7 @@ fn a_session_resumes_after_its_last_saved_entry_across_a_restart() {
 
         fake.restart();
         let (daemon, mut events) = connect(&fake).await;
-        let cursor = session.reattach();
+        let cursor = session.reattach(None);
         let attached = daemon.attach(session.id(), cursor.as_ref()).await.unwrap();
         assert!(matches!(
             session.attached(attached),
@@ -2342,7 +2342,7 @@ fn a_long_session_opens_at_its_newest_turns_and_pages_in_the_rest() {
         let shown = session.entries().len();
         fake.restart();
         let (daemon, mut events) = connect(&fake).await;
-        let cursor = session.reattach();
+        let cursor = session.reattach(None);
         let attached = daemon.attach(session.id(), cursor.as_ref()).await.unwrap();
         session.attached(attached);
         until(&mut events, &mut session, |s| !s.is_replaying()).await;

@@ -116,6 +116,9 @@ fn a_surface_is_drawn_under_the_latest_call_that_showed_it() {
             store.mark_stale(&action, "no such surface".to_owned());
         }
         assert_eq!(store.drawn_under("s"), drawn_under, "{call}");
+        // The error row after deletion is visible, but cannot take a delta on resume.
+        let retained = drawn_under.filter(|_| !refuses).map(|_| "s");
+        assert!(store.retained().eq(retained), "{call}");
         assert_eq!(store.stale("s").is_some(), stale, "{call}");
         assert_eq!(!store.refused("s").is_empty(), refuses, "{call}");
     }

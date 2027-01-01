@@ -2445,7 +2445,7 @@ impl LinkState {
             open.transcript = left.transcript;
             open.surfaces = left.surfaces;
             open.workspace = left.workspace;
-            open.cursor = open.session.reattach();
+            open.cursor = open.reattach();
             open.kept = true;
         } else if let Some(drafts) = drafts {
             open.surfaces.restore(drafts);
@@ -2708,7 +2708,7 @@ impl MachineLink {
             set_writer(events, &self.id, session, open, joining);
             open.attached_on = None;
             open.attach_failed_on = None;
-            let cursor = open.session.reattach();
+            let cursor = open.reattach();
             daemon.map(|daemon| {
                 (
                     daemon,
@@ -3214,7 +3214,7 @@ impl MachineLink {
             } = &mut *state;
             for (id, open) in sessions.iter_mut() {
                 open.settings.disconnected();
-                open.cursor = open.session.reattach();
+                open.cursor = open.reattach();
                 open.reported = None;
                 open.attached_on = None;
                 // A join's attach went with the connection: the next asks
@@ -3483,7 +3483,7 @@ impl MachineLink {
                 if how == Follow::Attach && open.role == Role::Subagent {
                     open.join_refused = Some(error.clone());
                     set_writer(events, &self.id, session, open, Writer::Run);
-                    Some(open.session.reattach())
+                    Some(open.reattach())
                 } else {
                     open.attach_failed_on = Some(attachment.generation);
                     None
@@ -3641,7 +3641,7 @@ impl MachineLink {
                             return;
                         };
                         (
-                            open.session.reattach(),
+                            open.reattach(),
                             Attachment {
                                 generation,
                                 serial: open.serial,
@@ -3918,6 +3918,10 @@ struct Open {
 }
 
 impl Open {
+    fn reattach(&mut self) -> Option<Cursor> {
+        self.session.reattach(self.surfaces.retained())
+    }
+
     fn new(session: &str, role: Role, serial: u64, listed: Arc<Listed>) -> Self {
         Self {
             serial,
