@@ -359,30 +359,28 @@ pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
                         .timeline
                         .with(|t| t.as_ref().is_some_and(|t| t.bot_chat.is_none()))
             });
-            if !direct.get() {
-                return seam;
-            }
-            let (machine, id) = open.target.get();
-            let Some(summary) = open
-                .client
+            let summary = direct
                 .get()
-                .handoff_summary(&machine, &id, row.entry)
-                .filter(|body| !body.trim().is_empty())
-            else {
-                return seam;
-            };
-            view()
-                .child(seam)
-                .child(disclosure(
+                .then(|| {
+                    let (machine, id) = open.target.get();
+                    open.client.get().handoff_summary(&machine, &id, row.entry)
+                })
+                .flatten()
+                .filter(|body| !body.trim().is_empty());
+            let counts = format!("{} → {} tokens", tokens_text(before), tokens_text(after));
+            let detail = match summary {
+                Some(summary) => disclosure(
                     text("Summary").text_size(SMALL).text_color(quiet),
-                    format!(
-                        "{} → {} tokens\n\n{summary}",
-                        tokens_text(before),
-                        tokens_text(after)
-                    ),
+                    format!("{counts}\n\n{summary}"),
                     "handoff-summary",
-                ))
-                .into_element()
+                ),
+                None => text(counts)
+                    .text_center()
+                    .text_size(SMALL)
+                    .text_color(quiet)
+                    .into_element(),
+            };
+            view().child(seam).child(detail).into_element()
         }
     }
 }
@@ -689,6 +687,7 @@ mod tests {
         app.wait_for("text:Queued")?;
         app.press("id:chat")?;
         app.wait_for("text:Handed off to Large")?;
+        app.wait_for("text:800 → 100 tokens")?;
         assert!(!app.screen().matches("id:handoff-summary")?);
         app.press("id:details")?;
         app.wait_for("text:Review changes")?;

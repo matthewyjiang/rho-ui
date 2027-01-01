@@ -426,3 +426,15 @@ fn a_lead_switches_both_ways_and_a_stop_cancels_a_switch() {
         assert_eq!(agent.agent.as_deref(), Some(rho_ui_core::LEAD_AGENT));
     });
 }
+
+#[test]
+fn a_rho_only_lead_offers_no_switch_to_claude_code() {
+    run(async {
+        let fake = FakeMachine::start_switching_leads();
+        fake.daemon.keep_leads_on_rho();
+        fake.daemon.set_agent("old", rho_ui_core::LEAD_AGENT);
+        let client = open(&fake, "old").await;
+        until(&client, |s| s.fixed.is_some() || !s.others.is_empty()).await;
+        assert_eq!(read(&client).others, vec![]);
+    });
+}

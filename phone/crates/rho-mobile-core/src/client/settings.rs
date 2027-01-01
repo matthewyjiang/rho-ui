@@ -146,10 +146,11 @@ pub(super) enum Probe {
 impl Open {
     fn settings(
         &self,
-        runtimes: &[RuntimeChoice],
+        listed: Option<&super::Listed>,
         probe: Option<Probe>,
         daemon: &rho_ui_core::DaemonInfo,
     ) -> Option<SessionSettings> {
+        let runtimes = listed.map_or(&[][..], |l| l.runtimes.as_slice());
         let engine = self.session.engine();
         let options = self.session.options()?;
         let mode = options.permission_mode();
@@ -184,6 +185,8 @@ impl Open {
         // would make it a plain session. From an agent the way is back only.
         let fixed = if lead && !daemon.switch_keeps_agent() {
             Some("An open lead can’t switch runtimes.".to_owned())
+        } else if lead && runtime == Runtime::Rho && listed.is_some_and(|l| !l.leads_on_claude) {
+            Some("Claude Code isn’t available for this lead.".to_owned())
         } else {
             engine
                 .unavailable(Capability::SwitchRuntime)
@@ -543,11 +546,7 @@ impl Client {
             return Err(unavailable());
         }
         let settings = open
-            .settings(
-                listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()),
-                probe,
-                daemon.info(),
-            )
+            .settings(listed.as_deref(), probe, daemon.info())
             .ok_or_else(unavailable)?;
         f(&link, events, open, generation, daemon, settings)
     }
