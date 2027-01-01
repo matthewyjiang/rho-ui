@@ -40,8 +40,8 @@ const NARROWEST: u16 = 720;
 /// A lead on a remote machine, in two long-named projects, with the right
 /// panel open: at each width, the title bar's parts keep
 /// apart, inside the bar, and the bar keeps out of the panel. The project
-/// names give way harder than the title. At the narrowest, only the ⋯
-/// menu stays; widened again, the bar is whole.
+/// names give way harder than the title. At the narrowest, the title and ⋯
+/// menu stay; widened again, the bar is whole.
 #[test]
 fn the_title_bar_gives_way_as_the_pane_narrows() {
     let (mut ui, _remote) = open_the_lead(TITLE);
@@ -52,7 +52,7 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     let title_whole = width(&mut ui, "title-text");
     resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide", Step::Whole));
-    ui.shot("wide");
+    shots(&mut ui, "wide");
     let (names, title) = (
         width(&mut ui, "title-project-names"),
         width(&mut ui, "title-text"),
@@ -73,8 +73,9 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     resize(&mut ui, f32::from(NARROWEST));
     hold_sides_open(&mut ui);
     settle_at(&mut ui, Step::Bare);
+    shots(&mut ui, "narrow");
     ui.act(|window, _| assert_parts_apart(window, "narrow", Step::Bare));
-    ui.shot("narrow");
+
 
     resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
@@ -87,17 +88,18 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
 fn a_short_wide_title_is_never_clipped() {
     let (mut ui, _remote) = open_the_lead("WWW MMM WWW MMM");
     let whole = ui.bounds_of("title-text").size.width;
+    resize(&mut ui, 390.);
+    ui.settle();
+    shots(&mut ui, "phone");
+    resize_to(&mut ui, WIDE, Step::Whole);
     resize(&mut ui, f32::from(NARROWEST));
     hold_sides_open(&mut ui);
     let mut cut = 0;
-    // From a bar with no room for the title to one with room for all of it.
+    // From a title cut to a few letters to one shown whole.
     for width in (NARROWEST..=1100).step_by(10) {
         resize(&mut ui, f32::from(width));
         settle(&mut ui);
         ui.act(|window, _| {
-            if !is_visible(window, "title-text") {
-                return;
-            }
             let title = window.find("title-text").bounds();
             let menu = window.find("session-menu").bounds();
             assert!(
@@ -245,7 +247,7 @@ fn assert_parts_apart(window: &Window, width: &str, step: Step) {
             "{width}: {tab} {tab_bounds:?} runs out of the panel {panel:?}"
         );
     }
-    let shown = |part: &&str| step != Step::Bare || *part == "session-menu";
+    let shown = |part: &&str| step != Step::Bare || matches!(*part, "session-menu" | "title-text");
     let (parts, gone): (Vec<&str>, Vec<&str>) = PARTS.into_iter().partition(shown);
     for part in gone {
         assert!(!is_visible(window, part), "{width}: {part} shows");
