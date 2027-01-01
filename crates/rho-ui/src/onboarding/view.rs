@@ -70,14 +70,7 @@ pub(crate) fn render(
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
-    let storage = matches!(
-        step,
-        Step::SignIn {
-            state: SignIn::Store(_),
-            ..
-        }
-    );
-    let short = storage
+    let short = step.chooses_store()
         || matches!(step, Step::Provider { .. } | Step::AgentSignIn(_))
             && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {

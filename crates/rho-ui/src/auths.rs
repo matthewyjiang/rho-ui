@@ -311,9 +311,18 @@ enum Request {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StoreWrite {
+pub(crate) enum StoreWrite {
+    Check,
     Selection,
     Profile,
+}
+
+/// What the last explicit store request couldn't do. A status check
+/// neither tries to save a key nor changes the selection.
+pub(crate) enum StoreProblem {
+    Selection(DaemonError),
+    Unread,
+    Unreachable,
 }
 
 /// One connected machine's sign-ins.
@@ -337,8 +346,7 @@ struct MachineAuths {
     /// Bedrock's region and profile, once read; none on a rho without
     /// Bedrock.
     bedrock: Option<BedrockEntry>,
-    /// Why the last change of credential store didn't land.
-    store_problem: Option<DaemonError>,
+    store_problem: Option<StoreProblem>,
     store_write: Option<StoreWrite>,
 }
 
@@ -412,7 +420,18 @@ impl Auths {
 
     /// Why the last change of `machine`'s credential store didn't land.
     pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&DaemonError> {
+        match self.store_issue(machine)? {
+            StoreProblem::Selection(error) => Some(error),
+            StoreProblem::Unread | StoreProblem::Unreachable => None,
+        }
+    }
+
+    pub(crate) fn store_issue(&self, machine: &MachineId) -> Option<&StoreProblem> {
         self.entry(machine)?.store_problem.as_ref()
+    }
+
+    pub(crate) fn store_request(&self, machine: &MachineId) -> Option<StoreWrite> {
+        self.entry(machine)?.store_write
     }
 
     /// The login under way on `machine`, if any.
@@ -1114,9 +1133,12 @@ impl Auths {
         if entry.store_write.is_some() {
             return;
         }
-        entry.store_write = Some(StoreWrite::Selection);
+        entry.store_write = Some(if choice.is_some() {
+            StoreWrite::Selection
+        } else {
+            StoreWrite::Check
+        });
         entry.store_choices += 1;
-        entry.store_problem = None;
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
@@ -1130,17 +1152,20 @@ impl Auths {
                 };
                 entry.store_write = None;
                 entry.store_choices += 1;
-                match chosen {
+                entry.store_problem = match chosen {
                     Ok(status) => {
-                        if status.unreachable.is_none() {
+                        let unavailable = status.unreachable.is_some();
+                        entry.store = Some(status);
+                        if !unavailable {
                             cx.emit(AuthsEvent::StoreReady {
                                 machine: id.clone(),
                             });
                         }
-                        entry.store = Some(status);
+                        unavailable.then_some(StoreProblem::Unreachable)
                     }
-                    Err(error) => entry.store_problem = Some(error),
-                }
+                    Err(error) if choice.is_some() => Some(StoreProblem::Selection(error)),
+                    Err(_) => Some(StoreProblem::Unread),
+                };
                 if choice.is_some() {
                     // A store that couldn't be read may hold credentials.
                     this.refresh(&id, cx);

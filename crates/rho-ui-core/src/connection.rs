@@ -110,6 +110,8 @@ impl DaemonError {
             | Self::NotRunning(_)
             | Self::SessionMissing(_)
             | Self::Refused(_)
+            | Self::StoreUnavailable(_)
+            | Self::StoreOverridden(_)
             | Self::Busy(_)
             | Self::LoginBusy(_)
             | Self::Stopping(_)

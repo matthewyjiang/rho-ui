@@ -9,9 +9,9 @@
 
 use rho_protocol::{
     methods, AuthChooseStoreParams, AuthKeyParams, AuthListParams, AuthLoginCancelParams,
-    AuthLoginParams, AuthLogoutParams, AuthSummary, ClientEnvironment, CredentialStoreKind,
-    CredentialStoreStatus, ErrorCode, LoginFlow, LoginId, ProviderEntry, ProviderListParams,
-    StatusParams, UncheckedKey,
+    AuthLoginParams, AuthLogoutParams, AuthSummary, ClientEnvironment, ClientError,
+    CredentialStoreKind, CredentialStoreStatus, ErrorCode, LoginFlow, LoginId, ProviderEntry,
+    ProviderListParams, StatusParams, UncheckedKey,
 };
 
 use super::{Daemon, DaemonError};
@@ -73,12 +73,13 @@ impl Daemon {
             .client
             .request::<methods::AuthKey>(&params)
             .await
-            .map_err(|error| {
-                if error.error_code() == Some(ErrorCode::CredentialStoreUnavailable) {
-                    DaemonError::StoreUnavailable(DaemonError::from(error).to_string())
-                } else {
-                    error.into()
+            .map_err(|error| match error {
+                ClientError::Rpc { error, .. }
+                    if error.error_code() == Some(ErrorCode::CredentialStoreUnavailable) =>
+                {
+                    DaemonError::StoreUnavailable(error.message)
                 }
+                other => other.into(),
             })?;
         Ok(saved.unchecked)
     }
@@ -193,12 +194,13 @@ impl Daemon {
             .client
             .request::<methods::AuthChooseStore>(&params)
             .await
-            .map_err(|error| {
-                if error.error_code() == Some(ErrorCode::EnvironmentOverride) {
-                    DaemonError::StoreOverridden(DaemonError::from(error).to_string())
-                } else {
-                    error.into()
+            .map_err(|error| match error {
+                ClientError::Rpc { error, .. }
+                    if error.error_code() == Some(ErrorCode::EnvironmentOverride) =>
+                {
+                    DaemonError::StoreOverridden(error.message)
                 }
+                other => other.into(),
             })?;
         Ok(chosen.credential_store)
     }

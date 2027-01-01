@@ -3,6 +3,7 @@
 use rho_ui_core::{CredentialStoreKind, DaemonError, StoreSelectedBy};
 
 use super::{Auths, MachineId};
+use crate::auths::StoreProblem;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Store {
@@ -25,7 +26,16 @@ impl Store {
                 auths.store_problem(machine),
                 Some(DaemonError::StoreOverridden(_))
             );
-        let changeable = !pinned
+        // A lost answer may have committed the choice. Only a fresh status
+        // can authorize another change, not the previous selection.
+        let confirmed = matches!(
+            auths.store_issue(machine),
+            None | Some(
+                StoreProblem::Unreachable | StoreProblem::Selection(DaemonError::Refused(_))
+            )
+        );
+        let changeable = confirmed
+            && !pinned
             && status.is_some_and(|s| {
                 s.store == CredentialStoreKind::Os
                     && matches!(

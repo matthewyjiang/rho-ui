@@ -157,7 +157,17 @@ impl Onboarding {
             cx.observe_in(&rho_settings, window, |this, _, window, cx| {
                 this.sync(window, cx);
             }),
-            cx.observe_in(&auths, window, |this, _, window, cx| this.sync(window, cx)),
+            cx.observe_in(&auths, window, |this, _, window, cx| {
+                this.sync(window, cx);
+                // Storage checks can finish without changing the step.
+                if this
+                    .journeys
+                    .iter()
+                    .any(|u| u.journey.step().chooses_store())
+                {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&auths, window, |this, _, event, window, cx| {
                 this.auths_event(event, window, cx);
             }),

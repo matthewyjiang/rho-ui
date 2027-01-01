@@ -162,6 +162,7 @@ fn a_missing_keyring_waits_for_an_explicit_choice() {
     ui.wait_until("the unsuccessful recheck", |window, cx, app| {
         let auths = app.auths().read(cx);
         is_visible(window, "onboarding-store-file")
+            && is_visible(window, "onboarding-problem")
             && !auths.store_busy(&machine)
             && auths
                 .store(&machine)

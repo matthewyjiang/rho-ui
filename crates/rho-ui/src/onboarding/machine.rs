@@ -323,6 +323,16 @@ impl Step {
         }
     }
 
+    pub(crate) fn chooses_store(&self) -> bool {
+        matches!(
+            self,
+            Self::SignIn {
+                state: SignIn::Store(_),
+                ..
+            }
+        )
+    }
+
     /// The profile whose key the step's key box takes, if it shows one.
     pub(crate) fn key_for(&self) -> Option<&str> {
         match self {
@@ -753,21 +763,11 @@ fn sign_in(provider: Provider, method: Method, entry: Entry) -> Step {
 pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
     let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
     let was_model = matches!(step, Step::Model { .. });
-    // Status can arrive between drawing Continue and receiving its click.
-    let event = match &step {
-        Step::SignIn { method, .. }
-            if event == Event::Continue
-                && facts.store_failure.is_some()
-                && method.needs_store() =>
-        {
-            Event::FactsChanged
-        }
-        _ => event,
-    };
     let (mut after, effect) = transition(step, event, facts);
-    if let Some(Step::SignIn { method, state, .. }) = &mut after {
-        if facts.store_failure.is_some()
-            && method.needs_store()
+    if let (Some(failure), Some(Step::SignIn { method, state, .. })) =
+        (facts.store_failure, &mut after)
+    {
+        if method.needs_store()
             && matches!(
                 state,
                 SignIn::Key { .. }
@@ -775,7 +775,7 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Op
                     | SignIn::Endpoint(Connect::Idle { .. })
             )
         {
-            *state = SignIn::Store(StoreFailure::Unreachable);
+            *state = SignIn::Store(failure);
         }
     }
     if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
@@ -1100,6 +1100,10 @@ fn sign_in_next(
                 Some(landed) => (Some(signed_in(provider, landed, facts)), None),
                 None => (with(provider, method, state), None),
             }
+        }
+        // A status arriving just before a click also gates submission.
+        (state, Event::Continue) if facts.store_failure.is_some() && method.needs_store() => {
+            (with(provider, method, state), None)
         }
         (SignIn::Saving | SignIn::Endpoint(Connect::Connecting), Event::StoreRefused { auth })
             if auth == method.auth =>
