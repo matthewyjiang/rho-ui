@@ -147,6 +147,14 @@ impl SessionView {
             None | Some(CutShort::Failed { .. }) => ("The turn failed", Tone::Error),
             Some(_) => ("The turn stopped early", Tone::Warning),
         };
+        if let Some((runtime, SignIn::Needed)) = agent {
+            let text = format!("{} isn't signed in.", runtime.name());
+            return Some(
+                Notice::new("turn-error", tone, text)
+                    .ways(buttons)
+                    .ways([crate::design::details("turn", why.clone().into())]),
+            );
+        }
         let (tone, text) = match agent {
             Some((runtime, SignIn::Done)) => {
                 let agent = runtime.name();

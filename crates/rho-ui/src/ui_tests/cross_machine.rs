@@ -319,6 +319,19 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
             && is_visible(window, "retry-mac")
             && !is_visible(window, "machine-asleep-mac")
     });
+    shots(&mut ui, "failed");
+    ui.act(|window, _| {
+        assert_eq!(
+            label_of(window, "unreachable-mac").as_deref(),
+            Some("Can't reach Rho on mac.")
+        );
+    });
+    ui.click("unreachable-mac-output");
+    ui.wait_until("connection details", |window, _, _| {
+        is_visible(window, "unreachable-mac-printed")
+    });
+    shots(&mut ui, "details");
+    ui.act(|window, cx| window.press("escape", cx));
     ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the error in the rail", |window, _, _| {
         is_visible(window, "rail-machines")
