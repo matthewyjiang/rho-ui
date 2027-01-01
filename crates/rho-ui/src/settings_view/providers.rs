@@ -31,8 +31,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use rho_ui_core::{
     is_aws_login, AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,

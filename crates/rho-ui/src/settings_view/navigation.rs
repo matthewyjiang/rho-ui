@@ -417,7 +417,7 @@ impl Destination {
                 .map(|action| at_end(action, window, cx));
             let under = if tabbed || scoped {
                 let tabs = super::SettingsView::tabs(tab, front, handle.clone());
-                let mut lines = v_flex().gap(space::SIBLING).child(
+                let mut header_rows = v_flex().gap(space::SIBLING).child(
                     h_flex()
                         .min_w_0()
                         .justify_between()
@@ -430,16 +430,17 @@ impl Destination {
                         .children(picker.as_ref().map(|picker| picker(window, cx))),
                 );
                 if let Some(tools) = self.tools.as_ref().filter(|_| below) {
-                    lines =
-                        lines.child(tools(window, cx).flex_nowrap().justify_between().children(
+                    header_rows = header_rows.child(
+                        tools(window, cx).flex_nowrap().justify_between().children(
                             if tab == super::Tab::Worktrees {
                                 action.take()
                             } else {
                                 None
                             },
-                        ));
+                        ),
+                    );
                 }
-                Some(narrow::under_title(lines, front, window, cx))
+                Some(narrow::under_title(header_rows, front, window, cx))
             } else {
                 None
             };
