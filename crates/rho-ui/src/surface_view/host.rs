@@ -89,6 +89,10 @@ impl Surfaces {
         }
     }
 
+    pub(crate) fn store(&self) -> &SurfaceStore {
+        &self.store
+    }
+
     /// The session places surfaces again, after those the store keeps. A
     /// panel changes only once they are all there, so that what a call took
     /// away and a later one brought back stays as the reader left it.

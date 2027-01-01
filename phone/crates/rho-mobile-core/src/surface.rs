@@ -639,6 +639,11 @@ pub(crate) struct Sending {
 }
 
 impl Surfaces {
+    /// A full replay will replace the old store once it catches up.
+    pub(crate) fn retained(&self) -> Option<&SurfaceStore> {
+        (!self.replaced).then_some(&self.store)
+    }
+
     /// The daemon began to replay the whole conversation.
     pub(crate) fn replaced(&mut self) {
         self.replaced = true;
@@ -648,10 +653,6 @@ impl Surfaces {
     /// A replay after a saved entry places again those after it. The store
     /// has those up to the call it draws a surface under already, with what
     /// the person entered since.
-    // rho-ui-core: a call that changes a surface made before the replay's
-    // window has nothing to change, and `prepend_history` drops the older
-    // call once its page is in, so the surface stays refused. The desktop's
-    // does too.
     pub(crate) fn sync(&mut self, session: &mut Session) {
         if self.replaced {
             // Those the conversation no longer shows are told as gone. An

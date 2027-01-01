@@ -180,6 +180,14 @@ impl Processors {
 }
 
 impl SurfaceStore {
+    /// Surfaces still present in the processor, not deleted calls or error rows.
+    pub(crate) fn retained(&self) -> impl Iterator<Item = &str> {
+        self.processors
+            .iter()
+            .flat_map(|p| p.drawn.surfaces())
+            .map(a2ui::Surface::id)
+    }
+
     /// Applies the messages of `placed`, whose call draws the surface from
     /// now on, current again if it was stale.
     pub fn show(&mut self, placed: PlacedSurface) {

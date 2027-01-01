@@ -2254,14 +2254,16 @@ impl Daemon {
         after: Option<&Cursor>,
         attendance: Attendance,
     ) -> Result<Attached, DaemonError> {
-        let (after, entry) = Cursor::parts(after);
+        let (after, entry, known) = Cursor::parts(after);
         let params = SessionAttachParams {
             session: id.to_wire(),
             after,
             environment: self.session_environment(),
             setup: session_setup(),
         };
-        let mut query = SessionAttachQuery::new(params).with_window(window());
+        let mut query = SessionAttachQuery::new(params)
+            .with_window(window())
+            .with_known_surfaces(known.iter().cloned());
         if attendance == Attendance::Nobody {
             query = query.unattended();
         }
@@ -2306,12 +2308,14 @@ impl Daemon {
         id: &SessionId,
         after: Option<&Cursor>,
     ) -> Result<Attached, DaemonError> {
-        let (after, entry) = Cursor::parts(after);
+        let (after, entry, known) = Cursor::parts(after);
         let params = SessionObserveParams {
             session: id.to_wire(),
             after,
         };
-        let mut query = SessionObserveQuery::new(params).with_window(window());
+        let mut query = SessionObserveQuery::new(params)
+            .with_window(window())
+            .with_known_surfaces(known.iter().cloned());
         if let Some(entry) = entry {
             query = query.with_after_entry(entry);
         }

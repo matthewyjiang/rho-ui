@@ -2140,8 +2140,12 @@ impl SessionView {
         self.mcp = None;
         self.daemon = daemon;
         self.connect_composer(cx);
+        // A full replay leaves the old panels on screen only until it catches up.
+        let replacing = matches!(self.loading, Loading::Replaying { kept: 0, .. });
         Some(Follow {
-            cursor: self.session.reattach(),
+            cursor: self
+                .session
+                .reattach((!replacing).then_some(self.surfaces.store())),
             observe: !self.attaches(),
         })
     }

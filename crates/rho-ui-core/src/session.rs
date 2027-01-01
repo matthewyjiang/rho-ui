@@ -62,7 +62,7 @@ use crate::{
     queue::MessageQueue,
     runtime::Engine,
     streamed_reply::{MissingReply, StreamedReply},
-    surface::{PlacedSurface, Sent, SurfaceRef},
+    surface::{PlacedSurface, Sent, SurfaceRef, SurfaceStore},
     tool_card::ToolCard,
     tool_diff,
     turn_clock::TurnInstant,
@@ -158,13 +158,21 @@ pub struct Cursor {
     pub(crate) seq: Option<rho_protocol::Cursor>,
     /// The last saved entry the stream marked, which outlasts it.
     pub(crate) entry: Option<EntryId>,
+    /// The surfaces the view will keep if the daemon resumes here.
+    known_surfaces: Vec<String>,
 }
 
 impl Cursor {
-    /// `cursor`'s place in its stream, and its saved entry.
-    pub(crate) fn parts(cursor: Option<&Self>) -> (Option<rho_protocol::Cursor>, Option<EntryId>) {
-        cursor.map_or((None, None), |cursor| {
-            (cursor.seq.clone(), cursor.entry.clone())
+    /// What an attach or observe continues from. A fresh view keeps nothing.
+    pub(crate) fn parts(
+        cursor: Option<&Self>,
+    ) -> (Option<rho_protocol::Cursor>, Option<EntryId>, &[String]) {
+        cursor.map_or((None, None, &[]), |cursor| {
+            (
+                cursor.seq.clone(),
+                cursor.entry.clone(),
+                &cursor.known_surfaces,
+            )
         })
     }
 }
@@ -1855,7 +1863,8 @@ impl Session {
     /// they left off, for that attach ([`crate::Daemon::attach`]): in the
     /// stream, and in the saved conversation, which outlasts the stream.
     /// `None` before any arrived, which replays the whole conversation.
-    pub fn reattach(&mut self) -> Option<Cursor> {
+    /// Pass the store the view will keep, or `None` if it will start over.
+    pub fn reattach(&mut self, retained: Option<&SurfaceStore>) -> Option<Cursor> {
         self.detached = false;
         // Work seen running that the daemon no longer lists once the new
         // attachment caught up ended while nothing followed it.
@@ -1867,14 +1876,14 @@ impl Session {
         self.remembered_running.extend(running);
         // What an attach that never answered held is replayed anew.
         self.sync = Sync::Attaching(Early::default());
-        self.cursor()
+        self.cursor(retained)
     }
 
     /// Where the session's events left off: the highest seq applied from
     /// the stream of its latest attach, once above 0, which the protocol
     /// says is always one to resume from, and the last saved entry it
     /// marked.
-    fn cursor(&self) -> Option<Cursor> {
+    fn cursor(&self, retained: Option<&SurfaceStore>) -> Option<Cursor> {
         let seq = self
             .stream
             .clone()
@@ -1884,7 +1893,15 @@ impl Session {
                 seq: self.seq,
             });
         let entry = self.saved.as_ref().map(|saved| saved.entry.clone());
-        (seq.is_some() || entry.is_some()).then_some(Cursor { seq, entry })
+        (seq.is_some() || entry.is_some()).then(|| Cursor {
+            seq,
+            entry,
+            known_surfaces: retained
+                .into_iter()
+                .flat_map(SurfaceStore::retained)
+                .map(str::to_owned)
+                .collect(),
+        })
     }
 
     /// Where the session stood just before the first event that marked
