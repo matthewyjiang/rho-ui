@@ -6,7 +6,7 @@ mod moment;
 use super::fields;
 use super::page::Form;
 use crate::{
-    controls::{ANSWER_PAD, Mark, answer_slop, mark, row_title},
+    controls::{ANSWER, ANSWER_PAD, Mark, mark, row_title},
     design::{GROUP, SIBLING, chat_fill, ink},
 };
 use nsh_base::{SliderValue, checkbox, radio, radio_group, slider, theme};
@@ -36,7 +36,12 @@ pub(super) fn control(form: Form, node: SurfaceNode) -> AnyElement {
             let target = input.target.clone();
             let label = std::mem::take(&mut input.label);
             let body = checkbox()
-                .hit_slop(answer_slop())
+                // One line is 38 points high. Presses count as on 44.
+                .hit_slop(EdgeInsets {
+                    top: px(3.),
+                    bottom: px(3.),
+                    ..EdgeInsets::default()
+                })
                 .my(-ANSWER_PAD)
                 .accessibility_label(input.accessible_name.clone())
                 .disabled(!input.editable)
@@ -132,22 +137,24 @@ fn choices(
         list = if single {
             list.child(
                 radio()
-                    .hit_slop(answer_slop())
                     .accessibility_label(option.label)
                     .checked(option.selected)
                     .disabled(!input.editable)
                     .on_change(choose)
+                    .min_h(ANSWER)
+                    .justify_center()
                     .child(label),
             )
         } else {
             list.child(
                 checkbox()
-                    .hit_slop(answer_slop())
                     .accessibility_label(option.label)
                     .checked(option.selected)
                     .disabled(!input.editable)
                     .invalid(invalid)
                     .on_change(choose)
+                    .min_h(ANSWER)
+                    .justify_center()
                     .child(label),
             )
         };

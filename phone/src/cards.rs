@@ -813,7 +813,8 @@ fn question_view(
                 .accessibility_label(item.label.clone())
                 .selected(selected)
                 .active(|s| s.opacity(0.65))
-                .hit_slop(controls::answer_slop())
+                .min_h(controls::ANSWER)
+                .justify_center()
                 .py(controls::ANSWER_PAD)
                 .child(
                     view()

@@ -281,13 +281,9 @@ impl Form {
                     let content = content.clone();
                     effect(move || {
                         let inside = wrong.with(|wrong| {
-                            wrong.as_ref().is_some_and(|(_, target)| {
-                                let mut inside = false;
-                                visit(&content, &mut |node| {
-                                    inside |= input_of(node).is_some_and(|i| i.target == *target);
-                                });
-                                inside
-                            })
+                            wrong
+                                .as_ref()
+                                .is_some_and(|(_, target)| holds(&content, target))
                         });
                         if inside {
                             showing.set(true);
@@ -345,12 +341,48 @@ impl Form {
         first
     }
 
+    /// Names `target` as the first control with something wrong, and opens the
+    /// sections it is in.
+    fn show_wrong(&self, target: Target) {
+        let mut around = Vec::new();
+        if let Some(card) = self.card()
+            && let Some(root) = &card.root
+        {
+            visit(root, &mut |node| {
+                if let Node::Collapsible {
+                    target: section,
+                    content: Some(content),
+                    ..
+                } = node
+                    && holds(content, &target)
+                {
+                    around.push((section.clone(), true));
+                }
+            });
+        }
+        if !around.is_empty() {
+            self.expanded.update(|sections| sections.extend(around));
+        }
+        self.wrong.update(|wrong| {
+            let times = wrong.as_ref().map_or(0, |(times, _)| *times);
+            *wrong = Some((times + 1, target));
+        });
+    }
+
     /// Scrolls to `place`, the control `target`, when a button names it.
     pub(super) fn show_when_wrong(&self, target: Target, place: ElementRef) {
         let wrong = self.wrong;
         effect(move || {
             if wrong.with(|wrong| wrong.as_ref().is_some_and(|(_, it)| *it == target)) {
-                place.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+                let show = move || {
+                    place.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+                };
+                if place.node().is_some() {
+                    show();
+                } else {
+                    // Its section is just opening.
+                    request_animation_frame(move |_| show());
+                }
             }
         });
     }
@@ -447,7 +479,7 @@ impl Form {
             action.failures
         };
         let disabled = held.is_none() && (!action.enabled || pending.is_some());
-        let wrong = self.wrong;
+        let form = self.clone();
         let primary = action.variant == ButtonVariant::Primary;
         let label = if sending {
             "Sending…".to_owned()
@@ -480,10 +512,7 @@ impl Form {
                     .disabled(disabled)
                     .opacity(if disabled && !sending { 0.5 } else { 1.0_f32 })
                     .on_press(move || match held.clone() {
-                        Some(target) => wrong.update(|wrong| {
-                            let times = wrong.as_ref().map_or(0, |(times, _)| *times);
-                            *wrong = Some((times + 1, target));
-                        }),
+                        Some(target) => form.show_wrong(target),
                         None => press(Activation::Press(action.target.clone())),
                     })
                     .children(glyph),
@@ -501,6 +530,15 @@ fn input_of(node: &Node) -> Option<&SurfaceInput> {
         | Node::Moment { input, .. } => Some(input),
         _ => None,
     }
+}
+
+/// Whether the control `target` is in `node`.
+fn holds(node: &Node, target: &Target) -> bool {
+    let mut found = false;
+    visit(node, &mut |node| {
+        found |= input_of(node).is_some_and(|input| input.target == *target);
+    });
+    found
 }
 
 fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
@@ -830,6 +868,102 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use nsh_core::prelude::*;
+
+    /// A form whose one empty field is in a folded section, off the screen.
+    #[component]
+    fn Folded() -> impl IntoElement {
+        use super::{Node, Surface, SurfaceButton, SurfaceField, SurfaceInput, Target};
+        use rho_mobile_core::{
+            Align, ButtonVariant, Client, SurfaceFailure, SurfaceFieldKind, SurfaceLabel,
+            SurfaceState,
+        };
+        let open = crate::session::Open::new(
+            signal_with(std::sync::Arc::new(Client::new()), SignalEquals::Never),
+            "desk".into(),
+            "chat".into(),
+        );
+        let target = |component: &str| Target {
+            component: component.into(),
+            item: None,
+        };
+        let field = |name: &str, failures| {
+            Node::Field(SurfaceField {
+                input: SurfaceInput {
+                    target: target(name),
+                    label: name.into(),
+                    accessible_name: name.into(),
+                    editable: true,
+                    failures,
+                },
+                kind: SurfaceFieldKind::Short,
+                value: String::new(),
+                placeholder: String::new(),
+            })
+        };
+        let empty = SurfaceFailure {
+            message: "Name the owner".into(),
+            blocks: true,
+        };
+        let mut children: Vec<_> = (0..20)
+            .map(|i| field(&format!("Note {i}"), vec![]))
+            .collect();
+        children.push(Node::Collapsible {
+            target: target("more"),
+            title: "More".into(),
+            icon: None,
+            open: false,
+            actions: vec![],
+            content: Some(Box::new(field("Owner", vec![empty]))),
+        });
+        children.push(Node::Button(SurfaceButton {
+            target: target("send"),
+            label: SurfaceLabel {
+                text: "Deploy".into(),
+                icon: None,
+            },
+            accessible_name: "Deploy".into(),
+            variant: ButtonVariant::Primary,
+            enabled: false,
+            sends: true,
+            failures: vec![],
+        }));
+        open.surfaces.changed(Surface {
+            id: "form".into(),
+            revision: 1,
+            call: Some("call".into()),
+            state: SurfaceState::Waiting,
+            parts: vec![],
+            stale: None,
+            refused: vec![],
+            root: Some(Node::Column {
+                children,
+                align: Align::Stretch,
+            }),
+        });
+        open.surfaces.page.set(Some(("form".into(), "call".into())));
+        crate::app_window()
+            .id("main")
+            .content(move || nsh_base::nav_stack().flex_1().child(super::screen(open)))
+    }
+
+    /// A button held back by a field in a folded section opens the section
+    /// and goes to the field, or nothing would say why it didn't send.
+    #[test]
+    fn a_held_button_shows_a_missing_answer_in_a_folded_section() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<Folded>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("label:Deploy")?;
+        assert!(!app.screen().matches("label:Owner")?);
+        app.press("label:Deploy")?;
+        app.wait_for("text:Name the owner")?;
+        let bounds = |name| app.screen().layout(name).unwrap().unwrap().bounds;
+        let (field, form) = (bounds("label:Owner"), bounds("id:form"));
+        assert!(
+            field.top() >= form.top() && field.bottom() <= form.bottom(),
+            "{field:?} in {form:?}"
+        );
+        Ok(())
+    }
 
     // Large buttons and the keyboard must leave room for the field in use, and
     // the buttons must stay reachable.

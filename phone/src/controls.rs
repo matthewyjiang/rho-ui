@@ -41,20 +41,15 @@ pub(crate) fn row<E: Styled>(element: E) -> E {
         .py(px(9.))
 }
 
-/// What a row is about.
-/// The room above and below an answer's words, half of [`ROW`]: the answers
-/// touch, so there is no dead space to press between them.
+/// The room above and below an answer's words, half of [`ROW`].
 pub(crate) const ANSWER_PAD: Points = px(8.);
 
-/// An answer of one line is 38 points high. Presses count as on 44.
-pub(crate) fn answer_slop() -> EdgeInsets {
-    EdgeInsets {
-        top: px(3.),
-        bottom: px(3.),
-        ..EdgeInsets::default()
-    }
-}
+/// The least height of an answer, which one short line doesn't fill. The
+/// answers touch: none takes another's presses, and there is no dead space
+/// between them.
+pub(crate) const ANSWER: Points = px(44.);
 
+/// What a row is about.
 pub(crate) fn row_title(words: impl IntoReactive<SharedString>) -> Text {
     text(words)
         .text_size(BODY)
