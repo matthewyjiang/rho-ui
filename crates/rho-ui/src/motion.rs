@@ -25,9 +25,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, point, relative, Animation, AnimationElement, AnimationExt as _, AnyElement, AnyView, App,
-    Bounds, ContentMask, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, ParentElement as _, Pixels, Point, Rems, StyleRefinement, Styled,
-    Window,
+    Bounds, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement,
+    LayoutId, ParentElement as _, Pixels, Point, Rems, StyleRefinement, Styled, Window,
 };
 
 /// Where a pane that opens and shuts is headed.
@@ -455,7 +454,10 @@ impl Progress {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let shown = relative(1. - self.remaining);
+        // The first theme beat opens the outline, the second fades in
+        // the whole text. Both keep travelling until the bubble lands.
+        let open = (self.through * 2.).min(1.);
+        let shown = relative(theme.motion_tokens().easing_move.sample(open).clamp(0., 1.));
         let outline = div()
             .absolute()
             .left_0()
@@ -486,7 +488,7 @@ impl Progress {
     }
 
     fn reply_text(self) -> f32 {
-        let fade = ((self.through - 0.2) * 1.8).clamp(0., 1.);
+        let fade = (self.through * 2. - 1.).max(0.);
         fade * fade * (3. - 2. * fade)
     }
 
@@ -591,14 +593,9 @@ impl Element for Travel {
             }
             FromPlace::Dots(origin) => {
                 let delta = (origin - bounds.origin).map(|n| n * left);
-                let minimum = crate::bot_face::BESIDE.to_pixels(window.rem_size());
-                let size = bounds.size.map(|n| (n * (1. - left)).max(minimum));
-                let mask = ContentMask {
-                    bounds: Bounds::new(bounds.origin + delta, size),
-                };
                 window.request_animation_frame();
                 if let Some(child) = self.child.take() {
-                    window.defer_draw(child, window.element_offset() + delta, 0, Some(mask));
+                    window.defer_draw(child, window.element_offset() + delta, 0, None);
                 }
             }
             FromPlace::Input(origin) => {
