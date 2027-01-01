@@ -959,7 +959,7 @@ impl Transcript {
 
     /// `body` in the bot's bubble, and what is `beside` that.
     fn reply(
-        body: impl IntoElement + gpui_kit::Styled + 'static,
+        body: impl IntoElement,
         beside: Option<OnReach>,
         mark: Option<BubbleReactions>,
         dots: Option<Dots>,

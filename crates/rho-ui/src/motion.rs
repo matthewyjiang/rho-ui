@@ -450,7 +450,7 @@ impl Progress {
     pub(crate) fn reply(
         self,
         bubble: Bubble,
-        body: impl IntoElement + Styled + 'static,
+        body: impl IntoElement,
         from: Point<Pixels>,
         cx: &App,
     ) -> AnyElement {
@@ -469,13 +469,14 @@ impl Progress {
             .border_color(theme.border)
             .bg(theme.background)
             .opacity((self.through * 3.).min(1.));
-        let content = BubbleContent::new()
-            .bg(theme.transparent)
-            .border_color(theme.transparent);
+        // Preserve Kit’s border inset around the text, not the moving
+        // outline: it should meet the resting border on its last frame.
+        let content = BubbleContent::new().bg(theme.transparent).border_0();
+        let text = div().border_1().border_color(theme.transparent).child(body);
         let bubble = bubble
             .content(content)
             .child(outline)
-            .child(body.opacity(self.reply_text()));
+            .child(text.opacity(self.reply_text()));
         Travel {
             child: Some(bubble.into_any_element()),
             from: FromPlace::Dots(from),
