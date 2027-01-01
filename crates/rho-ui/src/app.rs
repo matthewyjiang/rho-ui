@@ -3123,43 +3123,26 @@ impl RhoApp {
         }
     }
 
-    /// Opens the project window on the clone that `picker` started, over
-    /// the draft it is in. With that draft gone or on another machine by
-    /// now, over the one on screen, or else a new one, on the clone's
-    /// machine: the clone only joins its list.
-    fn open_clone(&mut self, picker: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(clone) = self.projects.read(cx).clone_of(picker).cloned() else {
-            return;
-        };
-        let started = self
-            .drafts
+    fn open_clone(&self, id: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self
+            .projects
+            .read(cx)
+            .clones()
             .iter()
-            .filter(|open| open.standing != Standing::Discarded)
-            .find(|open| open.view.read(cx).picker().entity_id() == picker)
-            .map(|open| open.view.clone());
-        let on_screen = match &self.pane {
-            Pane::Draft(view) => Some(view.clone()),
-            _ => None,
-        };
-        let there = [started, on_screen]
-            .into_iter()
-            .flatten()
-            .find(|view| view.read(cx).cwd().machine == clone.machine);
-        if let Some(view) = there {
-            self.show(Pane::Draft(view), window, cx);
-        } else {
-            let start = Some(self.new_session_start(cx))
-                .filter(|start| *start.machine() == clone.machine)
-                .unwrap_or(Pick::NoProject(clone.machine));
-            self.make_draft(Kind::Session, None, start, window, cx);
+            .find(|view| view.entity_id() == id)
+            .cloned()
+        {
+            crate::project_picker::AddProject::show(&view, window, cx);
         }
-        self.choose_draft_project(window, cx);
-        if let Pane::Draft(view) = &self.pane {
-            let picker = view.read(cx).picker().clone();
-            picker.update(cx, |picker, cx| {
-                picker.show_clone(&clone.source, window, cx);
-            });
-        }
+    }
+
+    pub(crate) fn project_added(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.make_draft(Kind::Session, None, Pick::Folder(place), window, cx);
     }
 
     /// The user left `draft`. With a message, it stays, listed in the
@@ -5477,6 +5460,19 @@ impl RhoApp {
             .id("rho-app")
             .key_context("RhoApp")
             .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|this, _: &crate::keys::AddProject, window, cx| {
+                    let machine = this.new_session_start(cx).machine().clone();
+                    crate::project_picker::AddProject::open(
+                        machine,
+                        &this.projects,
+                        &this.workspaces,
+                        &this.machines,
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);

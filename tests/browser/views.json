@@ -24,6 +24,7 @@
   "share-stop": { "from": "share-active", "open": ["share-revoke"], "shows": "confirm-ok" },
   "modes": { "from": "share-active", "open": ["close", "config-mode"], "shows": "popup-menu" },
 
+  "add-project": { "from": "session", "open": ["show-commands", "Add a project…"], "shows": "add-project" },
   "project": { "from": "session", "open": ["show-commands", "Show project"], "shows": "project-card" },
 
   "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },

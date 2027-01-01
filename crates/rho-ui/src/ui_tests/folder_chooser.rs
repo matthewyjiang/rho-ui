@@ -1,4 +1,4 @@
-//! Add project… opens rho-ui's folder chooser (`folder_chooser.rs`), on
+//! Choose folder… in Add a project opens rho-ui's folder chooser (`folder_chooser.rs`), on
 //! this machine and on a remote one, reached over the fake sshd, and adds
 //! the folder chosen's project. The remote machine's tests and the
 //! unreadable folder are Unix only: the fake sshd runs this machine's
@@ -139,11 +139,12 @@ fn assert_closed(ui: &mut Harness) {
     ui.act(|window, _| assert!(!is_visible(window, "folder-add"), "the chooser closed"));
 }
 
-/// Opens the folder chooser from a new draft's Add project…, and lets
+/// Opens the folder chooser from a new draft's Add a project…, and lets
 /// Kit's dialog fade in, if it animates, on the harness's clock, past a remote read's
 /// debounce ([`crate::folders::REMOTE_PAUSE`]) too.
 fn open_chooser(ui: &mut Harness) {
     ui.click("project-add");
+    ui.click("choose-project-folder");
     ui.wait_until("the folder chooser", |window, _, _| {
         is_visible(window, "folder-add")
     });
@@ -360,7 +361,7 @@ impl OnBox {
         ui.wait_until("box's project", move |window, _, _| {
             is_visible(window, api_row)
         });
-        // Picking it moves the draft to box, whose folders Add project…
+        // Picking it moves the draft to box, whose folders Choose folder…
         // then browses.
         ui.click(api_row);
         ui.settle();

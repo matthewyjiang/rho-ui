@@ -49,14 +49,90 @@ impl Source {
         let scp = text.split_once(':').is_some_and(|(host, path)| {
             host.contains('@') && !host.contains('/') && !path.is_empty()
         });
-        let url = (schemed || scp) && !text.contains(char::is_whitespace);
-        url.then(|| Self::new(text)).flatten()
+        if (!schemed && !scp) || text.contains(char::is_whitespace) {
+            return None;
+        }
+        if schemed {
+            let link = url::Url::parse(text).ok()?;
+            if (link.path().trim_matches('/').is_empty()
+                && !matches!(link.scheme(), "http" | "https"))
+                || (link.scheme() != "file" && !link.has_host())
+            {
+                return None;
+            }
+        }
+        Self::new(text)
+    }
+
+    /// Project search and Add a project also accept GitHub shorthand.
+    pub(crate) fn project(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Some(link) = Self::typed(text) {
+            return Some(link);
+        }
+        let path = text
+            .strip_prefix("github.com/")
+            .unwrap_or(text)
+            .trim_end_matches('/');
+        let (owner, name) = path.split_once('/')?;
+        let valid =
+            |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !valid(owner)
+            || matches!(name, "" | "." | "..")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return None;
+        }
+        Self::new(&format!("https://github.com/{path}"))
+    }
+
+    pub(crate) fn same_repo(&self, other: &Self) -> bool {
+        self.url == other.url || repository(&self.url) == repository(&other.url)
+    }
+
+    pub(crate) fn host(&self) -> Option<String> {
+        if let Ok(url) = url::Url::parse(&self.url) {
+            return url.host_str().map(str::to_owned);
+        }
+        let (host, _) = self.url.split_once(':')?;
+        host.rsplit_once('@').map(|(_, host)| host.to_owned())
     }
 
     /// The repository's name without its owner: its folder's name once
     /// cloned.
     pub(crate) fn folder(&self) -> &str {
         repo::without_owner(&self.name)
+    }
+}
+
+/// What tells the repository at `url` from others, whichever way it is
+/// reached. Only GitHub folds the path's case. A nonstandard SSH port
+/// matters, as another server may answer there.
+pub(crate) fn repository(url: &str) -> String {
+    let at = url
+        .strip_prefix("ssh://")
+        .and_then(|at| at.split('/').next()?.rsplit('@').next());
+    let port = at.and_then(|at| at.rsplit_once(':')).map(|(_, port)| port);
+    // An IPv6 address has colons too.
+    let port = port
+        .filter(|port| *port != "22" && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or_default();
+    match repo::web_url(url) {
+        Some(page) => page.split_once("://").map_or_default(|(_, at)| {
+            let (host, path) = at.split_once('/').unwrap_or((at, ""));
+            let host = host.to_ascii_lowercase();
+            if host == "github.com" {
+                format!("{host}/{}:{port}", path.to_ascii_lowercase())
+            } else {
+                format!("{host}/{path}:{port}")
+            }
+        }),
+        None => url
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_owned(),
     }
 }
 
@@ -71,7 +147,7 @@ pub(crate) async fn find_projects(
     style: PathStyle,
 ) -> Option<Vec<PathBuf>> {
     let host = host.ok()?;
-    let folder = clone_root(&host, &folder, style).await.ok()?;
+    let folder = clone_root(&host, &folder, style).await.ok()?.path;
     match folders::listing(&host, &folder).await.ok()? {
         Ok(listing) => {
             let real = listing.real.unwrap_or(folder);
@@ -89,19 +165,31 @@ pub(crate) async fn find_projects(
     }
 }
 
+pub(crate) struct CloneRoot {
+    pub(crate) path: PathBuf,
+    pub(crate) home: PathBuf,
+}
+
 /// The folder the clone folder setting `folder` names on the machine `host`
 /// works on, whose paths follow `style`, from the homes its daemon names.
 ///
 /// # Errors
 ///
 /// Fails if the daemon can't say where its homes are.
-async fn clone_root(host: &Host, folder: &str, style: PathStyle) -> Result<PathBuf, HostError> {
+pub(crate) async fn clone_root(
+    host: &Host,
+    folder: &str,
+    style: PathStyle,
+) -> Result<CloneRoot, HostError> {
     let info = host.info().await?;
     let (home, rho_home) = (
         Path::new(info.home.as_str()),
         Path::new(info.rho_home.as_str()),
     );
-    Ok(clone_folder(folder, home, rho_home, style))
+    Ok(CloneRoot {
+        path: clone_folder(folder, home, rho_home, style),
+        home: home.to_path_buf(),
+    })
 }
 
 /// The folder the clone folder setting `folder` names on a machine whose
@@ -135,7 +223,7 @@ pub(crate) async fn clone(
     let folder = clone_root(&host, &folder, style)
         .await
         .map_err(|why| why.to_string())?;
-    host.clone_repo(&source.url, &folder, source.folder())
+    host.clone_repo(&source.url, &folder.path, source.folder())
         .await
         .map_err(|why| why.to_string())
 }
@@ -156,8 +244,15 @@ mod tests {
             Some("matthewyjiang/rho-ui")
         );
         assert_eq!(typed("ssh://git@host/a/b.git").as_deref(), Some("a/b"));
+        for repo in ["owner/repo", "github.com/owner/repo"] {
+            assert_eq!(
+                Source::project(repo).unwrap().url,
+                "https://github.com/owner/repo"
+            );
+        }
         for search in [
             "rho",
+            "owner/repo",
             "~/code/rho",
             "/srv/rho",
             "host:path",

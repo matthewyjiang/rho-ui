@@ -192,14 +192,14 @@ pub(crate) fn init(cx: &mut App) {
 /// being updated, so it mustn't read the chooser.
 type OnChosen = Box<dyn Fn(Place, &mut Window, &mut App)>;
 
-/// Opens the chooser on `machine`, in the folder its most recently used
+/// Opens the chooser on `machine`, at `start`, else in the folder its most recently used
 /// project is in, else its home folder, to hand the folder chosen to
 /// `on_chosen`. `projects` are its projects' folders there, the most
 /// recently used first: the places list the folders they are in and the
 /// first few, and the folders they are show as added. Does nothing while
 /// another dialog is open.
 pub(crate) fn open(
-    machine: MachineId,
+    (machine, start): (MachineId, Option<PathBuf>),
     projects: Vec<PathBuf>,
     workspaces: &Entity<Workspaces>,
     machines: &Entity<Machines>,
@@ -211,9 +211,12 @@ pub(crate) fn open(
         return;
     }
     let spaces = workspaces.read(cx);
-    let start = projects
-        .first()
-        .and_then(|project| spaces.path_style(&machine).parent(project))
+    let start = start
+        .or_else(|| {
+            projects
+                .first()
+                .and_then(|project| spaces.path_style(&machine).parent(project))
+        })
         .or_else(|| spaces.home(&machine))
         .or_else(|| projects.first().cloned());
     let Some(start) = start else {
@@ -921,7 +924,9 @@ impl FolderChooser {
     fn render_folders_heading(&self, window: &Window, cx: &App) -> impl IntoElement {
         let delegate = self.list.read(cx).delegate();
         let count = delegate.count();
-        let on_phone = Room::of(window) == Room::Page && crate::keys::by_touch(cx);
+        let on_phone = Room::of(window) == Room::Page
+            && (crate::keys::by_touch(cx)
+                || dialog_width(window, cx) < window.rem_size() * (PLACES_REMS + ADDS_REMS));
         let hint = |action: &dyn gpui_kit::Action, what: &'static str| {
             h_flex()
                 .gap_1()

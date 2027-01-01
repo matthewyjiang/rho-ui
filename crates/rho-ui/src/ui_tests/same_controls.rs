@@ -10,7 +10,7 @@ use std::{
 };
 
 use futures::FutureExt as _;
-use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, Pixels, Point, Window};
 use rho_ui_core::fake_daemon::FakeDaemon;
 use serde::Deserialize;
@@ -149,7 +149,13 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &P
     }
     let presses = view.open.iter().map(|id| (id, MouseButton::Left));
     let menu = view.menu.iter().map(|id| (id, MouseButton::Right));
+    let mut search = false;
     for (id, button) in presses.chain(menu) {
+        // A command can be below the fold or only partly visible.
+        if search {
+            ui.act(|window, cx| window.input(id, cx));
+        }
+        search = id == "show-commands";
         wait_for(ui, WAIT, name, id, None);
         ui.act(|window, cx| {
             let at = usable(window, id, None).expect("it was there");

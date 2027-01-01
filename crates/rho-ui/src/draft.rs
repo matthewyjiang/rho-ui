@@ -194,6 +194,7 @@ pub(crate) struct Continued {
 
 #[derive(PartialEq, Eq)]
 struct Destination {
+    cloning: Option<gpui_kit::EntityId>,
     checkout: Checkout,
     projects: Vec<PathBuf>,
     selection: u64,
@@ -638,6 +639,28 @@ impl DraftView {
         match event {
             PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
+            PickerEvent::CloneStopped => {
+                if self
+                    .queued
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.cloning.is_some())
+                {
+                    self.queued = None;
+                    cx.notify();
+                }
+            }
+            PickerEvent::Cloned(start, operation) => {
+                let queued = self.queued.take();
+                let send = queued.is_some_and(|(prompt, mut at)| {
+                    at.cloning.take() == Some(*operation)
+                        && prompt == self.composer.read(cx).prompt(cx)
+                        && at == self.destination(cx)
+                });
+                self.set_start(start.clone(), window, cx);
+                if send {
+                    self.send(cx);
+                }
+            }
             PickerEvent::Dismissed => window.focus(&self.focus_target(window, cx), cx),
         }
     }
@@ -720,8 +743,7 @@ impl DraftView {
     }
 
     /// Puts the keyboard where a message is written ([`Self::focus_target`])
-    /// as the draft moves, which a clone that lands has it do too, whatever
-    /// the user is typing: a dialog keeps the keyboard, and the rest of a
+    /// when the user moves the draft. A dialog keeps the keyboard, and the rest of a
     /// secret reaches nothing ([`crate::view_focus::guard_secret`]).
     fn take_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) {
@@ -788,11 +810,6 @@ impl DraftView {
             .update(cx, |picker, cx| picker.open_window(&back, window, cx));
     }
 
-    /// Its project picker.
-    pub(crate) fn picker(&self) -> &Entity<ProjectPicker> {
-        &self.picker
-    }
-
     /// Moves a session's draft to the project at `root`, as the sidebar's
     /// filter to one project asks of a new session.
     pub(crate) fn move_to_project(
@@ -810,16 +827,20 @@ impl DraftView {
         }
     }
 
+    fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.take_keyboard(window, cx);
+        self.set_start(start, window, cx);
+    }
+
     /// Moves the draft to `start`: a directory, or no project, whose root
     /// its session opens in, reaching its added projects too. The session
     /// opened for the old directory goes, unfollowed and unsaved, and the
     /// app opens one in the new; the text in the composer stays. A draft
     /// already sent stays where it is, including one whose worktree is
     /// still being made.
-    fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn set_start(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            self.take_keyboard(window, cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -841,8 +862,8 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.take_keyboard(window, cx);
         if self.sent() {
-            self.take_keyboard(window, cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -857,8 +878,8 @@ impl DraftView {
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
-    /// one it had, and puts the keyboard back in the composer
-    /// ([`Self::take_keyboard`]). On another machine it opens on what that
+    /// one it had, without taking focus from another session.
+    /// On another machine it opens on what that
     /// one starts sessions on: the runtime picked here may not run there,
     /// and a rho before 3.10 would ignore it and run its own. A lead's asks
     /// for the one picked, which only a rho that can run it takes
@@ -870,7 +891,6 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.take_keyboard(window, cx);
         let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
@@ -969,6 +989,7 @@ impl DraftView {
 
     fn destination(&self, cx: &App) -> Destination {
         Destination {
+            cloning: self.picker.read(cx).pending_clone(cx),
             checkout: self.picker.read(cx).checkout(cx),
             projects: self.added_dirs(cx),
             selection: self.composer.read(cx).selection(),
@@ -1587,6 +1608,13 @@ impl DraftView {
     }
 
     fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|(_, to)| to.cloning.is_some())
+        {
+            return;
+        }
         let Some((prompt, destination)) = self.queued.take() else {
             return;
         };
@@ -1602,6 +1630,11 @@ impl DraftView {
         }
         let prompt = self.composer.read(cx).prompt(cx);
         if !self.composer.read(cx).can_send(cx) {
+            return;
+        }
+        if self.kind == Kind::Session && self.picker.read(cx).pending_clone(cx).is_some() {
+            self.queued = Some((prompt, self.destination(cx)));
+            cx.notify();
             return;
         }
         if let SessionState::Open { daemon, .. } = &self.state {
@@ -1972,7 +2005,15 @@ impl Render for DraftView {
         let missing =
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
         let hooks = self.render_missing_hooks(cx);
+        let waiting = (self.queued.is_some() && self.picker.read(cx).pending_clone(cx).is_some())
+            .then(|| {
+                div()
+                    .text_sm()
+                    .child("Waiting for the clone…")
+                    .into_any_element()
+            });
         let above: Vec<AnyElement> = (error.into_iter())
+            .chain(waiting)
             .chain(sign_in)
             .chain(missing)
             .chain(hooks)

@@ -275,6 +275,7 @@ fn the_keyboard_opens_the_card_and_gets_its_place_back() {
     press(&mut ui, "enter");
     ui.click("show-commands");
     ui.settle();
+    ui.act(|window, cx| window.input("Show project", cx));
     click_label(&mut ui, "Show project");
     ui.settle();
     assert!(has_card(&mut ui));

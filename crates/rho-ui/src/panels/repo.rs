@@ -14,7 +14,10 @@ use super::{
     folder::{self, Here},
     program,
 };
-use crate::{cloning::Source, repo};
+use crate::{
+    cloning::{repository, Source},
+    repo,
+};
 
 /// Makes `change`, and says what panels there are then.
 ///
@@ -115,29 +118,6 @@ pub(crate) fn clear_unfinished(panels: &Path, now: SystemTime) {
             // What can't be deleted now is tried again at the next start.
             let _ = std::fs::remove_dir_all(entry.path());
         }
-    }
-}
-
-/// What tells the repository at `url` from others, whichever way it is
-/// reached. A web address's case doesn't count, as on GitHub. A port of ssh's
-/// own does, as another server may answer there.
-pub(super) fn repository(url: &str) -> String {
-    let at = url
-        .strip_prefix("ssh://")
-        .and_then(|at| at.split('/').next()?.rsplit('@').next());
-    let port = at.and_then(|at| at.rsplit_once(':')).map(|(_, port)| port);
-    // An IPv6 address has colons too.
-    let port = port
-        .filter(|port| *port != "22" && port.bytes().all(|byte| byte.is_ascii_digit()))
-        .unwrap_or_default();
-    match repo::web_url(url) {
-        Some(page) => page
-            .split_once("://")
-            .map_or_default(|(_, at)| format!("{}:{port}", at.to_lowercase())),
-        None => url
-            .trim_end_matches('/')
-            .trim_end_matches(".git")
-            .to_owned(),
     }
 }
 

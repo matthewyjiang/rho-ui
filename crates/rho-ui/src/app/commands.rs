@@ -112,6 +112,7 @@ impl RhoApp {
         let mut commands: Vec<(&'static str, Box<dyn Action>)> = vec![
             ("New session", Box::new(NewSession)),
             ("New lead", Box::new(NewLead)),
+            ("Add a project…", Box::new(crate::keys::AddProject)),
             ("Filter sessions", Box::new(FilterSessions)),
             ("Search conversations", Box::new(SearchSessions)),
         ];

@@ -48,7 +48,13 @@ def open_view(page, machine, name):
         machine.add_panel()
     if view["open"] or "menu" in view:
         assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
+    search = False
     for id in view["open"]:
+        # A command can be below the fold or only partly visible.
+        if search:
+            page.wait("the command palette", lambda: page.find("command"))
+            page.type(id)
+        search = id == "show-commands"
         scroll_to(page, id)
         page.click(id)
     if "search" in view:

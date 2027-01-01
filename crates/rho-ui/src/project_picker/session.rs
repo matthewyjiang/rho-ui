@@ -92,7 +92,7 @@ impl ProjectPicker {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.window_open || window.has_active_dialog(cx) || !self.has_projects(cx) {
+        if self.dialog.is_some() || window.has_active_dialog(cx) || !self.has_projects(cx) {
             return;
         }
         self.list.update(cx, |list, cx| {
@@ -117,48 +117,38 @@ impl ProjectPicker {
         });
         // Kit gives the keyboard back to what had it when the window closes.
         window.focus(return_to, cx);
-        self.window_open = true;
         let picker = cx.entity();
         let first = Cell::new(true);
-        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                picker.update(cx, |picker, cx| {
-                    if keys::raises_keyboard(window, cx) {
-                        // A first letter typed there searches.
-                        window.focus(&picker.window_focus, cx);
-                    } else {
-                        picker.focus(window, cx);
-                    }
-                });
-            }
-            let (content, closed) = (picker.clone(), picker.downgrade());
-            // Kit's search field draws its spinner, or with text its own
-            // ×, where the window's × sits: one at a time.
-            let quiet = picker.read(cx).quiet_search(cx);
-            let dialog = dialog
-                .entrance(DialogEntrance::Fade)
-                .w(window.rem_size() * WINDOW_REMS)
-                .p_0()
-                .close_button(quiet)
-                // Escape, or a click outside.
-                .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, ProjectPicker::dismissed);
-                });
-            crate::confirm::holding(dialog, move || content.clone())
-        });
-    }
-
-    /// Shows `source`, which is being cloned, in the project window, if it
-    /// is open. One whose URL is no search shows on its project's row.
-    pub(crate) fn show_clone(
-        &mut self,
-        source: &Source,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.window_open && Source::typed(&source.url).is_some() {
-            self.search(&source.url, window, cx);
-        }
+        self.dialog = Some(crate::confirm::open_dialog(
+            window,
+            cx,
+            move |dialog, window, cx| {
+                if first.replace(false) {
+                    picker.update(cx, |picker, cx| {
+                        if keys::raises_keyboard(window, cx) {
+                            // A first letter typed there searches.
+                            window.focus(&picker.window_focus, cx);
+                        } else {
+                            picker.focus(window, cx);
+                        }
+                    });
+                }
+                let (content, closed) = (picker.clone(), picker.downgrade());
+                // Kit's search field draws its spinner, or with text its own
+                // ×, where the window's × sits: one at a time.
+                let quiet = picker.read(cx).quiet_search(cx);
+                let dialog = dialog
+                    .entrance(DialogEntrance::Fade)
+                    .w(window.rem_size() * WINDOW_REMS)
+                    .p_0()
+                    .close_button(quiet)
+                    // Escape, or a click outside.
+                    .on_close(move |_, _, cx| {
+                        let _ = closed.update(cx, ProjectPicker::dismissed);
+                    });
+                crate::confirm::holding(dialog, move || content.clone())
+            },
+        ));
     }
 
     /// Puts the first letter typed with the keyboard on the window alone in
@@ -182,7 +172,7 @@ impl ProjectPicker {
     /// projects checked in it, so a clone landing later doesn't start in
     /// them.
     pub(super) fn dismissed(&mut self, cx: &mut Context<'_, Self>) {
-        self.window_open = false;
+        self.dialog = None;
         self.list
             .update(cx, |list, _| list.delegate_mut().checks.clear());
     }
@@ -197,9 +187,8 @@ impl ProjectPicker {
     /// Closes the project window, if it is open: only then is the newest
     /// dialog the window, as no dialog opens over another.
     pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut App) {
-        if self.window_open {
-            self.window_open = false;
-            window.close_dialog(cx);
+        if let Some(id) = self.dialog.take() {
+            window.close_dialog_by_id(id, cx);
         }
     }
 
@@ -241,10 +230,7 @@ impl ProjectPicker {
                         .h(rem * (SEARCH_REMS + rows * LINE_ROW_REMS) + SEARCH_BORDER)
                         .min_h(rem * (SEARCH_REMS + LINE_ROW_REMS) + SEARCH_BORDER)
                         .flex_shrink(1.)
-                        .child(
-                            List::new(&self.list)
-                                .search_placeholder("Search projects or type a path"),
-                        ),
+                        .child(List::new(&self.list).search_placeholder("Search projects")),
                 ),
             )
             .child(Separator::horizontal())
@@ -253,11 +239,12 @@ impl ProjectPicker {
             })
             .child(
                 h_flex()
-                    .px_2()
+                    .pl_1()
+                    .pr_4()
                     .py_1p5()
                     .justify_between()
                     .gap(space::SIBLING)
-                    .child(self.render_add(cx))
+                    .child(Self::render_add(cx))
                     .map(|this| {
                         if lead {
                             this.child(self.render_count(cx))
@@ -468,17 +455,11 @@ impl ProjectPicker {
     fn render_page_machine(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let list = self.list.read(cx).delegate();
         let machines = list.machines.read(cx);
-        if !machines.several() {
+        let choices = self.machine_choices(cx);
+        if choices.len() < 2 {
             return None;
         }
         let current = list.machine().clone();
-        // In one of the user's projects, the machines that hold it; in any
-        // other folder, or none, every machine, whose home it moves to.
-        let in_project = self.in_project(cx);
-        let choices = self.machine_choices(
-            |machine| *machine == current || !in_project || list.checkout_on(machine, cx).is_some(),
-            cx,
-        );
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let button = Button::new("project-machine")
@@ -639,17 +620,18 @@ impl ProjectList {
             }
         }
         let query = self.query.as_str();
+        let found = self.offer(cx);
         let listed = |ix: usize| {
             let workspace = workspaces.get(ix);
             let first = ranks[&ix];
             (first == 0 || best.get(workspace.project_key()) == Some(&(first, ix)))
-                && !self.found.contains(&Row::Project(ix))
+                && found != Some(Row::Project(ix))
                 && (contains_ignore_case(&workspace.name, query)
                     || *workspace.machine() == machine
                         && contains_ignore_case(&workspace.path, query))
         };
         let own = self.checked.filter(|&ix| listed(ix));
-        self.found
+        found
             .iter()
             .cloned()
             .chain(own.map(Row::Project))
@@ -661,6 +643,20 @@ impl ProjectList {
                     .map(Row::Project),
             )
             .collect()
+    }
+
+    fn clone_here(&self, source: &Source) -> Button {
+        let picker = self.picker.clone();
+        let source = source.clone();
+        Button::new("clone-here")
+            .secondary()
+            .xsmall()
+            .icon(gpui_kit::assets::IconName::Download)
+            .label("Clone here")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                let _ = picker.update(cx, |view, cx| view.clone_repo(source.clone(), window, cx));
+            })
     }
 
     /// A project's row in the window, of its checkout `ix`: its badge, name
@@ -690,6 +686,7 @@ impl ProjectList {
             .flatten()
             .map(|source| (source, self.machines.read(cx).label(self.machine())));
         let picker = self.picker.clone();
+        let here = clone.as_ref().map(|(source, _)| self.clone_here(source));
         // In a lead's draft, or with projects checked, each row has its
         // checkbox, and one that can't join them is dimmed. Else the row is
         // checked for assistive technology and tests only; the window shows
@@ -748,7 +745,8 @@ impl ProjectList {
                             .children(unread)
                             .children(cloning)
                             .children(tag)
-                            .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
+                            .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing))
+                            .children(here),
                     )
                     .held_menu(&self.menu, move |menu, _, cx| {
                         let menu = with_remove(menu, &projects, &root, cx);

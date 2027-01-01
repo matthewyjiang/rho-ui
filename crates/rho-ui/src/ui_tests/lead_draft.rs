@@ -255,7 +255,7 @@ fn badges_fan_apart(ui: &mut Harness) {
 struct Remote {
     home: tempfile::TempDir,
     /// Kept running for as long as the machine is.
-    _daemon: FakeDaemon,
+    daemon: FakeDaemon,
     sshd: rho_ui_core::fake_sshd::FakeSshd,
 }
 
@@ -275,11 +275,7 @@ impl Remote {
             ),
         );
         let sshd = rho_ui_core::fake_sshd::FakeSshd::start(home.path());
-        Self {
-            home,
-            _daemon: daemon,
-            sshd,
-        }
+        Self { home, daemon, sshd }
     }
 }
 
@@ -469,4 +465,50 @@ fn send_on_workstation(ui: &mut Harness, there: &MachineId, rows: [&'static str;
     super::close_project_window(ui);
     focus_composer(ui);
     ui.send("Fix the parser!");
+}
+
+/// Unchecking a missing project while Git runs must survive its arrival.
+#[cfg(unix)]
+#[test]
+fn a_lead_can_uncheck_a_project_while_cloning_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [local, origin] = folders(tmp.path(), ["checkout", "widgets"]);
+    for folder in [&local, &origin] {
+        crate::local::test::git(folder, &["init", "-q", "-b", "main"]);
+    }
+    let url = format!("file://{}", origin.display());
+    crate::local::test::git(&local, &["remote", "add", "origin", &url]);
+    let remote = Remote::start();
+    remote.daemon.hold(Answers::Clones);
+    let gpu = Remote::start();
+    let mut ui = open_on_three_machines(Projects::of([&local]), tmp.path(), &remote, &gpu);
+    ui.click("new-lead");
+    ui.wait_until("new lead", draft_on(MachineId::local()));
+    show_window(&mut ui);
+    let row = project_row(&MachineId::local(), &local);
+    ui.wait_until("Git remote", |w, _, _| {
+        label_of(w, row).is_some_and(|s| s.ends_with("widgets"))
+    });
+    ui.click(row);
+    choose_machine(&mut ui, "machine-workstation");
+    let machine = MachineId::remote("workstation");
+    ui.wait_until("missing project", |w, _, _| {
+        is_visible(w, "lead-missing-clone")
+    });
+    ui.click("lead-missing-clone");
+    ui.wait_until("clone started", |_, _, _| {
+        remote.daemon.waiting(Answers::Clones) == 1
+    });
+    ui.click("lead-missing-uncheck");
+    ui.wait_until("unchecked", |w, _, _| !is_visible(w, "lead-missing"));
+    remote.daemon.release(Answers::Clones);
+    let root = remote.home.path().join(".rho/projects/widgets");
+    ui.wait_until("clone finished", |_, cx, app| {
+        app.projects(cx)
+            .contains(&Place::new(machine.clone(), &root))
+    });
+    show_window(&mut ui);
+    let cloned = project_row(&machine, &root);
+    ui.wait_until("listed", |w, _, _| is_visible(w, cloned));
+    ui.act(|w, _| assert_eq!(checked(w, cloned), Some(false)));
 }

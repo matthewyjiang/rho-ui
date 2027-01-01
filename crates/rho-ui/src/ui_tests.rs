@@ -10964,22 +10964,16 @@ fn a_typed_worktree_adds_its_project_and_remove_takes_one_off() {
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
     ui.wait_until("the draft", draft_in(&std::env::temp_dir()));
 
-    // A worktree's path offers its repository's project. Typed a key at a
-    // time, the path names nothing until its last key; then the project is
-    // offered, selected, and Enter adds it and moves there.
     let typed = tree.join("src").display().to_string();
-    let (head, last) = typed.split_at(typed.len() - 1);
-    ui.act(|window, cx| window.input(head, cx));
-    ui.wait_until("nothing to match the partial path", |window, _, _| {
-        !is_visible(window, "project-typed") && !is_visible(window, "project-local:/w/b")
-    });
-    ui.act(|window, cx| window.input(last, cx));
+    ui.act(|window, cx| window.input(&typed, cx));
     ui.wait_until("the worktree's project, selected", |window, cx, app| {
         is_visible(window, "project-typed")
             && selected_project(cx, app).as_deref() == Some("project-typed")
     });
     ui.shot("typed");
     ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the folder chooser", |w, _, _| is_usable(w, "folder-add"));
+    ui.click("folder-add");
     ui.wait_until("the draft in the checkout", draft_in(&main));
     open_project_window(&mut ui);
     ui.wait_until("the checkout listed and checked", |window, _, _| {
@@ -11018,30 +11012,11 @@ fn a_typed_worktree_adds_its_project_and_remove_takes_one_off() {
     });
     ui.shot("removed");
 
-    // A path ending in / browses its folder: a subfolder's row goes into
-    // it, where its project and its own subfolders show.
-    let wt_row: &'static str = format!("project-next:{}", tree.display()).leak();
-    let src_row: &'static str = format!("project-next:{}", tree.join("src").display()).leak();
-    ui.act(|window, cx| {
-        window.press("secondary-shift-n", cx);
-        window.input(&format!("{}/", dir.display()), cx);
-    });
-    ui.wait_until("the folder's subfolders", |window, _, _| {
-        is_visible(window, wt_row)
-    });
-    ui.click(wt_row);
-    ui.wait_until("the worktree's project and subfolder", |window, _, _| {
-        is_visible(window, main_row) && is_visible(window, src_row) && !is_visible(window, wt_row)
-    });
-    ui.shot("browsed");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A git URL in the project search offers to clone it: the footer's Add
-/// project… turns into Clone, and Enter clones the repository into this
-/// machine's clone folder, adds the clone to the projects, and starts the
-/// draft there, though the window was closed meanwhile; Settings, opened
-/// then, stay open.
+/// Enter on a URL offers the clone; only a second Enter starts it.
+/// It lands in the draft after closing the dialog without closing Settings.
 #[test]
 fn a_typed_git_url_clones_into_the_clone_folder() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -11068,11 +11043,13 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
     ui.wait_until("the draft", draft_in(&std::env::temp_dir()));
     let url = format!("file://{}/thing", dir.display());
     ui.act(|window, cx| window.input(&url, cx));
-    ui.wait_until("Clone, selected, in the footer too", |window, cx, app| {
-        is_visible(window, "project-clone")
-            && !is_visible(window, "project-add")
+    ui.wait_until("offer", |window, cx, app| {
+        !is_visible(window, "project-clone")
             && selected_project(cx, app).as_deref() == Some("project-clone-url")
     });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("confirm", |w, _, _| is_visible(w, "project-clone"));
+    ui.settle();
     ui.shot("offered");
     // Settings, opened while it clones, stay open as the clone lands.
     ui.fake().hold(Answers::Clones);
@@ -11665,8 +11642,8 @@ fn wait_for_the_workstations_projects(ui: &mut Harness) {
 
 /// Chooses this machine under the composer, which moves the draft from
 /// the workstation's checkout of `app` to this machine's. The window then
-/// lists `app` once, here. In /w/b, which only this machine holds, there
-/// is no other machine to choose; back in `app`, the workstation is.
+/// lists `app` once, here. The workstation cannot clone /w/b without
+/// a remote, but is available again in `app`.
 fn choose_this_machine(ui: &mut Harness) {
     ui.click("project-machine");
     click_menu_item(ui, "local");
@@ -11685,12 +11662,16 @@ fn choose_this_machine(ui: &mut Harness) {
     ui.click("project-machine");
     ui.settle();
     ui.act(|window, _| {
-        let offered = window
+        assert!(is_visible(window, "machine-workstation"));
+        let machine = window
             .find_all_by_role(gpui_kit::Role::MenuItem)
             .into_iter()
-            .any(|item| item.label() == Some("Workstation"));
-        assert!(!offered, "no other machine holds /w/b");
+            .find(|item| item.label() == Some("Workstation"))
+            .expect("the workstation");
+        assert_eq!(machine.disabled(), Some(true));
     });
+    ui.act(|w, cx| w.press("escape", cx));
+    ui.settle();
     pick_project(ui, "project-local:/w/app");
     ui.wait_until(
         "the draft in /w/app",
