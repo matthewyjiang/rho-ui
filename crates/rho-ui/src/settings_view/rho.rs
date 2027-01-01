@@ -256,7 +256,7 @@ impl SettingsView {
             return Vec::new();
         };
         specs(settings)
-            .filter(|spec| has_control(spec) && !dedicated(spec))
+            .filter(|spec| has_control(spec) && dedicated(&spec.key).is_none())
             .filter(|spec| {
                 *scope != Scope::All
                     || (syncs(spec) && matches!(settles(shared, &spec.key), Settles::Control))
@@ -437,9 +437,6 @@ impl SettingsView {
         let Some(settings) = self.settings_of(scope, cx) else {
             return Err(status_groups(|_| header_group(notes.clone())));
         };
-        if *scope != Scope::All {
-            notes.extend(file_notes(settings));
-        }
         Ok((settings, notes))
     }
 
@@ -466,7 +463,7 @@ impl SettingsView {
         for category in settings.categories() {
             for spec in settings
                 .settings(&category.id)
-                .filter(|spec| !dedicated(spec))
+                .filter(|spec| dedicated(&spec.key).is_none())
             {
                 let (tab, heading) = route(category, spec);
                 let page = pages.entry(tab).or_default();
@@ -504,6 +501,9 @@ impl SettingsView {
                     page.add(spec, settings, heading, item, &query);
                 }
             }
+        }
+        if scope != Scope::All {
+            file_notes(settings, &mut pages, &mut notes);
         }
         if pages.is_empty() {
             if let Scope::One(machine) = &scope {
@@ -907,11 +907,12 @@ fn status_groups(status: impl Fn(Tab) -> Option<Section>) -> SchemaGroups {
 }
 
 /// These have dedicated flows, including trust confirmation and credential migration.
-fn dedicated(spec: &SettingSpec) -> bool {
-    matches!(
-        spec.key.as_str(),
-        "behavior.credential_store" | "behavior.trust_project_hooks"
-    )
+fn dedicated(key: &SettingKey) -> Option<Tab> {
+    match key.as_str() {
+        "behavior.credential_store" => Some(Tab::Providers),
+        "behavior.trust_project_hooks" => Some(Tab::Hooks),
+        _ => None,
+    }
 }
 
 /// Only exceptions to category routing need to know keys. A newer Rho can
@@ -983,6 +984,7 @@ fn inactive(spec: &SettingSpec, settings: &AgentSettings) -> Option<&'static str
 
 #[derive(Default)]
 struct SchemaPage {
+    warnings: Vec<Note>,
     groups: Vec<(String, Vec<SettingItem>)>,
     models: bool,
     /// On All machines, collect machine-only rows into one searchable note.
@@ -1054,6 +1056,7 @@ impl SchemaPage {
     }
 
     fn sections(mut self, tab: Tab, mut notes: Vec<Note>, models: &ListedModels) -> Vec<Section> {
+        notes.append(&mut self.warnings);
         if self.models {
             if let ListedModels::Failed(why) = models {
                 notes.push(models_failed(why));
@@ -1171,21 +1174,31 @@ fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<S
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// Problems without a row of their own.
-fn file_notes(settings: &AgentSettings) -> Vec<Note> {
-    let shown = |key: &SettingKey| settings.spec(key).is_some_and(|spec| !dedicated(spec));
-    settings
-        .errors()
-        .iter()
-        .filter(|error| !error.key.as_ref().is_some_and(shown))
-        .map(|error| {
-            let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
-            Note::Warning {
-                key: error.key.clone(),
-                text: format!("config.toml doesn't load{place}: {}", error.message),
+/// A keyed warning belongs beside its editor, or in Advanced for unknown
+/// keys. Only file-wide problems apply to all tabs.
+fn file_notes(
+    settings: &AgentSettings,
+    pages: &mut HashMap<Tab, SchemaPage>,
+    general: &mut Vec<Note>,
+) {
+    for error in settings.errors() {
+        let target = match &error.key {
+            Some(key) => {
+                let tab = match dedicated(key) {
+                    Some(tab) => tab,
+                    None if settings.spec(key).is_some() => continue,
+                    None => Tab::Advanced,
+                };
+                &mut pages.entry(tab).or_default().warnings
             }
-        })
-        .collect()
+            None => &mut *general,
+        };
+        let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
+        target.push(Note::Warning {
+            key: error.key.clone(),
+            text: format!("config.toml doesn't load{place}: {}", error.message),
+        });
+    }
 }
 
 fn has_control(spec: &SettingSpec) -> bool {
