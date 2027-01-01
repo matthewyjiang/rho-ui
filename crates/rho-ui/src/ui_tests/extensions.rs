@@ -211,7 +211,7 @@ fn add_a_project_extension_from_a_repository() {
     ui.click("extension-choice-1");
     ui.click("extension-continue");
     ui.wait_for_label("confirm-ok", "Add");
-    assert!(ui.fake().extensions().is_empty());
+    assert_eq!(ui.fake().extensions(), []);
     ui.click("confirm-ok");
     ui.wait_for_label("extension-update", "Check for updates");
     assert_eq!(ui.fake().extensions(), [build.clone()]);

@@ -200,6 +200,7 @@ pub(super) fn change(
                 .text_sm()
                 .gap(space::SIBLING)
                 .text_color(cx.theme().muted_foreground);
+            let width = text_width("Destination", rems(0.875), window);
             if removing {
                 if preview.install.script_changed {
                     body = body.child(
@@ -208,34 +209,36 @@ pub(super) fn change(
                             .child("This copy differs from its recorded source."),
                     );
                 }
-            } else {
-                body = body.child(declaration(&preview, window, cx));
-            }
-            body = body.child(metadata(&preview, stakes, window, cx));
-            let outcome = if removing {
                 body = body.child("Removes this extension and revokes any approval.");
-                preview.settings_path.as_ref().map_or_else(
-                    || "Settings are kept.".to_owned(),
-                    |path| format!("Settings are kept at {}.", path.display()),
-                )
-            } else if preview.update.as_ref().is_some_and(|u| u.enabled) {
-                if !preview.definition.runs.is_empty() {
+            } else {
+                body = body.child(declaration(&preview, width, cx));
+                let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
+                if enabled && !preview.definition.runs.is_empty() {
                     body = body.child(div().text_color(cx.theme().warning).child(WARNING));
                 }
-                "Stays on with these permissions.".into()
-            } else {
-                OFF.into()
-            };
-            body.child(div().text_color(cx.theme().foreground).child(outcome))
+                body = body.child(div().text_color(cx.theme().foreground).child(if enabled {
+                    "Stays on with these permissions."
+                } else {
+                    OFF
+                }));
+            }
+            body = body.child(metadata(&preview, stakes, width, cx));
+            if removing {
+                let kept = preview.settings_path.as_ref().map_or_else(
+                    || "Settings are kept.".to_owned(),
+                    |path| format!("Settings are kept at {}.", path.display()),
+                );
+                body = body.child(div().text_color(cx.theme().foreground).child(kept));
+            }
+            body
         },
         move |window, cx| target.apply(change, id, window, cx),
     );
 }
 
-fn declaration(preview: &ExtensionReview, window: &Window, cx: &App) -> Div {
+fn declaration(preview: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> Div {
     let d = &preview.definition;
     let before = preview.update.as_ref().map(|u| &u.previous);
-    let width = text_width("Writes to", rems(0.875), window);
     let mut body = v_flex().gap(space::PART);
     if let Some(update) = &preview.update {
         let changed = update.previous.runs != d.runs || update.previous.writes != d.writes;
@@ -274,9 +277,8 @@ fn transition(previous: Option<&str>, now: &str) -> String {
         .map_or_else(|| now.to_owned(), |old| format!("{old} → {now}"))
 }
 
-fn metadata(p: &ExtensionReview, stakes: Stakes, window: &Window, cx: &App) -> Div {
+fn metadata(p: &ExtensionReview, stakes: Stakes, width: gpui_kit::Pixels, cx: &App) -> Div {
     let update = p.update.as_ref();
-    let width = text_width("Destination", rems(0.875), window);
     let row = |label, value: String| {
         Permission {
             label,
