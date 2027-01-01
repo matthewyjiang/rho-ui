@@ -11,7 +11,7 @@ While Rho UI's window doesn't have the focus, a session sends a desktop notifica
 - Sessions that notify within two seconds of each other share one notification. Clicking it opens one of them, preferring any that needs you.
 - Sessions on remote machines notify the same way.
 - The window's title counts the main sessions that want you for any of these, or have a child session that does, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the Dock icon also shows the count, and bounces once with each notification. On Windows the taskbar button flashes, and on X11 the window is marked urgent until you focus it.
-- **Settings → Notifications** turns them off, or keeps them to sessions that need you.
+- **Settings → General → Notifications** turns them off, or keeps them to sessions that need you.
 
 ## What each OS allows
 
@@ -20,7 +20,7 @@ While Rho UI's window doesn't have the focus, a session sends a desktop notifica
 
 ## In a browser
 
-A [page](./browser) sends the same notifications through the browser, once you allow them in **Settings → Notifications**. The browser keeps that permission for the page's address; the page shares the desktop app's setting for which sessions notify.
+A [page](./browser) sends the same notifications through the browser, once you allow them in **Settings → General → Notifications**. The browser keeps that permission for the page's address; the page shares the desktop app's setting for which sessions notify.
 
 - Browsers allow notifications only over https or on `localhost`. A page over plain http from another address sends none, but its tab's title still counts the sessions that want you. An [ssh tunnel](./browser-remote#an-ssh-tunnel) makes the page a `localhost` one.
 - With the page open in several tabs, only the one you used last sends them.

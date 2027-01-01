@@ -25,10 +25,8 @@ use gpui_kit::{
 use rho_ui_core::panel::PanelChange;
 
 use super::{
-    configured::redacted_url,
-    detailed::DetailedRow,
-    navigation::{add_button, Destination},
-    nothing, status_mark, Mark, Section, SettingsView, CONTROL_REMS,
+    configured::redacted_url, detailed::DetailedRow, navigation::add_button, nothing, status_mark,
+    Mark, Section, SettingsView, CONTROL_REMS,
 };
 use crate::{
     confirm::{Confirmation, Stakes},
@@ -84,7 +82,7 @@ fn each(cx: &mut Context<'_, SettingsView>) -> Vec<Subscription> {
 }
 
 impl SettingsView {
-    pub(super) fn panels_page(&self, cx: &mut Context<'_, Self>) -> Destination {
+    pub(super) fn panels_section(&self, cx: &mut Context<'_, Self>) -> Section {
         let machine = MachineId::local();
         let on = place(&machine, &self.machine_list.read(cx).label(&machine));
         let panels = Panels::all(cx);
@@ -109,8 +107,7 @@ impl SettingsView {
         if rows.is_empty() {
             rows.push(nothing("No panels"));
         }
-        let page = Destination::new("Panels", Lucide::PanelsTopLeft);
-        page.group(Section::new().items(rows)).action(
+        Section::named("Panels").items(rows).action(
             &[
                 "Add a panel",
                 "Update all panels",

@@ -1,6 +1,6 @@
 //! The Machines page. A toolbar picks the view of the machines, adds a
 //! machine or pairs a device, and keeps what is rarer in its Advanced menu:
-//! linking two, adding one by address, and copying settings. Under it,
+//! linking two, adding one by address, and copying or syncing settings. Under it,
 //! that view, the list in [`list`] or the graph in [`graph`], fills the
 //! page until something is selected; then an inspector opens beside the
 //! list, or below the graph, on what [`Inspected`]
@@ -238,7 +238,7 @@ const TITLE: &str = "Machines";
 /// What a settings search finds the page by, beside its title: Kit matches
 /// its one item by these alone. The inspector's row titles, and the
 /// toolbar's tools, with what they were called before.
-const KEYWORDS: [&str; 38] = [
+pub(super) const KEYWORDS: [&str; 38] = [
     "Graph",
     "Link",
     "Link machines",
@@ -439,12 +439,13 @@ impl SettingsView {
 
     /// Opens Settings on the page to add a machine.
     pub(super) fn start_add_machine(&mut self, cx: &mut Context<'_, Self>) {
-        self.start_on(super::MACHINES_PAGE, cx);
+        self.start_on(super::Tab::Machines, cx);
         self.add_machine(cx);
     }
 
-    /// Opens Settings on page `page_ix`.
-    pub(super) fn start_on(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
+    /// Opens Settings on `tab`.
+    pub(super) fn start_on(&mut self, tab: super::Tab, cx: &mut Context<'_, Self>) {
+        let page_ix = tab.index();
         self.show_page();
         // Kit's reveal_item would tint the whole page.
         let page = SelectIndex {
@@ -889,7 +890,7 @@ impl SettingsView {
 
     /// The toolbar's Advanced: Link machines… while a machine's Rho links
     /// machines, from the one the inspector shows, then Add by address…,
-    /// which a page lacks, and Copy settings….
+    /// which a page lacks, then Copy settings… and Sync settings….
     fn advanced_menu(
         &self,
         size: ButtonSize,
@@ -912,7 +913,8 @@ impl SettingsView {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 // A page's server takes no address but a code's.
                 let by_address = !in_page(cx);
-                let (link, address, copy) = (view.clone(), view.clone(), view.clone());
+                let (link, address) = (view.clone(), view.clone());
+                let (copy, sync) = (view.clone(), view.clone());
                 let from = from.clone();
                 menu.when(links, |menu| {
                     menu.item(
@@ -938,6 +940,13 @@ impl SettingsView {
                         .on_click(move |_, _, cx| {
                             let _ =
                                 copy.update(cx, |this, cx| this.open_panel(Inspected::Sync, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Sync settings…")
+                        .icon(Icon::new(Lucide::RefreshCw))
+                        .on_click(move |_, window, cx| {
+                            let _ = sync.update(cx, |this, cx| this.open_sync_settings(window, cx));
                         }),
                 )
             })

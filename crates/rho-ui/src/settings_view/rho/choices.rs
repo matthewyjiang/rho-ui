@@ -84,26 +84,9 @@ pub(in crate::settings_view) fn field(
     selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> SettingField<SharedString> {
-    let look = Look::default();
-    SettingField::render(control(id, label, machine, items, selection, look, pick))
-}
-
-/// How a [`control`] looks where it isn't a page's usual one.
-#[derive(Clone, Copy)]
-pub(super) struct Look {
-    /// Its width, in rems.
-    pub(super) width: Option<f32>,
-    /// What it says with nothing chosen.
-    pub(super) unset: &'static str,
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Self {
-            width: None,
-            unset: "Not set",
-        }
-    }
+    SettingField::render(control(
+        id, label, machine, items, selection, "Not set", pick,
+    ))
 }
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
@@ -114,15 +97,15 @@ pub(super) fn control(
     of: &impl std::fmt::Display,
     items: Vec<Choice>,
     selection: Option<(SharedString, Layout)>,
-    look: Look,
+    unset: &'static str,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement {
     let key = SharedString::from(format!("{id}-picker-{of}"));
     move |options, window, cx| {
-        let width = rems(match look.width {
-            Some(width) => width,
-            None if options.layout().is_vertical() => PICKER_REMS,
-            None => CONTROL_REMS,
+        let width = rems(if options.layout().is_vertical() {
+            PICKER_REMS
+        } else {
+            CONTROL_REMS
         });
         if let Some((current, Layout::Inline | Layout::Stacked)) = &selection {
             return segmented::group(
@@ -190,7 +173,7 @@ pub(super) fn control(
             .placeholder(if current.is_none() {
                 label.clone()
             } else {
-                look.unset.into()
+                unset.into()
             })
             .with_size(options.size())
             .w(width)

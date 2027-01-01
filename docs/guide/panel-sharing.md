@@ -6,7 +6,7 @@ A [custom panel](./custom-panels) can come from a Git repository, on GitHub or a
 
 ## Install one
 
-Open **Settings › Panels**, choose **Add…** and paste the repository's URL, such as `https://github.com/you/builds-panel`. Rho UI clones it into the panels folder of the computer it runs on, which needs `git`.
+Open **Settings → General → Panels**, choose **Add…** and paste the repository's URL, such as `https://github.com/you/builds-panel`. Rho UI clones it into the panels folder of the computer it runs on, which needs `git`.
 
 A panel's program runs as you and can do what you can. Read it before you add it.
 

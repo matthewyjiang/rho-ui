@@ -1,4 +1,4 @@
-//! The Bot page: the bot, on whichever machine it lives, which people @ in Discord (see
+//! The Bots page: the bot, on whichever machine it lives, which people @ in Discord (see
 //! [`crate::bot`]), how it stands, and the channels it answers in, each
 //! with what every account may do there and the folders the bot may read
 //! for it. A click on a channel's name opens the session that answers
@@ -42,7 +42,7 @@ use crate::{
     bot::{BotKey, Bots, KnownBot, Listing},
     bot_face::{face, Portrait},
     design::{space, TOOL},
-    machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines, RemoteMachine},
+    machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines},
     menus::DropdownMenu as _,
     projects::Projects,
     pull_requests,
@@ -71,18 +71,10 @@ pub(super) struct BotFields {
     open: OpenBot,
     /// The channels unfolded, by machine and id.
     unfolded: HashSet<(BotKey, String)>,
-    /// Whether the page has been listed: it stays then, as the machine's
-    /// connection comes and goes.
-    listed: bool,
     _changes: Subscription,
 }
 
 impl BotFields {
-    /// Lists the page whatever is connected, as settings open on it.
-    pub(super) fn list(&mut self) {
-        self.listed = true;
-    }
-
     pub(super) fn new(
         bots: Entity<Bots>,
         sidebar: &Entity<SidebarView>,
@@ -106,35 +98,38 @@ impl BotFields {
             machines: machines.clone(),
             open,
             unfolded: HashSet::new(),
-            listed: false,
             _changes: changes,
         }
     }
 }
 
 impl SettingsView {
-    /// The page, once a connected machine can keep a bot, or one had one.
-    pub(super) fn bot_page(&mut self, cx: &mut Context<'_, Self>) -> Option<Destination> {
+    /// Keep bots on other hosts in reach, with the selected host first.
+    pub(super) fn bot_page(&self, cx: &Context<'_, Self>) -> Destination {
         let bots = self.bot.bots.read(cx);
         let machines = self.machine_list.read(cx);
-        let ids = || machines.iter().map(|machine| &machine.id);
-        // A browser doesn't list the machines reached over a bridge.
-        let unlisted = cx
-            .global::<Settings>()
-            .machines
+        let selected = self.machine(cx);
+        let mut hosts: Vec<_> = machines
             .iter()
-            .map(RemoteMachine::id);
-        let unlisted = unlisted.filter(|id| machines.get(id).is_none());
-        let shown = ids().cloned().chain(unlisted);
-        let shown: Vec<_> = shown
-            .flat_map(|id| bots.keys(&id).cloned().collect::<Vec<_>>())
-            .filter_map(|key| self.shown_bot(&key, cx))
+            .map(|machine| (machine.id.clone(), machine.label.to_lowercase()))
             .collect();
-        self.bot.listed |= bots.any_kept() || !shown.is_empty();
-        if !self.bot.listed {
-            return None;
+        // A browser doesn't list the machines reached over a bridge.
+        for remote in &cx.global::<Settings>().machines {
+            let id = remote.id();
+            if machines.get(&id).is_none() {
+                hosts.push((id, remote.shown_label().to_lowercase()));
+            }
         }
-        let mut page = Destination::new("Bot", Lucide::MessageSquare);
+        hosts.sort_by(|(a, left), (b, right)| (a != &selected, left).cmp(&(b != &selected, right)));
+        let shown: Vec<_> = hosts
+            .iter()
+            .flat_map(|(id, _)| bots.keys(id))
+            .filter_map(|key| self.shown_bot(key, cx))
+            .collect();
+        // Only listed hosts can answer requests or take a new bot.
+        hosts.retain(|(id, _)| machines.get(id).is_some());
+        let ids = || hosts.iter().map(|(id, _)| id);
+        let mut page = Destination::new();
         let mut held = Vec::new();
         let mut can = Vec::new();
         for machine in ids() {
@@ -172,11 +167,11 @@ impl SettingsView {
             if !can.is_empty() {
                 page = page.action(&["Add a bot"], self.add_bot(can));
             }
-            return Some(if held.is_empty() {
+            return if held.is_empty() {
                 page
             } else {
                 page.group(Section::new().items(held))
-            });
+            };
         }
         let said = |text: String| SettingItem::new("Status", value(text, Tone::Muted));
         let listings: Vec<_> = ids()
@@ -211,7 +206,7 @@ impl SettingsView {
             let unreachable = ids().find_map(|id| unreachable_section(machines, id));
             unreachable.unwrap_or_else(reading)
         };
-        Some(page.group(section.items(held)))
+        page.group(section.items(held))
     }
 
     /// `machine`'s bot with its channels, or, while the machine is away,

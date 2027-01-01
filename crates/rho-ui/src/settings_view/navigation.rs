@@ -24,6 +24,7 @@ use gpui_kit::{
 
 pub(super) struct Section {
     title: Option<SharedString>,
+    unboxed: bool,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
     /// What the search finds it by in place of its page's title.
@@ -41,6 +42,7 @@ impl Section {
     pub(super) fn new() -> Self {
         Self {
             title: None,
+            unboxed: false,
             icon: None,
             items: Vec::new(),
             subject: None,
@@ -92,10 +94,17 @@ impl Section {
         self
     }
 
+    pub(super) fn unboxed(mut self) -> Self {
+        self.unboxed = true;
+        self
+    }
+
     fn into_group(
         mut self,
         front: Front,
         page: &'static str,
+        query: &str,
+        found: &mut bool,
         terms: &[&'static str],
         search: Option<&SharedString>,
     ) -> SettingGroup {
@@ -108,14 +117,32 @@ impl Section {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(terms.iter().copied().map(SharedString::from));
             keywords.extend(search.cloned());
+            keywords.extend(self.title.iter().cloned());
+            keywords.extend(self.subject.map(SharedString::from));
+            keywords.extend(self.keywords.iter().copied().map(SharedString::from));
+            *found |= query.is_empty()
+                || keywords
+                    .iter()
+                    .any(|word| word.to_lowercase().contains(query));
+            if !*found {
+                if let SettingItem::Item {
+                    title, description, ..
+                } = item
+                {
+                    *found = title.to_lowercase().contains(query)
+                        || matches!(description,Some(Text::String(text)) if text.to_lowercase().contains(query));
+                }
+            }
         }
         let title = self.title;
         let heading =
             title.map(|title| heading(title, self.icon, self.action, self.keywords, &self.items));
-        front.group(
-            self.subject.unwrap_or(page),
-            heading.into_iter().chain(self.items),
-        )
+        let group = front.group(page, heading.into_iter().chain(self.items));
+        if self.unboxed {
+            group.variant(gpui_kit::component::group_box::GroupBoxVariant::Normal)
+        } else {
+            group
+        }
     }
 
     pub(super) fn item(self, item: SettingItem) -> Self {
@@ -212,9 +239,7 @@ pub(super) fn title_button(
 }
 
 pub(super) struct Destination {
-    name: &'static str,
-    page: SettingPage,
-    sections: Vec<Section>,
+    pub(super) sections: Vec<Section>,
     tools: Option<Tools>,
     action: Option<Action>,
     /// What the search finds every row of the page by.
@@ -222,12 +247,8 @@ pub(super) struct Destination {
 }
 
 impl Destination {
-    pub(super) fn new(name: &'static str, icon: impl Into<Icon>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            name,
-            page: SettingPage::new(name)
-                .icon(icon)
-                .header_style(&page_header()),
             sections: Vec::new(),
             tools: None,
             action: None,
@@ -273,25 +294,37 @@ impl Destination {
     /// The page as Kit draws it. `search` is what is typed in the search,
     /// for the selected page alone, which stays selected while it is read.
     pub(super) fn finish(
-        self,
+        mut self,
+        tab: super::Tab,
         front: Front,
         panel: &Entity<SettingsState>,
+        query: &str,
         search: Option<&SharedString>,
-    ) -> SettingPage {
-        let mut page = front.page(self.page);
+    ) -> (SettingPage, bool) {
+        let name = tab.page().title;
+        let mut page = front.page(SettingPage::new(name).header_style(&page_header()));
         let below = self.tools.is_some() && front == Front::Page;
         if below {
             page = page.header_style(&narrow::header_over_tools());
         }
+        self.terms.extend([name, tab.title()]);
+        self.terms.extend(tab.aliases());
+        let mut found = false;
+        let count = self
+            .sections
+            .iter()
+            .map(|s| s.items.len() + usize::from(s.title.is_some()))
+            .sum::<usize>();
         let mut links = Vec::new();
         for (index, section) in self.sections.into_iter().enumerate() {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(front, self.name, &self.terms, search));
+            page =
+                page.group(section.into_group(front, name, query, &mut found, &self.terms, search));
         }
         let panel = panel.clone();
-        page.title_suffix(move |window, cx| {
+        let page = page.title_suffix(move |window, cx| {
             // Once Kit has scrolled to the group, highlight its destination
             // again. There is no sidebar item for a local section.
             let selected = panel.read(cx).selected_index();
@@ -316,7 +349,9 @@ impl Destination {
                 .gap(space::SIBLING)
                 .pl(space::SIBLING)
                 .font_weight(FontWeight::NORMAL);
-            if !links.is_empty() {
+            // A control and its vertical padding take at least two rems.
+            let screens = dialog_size(window, cx).height / window.rem_size();
+            if links.len() > 1 && count > screens as usize {
                 let panel = panel.clone();
                 let links = links.clone();
                 row = row.child(
@@ -326,7 +361,7 @@ impl Destination {
                         .ghost()
                         .small()
                         .icon(IconName::ChevronDown)
-                        .tooltip("Jump to section")
+                        .label("Jump to section")
                         .accessibility_label("Jump to section")
                         .dropdown_menu(move |menu, _, _| {
                             links
@@ -360,7 +395,8 @@ impl Destination {
                 None => row,
             };
             let action = (self.action.as_ref()).map(|action| at_end(action, window, cx));
-            narrow::title_line(self.name, beside, action, front, window, cx)
-        })
+            narrow::title_line(name, beside, action, front, window, cx)
+        });
+        (page, found)
     }
 }

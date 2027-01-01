@@ -37,8 +37,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, navigation::add_button, nothing, outdated_item, status_mark,
-    unreachable_section, value, Mark, SettingsView, Tone,
+    described, navigation::add_button, nothing, outdated_item, status_mark, unreachable_section,
+    value, Mark, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -106,25 +106,23 @@ impl SettingsView {
     /// configured and installed forges, followed by the other built-ins.
     pub(super) fn source_control_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
-        let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let page = Destination::new("Source control", Lucide::GitBranch);
-        let scope = machine_picker(machines, &machine, view);
+        let page = Destination::new();
         if let Some(status) = unreachable_section(machines, &machine) {
-            return page.tools(scope).group(status);
+            return page.group(status);
         }
         let forges = self.source_control.forges.read(cx);
         if forges.too_old(&machine, cx) {
             let on = pull_requests::on(&machine);
             let text = format!("Update Rho on {on} to see its forges here.");
             let item = outdated_item("source-control-too-old", text, &machine);
-            return page.tools(scope).group(Section::new().item(item));
+            return page.group(Section::new().item(item));
         }
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
         let refresh = refresh_button(&self.source_control.forges, &machine);
-        let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
+        let page = page.tools(move |_, cx| h_flex().child(refresh(cx)));
         let target = self.forge_target(&machine, cx);
         let page = page.action(
             &["Add forge", "Add a forge", "adapter", "GitHub Enterprise"],

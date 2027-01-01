@@ -145,7 +145,7 @@ impl SettingsView {
 
     pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Agents", Lucide::Bot);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,

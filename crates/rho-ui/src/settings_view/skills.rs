@@ -45,7 +45,7 @@ pub(super) struct SkillsFields {
 impl SettingsView {
     pub(super) fn skills_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Skills", Lucide::BookOpen);
+        let page = Destination::new();
         let head = match self.configured_head(page, view.clone(), cx) {
             Ok(head) => head,
             Err(page) => return *page,

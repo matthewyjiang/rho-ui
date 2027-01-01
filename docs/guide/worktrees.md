@@ -7,11 +7,11 @@ In a git project you can start a session in a **New worktree** instead of the pr
 - Nothing is created until the first message goes, so trying the option leaves nothing behind.
 - The daemon adds the worktree on a new `rho/…` branch from `HEAD`.
 - The daemon removes it once it is clean and merged, and keeps the branch.
-- **Settings → Worktrees** and `rho worktrees prune` remove the worktrees Rho added that can go now: those that are clean, merged into their checkout's current `HEAD`, and whose session is idle. Branches are kept either way.
+- **Settings → Git → Worktrees** and `rho worktrees prune` remove the worktrees Rho added that can go now: those that are clean, merged into their checkout's current `HEAD`, and whose session is idle. Branches are kept either way.
 
 ## Deleting a worktree
 
-**Settings → Worktrees** also deletes a worktree that isn't clean or merged, after showing what that loses.
+**Settings → Git → Worktrees** also deletes a worktree that isn't clean or merged, after showing what that loses.
 
 - Uncommitted changes and untracked files are gone for good, and so are the files git ignores, such as build output and `.env` files. The counts leave out the ignored ones.
 - The branch stays, with its commits. A detached worktree has no branch, so commits that no other branch or tag has go with it.

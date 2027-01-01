@@ -96,7 +96,7 @@ struct AddForm {
 }
 
 /// Asks for the name and the face of a new bot, and which of the `machines`
-/// that `can` keep one does: at first this one, if it can.
+/// that `can` keep one does. The preferred machine comes first.
 pub(super) fn open(
     bots: &Entity<Bots>,
     machines: &Entity<Machines>,
@@ -104,8 +104,7 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let here = can.iter().find(|machine| machine.is_local());
-    let Some(machine) = here.or(can.first()) else {
+    let Some(machine) = can.first() else {
         return;
     };
     let among = machines.read(cx).several().then(|| Among {

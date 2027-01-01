@@ -18,7 +18,7 @@ What Rho 3.1 to 3.19 added in Rho UI. For later releases, see [Rho versions](./v
 | 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. **Update** on a machine shows only when a newer Rho is out. A question a child session's starter leaves unanswered passes up to the session the starter reports to. |
 | 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
-| 3.15 | **Settings → Agents**. |
+| 3.15 | **Settings → Agents → Your agents**. |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
 | 3.18 | [Devin](./devin). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |

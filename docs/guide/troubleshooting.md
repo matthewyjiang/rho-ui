@@ -32,7 +32,7 @@ It needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries
 
 ## A project's hooks, plugins or agents don't load
 
-Rho skips them until you trust them. For hooks, turn on **Trust projects' hooks** under **MCP & hooks** in Settings; a session already open loads them once Rho opens it again. For plugins and agents, set `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS` to `1` in the environment Rho UI gives that machine's sessions, then restart Rho UI. See [Trusting a project](./project-trust).
+Rho skips them until you trust them. For hooks, turn on **Trust projects' hooks** under **Settings → Tools → Hooks**; a session already open loads them once Rho opens it again. For plugins and agents, set `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS` to `1` in the environment Rho UI gives that machine's sessions, then restart Rho UI. See [Trusting a project](./project-trust).
 
 ## Linking says to update Rho
 

@@ -340,26 +340,6 @@ impl SettingRef {
     }
 }
 
-/// Where a setting's control goes, and as what.
-pub(super) struct Place {
-    /// Its element ID.
-    pub(super) id: SharedString,
-    /// Its accessible name.
-    pub(super) name: SharedString,
-    /// Its width in rems, in a column of one machine's.
-    pub(super) column: Option<f32>,
-}
-
-impl Place {
-    pub(super) fn row(spec: &SettingSpec) -> Self {
-        Self {
-            id: format!("setting-{}", spec.key).into(),
-            name: spec.label.clone().into(),
-            column: None,
-        }
-    }
-}
-
 /// What a text or number setting's box shows for `value`.
 pub(super) fn value_text(value: Option<&SettingValue>) -> SharedString {
     match value {

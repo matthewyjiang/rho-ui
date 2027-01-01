@@ -40,7 +40,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    machine_picker, outdated_item, reverting,
+    outdated_item, reverting,
     rho::choices::{self, Choice},
     status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
@@ -233,11 +233,7 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let mut page = Destination::new("Providers", Lucide::KeyRound).tools(machine_picker(
-            machines,
-            &machine,
-            view.clone(),
-        ));
+        let mut page = Destination::new();
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
@@ -325,9 +321,9 @@ impl SettingsView {
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
-        let models = self.models_group(&machine, &view).items(store);
+        let store = Section::new().items(store);
         page.groups(quota)
-            .group(models.when(self.is_reading_proxy(), Section::reading))
+            .group(store.when(self.is_reading_proxy(), Section::reading))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other

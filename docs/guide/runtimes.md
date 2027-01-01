@@ -17,7 +17,7 @@ claude-agent-acp --cli auth login
 rho login antigravity
 ```
 
-To add a provider, sign in under **Settings → Providers**, then pick one of its models in a new session. Once you set Rho's conversation model in Settings, new sessions start on Rho.
+To add a provider, sign in under **Settings → Models → Providers**, then pick one of its models in a new session. Once you set Rho's conversation model under **Models → Defaults**, new sessions start on Rho.
 
 ## How they differ
 
@@ -25,7 +25,7 @@ To add a provider, sign in under **Settings → Providers**, then pick one of it
 - **Antigravity's model list can be out of date.** It holds the models Antigravity offered the last time Rho opened a session on it, and before its first session only its default. A Rho session's picker asks Antigravity for them the first time it opens after Rho UI connects. Refreshing the model lists asks it again.
 - **Claude Code keeps the conversation.** Rho can't rewind, fork or compact it, and the session has no side chats, History, Context or Hooks. It takes text only, with no attachments, and reaches only the directories it opened with. Reasoning and fast mode are the runtime's to set. A message sent while a turn runs waits for its end.
 - **Its copy of the conversation can go.** Claude Code keeps it on the machine the session ran on. Once gone, the session takes no more turns. **Start fresh** opens a new session on the same runtime, or [a new lead](./leads#on-claude-code).
-- **[Devin](./devin) and [Kiro](./kiro) are previews.** Switch them on under [**Settings → Experimental**](./settings#experimental).
+- **[Devin](./devin) and [Kiro](./kiro) are previews.** Switch them on under [**Settings → General → Experimental**](./settings#experimental).
 - **Antigravity runs only in Plan or Bypass.**
 - **[Claude Code's adapter](./claude-code-adapter) needs Node.js.**
 - **A local daemon finds these programs on your login shell's `PATH`**, however you open Rho UI.

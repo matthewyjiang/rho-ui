@@ -55,7 +55,7 @@ const INSTRUCTIONS: &str = "~/.rho/AGENTS.md";
 impl SettingsView {
     pub(super) fn prompts_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Prompts", Lucide::ScrollText);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,

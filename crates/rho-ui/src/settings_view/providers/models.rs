@@ -58,7 +58,11 @@ impl SettingsView {
 
     /// The Models group for `machine`: Refresh models, and what the last
     /// refresh from here found.
-    pub(super) fn models_group(&self, machine: &MachineId, view: &WeakEntity<Self>) -> Section {
+    pub(in crate::settings_view) fn models_group(
+        &self,
+        machine: &MachineId,
+        view: &WeakEntity<Self>,
+    ) -> Section {
         let refresh = self.providers.model_refreshes.get(machine);
         let running = refresh.is_some_and(ModelRefresh::is_running);
         let (machine, view) = (machine.clone(), view.clone());
@@ -86,7 +90,8 @@ impl SettingsView {
             Some(ModelRefresh::Done(answer)) => Some(answer.clone()),
             Some(ModelRefresh::Running) | None => None,
         };
-        Section::named("Models and credentials")
+        Section::new()
+            .about("Models and credentials")
             .item(refresh_item)
             .items(answer.map(answer_item))
     }

@@ -93,7 +93,7 @@ fn failed(change: Change) -> &'static str {
 impl SettingsView {
     pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("Plugins", Lucide::Puzzle);
+        let page = Destination::new();
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,

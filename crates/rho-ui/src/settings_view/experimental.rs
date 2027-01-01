@@ -18,33 +18,11 @@ use crate::design::space;
 use crate::experimental::{Feature, FEATURES, SYNC_SETTINGS};
 use crate::settings::{update, Settings};
 
-/// The page, whose entry for Sync settings is `sync`.
-pub(super) fn page(front: Front, sync: Vec<SettingItem>) -> SettingPage {
-    let page = "Experimental";
-    SettingPage::new(page)
-        .icon(Lucide::FlaskConical)
-        .header_style(&page_header())
-        // Unboxed, over the switches. Kit draws a page's own description in
-        // its title's weight.
-        .group(
-            front
-                .group(page, [SettingItem::render(|_, _, cx| intro(cx))])
-                .variant(GroupBoxVariant::Normal),
-        )
-        .group({
-            let previews = FEATURES
-                .into_iter()
-                .filter(|feature| feature.key != SYNC_SETTINGS.key);
-            front.group(page, previews.map(item).chain(sync))
-        })
-}
-
-/// What the page lists.
-fn intro(cx: &App) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child("Features still being tested.")
+pub(super) fn section(sync: Vec<SettingItem>) -> super::Section {
+    let previews = FEATURES
+        .into_iter()
+        .filter(|feature| feature.key != SYNC_SETTINGS.key);
+    super::Section::named("Experimental").items(previews.map(item).chain(sync))
 }
 
 /// Opens `feature`'s page of the guide.
@@ -79,5 +57,8 @@ fn item(feature: &'static Feature) -> SettingItem {
     });
     SettingItem::new(name, field)
         .description(feature.about)
-        .keywords(["preview"])
+        .keywords([
+            "preview".to_owned(),
+            format!("experimental.{}", feature.key),
+        ])
 }

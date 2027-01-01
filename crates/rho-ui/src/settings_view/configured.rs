@@ -40,8 +40,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, narrow::menu_width, outdated_item, status_mark,
-    unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, narrow::menu_width, outdated_item, status_mark, unreachable_section,
+    value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -227,7 +227,7 @@ impl SettingsView {
     /// Shows `what` of the hooks.
     pub(super) fn reveal_hooks(&mut self, what: Reveal, cx: &mut Context<'_, Self>) {
         self.configured.revealing = Some(what);
-        self.show_page();
+        self.start_on(super::Tab::Hooks, cx);
         // The page has the switch before its read, and a file's row not.
         self.panel
             .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
@@ -278,9 +278,8 @@ impl SettingsView {
         let spot = self.configured_target(cx);
         let machines = self.machine_list.read(cx);
 
-        let scope = machine_picker(machines, &spot.machine, view.clone());
         if let Some(status) = unreachable_section(machines, &spot.machine) {
-            return Err(Box::new(page.tools(scope).group(status)));
+            return Err(Box::new(page.group(status)));
         }
         let fields = &self.configured;
         let home = fields.workspaces.read(cx).home(&spot.machine);
@@ -294,7 +293,9 @@ impl SettingsView {
         let refresh = refresh_button(&fields.configured, &spot.machine, spot.workspace.clone());
         let page = page
             .tools(move |window, cx| {
-                scope(window, cx)
+                h_flex()
+                    .min_w_0()
+                    .gap(space::SIBLING)
                     .child(project(window, cx))
                     .child(refresh(window, cx))
             })
@@ -315,10 +316,14 @@ impl SettingsView {
         })
     }
 
-    pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> Destination {
+    pub(super) fn configured_page(
+        &self,
+        tab: super::Tab,
+        cx: &mut Context<'_, Self>,
+    ) -> Destination {
         let view = cx.entity().downgrade();
-        let page = Destination::new("MCP & hooks", Lucide::Plug);
-        let trust = {
+        let page = Destination::new();
+        let trust = if tab == super::Tab::Hooks {
             let machine = self.machine(cx);
             let shown = Shown {
                 machine: &machine,
@@ -326,6 +331,8 @@ impl SettingsView {
                 home: None,
             };
             hooks::trust::item(&shown, &self.rho.settings, cx)
+        } else {
+            None
         };
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
@@ -343,26 +350,29 @@ impl SettingsView {
             let status = too_old(&head.shown(), "its MCP servers and hooks");
             return head.page([Section::named("Status").item(status)]);
         }
-        let fields = &self.configured;
         let machine = &head.spot.machine;
         let shown = head.shown();
-        let session = fields
-            .shown
-            .as_ref()
-            .filter(|place| place.machine == *machine)
-            .and(fields.session_mcp.as_ref().map(|(mark, _)| mark));
-        let mcp = mcp::mcp_group(
-            &reading.mcp,
-            &mcp::McpPage {
-                shown: &shown,
-                configured: &fields.configured,
-                auths: &self.providers.auths,
-                session,
-                held: head.configured.mcp_busy(machine),
-                entries: &reading.mcp_entries,
-            },
-            cx,
-        );
+        if tab == super::Tab::Mcp {
+            let fields = &self.configured;
+            let session = fields
+                .shown
+                .as_ref()
+                .filter(|place| place.machine == *machine)
+                .and(fields.session_mcp.as_ref().map(|(mark, _)| mark));
+            let mcp = mcp::mcp_group(
+                &reading.mcp,
+                &mcp::McpPage {
+                    shown: &shown,
+                    configured: &fields.configured,
+                    auths: &self.providers.auths,
+                    session,
+                    held: head.configured.mcp_busy(machine),
+                    entries: &reading.mcp_entries,
+                },
+                cx,
+            );
+            return head.page([mcp]);
+        }
         // The switch that trusts projects' hooks comes with Rho's settings.
         let is_reading = trust.is_none() && self.rho_settings(cx).is_reading(machine);
         let hooks = hooks::hooks_groups(
@@ -377,7 +387,11 @@ impl SettingsView {
             trust,
             cx,
         );
-        head.page(std::iter::once(mcp.when(is_reading, Section::reading)).chain(hooks))
+        head.page(
+            hooks
+                .into_iter()
+                .map(|group| group.when(is_reading, Section::reading)),
+        )
     }
 }
 

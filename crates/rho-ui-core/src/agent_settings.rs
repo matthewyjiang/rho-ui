@@ -144,6 +144,17 @@ impl AgentSettings {
         self.models = models;
     }
 
+    /// The key, label and documentation path of each file-only table.
+    pub fn file_only(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.schema.file_only.iter().map(|entry| {
+            (
+                entry.key.as_str(),
+                entry.label.as_str(),
+                entry.docs.as_str(),
+            )
+        })
+    }
+
     /// The pages the settings sit on, in the daemon's order.
     pub fn categories(&self) -> &[ConfigCategory] {
         &self.schema.categories

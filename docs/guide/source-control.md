@@ -2,7 +2,7 @@
 title: Source control
 ---
 
-Each machine's Rho reads a session's pull requests, and comments on and merges them, through a **forge**: the program that serves the pull request's host. **Settings → Source control** lists each machine's and adds, edits and removes them, in `[forges]` of `~/.rho/config.toml` on that machine. You can edit that file by hand too.
+Each machine's Rho reads a session's pull requests, and comments on and merges them, through a **forge**: the program that serves the pull request's host. **Settings → Git → Source control** lists each machine's and adds, edits and removes them, in `[forges]` of `~/.rho/config.toml` on that machine. You can edit that file by hand too.
 
 - **github.com works with no setup**, through a `gh` signed in on that machine. Rho looks for `gh` on `PATH`, then through your login shell, then among [mise](https://mise.jdx.dev)'s shims (`MISE_SHIMS_DIR`, else `shims` in mise's data folder, `~/.local/share/mise` by default). A shim runs only when mise has a `gh` version to run, as from its global config.
 - **Sign in in a terminal.** Signing in to `gh` asks questions, so run `gh auth login --hostname <host>` in a terminal on that machine, then **Refresh**.

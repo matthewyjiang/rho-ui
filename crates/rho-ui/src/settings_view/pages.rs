@@ -1,0 +1,482 @@
+//! Each leaf is a Kit setting page. The sidebar groups leaves, so a match or
+//! deep link selects exactly the same content as a click on a tab.
+use super::*;
+use crate::{rho_settings::Loaded, shared_changes::Scope};
+use gpui_kit::component::{
+    button::ButtonVariants as _,
+    input::Input,
+    scroll::ScrollableElement as _,
+    sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem},
+    tab::{Tab as TabItem, TabBar},
+    v_flex,
+};
+use gpui_kit::{Focusable as _, IntoElement as _};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Tab {
+    General,
+    Appearance,
+    Machines,
+    Providers,
+    Defaults,
+    Lists,
+    Behavior,
+    YourAgents,
+    Skills,
+    Prompts,
+    Mcp,
+    Hooks,
+    Plugins,
+    WebSearch,
+    Triggers,
+    SourceControl,
+    Worktrees,
+    Bots,
+    Advanced,
+}
+
+pub(super) struct Page {
+    pub(super) title: &'static str,
+    icon: Lucide,
+    tabs: &'static [(Tab, &'static str)],
+}
+
+const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static str)]) -> Page {
+    Page { title, icon, tabs }
+}
+
+use Tab::*;
+const APP: &[Page] = &[
+    page("General", Lucide::Settings, &[(General, "General")]),
+    page("Appearance", Lucide::Palette, &[(Appearance, "Appearance")]),
+    page("Machines", Lucide::Server, &[(Machines, "Machines")]),
+];
+const MACHINE: &[Page] = &[
+    page(
+        "Models",
+        Lucide::Sparkles,
+        &[
+            (Providers, "Providers"),
+            (Defaults, "Defaults"),
+            (Lists, "Lists"),
+        ],
+    ),
+    page(
+        "Agents",
+        Lucide::Bot,
+        &[
+            (Behavior, "Behavior"),
+            (YourAgents, "Your agents"),
+            (Skills, "Skills"),
+            (Prompts, "Prompts"),
+        ],
+    ),
+    page(
+        "Tools",
+        Lucide::Plug,
+        &[
+            (Mcp, "MCP"),
+            (Hooks, "Hooks"),
+            (Plugins, "Plugins"),
+            (WebSearch, "Web search"),
+        ],
+    ),
+    page("Triggers", Lucide::Zap, &[(Triggers, "Triggers")]),
+    page(
+        "Git",
+        Lucide::GitBranch,
+        &[(SourceControl, "Source control"), (Worktrees, "Worktrees")],
+    ),
+    page("Bots", Lucide::MessageSquare, &[(Bots, "Bots")]),
+    page(
+        "Advanced",
+        Lucide::SlidersHorizontal,
+        &[(Advanced, "Advanced")],
+    ),
+];
+fn tabs() -> impl Iterator<Item = Tab> {
+    APP.iter()
+        .chain(MACHINE)
+        .flat_map(|page| page.tabs.iter().map(|(tab, _)| *tab))
+}
+impl Tab {
+    pub(super) fn index(self) -> usize {
+        tabs()
+            .position(|tab| tab == self)
+            .expect("every settings tab is listed")
+    }
+    pub(super) fn selected(panel: &Entity<SettingsState>, cx: &App) -> Self {
+        tabs()
+            .nth(panel.read(cx).selected_index().page_ix)
+            .unwrap_or(General)
+    }
+    pub(super) fn schema(self) -> bool {
+        matches!(
+            self,
+            Providers | Defaults | Behavior | WebSearch | SourceControl | Worktrees | Advanced
+        )
+    }
+    pub(super) fn page(self) -> &'static Page {
+        APP.iter()
+            .chain(MACHINE)
+            .find(|p| p.tabs.iter().any(|(tab, _)| *tab == self))
+            .expect("listed tab")
+    }
+    pub(super) fn title(self) -> &'static str {
+        self.page()
+            .tabs
+            .iter()
+            .find(|(tab, _)| *tab == self)
+            .expect("listed tab")
+            .1
+    }
+    pub(super) fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Mcp | Hooks => &["MCP & hooks"],
+            Lists => &["Providers"],
+            YourAgents => &["Agents"],
+            _ => &[],
+        }
+    }
+}
+
+impl SettingsView {
+    fn choose(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.panel
+            .update(cx, |panel, cx| panel.set_query("", window, cx));
+        self.start_on(tab, cx);
+        self.focus_no_field(window, cx);
+        cx.notify();
+    }
+
+    fn menu(&self, pages: &'static [Page], matches: &[Tab], cx: &Context<'_, Self>) -> SidebarMenu {
+        let selected = Tab::selected(&self.panel, cx);
+        let searching = !self.panel.read(cx).query(cx).is_empty();
+        let mut menu = SidebarMenu::new().gap_0();
+        for page in pages {
+            for &(tab, label) in page.tabs {
+                if !matches.contains(&tab) {
+                    continue;
+                }
+                let active = if searching {
+                    tab == selected
+                } else {
+                    selected.page().title == page.title
+                };
+                let title = if searching && page.tabs.len() > 1 {
+                    label
+                } else {
+                    page.title
+                };
+                let view = cx.weak_entity();
+                menu = menu.child(
+                    SidebarMenuItem::new(title)
+                        .icon(page.icon)
+                        .py_1()
+                        .active(active)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.start_on(tab, cx);
+                                this.focus_no_field(window, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+                if !searching {
+                    break;
+                }
+            }
+        }
+        menu
+    }
+
+    fn sidebar(
+        &self,
+        front: Front,
+        matches: &[Tab],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let app = self
+            .menu(APP, matches, cx)
+            .render("settings-app", window, cx);
+        let machine = self
+            .menu(MACHINE, matches, cx)
+            .render("settings-machine", window, cx);
+        let picker = self.rho_picker(&self.rho_scope(cx), cx);
+        let search = div()
+            .when(front == Front::List, |this| this.pr(rems(CLOSE_ROOM_REMS)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.search.read(cx).value().is_empty() {
+                    cx.propagate();
+                } else {
+                    this.search.update(cx, |input, cx| input.clean(window, cx));
+                }
+            }))
+            .child(
+                Input::new(&self.search)
+                    .prefix(IconName::Search)
+                    .cleanable(true),
+            );
+        v_flex()
+            .flex_shrink_0()
+            .h_full()
+            .p_2()
+            .gap_2()
+            .bg(cx.theme().tokens.sidebar)
+            .rounded_l(cx.theme().radius_lg)
+            .when(front == Front::List, |this| {
+                this.w_full().rounded(cx.theme().radius_lg)
+            })
+            .when(front == Front::Both, |this| this.w(rems(PAGES_REMS)))
+            .child(search)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(app)
+                    .child(div().px_2().py_2().min_w_0().child(picker(window, cx)))
+                    .child(machine),
+            )
+    }
+
+    pub(super) fn tabs(&self, tab: Tab, front: Front, cx: &Context<'_, Self>) -> Div {
+        let page = tab.page();
+        let row = div().px_4().w_full().flex_shrink_0();
+        if page.tabs.len() == 1 {
+            return div();
+        }
+        let view = cx.weak_entity();
+        if front == Front::Page {
+            return row.child(
+                Button::new("settings-tabs")
+                    .ghost()
+                    .label(tab.title())
+                    .icon(Lucide::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        page.tabs.iter().fold(menu, |menu, &(to, title)| {
+                            let view = view.clone();
+                            menu.item(PopupMenuItem::new(title).checked(to == tab).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| this.choose(to, window, cx));
+                                },
+                            ))
+                        })
+                    }),
+            );
+        }
+        row.child(
+            TabBar::new("settings-tabs")
+                .underline()
+                .selected_index(
+                    page.tabs
+                        .iter()
+                        .position(|(t, _)| *t == tab)
+                        .expect("listed tab"),
+                )
+                .children(
+                    page.tabs
+                        .iter()
+                        .map(|(_, title)| TabItem::new().label(*title)),
+                )
+                .on_click(move |index, window, cx| {
+                    let _ =
+                        view.update(cx, |this, cx| this.choose(page.tabs[*index].0, window, cx));
+                }),
+        )
+    }
+
+    fn general(&self, front: Front, cx: &mut Context<'_, Self>) -> Destination {
+        let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
+        Destination::new()
+            .group(Section::named("Conversation").about("Appearance").items([
+                send_key_item(),
+                streaming_item(cx),
+                scrolling_item(),
+                turn_ticks_item(),
+            ]))
+            .group(notifications(cx))
+            .group(self.panels_section(cx))
+            .group(experimental::section(self.sync_items(front, cx)))
+            .groups(about.sections)
+    }
+
+    fn destination(
+        &mut self,
+        tab: Tab,
+        front: Front,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Destination {
+        match tab {
+            General => self.general(front, cx),
+            Appearance => self.appearance_page(cx),
+            Machines => unreachable!("custom inspector"),
+            Providers => self.providers_page(window, cx),
+            Lists => {
+                let machine = self.machine(cx);
+                let section = unreachable_section(self.machine_list.read(cx), &machine)
+                    .unwrap_or_else(|| self.models_group(&machine, &cx.weak_entity()));
+                Destination::new().group(section)
+            }
+            YourAgents => self.agents_page(cx),
+            Skills => self.skills_page(cx),
+            Prompts => self.prompts_page(cx),
+            Mcp | Hooks => self.configured_page(tab, cx),
+            Plugins => self.plugins_page(cx),
+            Triggers => self.triggers_page(cx),
+            SourceControl => self.source_control_page(cx),
+            Worktrees => self.worktrees_page(cx),
+            Bots => self.bot_page(cx),
+            Defaults | Behavior | WebSearch | Advanced => Destination::new(),
+        }
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let front = self.front(window);
+        let mut schema = self.rho_groups(window, cx);
+        let scope = self.rho_scope(cx);
+        let selected = Tab::selected(&self.panel, cx);
+        let query = self.panel.read(cx).query(cx);
+        let lower = query.to_lowercase();
+        let mut matches = Vec::new();
+        let mut content = Vec::new();
+        for tab in tabs() {
+            if tab == Machines {
+                if "machines".contains(&lower)
+                    || machines::KEYWORDS
+                        .iter()
+                        .any(|word| word.to_lowercase().contains(&lower))
+                {
+                    matches.push(tab);
+                }
+                content.push(front.page(Self::machines_page(front, cx)));
+                continue;
+            }
+            if tab == General {
+                if let Some(compare) = self.comparison(front, cx) {
+                    content.push(compare);
+                    matches.push(tab);
+                    continue;
+                }
+            }
+            let bound = !matches!(
+                tab,
+                General | Appearance | Defaults | Behavior | WebSearch | Advanced
+            );
+            let mut dest = if scope == Scope::All && bound {
+                Destination::new()
+                    .group(Section::new().item(nothing("Choose a machine to see these settings.")))
+            } else {
+                self.destination(tab, front, window, cx)
+            };
+            if let Some(groups) = schema.remove(&tab) {
+                dest.sections.splice(0..0, groups);
+            }
+            if let Scope::One(machine) = &scope {
+                if let Some(Loaded::Ready(settings)) = self.rho_settings(cx).loaded(machine) {
+                    let docs = settings
+                        .file_only()
+                        .filter_map(|(key, label, path)| {
+                            let place = match key {
+                                "model.aliases" | "model.favorite_models" => Lists,
+                                "internal_agents" | "providers" | "mcp" | "forges"
+                                | "prompt_templates" => return None,
+                                _ => Advanced,
+                            };
+                            if tab != place || !path.starts_with('/') {
+                                return None;
+                            }
+                            let url = format!("https://matthewyjiang.github.io/rho{path}");
+                            let id = SharedString::from(format!("setting-guide-{key}"));
+                            Some(
+                                SettingItem::new(
+                                    label.to_owned(),
+                                    SettingField::<SharedString>::render(move |_, _, _| {
+                                        let url = url.clone();
+                                        Button::new(id.clone())
+                                            .link()
+                                            .label("Guide")
+                                            .on_click(move |_, _, cx| cx.open_url(&url))
+                                    }),
+                                )
+                                .keywords([key.to_owned(), "Rho".to_owned()]),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if !docs.is_empty() {
+                        dest = dest.group(Section::new().items(docs));
+                    }
+                }
+            }
+            if dest.sections.is_empty() {
+                dest = dest.group(Section::new().item(nothing("No settings available")));
+            }
+            let (page, found) = dest.finish(
+                tab,
+                front,
+                &self.panel,
+                &lower,
+                (selected == tab).then_some(&query),
+            );
+            if found {
+                matches.push(tab);
+            }
+            content.push(page);
+        }
+        self.keep_hooks_revealed(Hooks.index(), cx);
+        self.keep_box_in_view(window, cx);
+        let sidebar = (front != Front::Page).then(|| self.sidebar(front, &matches, window, cx));
+        let picker = (front == Front::Page && !matches!(selected, General | Appearance | Machines))
+            .then(|| {
+                let picker = self.rho_picker(&scope, cx);
+                div()
+                    .px_4()
+                    .pl(rems(CLOSE_ROOM_REMS))
+                    .pt_2()
+                    .child(picker(window, cx))
+            });
+        let panel = gpui_kit::component::setting::Settings::new("settings-page")
+            .sidebar_width(Pixels::ZERO)
+            .sidebar_size_range(Pixels::ZERO..Pixels::ZERO)
+            .sidebar_style(&StyleRefinement::default().invisible())
+            .searchable(false)
+            .state(&self.panel)
+            .with_group_variant(GroupBoxVariant::Fill)
+            .pages(content);
+        let view = h_flex()
+            .id("settings-view")
+            .test_support()
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "f"
+                        && main_modifier(key.modifiers, cx)
+                        && !key.modifiers.alt
+                        && !key.modifiers.shift
+                    {
+                        this.find(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .h(dialog_size(window, cx).height)
+            .min_h_0()
+            .children(sidebar)
+            .child(
+                v_flex()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(front == Front::List, |this| this.invisible())
+                    .children(picker)
+                    .child(self.tabs(selected, front, cx))
+                    .child(div().min_h_0().flex_1().child(panel)),
+            );
+        self.narrowed(view, front, cx)
+    }
+}

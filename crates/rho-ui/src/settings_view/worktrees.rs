@@ -34,8 +34,7 @@ use gpui_kit::{
 use rho_ui_core::{ReportedWorktree, WorktreeContents, WorktreeFolder, WorktreeVerdict};
 
 use super::{
-    described, machine_picker, narrow::Front, nothing, status_field, unreachable_section, Mark,
-    SettingsView, WORKTREES_PAGE,
+    described, narrow::Front, nothing, status_field, unreachable_section, Mark, SettingsView, Tab,
 };
 use crate::{
     confirm,
@@ -116,10 +115,9 @@ impl SettingsView {
         let machine = self.machine(cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
-        let scope = machine_picker(machines, &machine, view.clone());
+        let mut page = Destination::new();
         if let Some(status) = unreachable_section(machines, &machine) {
-            return page.tools(scope).group(status);
+            return page.group(status);
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
@@ -135,7 +133,10 @@ impl SettingsView {
                     worktrees.update(cx, |worktrees, cx| worktrees.measure(&machine, cx));
                 });
             }
-            scope(window, cx).child(refresh(window, cx))
+            h_flex()
+                .min_w_0()
+                .gap(space::SIBLING)
+                .child(refresh(window, cx))
         });
         let mut sections = Vec::new();
         let mut merged = 0;
@@ -315,7 +316,7 @@ impl SettingsView {
     /// confirm this. The machine's page says why they stayed either way.
     fn ask_again(&self, changed: &ChangedSince, window: &mut Window, cx: &mut Context<'_, Self>) {
         let on_page = self.front(window) != Front::List
-            && self.panel.read(cx).selected_index().page_ix == WORKTREES_PAGE;
+            && self.panel.read(cx).selected_index().page_ix == Tab::Worktrees.index();
         if !on_page || self.machine(cx) != changed.machine || confirm::open_dialogs(cx) > 1 {
             return;
         }

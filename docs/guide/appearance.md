@@ -2,6 +2,8 @@
 title: Appearance
 ---
 
+Themes and fonts are in **Settings → Appearance**. Output streaming, sending, smooth scrolling and turn ticks are in **Settings → General → Conversation**.
+
 ## Window position
 
 The desktop app remembers the window's size, whether it was maximized and, where supported, its position. If you disconnect a display, Rho UI fits the window to the available desktop. On Linux, the window manager can override the position. Wayland chooses the position and may report less space at fractional scaling, so a large window can reopen smaller.

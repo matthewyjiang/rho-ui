@@ -2,7 +2,7 @@
 title: Agent definitions
 ---
 
-**Settings → Agents** lists the agents each machine's Rho loads for a session in the [project it shows](./project-trust#which-project-settings-shows), as `/agents` lists them in Rho's terminal UI.
+**Settings → Agents → Your agents** lists the agents each machine's Rho loads for a session in the [project it shows](./project-trust#which-project-settings-shows), as `/agents` lists them in Rho's terminal UI.
 
 - **The first definition wins.** When two definitions share a name, the first of these wins and the others don't show: a workflow's, the project's `.agents/agents`, `~/.rho/agents`, `~/.agents/agents`, the project's plugins, your plugins, then Rho's built-in agents. Deleting a file brings back the one it hid.
 - **A project's agents need trust.** Rho loads a project's agent files only once project agents are [trusted](./project-trust) on that machine. Until then they don't show at all.
