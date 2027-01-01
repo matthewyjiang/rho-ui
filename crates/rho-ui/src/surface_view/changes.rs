@@ -5,7 +5,7 @@ use crate::{
     motion::{Arrival, Progress},
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ObservedElement,TestSupportExt as _};
 use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -202,10 +202,10 @@ impl Changes {
     }
     pub(super) fn present(
         &self,
-        panel: gpui_kit::Stateful<gpui_kit::Div>,
+        panel: ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>,
         framed: Option<&Target>,
         cx: &App,
-    ) -> impl IntoElement + use<> {
+    ) -> ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
         let Some((p, before)) = self.progress.zip(self.before.as_ref()) else {
             return panel;
         };
