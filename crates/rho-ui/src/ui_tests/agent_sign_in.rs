@@ -539,6 +539,25 @@ fn runtime_sign_out_requires_the_account_shown_at_confirmation() {
     ui.wait_for_label(sign_out, "Sign out…");
     ui.click(sign_out);
     ui.settle();
+    // The same change can reach the app before the dialog closes.
+    ui.fake().claude_account("ada@example.test");
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let auths = app.read(cx).auths().clone();
+        auths.update(cx, |auths, cx| {
+            auths.check_afresh(&MachineId::local(), Runtime::ClaudeCode, cx)
+        });
+    });
+    ui.wait_until("the account changed under the dialog", |_, cx, app| {
+        matches!(app.auths().read(cx).agent_status(&MachineId::local(), Runtime::ClaudeCode),
+            Some(crate::auths::agents::Status::Account {label, ..}) if label == "ada@example.test")
+    });
+    ui.click("confirm-ok");
+    ui.wait_for_label(refresh, "Refresh");
+    ui.click(refresh);
+    ui.wait_for_label(sign_out, "Sign out…");
+    ui.click(sign_out);
+    ui.settle();
     ui.click("confirm-ok");
     ui.wait_for_label("runtime-login-claude-code", "Sign in…");
     ui.click("settings-back");
