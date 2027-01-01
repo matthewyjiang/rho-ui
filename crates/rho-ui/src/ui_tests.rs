@@ -3972,6 +3972,7 @@ fn settings_open_apply_and_close() {
     });
 
     check_settings_search(&mut ui);
+    search_settings(&mut ui, "");
     open_settings_page(&mut ui, "Appearance");
 
     ui.cx.update(|cx| {
@@ -4003,7 +4004,7 @@ fn settings_open_apply_and_close() {
         is_visible(window, "about-source")
     });
     ui.shot("about");
-
+    open_settings_page(&mut ui, "General");
     ui.act(|window, cx| window.press("escape", cx));
     // Past the dialog's exit transition.
     ui.cx.advance_clock(Duration::from_secs(1));

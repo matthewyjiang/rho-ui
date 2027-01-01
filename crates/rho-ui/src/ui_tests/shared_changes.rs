@@ -837,6 +837,36 @@ fn classified(classifier: Option<&str>) -> FakeDaemon {
     fake
 }
 
+/// Auto must not strand a user without the model required to enable it.
+#[test]
+fn auto_points_to_the_classifier_before_it_can_be_enabled() {
+    let mut ui = open("settings-classifier", classified(None), &[]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Agents");
+    let picker = "setting-internal_agents.permission-classifier";
+    ui.wait_until("the classifier before Auto", |window, _, _| {
+        is_usable(window, picker)
+    });
+    ui.click("setting-behavior.permission_mode-auto");
+    ui.wait_for_label(
+        "setting-internal_agents.permission-classifier-problem",
+        "Choose a model here first.",
+    );
+    assert_eq!(
+        ui.fake().agent_setting(PERMISSION_MODE),
+        Some(mode("supervised"))
+    );
+    ui.click(picker);
+    ui.click("setting-model-fake/small");
+    ui.wait_for_daemon("the classifier saved", |fake| {
+        fake.agent_setting(PERMISSION_CLASSIFIER) == Some(model("small"))
+    });
+    ui.click("setting-behavior.permission_mode-auto");
+    ui.wait_for_daemon("Auto enabled", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("auto"))
+    });
+}
+
 /// `fake` starts to sync, and hears from `other` what is shared.
 fn joins(fake: &FakeDaemon, other: &FakeDaemon) {
     futures::executor::block_on(async {

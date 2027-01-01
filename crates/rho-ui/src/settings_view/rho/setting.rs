@@ -234,7 +234,7 @@ impl SettingRef {
             {
                 classifier.set_problem(
                     "Choose a model here first.".into(),
-                    Tried::Change(SettingChange::Set { key, value }),
+                    Tried::NeedsClassifier,
                     cx,
                 );
                 return;
