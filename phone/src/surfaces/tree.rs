@@ -8,7 +8,7 @@ use crate::{
     controls::page_width,
     design::{
         BODY, BODY_LINE, CONTENT_WIDTH, GROUP, Icon, PART, ROW, SIBLING, SMALL, SMALL_LINE, added,
-        chat_fill, icon, ink, link, link_on, on_primary, quiet,
+        button_shape, chat_fill, icon, ink, link, link_on, on_primary, quiet,
     },
     transcript::{allowed_link, filled_markdown, filled_parts, markdown_view, still},
 };
@@ -486,7 +486,7 @@ fn action_button(
         .children((!label.is_empty()).then(|| word(label).flex_shrink_1()));
     let press = live.press(revision);
     let target = action.target;
-    let control = button()
+    let control = button_shape(button())
         .accessibility_label(if sending {
             "Sending…".to_owned()
         } else {
@@ -494,13 +494,8 @@ fn action_button(
         })
         .disabled(disabled)
         .on_press(move || press(Activation::Press(target.clone())))
-        .justify_center()
-        .min_h(px(48.))
         .min_w(px(48.))
         .px(ROW)
-        .py(px(13.))
-        .rounded(px(14.))
-        .active(|s| s.opacity(0.65))
         .opacity(if disabled && !sending { 0.5 } else { 1.0_f32 })
         .child(content)
         .children(sending.then(|| {

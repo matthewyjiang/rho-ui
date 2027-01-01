@@ -121,18 +121,25 @@ pub(crate) fn main_button(
     wide_button(label, glyph, || nsh_base::theme().primary, on_primary)
 }
 
-/// A button beside or below a [`main_button`]: the same shape, in outline.
-pub(crate) fn outline_button(label: String) -> nsh_base::ButtonElement {
-    nsh_base::button()
-        .accessibility_label(label.clone())
+/// The size and corners of every button that shows words on a shape.
+pub(crate) fn button_shape(button: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    button
         .min_h(px(48.))
-        .py(px(12.))
+        .py(px(13.))
         .justify_center()
         .items_center()
         .rounded(px(14.))
+        .active(|s| s.opacity(0.65))
+}
+
+/// A button beside or below a [`main_button`]: the same shape, in outline.
+pub(crate) fn outline_button(label: String) -> nsh_base::ButtonElement {
+    button_shape(nsh_base::button())
+        .accessibility_label(label.clone())
+        // The line around it takes the rest.
+        .py(px(12.))
         .border_1()
         .border_color(|| quiet().opacity(0.6))
-        .active(|s| s.opacity(0.65))
         .child(
             text(label)
                 .text_size(BODY)
@@ -150,14 +157,8 @@ pub(crate) fn wide_button(
     fill: fn() -> AdaptiveColor,
     words: fn() -> AdaptiveColor,
 ) -> nsh_base::ButtonElement {
-    let mut action = nsh_base::button()
+    let mut action = button_shape(nsh_base::button())
         .accessibility_label(label.clone())
-        .min_h(px(48.))
-        .py(px(13.))
-        .justify_center()
-        .items_center()
-        .rounded(px(14.))
-        .active(|s| s.opacity(0.65))
         .bg(fill);
     let mut title = text(label)
         .text_size(BODY)
