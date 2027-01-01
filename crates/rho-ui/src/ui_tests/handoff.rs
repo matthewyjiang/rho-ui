@@ -73,8 +73,8 @@ fn stop_cancels_a_model_switch() {
     ui.wait_until("Stop while the summary is written", |window, _, _| {
         is_usable(window, "composer-stop")
     });
-    ui.click("composer");
-    ui.act(|window, cx| window.input("and then the tests", cx));
+    ui.type_in("and then the tests");
+    assert_eq!(ui.composer_text(), "and then the tests");
     ui.wait_until("Stop beside the draft", |window, _, _| {
         is_usable(window, "composer-stop")
     });
