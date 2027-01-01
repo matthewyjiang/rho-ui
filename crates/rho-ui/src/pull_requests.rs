@@ -19,7 +19,7 @@ use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString
 
 use rho_ui_core::{
     found_pr, same_pr,
-    session_list::{PrTree, TreePr},
+    session_list::{Check, PrTree, TreePr},
     set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
     ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestArtifact,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
@@ -995,7 +995,7 @@ impl PullRequests {
 
     /// The session's branch PR, then its links newest first. Repositories
     /// inside its folder belong to the panel alone.
-    pub(crate) fn marks(&self, session: &SessionKey) -> impl Iterator<Item = &PullRequestSummary> {
+    fn marks(&self, session: &SessionKey) -> impl Iterator<Item = &PullRequestSummary> {
         let left = || self.left.get(&session.machine)?.get(&session.id);
         self.of(session).or_else(left).into_iter().flat_map(|set| {
             let branch = set.branch_pull_request();
@@ -1012,6 +1012,14 @@ impl PullRequests {
 
     pub(crate) fn mark(&self, session: &SessionKey) -> Option<&PullRequestSummary> {
         self.marks(session).next()
+    }
+
+    /// The sidebar and transcript cards show failing checks ahead of a
+    /// passing branch or newer link. The Agents tab keeps the branch first.
+    pub(crate) fn card_mark(&self, session: &SessionKey) -> Option<&PullRequestSummary> {
+        self.marks(session)
+            .find(|pr| Check::of(pr) == Some(Check::Failing))
+            .or_else(|| self.mark(session))
     }
 
     /// Every session whose agent watches a pull request, as the daemons

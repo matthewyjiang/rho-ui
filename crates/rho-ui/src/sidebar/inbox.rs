@@ -154,11 +154,11 @@ impl SidebarView {
     }
 
     /// `row`'s pull request, once its checks failed.
-    pub(super) fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
+    fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<&'a PullRequestSummary> {
         self.prs
             .read(cx)
-            .marks(&row.id)
-            .find(|pr| Check::of(pr) == Some(Check::Failing))
+            .card_mark(&row.id)
+            .filter(|pr| Check::of(pr) == Some(Check::Failing))
     }
 
     /// How a row names its project: with its owner only in a search, which

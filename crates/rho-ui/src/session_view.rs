@@ -1378,7 +1378,7 @@ impl SessionView {
                         .as_ref()
                         .filter(|parent| parent.id == here)
                         .map(|parent| parent.child.clone());
-                    let pr = prs.and_then(|prs| prs.mark(&key)).cloned();
+                    let pr = prs.and_then(|prs| prs.card_mark(&key)).cloned();
                     let linked = Linked {
                         title: row.title.as_ref().map(SharedString::from),
                         status: row.status(),
