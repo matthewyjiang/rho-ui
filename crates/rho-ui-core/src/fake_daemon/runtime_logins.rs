@@ -79,14 +79,14 @@ impl FakeAgentLogins {
         agent.asked += 1;
         let mut reply =
             RuntimeSignInStatusResponse::new(agent.state, Some(AGENT_LOGIN_COMMAND.to_owned()));
-        reply.account_label = agent.account.clone();
+        reply.account_label.clone_from(&agent.account);
         reply.can_logout = reply.account_label.is_some();
         Ok(reply)
     }
 
     pub(super) fn logout(
         &mut self,
-        params: rho_protocol::RuntimeLogoutParams,
+        params: &rho_protocol::RuntimeLogoutParams,
     ) -> Result<rho_protocol::RuntimeLogoutResponse, RpcError> {
         use rho_protocol::{RuntimeLogoutOutcome, RuntimeLogoutResponse};
         let agent = self.agent(params.runtime)?;

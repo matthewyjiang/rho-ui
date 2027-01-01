@@ -556,7 +556,7 @@ impl HostService for Fake {
         _: Caller,
         params: rho_protocol::RuntimeLogoutParams,
     ) -> Result<rho_protocol::RuntimeLogoutResponse, RpcError> {
-        self.lock().agent_logins.logout(params)
+        self.lock().agent_logins.logout(&params)
     }
 
     async fn login_runtime(
