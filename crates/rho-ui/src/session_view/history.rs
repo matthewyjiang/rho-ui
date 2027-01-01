@@ -367,7 +367,13 @@ fn marks_of(tree: &SessionTree, entries: &[Entry]) -> HashMap<String, Marks> {
                 // A later turn to drop; a compaction after the last one is
                 // no reason to offer it.
                 continues: Some(row.depth()) != last_depth,
-                edits: !not_persons.contains(prompt.message.as_str()),
+                edits: !matches!(
+                    prompt.source,
+                    Some(
+                        rho_ui_core::TreePromptSource::Agent
+                            | rho_ui_core::TreePromptSource::Automatic
+                    )
+                ) && !not_persons.contains(prompt.message.as_str()),
             };
             Some((prompt.message.as_str().to_owned(), marks))
         })
@@ -672,16 +678,24 @@ impl SessionView {
         self.select(node, Then::Branch { undo }, None, window, cx);
     }
 
-    /// Scrolls the transcript to the user message `message`, if it shows.
-    pub(crate) fn reveal_message(&mut self, message: &str, cx: &mut Context<'_, Self>) {
+    /// Reveal an already loaded prompt immediately. Only seek through
+    /// older pages when the prompt is outside the loaded transcript.
+    pub(crate) fn reveal_message(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(entries) = self.loading.drawn(&self.session) else {
             return;
         };
-        let at = entries
+        if let Some(at) = entries
             .iter()
-            .position(|entry| matches!(entry, Entry::User(shown) if shown.id() == message));
-        if let Some(at) = at {
+            .position(|entry| matches!(entry, Entry::User(user) if user.id() == message))
+        {
             self.transcript.scroll_to_entry(at, cx);
+        } else if self.session.earlier().is_some() {
+            self.go_to_turn(SharedString::from(message.to_owned()), window, cx);
         }
     }
 

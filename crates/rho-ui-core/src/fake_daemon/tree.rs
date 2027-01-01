@@ -301,6 +301,19 @@ impl State {
         let session = self.session(&params.session)?;
         session.require(SessionCapability::Rewind)?;
         let mut rows = session.tree.rows.clone();
+        if params.full_text.is_none() {
+            for row in &mut rows {
+                if let TreeRowContent::Turn(turn) = &mut row.content {
+                    if let Some(prompt) = &mut turn.prompt {
+                        // The summary tree only has the first 200 characters.
+                        if let Some((cut, _)) = prompt.text.char_indices().nth(200) {
+                            prompt.text.truncate(cut);
+                            prompt.text.push('…');
+                        }
+                    }
+                }
+            }
+        }
         if let Err(error) = session.between_turns() {
             if reads == TreeReads::BetweenTurns {
                 return Err(error);

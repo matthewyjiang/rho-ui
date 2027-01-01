@@ -108,6 +108,62 @@ impl Daemon {
         Ok(SessionTree::from_wire(response))
     }
 
+    /// The History panel needs all prompt text, including on other branches.
+    /// The transcript and turn rail keep using the compact tree.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::session_tree`], or [`TreeError::Moved`] if the conversation
+    /// changed between pages.
+    pub async fn history_tree(&self, session: &SessionId) -> Result<SessionTree, TreeError> {
+        use rho_protocol::{TreeRowContent, TreeTextPage};
+        let params = SessionTreeParams::new(session.to_wire());
+        let mut tree = self
+            .client
+            .request::<methods::SessionTree>(&params.clone().with_full_text(TreeTextPage::first()))
+            .await
+            .map_err(refusal)?;
+        while let Some(cursor) = tree.next.take() {
+            let query = params
+                .clone()
+                .with_full_text(TreeTextPage::from_cursor(cursor.clone()));
+            let page = self
+                .client
+                .request::<methods::SessionTree>(&query)
+                .await
+                .map_err(refusal)?;
+            if page.current != tree.current
+                || page.rows.first().map(|row| &row.id) != Some(&cursor.row)
+                || page.next.as_ref() == Some(&cursor)
+            {
+                return Err(TreeError::Moved);
+            }
+            let mut rows = page.rows.into_iter();
+            if cursor.offset != 0 {
+                let last = tree
+                    .rows
+                    .last_mut()
+                    .filter(|row| row.id == cursor.row)
+                    .ok_or(TreeError::Moved)?;
+                let (TreeRowContent::Turn(turn), Some(TreeRowContent::Turn(part))) =
+                    (&mut last.content, rows.next().map(|r| r.content))
+                else {
+                    return Err(TreeError::Moved);
+                };
+                let prompt = turn.prompt.as_mut().ok_or(TreeError::Moved)?;
+                if u64::try_from(prompt.text.len()).ok() != Some(cursor.offset) {
+                    return Err(TreeError::Moved);
+                }
+                prompt
+                    .text
+                    .push_str(&part.prompt.ok_or(TreeError::Moved)?.text);
+            }
+            tree.rows.extend(rows);
+            tree.next = page.next;
+        }
+        Ok(SessionTree::from_wire(tree))
+    }
+
     /// What rewinding `checkpoint` would do to `session`'s files as they are
     /// now, and to its conversation, writing nothing.
     ///
