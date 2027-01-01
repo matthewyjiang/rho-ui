@@ -213,8 +213,10 @@ pub(crate) enum AuthsEvent {
     KeyAnswered {
         machine: MachineId,
         auth: String,
-        answer: Result<(), SharedString>,
+        answer: Result<(), DaemonError>,
     },
+    /// A requested check or change found a reachable store.
+    StoreReady { machine: MachineId },
     /// The prompt of `auth`'s login arrived.
     LoginPrompted {
         machine: MachineId,
@@ -309,9 +311,33 @@ enum Request {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StoreWrite {
+pub(crate) enum StoreWrite {
+    Check,
     Selection,
     Profile,
+}
+
+/// What the last explicit store request couldn't do. A status check
+/// neither tries to save a key nor changes the selection.
+pub(crate) enum StoreProblem {
+    Selection(DaemonError),
+    Check {
+        /// None when status couldn't establish the effective store's health.
+        unreachable: Option<CredentialStoreKind>,
+        pending_choice: bool,
+    },
+}
+
+impl StoreProblem {
+    pub(crate) fn pending_choice(&self) -> bool {
+        match self {
+            Self::Selection(error) => !matches!(
+                error,
+                DaemonError::StoreUnavailable(_) | DaemonError::StoreOverridden(_)
+            ),
+            Self::Check { pending_choice, .. } => *pending_choice,
+        }
+    }
 }
 
 /// One connected machine's sign-ins.
@@ -326,6 +352,8 @@ struct MachineAuths {
     /// Moves on as a choice of store is sent and as it is answered, so a
     /// read begun before either is known to be old.
     store_choices: u64,
+    /// A recheck supersedes only the status part of an older profile read.
+    store_checks: u64,
     login: Option<Login>,
     /// What is known of the agents' own sign-ins.
     agents: HashMap<Runtime, agents::AgentAuth>,
@@ -335,8 +363,7 @@ struct MachineAuths {
     /// Bedrock's region and profile, once read; none on a rho without
     /// Bedrock.
     bedrock: Option<BedrockEntry>,
-    /// Why the last change of credential store didn't land.
-    store_problem: Option<SharedString>,
+    store_problem: Option<StoreProblem>,
     store_write: Option<StoreWrite>,
 }
 
@@ -409,8 +436,19 @@ impl Auths {
     }
 
     /// Why the last change of `machine`'s credential store didn't land.
-    pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&SharedString> {
+    pub(crate) fn store_problem(&self, machine: &MachineId) -> Option<&DaemonError> {
+        match self.store_issue(machine)? {
+            StoreProblem::Selection(error) => Some(error),
+            StoreProblem::Check { .. } => None,
+        }
+    }
+
+    pub(crate) fn store_issue(&self, machine: &MachineId) -> Option<&StoreProblem> {
         self.entry(machine)?.store_problem.as_ref()
+    }
+
+    pub(crate) fn store_request(&self, machine: &MachineId) -> Option<StoreWrite> {
+        self.entry(machine)?.store_write
     }
 
     /// The login under way on `machine`, if any.
@@ -458,6 +496,7 @@ impl Auths {
             providers: Providers::Reading,
             store: None,
             store_choices: 0,
+            store_checks: 0,
             login: None,
             agents: HashMap::new(),
             busy: Vec::new(),
@@ -592,6 +631,7 @@ impl Auths {
         };
         let daemon = entry.daemon.clone();
         let choices = entry.store_choices;
+        let checks = entry.store_checks;
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let profiles = daemon.auths().await;
@@ -605,6 +645,9 @@ impl Auths {
                 if entry.store_choices != choices {
                     return false;
                 }
+                let store = store.ok().filter(|_| {
+                    entry.store_checks == checks && entry.store_write != Some(StoreWrite::Check)
+                });
                 let mut profiles = Profiles::of(profiles);
                 match unsettled {
                     None => entry.bedrock = bedrock,
@@ -614,12 +657,12 @@ impl Auths {
                     && (entry.profiles != profiles
                         || store
                             .as_ref()
-                            .is_ok_and(|s| Some(s) != entry.store.as_ref()))
+                            .is_some_and(|s| Some(s) != entry.store.as_ref()))
                 {
                     entry.credential_revision += 1;
                 }
                 entry.profiles = profiles;
-                if let Ok(store) = store {
+                if let Some(store) = store {
                     entry.store = Some(store);
                 }
                 cx.notify();
@@ -700,22 +743,17 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let answer = send(daemon.clone(), auth.clone()).await;
             let _ = this.update(cx, |this, cx| {
-                // Whoever waits on the save hears its answer, even from a
-                // connection since replaced; only the current one's lands.
+                let Some(entry) = this.entry_on(&id, &daemon) else {
+                    return;
+                };
                 if let Request::SaveKey = request {
-                    let answer = match &answer {
-                        Ok(_) => Ok(()),
-                        Err(error) => Err(error.to_string().into()),
-                    };
+                    let answer = answer.as_ref().map(|_| ()).map_err(Clone::clone);
                     cx.emit(AuthsEvent::KeyAnswered {
                         machine: id.clone(),
                         auth: auth.clone(),
                         answer,
                     });
                 }
-                let Some(entry) = this.entry_on(&id, &daemon) else {
-                    return;
-                };
                 entry.busy.retain(|busy| *busy != auth);
                 let note = match answer {
                     Ok(None) => None,
@@ -1095,31 +1133,89 @@ impl Auths {
         store: CredentialStoreKind,
         cx: &mut Context<'_, Self>,
     ) {
+        self.request_store(machine, Some(store), cx);
+    }
+
+    /// Recheck status without writing a test secret or changing the selection.
+    pub(crate) fn check_store(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.request_store(machine, None, cx);
+    }
+
+    fn request_store(
+        &mut self,
+        machine: &MachineId,
+        choice: Option<CredentialStoreKind>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
         if entry.store_write.is_some() {
             return;
         }
-        entry.store_write = Some(StoreWrite::Selection);
-        entry.store_choices += 1;
-        entry.store_problem = None;
+        entry.store_write = Some(if choice.is_some() {
+            entry.store_choices += 1;
+            StoreWrite::Selection
+        } else {
+            StoreWrite::Check
+        });
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
-            let chosen = daemon.choose_store(store).await;
+            let chosen = match choice {
+                Some(store) => daemon.choose_store(store).await,
+                None => daemon.credential_store().await,
+            };
             let _ = this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
                 entry.store_write = None;
-                entry.store_choices += 1;
-                match chosen {
-                    Ok(status) => entry.store = Some(status),
-                    Err(error) => entry.store_problem = Some(error.to_string().into()),
+                if choice.is_some() {
+                    entry.store_choices += 1;
+                } else {
+                    entry.store_checks += 1;
                 }
-                // A store that couldn't be read may hold credentials.
-                this.refresh(&id, cx);
+                let pending_choice = choice.is_none()
+                    && entry
+                        .store_problem
+                        .as_ref()
+                        .is_some_and(StoreProblem::pending_choice);
+                let unread = StoreProblem::Check {
+                    unreachable: None,
+                    pending_choice,
+                };
+                entry.store_problem = match chosen {
+                    Ok(status) => {
+                        let effective = daemon.client_store().unwrap_or(status.store);
+                        let problem = if effective != status.store
+                            || !matches!(
+                                effective,
+                                CredentialStoreKind::File | CredentialStoreKind::Os
+                            ) {
+                            Some(unread)
+                        } else if status.unreachable.is_some() {
+                            Some(StoreProblem::Check {
+                                unreachable: Some(effective),
+                                pending_choice: pending_choice
+                                    && effective == CredentialStoreKind::File,
+                            })
+                        } else {
+                            cx.emit(AuthsEvent::StoreReady {
+                                machine: id.clone(),
+                            });
+                            None
+                        };
+                        entry.store = Some(status);
+                        problem
+                    }
+                    Err(error) if choice.is_some() => Some(StoreProblem::Selection(error)),
+                    Err(_) => Some(unread),
+                };
+                if choice.is_some() {
+                    // A store that couldn't be read may hold credentials.
+                    this.refresh(&id, cx);
+                }
                 cx.notify();
             });
         })

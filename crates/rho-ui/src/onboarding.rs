@@ -15,6 +15,7 @@
 
 pub(crate) mod agents;
 pub(crate) mod machine;
+mod storage;
 pub(crate) mod view;
 
 use std::collections::BTreeSet;
@@ -156,7 +157,17 @@ impl Onboarding {
             cx.observe_in(&rho_settings, window, |this, _, window, cx| {
                 this.sync(window, cx);
             }),
-            cx.observe_in(&auths, window, |this, _, window, cx| this.sync(window, cx)),
+            cx.observe_in(&auths, window, |this, _, window, cx| {
+                this.sync(window, cx);
+                // Storage checks can finish without changing the step.
+                if this
+                    .journeys
+                    .iter()
+                    .any(|u| u.journey.step().chooses_store())
+                {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&auths, window, |this, _, event, window, cx| {
                 this.auths_event(event, window, cx);
             }),
@@ -455,6 +466,9 @@ impl Onboarding {
             rho,
             model: self.rho_settings.read(cx).conversation_model(machine),
             signed_in,
+            store_failure: storage::Store::read(self.auths.read(cx), machine)
+                .unavailable()
+                .then_some(machine::StoreFailure::Unreachable),
             models,
             agents,
             mode,
@@ -603,6 +617,22 @@ impl Onboarding {
         let machines: Vec<MachineId> = self.journeys.iter().map(|u| u.machine.clone()).collect();
         for machine in &machines {
             self.send(machine, Event::FactsChanged, window, cx);
+            if let Some(Step::Restoring { provider, .. }) = self.journey(machine).map(Journey::step)
+            {
+                let fresh = match self.auths.read(cx).profiles(machine) {
+                    None | Some(Profiles::Reading) => continue,
+                    Some(Profiles::Failed(_)) => None,
+                    Some(Profiles::Ready(_)) => match self.providers(machine, cx) {
+                        Listing::Reading => continue,
+                        Listing::Failed(_) => None,
+                        Listing::Ready(choices) => choices
+                            .into_iter()
+                            .map(|c| c.provider)
+                            .find(|p| p.id == *provider),
+                    },
+                };
+                self.send(machine, Event::ProviderRead(fresh), window, cx);
+            }
         }
         let mut known: Vec<MachineId> = self.rho_settings.read(cx).machines().cloned().collect();
         known.extend(self.installs.read(cx).offered_installs(cx));
@@ -663,6 +693,12 @@ impl Onboarding {
     /// What [`Auths`] answered, for the journey waiting on it.
     fn auths_event(&mut self, event: &AuthsEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (machine, event) = match event.clone() {
+            AuthsEvent::StoreReady { machine } => (machine, Event::StoreReady),
+            AuthsEvent::KeyAnswered {
+                machine,
+                auth,
+                answer: Err(DaemonError::StoreUnavailable(_)),
+            } => (machine, Event::StoreRefused { auth }),
             AuthsEvent::KeyAnswered {
                 machine,
                 auth,
@@ -671,7 +707,7 @@ impl Onboarding {
                 machine,
                 Event::KeyAnswered {
                     auth,
-                    answer: answer.map_err(String::from),
+                    answer: answer.map_err(|error| error.to_string()),
                 },
             ),
             AuthsEvent::LoginPrompted {
@@ -695,9 +731,23 @@ impl Onboarding {
             AuthsEvent::LoginEnded {
                 of: LoginOf::McpServer(_) | LoginOf::Agent(_),
                 ..
+            } => return,
+            AuthsEvent::Disconnected { machine } => {
+                if let Some((journey, reopened)) = self.under(&machine).and_then(|under| {
+                    under
+                        .journey
+                        .replacement()
+                        .map(|journey| (journey, under.reopened))
+                }) {
+                    self.journeys.retain(|under| under.machine != machine);
+                    // A takeover installs the new connection in the same update as forget.
+                    if self.auths.read(cx).daemon(&machine).is_some() {
+                        self.begin(machine, journey, reopened, window, cx);
+                    }
+                    cx.notify();
+                }
+                return;
             }
-            // `sync` ends the journey, as its facts change.
-            | AuthsEvent::Disconnected { .. } => return,
         };
         self.send(&machine, event, window, cx);
     }
@@ -938,28 +988,42 @@ impl Onboarding {
             // The address is to blame if rho refuses it or nothing answers
             // there; a key refused is the key's.
             let at_address = |error: DaemonError| ConnectFailed::Address(error.to_string());
-            let answer = async {
+            let event = async {
                 daemon
                     .set_provider_endpoint(&provider, &address)
                     .await
                     .map_err(at_address)?;
                 if let Some(typed) = &typed {
-                    daemon
-                        .save_key(&auth, typed)
-                        .await
-                        .map_err(|error| ConnectFailed::Other(error.to_string()))?;
+                    match daemon.save_key(&auth, typed).await {
+                        Err(DaemonError::StoreUnavailable(_)) => {
+                            return Ok(Event::StoreRefused { auth })
+                        }
+                        Err(error) => return Err(ConnectFailed::Other(error.to_string())),
+                        Ok(_) => {}
+                    }
                 }
-                daemon
-                    .refresh_provider_models(&provider, &auth)
-                    .await
-                    .map_err(at_address)
+                Ok(Event::EndpointAnswered(
+                    daemon
+                        .refresh_provider_models(&provider, &auth)
+                        .await
+                        .map_err(at_address),
+                ))
             }
-            .await;
+            .await
+            .unwrap_or_else(|why| Event::EndpointAnswered(Err(why)));
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this
+                    .auths
+                    .read(cx)
+                    .daemon(&id)
+                    .is_some_and(|current| current.is_same_connection(&daemon))
+                {
+                    return;
+                }
                 if typed.is_some() {
                     this.auths.update(cx, |auths, cx| auths.refresh(&id, cx));
                 }
-                this.send(&id, Event::EndpointAnswered(answer), window, cx);
+                this.send(&id, event, window, cx);
             });
         });
         if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {

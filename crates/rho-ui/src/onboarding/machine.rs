@@ -64,6 +64,8 @@ pub(crate) struct Facts {
     pub(crate) model: Model,
     /// The auth profiles with credentials, by ID.
     pub(crate) signed_in: BTreeSet<String>,
+    /// The effective OS store failed its non-writing status check.
+    pub(crate) store_failure: Option<StoreFailure>,
     pub(crate) models: Models,
     /// The agents the machine has, in the daemon's order, then those it
     /// lacks that can be listed; `None` while they are being read.
@@ -237,6 +239,10 @@ impl Provider {
 }
 
 impl Method {
+    fn needs_store(&self) -> bool {
+        !matches!(self.kind, MethodKind::Endpoint { key: false, .. })
+    }
+
     /// Whether signing in with it takes an API key.
     pub(crate) fn takes_key(&self) -> bool {
         matches!(
@@ -292,6 +298,11 @@ pub(crate) enum Step {
     /// Signing an agent in, which its view keeps
     /// ([`crate::agent_sign_in::AgentSignIn`]).
     AgentSignIn(Runtime),
+    /// Only the IDs survive a connection takeover, never the old form or endpoint.
+    Restoring {
+        provider: String,
+        auth: String,
+    },
     SignIn {
         provider: Provider,
         method: Method,
@@ -316,6 +327,16 @@ impl Step {
             picked,
             asked: false,
         }
+    }
+
+    pub(crate) fn chooses_store(&self) -> bool {
+        matches!(
+            self,
+            Self::SignIn {
+                state: SignIn::Store(_),
+                ..
+            }
+        )
     }
 
     /// The profile whose key the step's key box takes, if it shows one.
@@ -402,6 +423,8 @@ impl Install {
 /// How far signing in has come, by the method's kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SignIn {
+    /// Waiting for a storage choice or a fresh status, never a login retry.
+    Store(StoreFailure),
     /// The key box, with why the provider refused the last key, if it did.
     Key {
         refused: Option<String>,
@@ -411,6 +434,46 @@ pub(crate) enum SignIn {
     Login(Login),
     /// A server's address, and its key if the method takes one.
     Endpoint(Connect),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreFailure {
+    Unreachable,
+    Refused,
+}
+
+impl SignIn {
+    /// Only an idle form submits. A status arriving just before the click
+    /// blocks submission too; a store choice has its own controls.
+    fn submit(self, method: &Method, facts: &Facts) -> (Self, Option<Effect>) {
+        if facts.store_failure.is_some() && method.needs_store() {
+            return (self, None);
+        }
+        let (state, effect) = match self {
+            Self::Key { .. } => (
+                Self::Saving,
+                Effect::SaveKey {
+                    auth: method.auth.clone(),
+                },
+            ),
+            Self::Login(Login::Idle { .. }) => (
+                Self::Login(Login::Starting),
+                Effect::StartLogin {
+                    auth: method.auth.clone(),
+                },
+            ),
+            Self::Endpoint(Connect::Idle { .. }) => (
+                Self::Endpoint(Connect::Connecting),
+                Effect::SetEndpoint(EndpointSetup {
+                    provider: method.provider.clone(),
+                    auth: method.auth.clone(),
+                    key: method.takes_key(),
+                }),
+            ),
+            _ => return (self, None),
+        };
+        (state, Some(effect))
+    }
 }
 
 /// A login's progress.
@@ -511,8 +574,13 @@ pub(crate) enum Event {
     ToggleMore,
     PickAgent(Runtime),
     PickProvider(Provider),
+    ProviderRead(Option<Provider>),
     PickMethod(Method),
     PickModel(ModelRef),
+    StoreRefused {
+        auth: String,
+    },
+    StoreReady,
     /// The key for `auth` saved, or didn't.
     KeyAnswered {
         auth: String,
@@ -597,7 +665,7 @@ impl Path {
             Step::Welcome => 0,
             Step::Install(_) => usize::from(self.welcome),
             Step::Provider { .. } => before,
-            Step::AgentSignIn(_) | Step::SignIn { .. } => before + 1,
+            Step::AgentSignIn(_) | Step::SignIn { .. } | Step::Restoring { .. } => before + 1,
             Step::Model { .. } => before + 2,
             Step::Ready { .. } => before + 3,
         };
@@ -615,6 +683,23 @@ pub(crate) struct Journey {
 impl Journey {
     pub(crate) fn step(&self) -> &Step {
         &self.step
+    }
+
+    pub(super) fn replacement(&self) -> Option<Self> {
+        let step = match &self.step {
+            Step::SignIn {
+                provider, method, ..
+            } => Step::Restoring {
+                provider: provider.id.clone(),
+                auth: method.auth.clone(),
+            },
+            Step::Restoring { .. } => self.step.clone(),
+            _ => return None,
+        };
+        Some(Self {
+            step,
+            path: self.path,
+        })
     }
 
     pub(crate) fn path(&self) -> Path {
@@ -736,7 +821,21 @@ fn sign_in(provider: Provider, method: Method, entry: Entry) -> Step {
 pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
     let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
     let was_model = matches!(step, Step::Model { .. });
-    let (after, effect) = transition(step, event, facts);
+    let (mut after, effect) = transition(step, event, facts);
+    if let (Some(failure), Some(Step::SignIn { method, state, .. })) =
+        (facts.store_failure, &mut after)
+    {
+        if method.needs_store()
+            && matches!(
+                state,
+                SignIn::Key { .. }
+                    | SignIn::Login(Login::Idle { .. })
+                    | SignIn::Endpoint(Connect::Idle { .. })
+            )
+        {
+            *state = SignIn::Store(failure);
+        }
+    }
     if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
         debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
         return (after, Some(Effect::CancelLogin));
@@ -934,6 +1033,19 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (Step::Provider { .. }, Event::Back) if facts.reopened => (None, None),
         (Step::Provider { .. }, Event::Back) if facts.place == Place::Local => to(Step::Welcome),
 
+        (Step::Restoring { auth, .. }, Event::ProviderRead(provider)) => {
+            let Some(provider) = provider else {
+                return to(Step::providers(None));
+            };
+            let Some(method) = provider.methods().find(|m| m.auth == auth).cloned() else {
+                return to(Step::providers(None));
+            };
+            if let Some(landed) = provider.signed_in(facts).cloned() {
+                to(signed_in(provider, landed, facts))
+            } else {
+                to(sign_in(provider, method, Entry::First))
+            }
+        }
         (Step::AgentSignIn(runtime), Event::AgentSignedIn) => {
             (None, Some(Effect::UseAgent(runtime)))
         }
@@ -1060,6 +1172,22 @@ fn sign_in_next(
                 None => (with(provider, method, state), None),
             }
         }
+        (state, Event::Continue) => {
+            let (state, effect) = state.submit(&method, facts);
+            (with(provider, method, state), effect)
+        }
+        (SignIn::Saving | SignIn::Endpoint(Connect::Connecting), Event::StoreRefused { auth })
+            if auth == method.auth =>
+        {
+            (
+                with(provider, method, SignIn::Store(StoreFailure::Refused)),
+                None,
+            )
+        }
+        (SignIn::Store(StoreFailure::Refused), Event::Back) if facts.store_failure.is_none() => {
+            (Some(sign_in(provider, method, entry)), None)
+        }
+        (SignIn::Store(_), Event::StoreReady) => (Some(sign_in(provider, method, entry)), None),
         (SignIn::Saving, Event::KeyAnswered { auth, answer }) if auth == method.auth => {
             match answer {
                 Ok(()) => (Some(signed_in(provider, method, facts)), None),
@@ -1077,7 +1205,8 @@ fn sign_in_next(
             Event::PickMethod(picked),
         ) => (Some(sign_in(provider, picked, entry)), None),
         (
-            SignIn::Key { .. }
+            SignIn::Store(_)
+            | SignIn::Key { .. }
             | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
             | SignIn::Endpoint(Connect::Idle { .. }),
             Event::Back,
@@ -1086,17 +1215,6 @@ fn sign_in_next(
             None,
         ),
 
-        (SignIn::Endpoint(Connect::Idle { .. }), Event::Continue) => {
-            let effect = Effect::SetEndpoint(EndpointSetup {
-                provider: method.provider.clone(),
-                auth: method.auth.clone(),
-                key: method.takes_key(),
-            });
-            (
-                with(provider, method, SignIn::Endpoint(Connect::Connecting)),
-                Some(effect),
-            )
-        }
         (SignIn::Endpoint(Connect::Connecting), Event::EndpointAnswered(answer)) => match answer {
             Ok(()) => (Some(signed_in(provider, method, facts)), None),
             Err(why) => (
@@ -1109,21 +1227,6 @@ fn sign_in_next(
             ),
         },
 
-        (SignIn::Key { .. }, Event::Continue) => {
-            let auth = method.auth.clone();
-            (
-                with(provider, method, SignIn::Saving),
-                Some(Effect::SaveKey { auth }),
-            )
-        }
-
-        (SignIn::Login(Login::Idle { .. }), Event::Continue) => {
-            let auth = method.auth.clone();
-            (
-                with(provider, method, SignIn::Login(Login::Starting)),
-                Some(Effect::StartLogin { auth }),
-            )
-        }
         (
             SignIn::Login(Login::Starting | Login::Prompted(_)),
             Event::LoginPrompted { auth, prompt },
