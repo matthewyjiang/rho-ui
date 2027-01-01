@@ -1066,6 +1066,15 @@ impl Transcript {
         self.links.read(cx).shown(ix, &sources)
     }
 
+    pub(crate) fn surface_motion(&self, cx: &App) -> Option<motion::Arrival> {
+        if self.feed != Feed::Live || !self.scroll.follows(cx) {
+            return None;
+        }
+        let at = motion::Arrival::now(cx)?;
+        self.scroll.shift_rows(at, scroll::Rows::Together, cx);
+        Some(at)
+    }
+
     /// Surface `surface` changed: what it shows, or which of its entries
     /// draws it. Its rows are measured again.
     pub(crate) fn surface_changed(&self, surface: &str, entries: &[Entry], cx: &mut App) {

@@ -427,6 +427,20 @@ impl Progress {
         to + (from - to) * self.remaining
     }
 
+    pub(crate) fn opacity(self) -> f32 {
+        let t = (self.through * 2.).min(1.);
+        t * t * (3. - 2. * t)
+    }
+
+    pub(crate) fn moving(self, child: AnyElement, from: Point<Pixels>) -> AnyElement {
+        Travel {
+            child: Some(child),
+            from: FromPlace::Component(from),
+            progress: self,
+        }
+        .into_any_element()
+    }
+
     pub(crate) fn placeholder(self) -> f32 {
         // Let the text clear the field before its hint comes back.
         (self.through * 2. - 100. / 180.).clamp(0., 1.)
@@ -516,6 +530,7 @@ impl Progress {
 }
 
 enum FromPlace {
+    Component(Point<Pixels>),
     Dots(Point<Pixels>),
     Row {
         top: Option<Pixels>,
@@ -586,6 +601,12 @@ impl Element for Travel {
                     window.with_element_offset(point(Pixels::ZERO, dy), |window| {
                         child.prepaint(window, cx)
                     });
+                }
+            }
+            FromPlace::Component(origin) => {
+                let delta = (origin - bounds.origin).map(|n| n * left);
+                if let Some(child) = &mut self.child {
+                    window.with_element_offset(delta, |window| child.prepaint(window, cx));
                 }
             }
             FromPlace::Dots(origin) => {

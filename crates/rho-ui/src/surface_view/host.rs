@@ -207,14 +207,17 @@ impl Surfaces {
 
     pub(crate) fn finished(&mut self, session: &Session, cx: &mut App) {
         self.pending -= 1;
-        self.release_answers(session, cx);
+        self.release_answers(session, None, cx);
     }
 
-    fn release_answers(&mut self, session: &Session, cx: &mut App) {
+    fn release_answers(&mut self, session: &Session, live: Option<&crate::transcript::Transcript>, cx: &mut App) {
         if !session.is_replaying() {
             self.receipts.release(session, |surface| {
                 if let Some(drawn) = self.panels.get(surface) {
-                    drawn.panel.update(cx, |_, cx| cx.notify());
+                    drawn.panel.update(cx, |panel, cx| {
+                        if let Some(transcript) = live {panel.change(transcript.surface_motion(cx));}
+                        cx.notify();
+                    });
                 }
             });
         }
@@ -315,17 +318,22 @@ impl Surfaces {
     pub(crate) fn sync(
         &mut self,
         session: &mut Session,
+        live: Option<&crate::transcript::Transcript>,
         window: &mut Window,
         cx: &mut Context<'_, SessionView>,
     ) {
+        let mut at = None;
         for placed in session.take_placed_surfaces() {
             if !self.store.draws(placed.shown()) {
                 // On catch-up an item can disappear and return in the next
                 // call. Forget its focus and dialog at the first boundary.
                 let retained = self.panels.contains_key(placed.shown().surface());
+                if !self.replaying && at.is_none() {
+                    at = live.and_then(|transcript| transcript.surface_motion(cx));
+                }
                 self.store.show(placed);
                 if retained && !self.replaying {
-                    self.redraw(window, cx);
+                    self.draw_changes(at, window, cx);
                 }
             }
         }
@@ -334,14 +342,14 @@ impl Surfaces {
             self.panels
                 .retain(|surface, _| self.store.drawn_under(surface).is_some());
         }
-        self.release_answers(session, cx);
+        self.release_answers(session, live, cx);
         if !session.is_replaying() {
             let receipts = &self.receipts;
             self.store
                 .forget_taken(|surface, place| receipts.hold(surface, place));
             self.store.settle();
         }
-        self.redraw(window, cx);
+        self.draw_changes(at, window, cx);
         if self.ended_turn.as_ref() != session.ended_turn() {
             self.ended_turn = session.ended_turn().cloned();
             // The turn may have written files that weren't there.
@@ -356,6 +364,26 @@ impl Surfaces {
     /// making one for a new surface. A deleted surface's panel draws
     /// nothing, and frees its pictures.
     pub(crate) fn redraw(&mut self, window: &mut Window, cx: &mut Context<'_, SessionView>) {
+        self.draw_changes(None, window, cx);
+    }
+
+    pub(crate) fn stop_arrivals(&self, cx: &mut App) {
+        for drawn in self.panels.values() {
+            if drawn.panel.read(cx).changing() {
+                drawn.panel.update(cx, |panel, cx| {
+                    panel.change(None);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    fn draw_changes(
+        &mut self,
+        at: Option<crate::motion::Arrival>,
+        window: &mut Window,
+        cx: &mut Context<'_, SessionView>,
+    ) {
         for surface in self.store.take_changed() {
             if self.store.tree(&surface).is_none() {
                 self.given.remove(&surface);
@@ -371,6 +399,9 @@ impl Surfaces {
             drawn.panel.update(cx, |panel, cx| {
                 let previous = panel.show(store, window, cx);
                 receipts.restore(panel, previous.as_ref());
+                if previous != panel.tree {
+                    panel.change(at);
+                }
             });
         }
     }

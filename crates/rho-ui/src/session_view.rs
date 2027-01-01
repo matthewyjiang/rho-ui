@@ -2542,7 +2542,8 @@ impl SessionView {
             self.find_pending(window, cx);
             self.page_on(window, cx);
             self.fetch_outputs(cx);
-            self.surfaces.sync(&mut self.session, window, cx);
+            let live = (!replaying && !replaced).then_some(&self.transcript);
+            self.surfaces.sync(&mut self.session, live, window, cx);
             self.sync_browsing();
         }
         self.sync_video_link(cx);
@@ -2757,6 +2758,7 @@ impl SessionView {
     pub(crate) fn stop_arrivals(&mut self, cx: &mut App) {
         self.composer.update(cx, |composer, _| composer.sent = None);
         self.transcript.stop_arrivals();
+        self.surfaces.stop_arrivals(cx);
     }
 
     fn take_for_send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Prompt {
@@ -3790,7 +3792,12 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 pending.finish(sent.as_ref().copied());
                 this.surfaces.finished(&this.session, cx);
-                let _ = panel.update(cx, |_, cx| cx.notify());
+                let _ = panel.update(cx, |panel, cx| {
+                    if sent.is_ok() && panel.has_receipt() {
+                        panel.change(this.transcript.surface_motion(cx));
+                    }
+                    cx.notify();
+                });
                 match sent {
                     Ok(()) => this.surfaces.taken(&action),
                     Err(SurfaceActionError::Stale(said)) => {

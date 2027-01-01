@@ -1102,3 +1102,41 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
         assert_eq!(window.find_all(panel.clone()).len(), 1);
     });
 }
+
+/// A choice row turns into the picked answer, not a second set of live
+/// controls. Once the turn ends, the original choices work again.
+#[test]
+fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-choice", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    ui.fake().stream(&session, StreamPart::Surface("ask", "travel", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"travel", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Card","child":"options"},
+            {"id":"options","component":"Row","children":["rail","bike"]},
+            {"id":"rail","component":"Button","child":"train","action":{"event":{"name":"rail"}}},
+            {"id":"train","component":"Text","text":"Train"},
+            {"id":"bike","component":"Button","child":"ride","action":{"event":{"name":"cycle"}}},
+            {"id":"ride","component":"Text","text":"Bicycle"}
+        ]}}
+    })]));
+    let (first,picked)=(control("travel","rail"),control("travel","bike"));
+    ui.wait_until("the alternatives",|w,_,_|is_drawn(w,&picked));
+    ui.settle();
+    let button=ui.bounds_of(picked.clone());
+    ui.act(|w,cx|w.click(picked.clone(),cx));
+    ui.wait_until("the receipt", |w,_,_|!is_drawn(w,&first)&& is_drawn(w,&picked));
+    ui.cx.advance_clock(Duration::from_millis(50));
+    let moving=ui.bounds_of(picked.clone());
+    ui.settle();
+    let settled=ui.bounds_of(picked.clone());
+    assert!(button.left()>moving.left() && moving.left()>settled.left(),"{button:?} {moving:?} {settled:?}");
+    assert_eq!(moving.size,settled.size);
+    let sent=ui.fake().surface_actions(&session);
+    assert_eq!(sent.len(),1);
+    assert_eq!(sent[0].action["action"]["name"],"cycle");
+    ui.fake().stream(&session,StreamPart::Done(""));
+    ui.wait_until("unlocked",|w,_,_|is_drawn(w,&first)&&is_enabled(w,&picked));
+}

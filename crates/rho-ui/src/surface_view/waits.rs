@@ -58,6 +58,10 @@ impl Waits {
         self.top.set(None);
     }
 
+    pub(super) fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.top.get()
+    }
+
     pub(super) fn notes_top(
         &self,
     ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + use<> + 'static {

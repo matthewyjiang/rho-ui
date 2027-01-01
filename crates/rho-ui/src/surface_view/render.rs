@@ -167,7 +167,9 @@ impl SurfacePanel {
     pub(super) fn render_node(&self, node: &Node, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
         let panel = canvas.panel;
         match node {
-            Node::Text(text) => self.render_text(text, canvas, cx),
+            Node::Text(text) => self
+                .changes
+                .text(text, self.render_text(text, canvas, cx), cx),
             // Center the glyph on the first line, not on a wrapped paragraph.
             Node::Icon(icon) => div()
                 .flex_shrink_0()
@@ -191,7 +193,9 @@ impl SurfacePanel {
                 let block = Block::measure(iter::once(section), canvas.window, cx);
                 self.render_section(section, &block, canvas, cx)
             }
-            Node::Button(button) => self.render_button(button, panel, Fit::Label, cx),
+            Node::Button(button) => self
+                .changes
+                .button(button, self.render_button(button, panel, Fit::Label, cx)),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
             Node::Choices(choices) => self.render_choices(choices, panel, cx),
@@ -257,6 +261,10 @@ impl SurfacePanel {
         let group = GroupBox::new().id(self.id(Part::Control(&card.target)));
         let group = if !root && self.framed().is_some() {
             group.fill()
+        } else if root && self.changes.resizing() {
+            group.outline().content_style(
+                gpui_kit::StyleRefinement::default().border_color(cx.theme().transparent),
+            )
         } else {
             group.outline()
         };
@@ -286,6 +294,9 @@ impl SurfacePanel {
         canvas: &Canvas<'_>,
         cx: &App,
     ) -> AnyElement {
+        if let Some(receipt) = self.receipt(stack, cx) {
+            return receipt;
+        }
         let row = stack.axis == Axis::Horizontal;
         let cards = row
             && stack
