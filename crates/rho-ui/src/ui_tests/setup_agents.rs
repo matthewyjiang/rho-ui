@@ -117,6 +117,10 @@ fn this_machine_continues_with_claude_code() {
     ui.fake().sign_in_login();
     ui.fake().add_models("fake", &[("large", "Large")]);
     ui.click("config-panel");
+    ui.wait_until("the model picker", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code")
+    });
+    ui.act(|window, cx| window.input("large", cx));
     ui.wait_until("the provider's model", |window, _, _| {
         is_visible(window, "model-fake/large")
     });
