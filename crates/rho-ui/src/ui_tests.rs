@@ -2090,6 +2090,8 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
             for width in [1200., 390.] {
                 scale_window(&mut ui, 100, (width, 844.));
                 shots(&mut ui, &format!("{shot}-{width}"));
+                let card = ui.bounds_of("input-card");
+                assert!(card.top() > ui.bounds_of("title-bar").bottom());
                 let shown = ui.bounds_of("input-card-body");
                 let last = ui.bounds_of("question-lang-go");
                 assert!(

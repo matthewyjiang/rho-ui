@@ -97,9 +97,7 @@ impl InputCard {
     /// The most of the session view's height the card takes, as a share. In a
     /// short window, what an agent sends needs the transcript's strip.
     pub(crate) fn most(&self, window: &Window) -> f32 {
-        if (self.sends() && window_fit::is_short(window))
-            || (matches!(self.body, Body::Questions { .. }) && self.prose.is_some())
-        {
+        if (self.sends() && window_fit::is_short(window)) || self.has_question_reason() {
             1.
         } else {
             CARD_MAX_SHARE

@@ -1426,13 +1426,18 @@ impl InputCard {
             .collect()
     }
 
+    fn has_question_reason(&self) -> bool {
+        matches!(self.body, Body::Questions { .. }) && self.prose.is_some()
+    }
+
     /// Scroll the reason separately only if the whole question fits below
     /// six lines of Markdown. Otherwise let the card scroll as one page.
     fn fit_question(&mut self, question: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
         let Body::Questions { split_reason, .. } = &mut self.body else {
             return;
         };
-        let reason = (rems(6. * 1.5) + space::SIBLING).to_pixels(window.rem_size());
+        let reason = (rems(6. * QUESTION_TEXT_REMS * CHOICE_LINE) + space::SIBLING)
+            .to_pixels(window.rem_size());
         let fits = !matches!(self.shape, Shape::Alone)
             && self.middle.scroll.bounds().size.height >= question + reason;
         if *split_reason != fits {
@@ -1833,6 +1838,12 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(row_gap(window))
+            // A question can fill the view. Match the footer's side insets
+            // where the card would otherwise run into the title bar.
+            .when(
+                !minimized && self.has_question_reason() && matches!(self.shape, Shape::Whole),
+                Styled::mt_4,
+            )
             .map(|this| match (self.shape, Room::of(window)) {
                 (Shape::Folded | Shape::Alone, _) => this.py_1(),
                 (Shape::Whole, _) if minimized => this.py_1(),
