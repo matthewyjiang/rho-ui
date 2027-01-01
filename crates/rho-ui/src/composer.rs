@@ -1215,6 +1215,8 @@ pub(crate) enum ComposerMode {
     /// The session is being created: the box is disabled and Send spins.
     Starting,
     Uploading,
+    /// Send the draft during a turn or once a handoff finishes.
+    During(During),
     /// A turn, prompt or handoff can be stopped.
     Stop,
     /// The user stopped the turn, which has yet to end: Stop spins.
@@ -1339,7 +1341,6 @@ pub(crate) struct Composer {
     page_share: f32,
     on_send: Handler,
     on_stop: Handler,
-    during: Option<During>,
     on_queue: Option<Handler>,
 }
 
@@ -1369,18 +1370,15 @@ impl Composer {
             page_share: PAGE_SHARE,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
-            during: None,
             on_queue: None,
         }
     }
 
-    /// When the current draft goes, and how to queue it explicitly where supported.
-    pub(crate) fn during_turn(
+    /// Sends the message once the running turn ends, where it can wait.
+    pub(crate) fn on_queue(
         mut self,
-        during: Option<During>,
         on_queue: Option<impl Fn(&mut Window, &mut App) + 'static>,
     ) -> Self {
-        self.during = during;
         self.on_queue = on_queue.map(|on_queue| -> Handler { Rc::new(on_queue) });
         self
     }
@@ -1457,14 +1455,13 @@ impl Composer {
 
     /// On touch, put the alternative beside the main action instead of behind Alt.
     fn render_actions(&self, window: &Window, cx: &App) -> (Option<Button>, Button) {
-        if !self.mode.stops() {
-            return (None, self.render_send(cx));
-        }
-        let Some(during) = self.during.filter(|_| self.mode == ComposerMode::Stop) else {
-            return (None, self.render_stop());
-        };
-        if during == During::Wait {
-            return (None, Self::render_queue(&self.on_send, cx));
+        match self.mode {
+            ComposerMode::Stop | ComposerMode::Stopping => return (None, self.render_stop()),
+            ComposerMode::During(During::Wait) => {
+                return (None, Self::render_queue(&self.on_send, cx))
+            }
+            ComposerMode::During(During::Steer) => {}
+            _ => return (None, self.render_send(cx)),
         }
         if let Some(queue) = self.on_queue.as_ref().filter(|_| window.modifiers().alt) {
             return (None, Self::render_queue(queue, cx));

@@ -466,7 +466,7 @@ impl SessionView {
             }
         }
         if let Some(held) = self.session.held() {
-            waiting.push((waits(held, self.held_for(cx)), Back::Held));
+            waiting.push((waits(held, self.held_for()), Back::Held));
         }
         let queue = self.session.queue();
         for (at, message) in queue.messages.iter().enumerate() {
@@ -521,20 +521,10 @@ impl SessionView {
         self.link == Link::Following && self.settings.read(cx).changing() && waited < TICK
     }
 
-    /// What the held message waits for. One behind a prompt rho has yet to
-    /// answer most often steers its turn a moment later.
-    fn held_for(&self, cx: &App) -> &'static str {
-        let behind = matches!(
-            self.outgoing,
-            Some(Outgoing::Sent(_) | Outgoing::Waiting(_))
-        );
-        let now = cx.background_executor().now();
-        let just =
-            (self.held_since).is_some_and(|since| now.saturating_duration_since(since) < TICK);
-        match (behind, just) {
-            (true, true) => AFTER_STEP,
-            (true, false) => "Sends after the last message",
-            (false, _) => WHEN_DONE,
+    fn held_for(&self) -> &'static str {
+        match self.outgoing {
+            Some(Outgoing::Sent(_) | Outgoing::Waiting(_)) => "Sends after the last message",
+            _ => WHEN_DONE,
         }
     }
 

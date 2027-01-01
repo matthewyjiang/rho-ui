@@ -129,7 +129,10 @@ fn a_refused_message_brings_back_the_one_behind_it() {
     ui.fake().hold(Answers::Prompts);
     ui.send("fail");
     ui.wait_for_daemon("the prompt", |fake| fake.waiting(Answers::Prompts) == 1);
-    send_behind(&mut ui, "then this");
+    ui.type_in("then this");
+    ui.click("composer-send");
+    assert_eq!(ui.composer_text(), "");
+    assert_eq!(ui.session().held().map(Prompt::text), Some("then this"));
     ui.type_in("typed since");
     ui.fake().release(Answers::Prompts);
     ui.wait_until("the refusal", |_, cx, app| {

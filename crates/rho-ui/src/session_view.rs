@@ -4556,16 +4556,34 @@ impl SessionView {
         )
     }
 
-    fn draft_delivery(&self, cx: &App) -> Option<During> {
-        if !self.turn_runs() {
-            return None;
+    /// Once a draft can go, offer the same send as the send key. Before
+    /// the last prompt's answer we don't know whether it will steer or start a turn.
+    fn draft_mode(&self, cx: &App) -> ComposerMode {
+        let mode = self.composer_mode();
+        if mode != ComposerMode::Stop || !self.has_composer() {
+            return mode;
         }
-        let prompt = self.composer.read(cx).sendable(cx)?;
-        Some(if self.can_steer(&prompt) {
-            During::Steer
+        let Some(prompt) = self.composer.read(cx).sendable(cx) else {
+            return mode;
+        };
+        if self.is_busy() && self.session.command_of(prompt.text()).is_some() {
+            return mode;
+        }
+        if self.outgoing.is_some() {
+            return if self.awaits_answer()
+                && prompt.about().is_none()
+                && side_question(prompt.text()).is_none()
+            {
+                ComposerMode::Send
+            } else {
+                mode
+            };
+        }
+        if self.turn_runs() && self.can_steer(&prompt) {
+            ComposerMode::During(During::Steer)
         } else {
-            During::Wait
-        })
+            ComposerMode::During(During::Wait)
+        }
     }
 
     fn render_message_bar(
@@ -4581,21 +4599,18 @@ impl SessionView {
         };
         let composer = Composer::new(
             &self.composer,
-            self.composer_mode(),
+            self.draft_mode(cx),
             move |window, cx| {
                 let _ = send_view.update(cx, |this, cx| this.send(window, cx));
             },
             stop,
         )
-        .during_turn(
-            self.draft_delivery(cx),
-            self.offers_queue().then(|| {
-                let view = cx.entity().downgrade();
-                move |window: &mut Window, cx: &mut App| {
-                    let _ = view.update(cx, |this, cx| this.send_after_turn(window, cx));
-                }
-            }),
-        )
+        .on_queue(self.offers_queue().then(|| {
+            let view = cx.entity().downgrade();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.send_after_turn(window, cx));
+            }
+        }))
         .when(self.shows_request(cx), Composer::under_request)
         .trailing(SessionSettings::render_panel_button(
             &self.settings,
