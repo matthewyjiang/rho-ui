@@ -9,8 +9,8 @@ use std::{path::PathBuf, sync::Mutex};
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{
-        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, MeshMethods, Pose, Recording,
-        Script, SessionLists, Started, StreamPart, LEAD_CARDS,
+        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, MeshMethods, NextHandoff, Pose,
+        Recording, RuntimeMethods, Script, SessionLists, Started, StreamPart, LEAD_CARDS,
     },
     AwayReason, LinkState, Origin, SessionId, VouchSetting,
 };
@@ -64,6 +64,27 @@ impl FakeMachine {
             bot: BotMethods::Served,
             ..Script::default()
         })
+    }
+
+    /// Starts one as rho 3.43, where a lead that switches runtime stays a
+    /// lead and a session on Claude Code can switch back.
+    ///
+    /// # Panics
+    ///
+    /// If the OS refuses a temporary directory, a socket or a thread.
+    #[uniffi::constructor]
+    pub fn start_switching_leads() -> Self {
+        Self::with(Script {
+            runtimes: RuntimeMethods::SwitchesLeads,
+            ..Script::default()
+        })
+    }
+
+    /// Holds `session`'s next switch while its summary is written, until a
+    /// stop cancels it.
+    pub fn hold_model_switch(&self, session: &str) {
+        self.daemon
+            .script_handoff(&SessionId::from(session), NextHandoff::Holds);
     }
 
     /// A windowed session titled History with sixty saved turns.

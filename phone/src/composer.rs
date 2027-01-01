@@ -59,7 +59,7 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
         || (),
         move |choice| open.choose(choice),
         move || {
-            let stop = open.running()
+            let stop = (open.running() || open.handing_off())
                 && open.attachments.is_empty()
                 && open.draft.with(|t| t.trim().is_empty());
             sessions.run(|| open.submit());
@@ -91,6 +91,7 @@ pub(crate) fn compose(
     let chat = open.is_some();
     let starting = move || open.is_none() && busy().0;
     let running = move || open.is_some_and(Open::running);
+    let stoppable = move || running() || open.is_some_and(Open::handing_off);
     let composer_card = element_ref();
     let height = use_context::<EditorHeight>().map_or_else(|| signal(px(24.)), |h| h.0);
     let focused = signal(false);
@@ -147,7 +148,7 @@ pub(crate) fn compose(
     let adding = move || busy().0 || locked() || attachments.loading();
     let sent = signal(None::<time::Instant>);
     let empty = move || attachments.is_empty() && draft.with(|text| text.trim().is_empty());
-    let stop = move || running() && empty();
+    let stop = move || stoppable() && empty();
     let label = move || {
         if attachments.uploading() {
             "Cancel upload"
@@ -276,7 +277,7 @@ pub(crate) fn compose(
                             (busy().0 && !attachments.uploading())
                                 || attachments.uncheckable()
                                 || attachments.loading()
-                                || (empty() && !running())
+                                || (empty() && !stoppable())
                         })
                         .active(|s| s.opacity(0.8))
                         .size(px(48.0))

@@ -434,6 +434,7 @@ mod tests {
                     composing: Composing {
                         queued: None,
                         waiting: vec![],
+                        handing_off: false,
                         writer: SessionWriter::Person,
                         agent: None,
                         model: None,

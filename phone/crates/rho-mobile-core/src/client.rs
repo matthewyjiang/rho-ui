@@ -1002,7 +1002,8 @@ impl Client {
         Ok(())
     }
 
-    /// Stops `session`'s running turn, if any. Returns unread text for the draft.
+    /// Stops `session`'s running turn, or the model change that writes its
+    /// summary between turns, if any. Returns unread text for the draft.
     /// If the connection drops mid-removal, this waits for the session to
     /// attach again, even when the reader has to reopen it first.
     ///
@@ -1024,7 +1025,10 @@ impl Client {
             Some(turn) => turn,
             None => match self.timeline(machine, session)?.state {
                 crate::TurnState::Running { turn } | crate::TurnState::NeedsYou { turn } => turn,
-                _ => return Ok(crate::StoppedDraft::default()),
+                _ => {
+                    self.stop_handoff(&link, &daemon, session).await?;
+                    return Ok(crate::StoppedDraft::default());
+                }
             },
         };
         let turn = shown.key.as_ref().map(|key| &key.0);
@@ -4008,6 +4012,7 @@ impl Open {
         let queue = session.queue();
         let own = || queue.messages.iter().filter(|m| m.editable());
         Composing {
+            handing_off: !session.state().is_busy() && session.running_handoff().is_some(),
             waiting: own().filter(|m| m.steer).map(|m| m.text.clone()).collect(),
             queued: own().find(|m| !m.steer).map(|next| {
                 let status =

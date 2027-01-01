@@ -6,8 +6,8 @@ use std::sync::Arc;
 use futures::FutureExt as _;
 
 use rho_ui_core::{
-    Capability, ModelChange, ModelRef, OptionChange, PermissionMode, ReasoningLevel, RunState,
-    Runtime, SessionId, SessionOptions, Switch,
+    Capability, DaemonError, ModelChange, ModelRef, OptionChange, PermissionMode, ReasoningLevel,
+    RunState, Runtime, SessionId, SessionOptions, Switch,
 };
 
 use super::{
@@ -53,6 +53,11 @@ pub struct SessionSettings {
     pub summarizes: bool,
     /// Other runtimes, including those the machine says why it can't run.
     pub others: Vec<RuntimeChoice>,
+    /// Those of `others` the session couldn't come back from.
+    pub one_way: Vec<Runtime>,
+    /// The runtime whose tool calls no longer show in the chat once the
+    /// session leaves it, if there are any.
+    pub hidden_tools: Option<Runtime>,
     /// Why this session can't move to another runtime.
     pub fixed: Option<String>,
     /// Models of the current runtime.
@@ -98,6 +103,9 @@ pub(super) struct Settings {
     switching: Option<ModelPick>,
     held: Option<(ModelRef, ModelChange)>,
     error: Option<String>,
+    /// The person stopped the switch under way, so its refusal says nothing
+    /// new.
+    stopped: bool,
 }
 
 impl Settings {
@@ -140,6 +148,7 @@ impl Open {
         &self,
         runtimes: &[RuntimeChoice],
         probe: Option<Probe>,
+        daemon: &rho_ui_core::DaemonInfo,
     ) -> Option<SessionSettings> {
         let engine = self.session.engine();
         let options = self.session.options()?;
@@ -170,7 +179,10 @@ impl Open {
                     .map_or_else(|| current.model().to_owned(), |c| c.label().to_owned()),
             });
         let runtime = engine.runtime().unwrap_or(Runtime::Rho);
-        let fixed = if self.session.agent().map(Kind::of) == Some(Kind::Lead) {
+        let lead = self.session.agent().map(Kind::of) == Some(Kind::Lead);
+        // A lead keeps to the runtimes a lead runs on, and a Rho before 3.43
+        // would make it a plain session. From an agent the way is back only.
+        let fixed = if lead && !daemon.switch_keeps_agent() {
             Some("An open lead can’t switch runtimes.".to_owned())
         } else {
             engine
@@ -178,12 +190,14 @@ impl Open {
                 .map(str::to_owned)
         };
         let mut others = Vec::new();
-        if fixed.is_none() && runtime == Runtime::Rho {
+        if fixed.is_none() {
             // As on desktop with experimental runtimes off.
-            for r in runtimes
-                .iter()
-                .filter(|r| matches!(r.runtime, Runtime::ClaudeCode | Runtime::Antigravity))
-            {
+            for r in runtimes.iter().filter(|r| match r.runtime {
+                Runtime::Rho => runtime != Runtime::Rho,
+                Runtime::ClaudeCode => runtime == Runtime::Rho,
+                Runtime::Antigravity => runtime == Runtime::Rho && !lead,
+                _ => false,
+            }) {
                 let mut offer = r.clone();
                 if offer.models.is_empty()
                     && offer.unavailable.is_none()
@@ -195,20 +209,24 @@ impl Open {
                 others.push(offer);
             }
         }
-        let summarizes = others
-            .iter()
-            .flat_map(|r| &r.models)
-            .next()
-            .is_some_and(|to| {
-                matches!(
-                    self.session
-                        .switch_to(ModelRef::new(&to.provider, &to.model)),
-                    Switch::Ask(_)
-                )
-            });
+        let leaving = others.iter().flat_map(|r| &r.models).next().map(|to| {
+            self.session
+                .switch_to(ModelRef::new(&to.provider, &to.model))
+        });
         Some(SessionSettings {
             runtime,
-            summarizes,
+            summarizes: matches!(leaving, Some(Switch::Ask(_))),
+            one_way: others
+                .iter()
+                .map(|r| r.runtime)
+                .filter(|r| match r {
+                    Runtime::Rho => false,
+                    Runtime::ClaudeCode => !daemon.switch_keeps_agent(),
+                    _ => true,
+                })
+                .collect(),
+            hidden_tools: matches!(&leaving, Some(Switch::Ask(ask)) if ask.hides_tools())
+                .then_some(runtime),
             others,
             fixed,
             mode: mode.map(|m| pending.mode.map_or(m.current(), |(_, mode)| mode)),
@@ -361,6 +379,7 @@ impl Client {
                             Switch::Go(change) => change,
                         };
                         pending.switching = Some(to);
+                        pending.stopped = false;
                         if open.session.state().is_busy() {
                             pending.held = Some((
                                 ModelRef::new(shown.model.provider, shown.model.model),
@@ -462,6 +481,26 @@ impl Client {
         .ok()
     }
 
+    /// Cancels the model change that writes its summary now, if any: the
+    /// session keeps its model.
+    pub(super) async fn stop_handoff(
+        &self,
+        link: &MachineLink,
+        daemon: &rho_ui_core::Daemon,
+        session: &str,
+    ) -> Result<(), ClientError> {
+        {
+            let mut state = link.state();
+            let open = state.open(session)?;
+            if open.session.running_handoff().is_none() {
+                return Ok(());
+            }
+            open.settings.stopped = open.settings.switching.is_some();
+        }
+        daemon.cancel(&SessionId::from(session), None).await?;
+        Ok(())
+    }
+
     fn with_settings<T>(
         &self,
         machine: &str,
@@ -507,6 +546,7 @@ impl Client {
             .settings(
                 listed.as_ref().map_or(&[], |l| l.runtimes.as_slice()),
                 probe,
+                daemon.info(),
             )
             .ok_or_else(unavailable)?;
         f(&link, events, open, generation, daemon, settings)
@@ -564,6 +604,12 @@ impl MachineLink {
                 }
                 Write::Model(_) => {
                     pending.switching = None;
+                    if std::mem::take(&mut pending.stopped)
+                        && matches!(result, Err(DaemonError::HandoffFailed(_)))
+                    {
+                        open.notify_settings(events, &link.id, &session);
+                        return;
+                    }
                     "Couldn't switch model"
                 }
                 _ => return,

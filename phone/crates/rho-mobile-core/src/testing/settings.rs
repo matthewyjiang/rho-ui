@@ -342,3 +342,87 @@ fn a_refused_handoff_can_be_retried_in_the_same_mode() {
         assert_eq!(after.others, []);
     });
 }
+
+/// A lead moves to Claude Code and back in place, offered only the
+/// runtimes a lead runs on. A stop cancels a switch that still writes its
+/// summary, and nothing calls that stop a failure.
+#[test]
+fn a_lead_switches_both_ways_and_a_stop_cancels_a_switch() {
+    use crate::{ModelPick, Runtime};
+    run(async {
+        let fake = FakeMachine::start_switching_leads();
+        fake.daemon.set_agent("old", rho_ui_core::LEAD_AGENT);
+        let client = open(&fake, "old").await;
+        let reply = |text: &'static str| {
+            let client = &client;
+            async move {
+                client
+                    .prompt("desk", "old", text, vec![], &PromptKey::new())
+                    .await
+                    .expect("prompt");
+                while !matches!(
+                    client.next_event().await,
+                    ClientEvent::TurnChanged {
+                        state: TurnState::Idle,
+                        ..
+                    }
+                ) {}
+            }
+        };
+        let switch = |to: &ModelPick| {
+            let change = |confirmed_from| {
+                let to = to.clone();
+                let setting = Setting::Model { to, confirmed_from };
+                client
+                    .change_setting("desk", "old", setting)
+                    .expect("offered")
+            };
+            let from = change(None);
+            assert!(from.is_some(), "it asks first");
+            assert_eq!(change(from), None);
+        };
+        let handing_off = || {
+            let shown = client.timeline("desk", "old").expect("followed");
+            shown.composing.handing_off
+        };
+
+        reply("report").await;
+        until(&client, |s| !s.others.is_empty()).await;
+        let on_rho = read(&client);
+        assert_eq!(on_rho.fixed, None);
+        let offered: Vec<_> = on_rho.others.iter().map(|r| r.runtime).collect();
+        assert_eq!(offered, [Runtime::ClaudeCode]);
+        assert_eq!((on_rho.one_way, on_rho.hidden_tools), (vec![], None));
+        let claude = on_rho.others[0].models[0].clone();
+
+        fake.hold_model_switch("old");
+        switch(&claude);
+        while !handing_off() {
+            client.next_event().await;
+        }
+        client.stop("desk", "old", None).await.expect("stop");
+        until(&client, |s| s.switching.is_none()).await;
+        while handing_off() {
+            client.next_event().await;
+        }
+        let stopped = read(&client);
+        assert_eq!((stopped.runtime, stopped.error), (Runtime::Rho, None));
+
+        switch(&claude);
+        until(&client, |s| {
+            s.runtime == Runtime::ClaudeCode && !s.others.is_empty()
+        })
+        .await;
+        reply("move").await;
+        let on_claude = read(&client);
+        assert_eq!(on_claude.fixed, None);
+        let offered: Vec<_> = on_claude.others.iter().map(|r| r.runtime).collect();
+        assert_eq!(offered, [Runtime::Rho]);
+        assert_eq!(on_claude.hidden_tools, Some(Runtime::ClaudeCode));
+
+        switch(&on_rho.model);
+        until(&client, |s| s.runtime == Runtime::Rho).await;
+        let agent = client.timeline("desk", "old").expect("followed").composing;
+        assert_eq!(agent.agent.as_deref(), Some(rho_ui_core::LEAD_AGENT));
+    });
+}
