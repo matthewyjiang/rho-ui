@@ -19,7 +19,8 @@
 //! (a command to run, why the agent asks, a plan, the question that shows)
 //! scrolls once the card reaches the height the session view gives it
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
-//! into view.
+//! into view. A questionnaire gives its reason the room the answers leave,
+//! with its own scroll area so the choices start in view.
 //!
 //! What an agent does to another session keeps more of it in place
 //! ([`control`]).
@@ -57,7 +58,7 @@ use gpui_kit::component::{
         QuestionnairePrevious, QuestionnaireProgress, QuestionnaireSkip, QuestionnaireState,
         QuestionnaireSubmission, QuestionnaireSubmit, QuestionnaireTitle,
     },
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode},
     tag::Tag,
     text::{MarkdownExtensions, TextViewState, TextViewStyle},
     tooltip::Tooltip,
@@ -66,11 +67,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, Render, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Task, TextInputAction,
-    Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, relative, rems, AnyElement, App,
+    AppContext as _, Autocapitalize, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Subscription, Task, TextInputAction, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, PermissionMode, Question,
@@ -184,6 +185,7 @@ enum Body {
     },
     Questions {
         state: Entity<QuestionnaireState>,
+        split_reason: bool,
         minimized: bool,
         /// The answer that last had the keyboard.
         last_answer: Option<(Control, FocusHandle)>,
@@ -251,8 +253,9 @@ pub(crate) struct InputCard {
     control: control::ControlParts,
     /// The card's middle, which scrolls between its header and its answers.
     middle: InView<Control>,
-    /// The middle's height in the last frame.
-    middle_height: Pixels,
+    /// The last frame's viewport height and whether the explanation scrolled
+    /// separately. Either can change the position of the focused answer.
+    middle_layout: (Pixels, bool),
     /// Whether the end of the middle has shown: what the bot asks isn't
     /// allowed by someone who saw only how it begins.
     read_whole: bool,
@@ -314,7 +317,7 @@ impl InputCard {
             machine,
             control: control::ControlParts::default(),
             middle: InView::default(),
-            middle_height: Pixels::ZERO,
+            middle_layout: (Pixels::ZERO, false),
             read_whole: false,
             asker: None,
             focus_handle: cx.focus_handle(),
@@ -383,6 +386,7 @@ impl InputCard {
                 subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
+                    split_reason: false,
                     minimized: false,
                     last_answer: None,
                     decline: questions.decline.clone(),
@@ -516,7 +520,7 @@ impl InputCard {
     fn take_shape(&mut self, shape: Shape) {
         // The answers move into the middle, which can stay as high as it was.
         if matches!(shape, Shape::Alone) && !matches!(self.shape, Shape::Alone) {
-            self.middle_height = Pixels::ZERO;
+            self.middle_layout = (Pixels::ZERO, false);
         }
         self.shape = shape;
     }
@@ -736,8 +740,13 @@ impl InputCard {
     /// Keeps the control with the keyboard in view as the middle loses
     /// height, as when a phone's own keyboard rises over the page, or as the
     /// card opens alone.
-    fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
-        let before = std::mem::replace(&mut self.middle_height, height);
+    fn middle_resized(
+        &mut self,
+        layout: (Pixels, bool),
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let before = std::mem::replace(&mut self.middle_layout, layout);
         let answers_scroll = self.answers_scroll(window);
         let last = match &self.body {
             Body::Questions { last_answer, .. } => last_answer.clone(),
@@ -753,7 +762,7 @@ impl InputCard {
             Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
         let shown = last.is_some_and(|(control, focus)| {
-            (answers_scroll || height < before)
+            (answers_scroll || layout.0 < before.0 || layout.1 != before.1)
                 && focus.is_focused(window)
                 && self.middle.reveal(&control)
         });
@@ -1172,10 +1181,35 @@ impl InputCard {
                 .on_link_click(crate::link_menu::on_url_click(&self.links))
                 .selectable(true),
         );
+        let prose = div().id(id).test_support();
+        if self.split_reason() {
+            let scroll = self.control.reason_scroll();
+            let page = div()
+                .id("question-reason-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .pr(Scrollbar::width())
+                .child(text.pb_2());
+            let bar = Scrollbar::vertical(scroll)
+                .viewport_from_layout()
+                .mode(ScrollbarMode::Always);
+            return Some(
+                prose
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(ScrollBounce::new("question-reason-bounce", scroll, page))
+                    .child(question_fade(scroll))
+                    .child(div().absolute().inset_0().child(bar))
+                    .into_any_element(),
+            );
+        }
         Some(
-            div()
-                .id(id)
-                .test_support()
+            prose
                 .when(!plan, |this| {
                     this.pb_2().border_b_1().border_color(cx.theme().border)
                 })
@@ -1373,8 +1407,76 @@ impl InputCard {
             .chain(self.render_subject(cx))
             .chain(self.render_work(cx))
             .chain(self.render_description(cx))
-            .chain(questions)
+            .chain(questions.map(|item| {
+                let card = cx.entity().downgrade();
+                div()
+                    .flex_shrink_0()
+                    .child(item)
+                    .when(self.prose.is_some(), |this| {
+                        this.on_prepaint(move |bounds, window, cx| {
+                            let _ = card.update(cx, |_, cx| {
+                                cx.defer_in(window, move |this, window, cx| {
+                                    this.fit_question(bounds.size.height, window, cx);
+                                });
+                            });
+                        })
+                    })
+                    .into_any_element()
+            }))
             .collect()
+    }
+
+    fn inset<E: Styled>(&self, card: E, window: &Window) -> E {
+        if self.minimized() || !matches!(self.shape, Shape::Whole) {
+            return card.py_1();
+        }
+        // A question can fill the view. Match the footer's side insets
+        // where the card would otherwise run into the title bar.
+        let card = if self.has_question_reason() {
+            card.mt_4()
+        } else {
+            card
+        };
+        match Room::of(window) {
+            Room::Sides => card.py_3(),
+            Room::Page => card.py_2(),
+        }
+    }
+
+    fn split_reason(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Questions {
+                split_reason: true,
+                ..
+            }
+        )
+    }
+
+    fn has_question_reason(&self) -> bool {
+        matches!(self.body, Body::Questions { .. }) && self.prose.is_some()
+    }
+
+    /// Scroll the reason separately only if the whole question fits below
+    /// six lines of Markdown. Otherwise let the card scroll as one page.
+    fn fit_question(&mut self, question: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let Body::Questions { split_reason, .. } = &mut self.body else {
+            return;
+        };
+        let line = window
+            .text_style()
+            .line_height
+            .to_pixels(rems(QUESTION_TEXT_REMS).into(), window.rem_size())
+            .round();
+        let reason = line * 6. + space::SIBLING.to_pixels(window.rem_size());
+        let fits = !matches!(self.shape, Shape::Alone)
+            && self.middle.scroll.bounds().size.height >= question + reason;
+        if *split_reason != fits {
+            *split_reason = fits;
+            self.middle.scroll_to_top();
+            self.control.reset_reason();
+            cx.notify();
+        }
     }
 
     /// `parts` in the card's middle, which scrolls when the card has less
@@ -1400,7 +1502,8 @@ impl InputCard {
             .px_3()
             .gap(space::SIBLING)
             .children(parts);
-        let (card, height) = (cx.entity().downgrade(), self.middle_height);
+        let (card, before) = (cx.entity().downgrade(), self.middle_layout);
+        let split = self.split_reason();
         let unread = self.has_unread();
         Some(
             div()
@@ -1412,12 +1515,13 @@ impl InputCard {
                             let _ = card.update(cx, |this, cx| this.note_read(window, cx));
                         });
                     }
-                    if bounds.size.height != height {
+                    let layout = (bounds.size.height, split);
+                    if layout != before {
                         // Once the frame is drawn, so where each answer is
                         // now is known.
                         window.defer(cx, move |window, cx| {
                             let _ = card.update(cx, |this, cx| {
-                                this.middle_resized(bounds.size.height, window, cx);
+                                this.middle_resized(layout, window, cx);
                             });
                         });
                     }
@@ -1428,11 +1532,39 @@ impl InputCard {
                 .flex_col()
                 .min_h_0()
                 .child(ScrollBounce::new("input-card-bounce", scroll, page))
+                .when(matches!(self.body, Body::Questions { .. }), |this| {
+                    this.child(question_fade(scroll))
+                })
                 .vertical_scrollbar(scroll)
                 .test_support()
                 .into_any_element(),
         )
     }
+}
+
+/// Fade the last line into the card while more text follows it.
+fn question_fade(scroll: &gpui_kit::ScrollHandle) -> impl IntoElement {
+    let scroll = scroll.clone();
+    // Kit has no scroll-edge fade. Paint from this frame’s offset, not the previous one.
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if scroll.max_offset().y + scroll.offset().y > Pixels::ZERO {
+                let ground = cx.theme().secondary;
+                let fade = linear_gradient(
+                    180.,
+                    linear_color_stop(ground.opacity(0.), 0.),
+                    linear_color_stop(ground, 1.),
+                );
+                window.paint_quad(fill(bounds, fade));
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .left_0()
+    .right_0()
+    .h(rems(1.5))
 }
 
 /// The folder `request` is about, from `home`.
@@ -1740,12 +1872,7 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(row_gap(window))
-            .map(|this| match (self.shape, Room::of(window)) {
-                (Shape::Folded | Shape::Alone, _) => this.py_1(),
-                (Shape::Whole, _) if minimized => this.py_1(),
-                (Shape::Whole, Room::Sides) => this.py_3(),
-                (Shape::Whole, Room::Page) => this.py_2(),
-            })
+            .map(|this| self.inset(this, window))
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.

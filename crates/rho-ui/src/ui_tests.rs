@@ -2070,7 +2070,7 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
         assert!(!is_visible(window, "input-card"), "the card closes");
     });
 
-    // A short reason shows whole; a long one scrolls with the question.
+    // A short reason shows whole; a long one scrolls without moving the choices.
     for (prompt, reason, scrolls, shot) in [
         ("questions why", QUESTION_REASON, false, "reason"),
         (
@@ -2085,25 +2085,68 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
             is_visible(window, "question-reason") && is_visible(window, "approval-decline")
         });
         assert_eq!(asked_reason(&mut ui).as_deref(), Some(reason));
-        ui.act(|window, _| {
-            let shown = window.find("input-card-body").bounds();
-            let last = window.find("question-lang-go").bounds();
-            assert_eq!(
-                last.bottom() > shown.bottom(),
-                scrolls,
-                "{prompt}: {last:?} in {shown:?}"
-            );
-            assert!(
-                is_visible(window, "approval-decline"),
-                "{prompt}: the answers stay on screen"
-            );
-        });
         ui.shot(shot);
+        if scrolls {
+            for width in [1200., 390.] {
+                scale_window(&mut ui, 100, (width, 844.));
+                shots(&mut ui, &format!("{shot}-{width}"));
+                let card = ui.bounds_of("input-card");
+                assert!(card.top() > ui.bounds_of("title-bar").bottom());
+                let shown = ui.bounds_of("input-card-body");
+                let last = ui.bounds_of("question-lang-go");
+                assert!(
+                    last.bottom() <= shown.bottom(),
+                    "{prompt}: {last:?} in {shown:?}"
+                );
+            }
+            let last = ui.bounds_of("question-lang-go");
+            let text = ui.bounds_of("question-reason-text");
+            let page = ui.bounds_of("question-reason").size.height;
+            low_page::scroll_at(&mut ui, "question-reason", -page);
+            assert!(ui.bounds_of("question-reason-text").top() < text.top());
+            assert_eq!(ui.bounds_of("question-lang-go"), last);
+
+            check_small_question(&mut ui);
+        } else {
+            let text = ui.bounds_of("question-reason-text");
+            assert!(text.bottom() <= ui.bounds_of("question-reason").bottom());
+        }
         ui.click("approval-decline");
         ui.wait_for_session("the declined turn", |session| {
             session.state() == &RunState::Idle && session.inputs().is_empty()
         });
     }
+}
+
+fn check_small_question(ui: &mut Harness) {
+    // Where even the choices need to scroll, one gesture moves both.
+    scale_window(ui, 100, (320., 568.));
+    let reason = ui.bounds_of("question-reason-text");
+    let first = ui.bounds_of("question-lang-rust");
+    let body = ui.bounds_of("input-card-body");
+    ui.shot("reason-small");
+    low_page::scroll_at(ui, "input-card-body", -body.size.height);
+    let moved = reason.top() - ui.bounds_of("question-reason-text").top();
+    assert!(moved > px(0.));
+    assert_eq!(
+        moved,
+        first.top() - ui.bounds_of("question-lang-rust").top()
+    );
+
+    // A field being edited stays visible when the reason rejoins the page.
+    scale_window(ui, 100, (1200., 844.));
+    ui.act(|window, cx| {
+        window.activate_window();
+        window.click("question-lang-other", cx);
+        window.input("Zig", cx);
+    });
+    scale_window(ui, 100, (320., 568.));
+    let field = ui.bounds_of("question-lang-other");
+    let body = ui.bounds_of("input-card-body");
+    assert!(
+        field.top() >= body.top() && field.bottom() <= body.bottom(),
+        "{field:?} outside {body:?}"
+    );
 }
 
 /// The transcript scrolls where the question was. Reopening it returns

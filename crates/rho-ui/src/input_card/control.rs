@@ -48,6 +48,15 @@ pub(super) struct ControlParts {
 }
 
 impl ControlParts {
+    /// A questionnaire and a session control both put the reason first.
+    pub(super) fn reason_scroll(&self) -> &gpui_kit::ScrollHandle {
+        &self.reason.view.scroll
+    }
+
+    pub(super) fn reset_reason(&mut self) {
+        self.reason = Part::default();
+    }
+
     /// Scrolls the first of `middle` and the parts in it that `key` moves, in
     /// reading order. Says whether one did.
     pub(super) fn scroll(&self, middle: &InView<Control>, key: ScrollKey, window: &Window) -> bool {
@@ -88,7 +97,7 @@ impl InputCard {
     /// The most of the session view's height the card takes, as a share. In a
     /// short window, what an agent sends needs the transcript's strip.
     pub(crate) fn most(&self, window: &Window) -> f32 {
-        if self.sends() && window_fit::is_short(window) {
+        if (self.sends() && window_fit::is_short(window)) || self.has_question_reason() {
             1.
         } else {
             CARD_MAX_SHARE
