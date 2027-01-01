@@ -8198,13 +8198,8 @@ fn a_sidebar_row_marks_its_pr() {
     ui.shot("watching");
 
     ui.cx.update(|cx| {
-        assert!(!ui
-            .app
-            .read(cx)
-            .pull_requests()
-            .read(cx)
-            .watching()
-            .contains(&settled))
+        let prs = ui.app.read(cx).pull_requests().read(cx);
+        assert!(!prs.watching().contains(&settled));
     });
     ui.click("toggle-settled");
     let row = SharedString::from(format!("session-{settled}"));
