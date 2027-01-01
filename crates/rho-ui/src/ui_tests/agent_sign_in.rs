@@ -545,7 +545,7 @@ fn runtime_sign_out_requires_the_account_shown_at_confirmation() {
     ui.act(|_, cx| {
         let auths = app.read(cx).auths().clone();
         auths.update(cx, |auths, cx| {
-            auths.check_afresh(&MachineId::local(), Runtime::ClaudeCode, cx)
+            auths.check_afresh(&MachineId::local(), Runtime::ClaudeCode, cx);
         });
     });
     ui.wait_until("the account changed under the dialog", |_, cx, app| {
