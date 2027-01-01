@@ -4,13 +4,12 @@ use super::super::{
     CONTROL_REMS,
 };
 use super::{
-    control, message, path_row, review::permissions, ExtensionEntry, ExtensionWrite, Section,
+    message, path_row, problem, review::permissions, ExtensionEntry, ExtensionWrite, Section,
     Status, Target,
 };
 use crate::design::{space, FIELD, TOOL};
 use gpui_kit::component::{
     button::Button,
-    h_flex,
     input::{Input, InputEvent, InputState},
     setting::{SettingField, SettingItem},
     switch::Switch,
@@ -24,34 +23,23 @@ use rho_ui_core::{
     ExtensionSetting, ExtensionSettingValue as Value, ExtensionsSetSettingParams as Setting,
 };
 
+fn fact(label: &'static str, text: String) -> SettingItem {
+    SettingItem::new(label, super::super::value(text, super::super::Tone::Muted))
+}
+
 pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> {
     let mut groups = Vec::new();
-    let description = entry
-        .definition
-        .as_ref()
-        .map(|d| d.description.clone())
-        .unwrap_or_default();
-    let (shown, action) = (entry.clone(), target.clone());
-    groups.push(Section::new().item(SettingItem::render(move |_, _, cx| {
-        h_flex()
-            .w_full()
-            .gap(space::SIBLING)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(description.clone()),
-            )
-            .child(control(&shown, &action, cx))
-    })));
+    if let Some(definition) = &entry.definition {
+        if !definition.description.is_empty() {
+            groups.push(Section::new().item(message(definition.description.clone().into())));
+        }
+    }
     if let Some(settings) = &entry.settings {
         let mut section = Section::named("Settings");
         if let Some(error) = &settings.error {
-            section = section.item(message(
+            section = section.item(problem(
                 format!("Couldn't read settings file: {error}").into(),
-                true,
+                "extension-settings-error",
             ));
         } else {
             let editor = Editor {
@@ -60,16 +48,12 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
                 id: entry.id.clone(),
             };
             for field in &settings.fields {
-                section = section.item(editor.field(
-                    field,
-                    matches!(entry.status, Status::Enabled | Status::Disabled),
-                ));
+                section = section.item(editor.field(field, &entry.status));
             }
         }
         if !settings.unused.is_empty() {
             section = section.item(message(
                 format!("Unused settings (kept): {}", settings.unused.join(", ")).into(),
-                false,
             ));
         }
         groups.push(section);
@@ -77,9 +61,9 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
     let mut facts = Section::named("What it may do");
     if let Some(d) = &entry.definition {
         facts = facts.items([
-            nothing("Runs").description(permissions(&d.runs)),
-            nothing("Writes to").description(permissions(&d.writes)),
-            nothing("Version").description(d.version.clone()),
+            fact("Runs", permissions(&d.runs)),
+            fact("Writes to", permissions(&d.writes)),
+            fact("Version", d.version.clone()),
         ]);
     }
     for (name, path) in [
@@ -104,6 +88,12 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
     groups
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputKind {
+    Integer,
+    Text,
+}
+
 #[derive(Clone)]
 struct Editor {
     target: Target,
@@ -123,7 +113,7 @@ impl Editor {
         self.target.send(ExtensionWrite::Setting(params), cx);
     }
 
-    fn field(&self, field: &ExtensionSetting, editable: bool) -> SettingItem {
+    fn field(&self, field: &ExtensionSetting, status: &Status) -> SettingItem {
         let mut title = field.name.replace('_', " ");
         if let Some(first) = title.get_mut(..1) {
             first.make_ascii_uppercase();
@@ -134,7 +124,7 @@ impl Editor {
         let editor = self.clone();
         let value = field.value.as_ref().unwrap_or(&field.default);
         let read_only = || nothing(title.clone()).description("Read only");
-        if !editable {
+        if !matches!(status, Status::Enabled | Status::Disabled) {
             return read_only();
         }
         let label = title.clone();
@@ -171,9 +161,11 @@ impl Editor {
                     move |v, _, cx| editor.save(&key, Some(Value::String(v.to_string())), cx),
                 ))
             }
-            (Value::Int(_), Value::Int(n)) => self.input(id, label, key, n.to_string(), true),
+            (Value::Int(_), Value::Int(n)) => {
+                self.input(id, label, key, n.to_string(), InputKind::Integer)
+            }
             (Value::String(_), Value::String(text)) => {
-                self.input(id, label, key, text.clone(), false)
+                self.input(id, label, key, text.clone(), InputKind::Text)
             }
             _ => return read_only(),
         };
@@ -191,6 +183,7 @@ impl Editor {
                     .on_click(move |_, _, cx| editor.save(&key, None, cx))
             });
             v_flex()
+                .w_full()
                 .max_w_full()
                 .items_end()
                 .gap(space::PART)
@@ -221,7 +214,7 @@ impl Editor {
         label: SharedString,
         key: String,
         initial: String,
-        integer: bool,
+        kind: InputKind,
     ) -> Control {
         let editor = self.clone();
         Box::new(move |_, window, cx| {
@@ -238,7 +231,7 @@ impl Editor {
                         if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                             && text.as_ref() != initial
                         {
-                            let value = if integer {
+                            let value = if kind == InputKind::Integer {
                                 let Ok(n) = text.parse() else { return };
                                 Value::Int(n)
                             } else {
@@ -253,7 +246,8 @@ impl Editor {
                 },
             );
             let input = state.read(cx).clone();
-            let invalid = integer && input.read(cx).value().parse::<i64>().is_err();
+            let invalid =
+                kind == InputKind::Integer && input.read(cx).value().parse::<i64>().is_err();
             v_flex()
                 .w(rems(CONTROL_REMS))
                 .max_w_full()

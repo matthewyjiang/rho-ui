@@ -76,7 +76,7 @@ impl Configured {
                     }
                     Err(error) => {
                         entry.extension_change =
-                            ExtensionChange::Failed(workspace, error.to_string().into())
+                            ExtensionChange::Failed(workspace, error.to_string().into());
                     }
                     Ok(_) => {}
                 }

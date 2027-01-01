@@ -13,8 +13,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, App, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    div, App, Context, Div, Entity, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
@@ -91,7 +91,7 @@ impl SettingsView {
                                 .label("Retry")
                                 .disabled(configured.read(cx).asking(&machine))
                                 .on_click(move |_, _, cx| {
-                                    configured.update(cx, |state, cx| state.reread(&machine, cx))
+                                    configured.update(cx, |state, cx| state.reread(&machine, cx));
                                 }),
                         )
                 });
@@ -112,7 +112,7 @@ impl SettingsView {
         let mut groups = Vec::new();
         if let ExtensionChange::Failed(workspace, error) = change {
             if *workspace == head.spot.workspace {
-                groups.push(Section::new().item(message(error.clone(), true)));
+                groups.push(Section::new().item(problem(error.clone(), "extension-error")));
             }
         }
         let detail = match &self.detail {
@@ -123,7 +123,10 @@ impl SettingsView {
         };
         if let Some(entry) = detail {
             groups.extend(fields::sections(entry, &target));
-            return Destination::new().groups(groups);
+            let entry = entry.clone();
+            return Destination::new()
+                .groups(groups)
+                .action(&[], move |_, cx| control(&entry, &target, cx));
         }
         groups.extend(list(entries, &target, &view));
         let page = head.page(groups);
@@ -134,22 +137,24 @@ impl SettingsView {
     }
 }
 
-fn message(text: SharedString, error: bool) -> SettingItem {
+fn problem(text: SharedString, id: &'static str) -> SettingItem {
     let keyword = text.clone();
     SettingItem::render(move |_, _, cx| {
-        let line = div().text_sm().child(text.clone());
-        if error {
-            line.id("extension-error")
-                .test_support()
-                .aria_label(text.clone())
-                .text_color(cx.theme().danger)
-                .into_any_element()
-        } else {
-            line.text_color(cx.theme().muted_foreground)
-                .into_any_element()
-        }
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(text.clone())
+            .text_sm()
+            .text_color(cx.theme().danger)
+            .child(text.clone())
     })
     .keywords([keyword])
+}
+
+fn message(text: SharedString) -> SettingItem {
+    let keyword = text.clone();
+    SettingItem::render(move |_, _, cx| super::Tone::Muted.text(text.clone(), cx))
+        .keywords([keyword])
 }
 
 fn list(
@@ -167,7 +172,6 @@ fn list(
     }
     let mut groups = vec![Section::new().item(message(
         "Small scripts that add to what Rho does. They only run once you turn them on.".into(),
-        false,
     ))];
     for (origin, title) in [
         (ExtensionOrigin::User, "Yours"),
@@ -240,6 +244,15 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.choose(Tab::Extensions, window, cx);
+                            this.panel.update(cx, |panel, cx| {
+                                panel.set_selected_index(
+                                    gpui_kit::component::setting::SelectIndex {
+                                        page_ix: Tab::Extensions.index(),
+                                        group_ix: Some(0),
+                                    },
+                                    cx,
+                                )
+                            });
                             this.detail = Some(super::Detail::Extension(Detail {
                                 spot: spot.clone(),
                                 id: id.clone(),
