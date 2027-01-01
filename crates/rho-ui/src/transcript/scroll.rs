@@ -158,6 +158,8 @@ struct Shift {
 pub(super) struct Scroll {
     scroller: Entity<MessageScrollerState>,
     shift: Rc<RefCell<Option<Shift>>>,
+    /// Arrivals through this batch filled the viewport and were shown at rest.
+    settled: Rc<Cell<Option<Arrival>>>,
     /// The items on screen.
     drawn: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     /// Where the scroller shows them.
@@ -204,6 +206,7 @@ impl Scroll {
         Self {
             scroller,
             shift: Rc::default(),
+            settled: Rc::default(),
             drawn: Rc::default(),
             view: Rc::default(),
             put: Rc::default(),
@@ -227,8 +230,8 @@ impl Scroll {
 
     /// The list is mutably borrowed while its items render. Read the
     /// position recorded just before layout, not the list itself.
-    pub(super) fn reading_above(&self) -> bool {
-        self.up.get()
+    pub(super) fn animates(&self, at: Arrival) -> bool {
+        !self.up.get() && self.settled.get().is_none_or(|through| at > through)
     }
 
     pub(super) fn shift(&self, sent: Departure, cx: &App) {
@@ -243,6 +246,7 @@ impl Scroll {
     pub(super) fn shift_rows(&self, at: Arrival, move_rows: Rows, cx: &App) {
         let mut shift = self.shift.borrow_mut();
         if !self.follows(cx)
+            || self.settled.get().is_some_and(|through| at <= through)
             || at.sample(cx).is_none()
             || shift.as_ref().is_some_and(|last| last.at == at)
         {
@@ -284,20 +288,13 @@ impl Scroll {
         {
             self.stop_shift();
         }
-        self.drawn.borrow_mut().clear();
         self.up.set(self.is_scrolled_up(cx));
     }
 
     fn moving_rows(&self, build: BuildItem) -> BuildItem {
-        let Some(carry) = self
-            .shift
-            .borrow()
-            .as_ref()
-            .map(|shift| Rc::clone(&shift.carry))
-        else {
+        if self.shift.borrow().is_none() {
             return build;
-        };
-        carry.set(None);
+        }
         let shift = Rc::clone(&self.shift);
         Rc::new(move |item, window, cx| {
             let row = build(item, window, cx);
@@ -312,13 +309,13 @@ impl Scroll {
             let Some(progress) = shift.at.sample(cx) else {
                 return row;
             };
-            let moving = progress.row(row, top, Rc::clone(&carry));
-            // An incoming row can be inserted above messages still waiting.
-            // Reveal it in its own space, never over the queue below.
+            let moving = progress.row(row, top, Rc::clone(&shift.carry));
+            // Leave space before showing a new heading above a moving card.
             if top.is_none() && shift.rows.range(item..).next().is_some() {
                 div()
                     .w_full()
                     .overflow_hidden()
+                    .opacity(progress.placeholder())
                     .child(moving)
                     .into_any_element()
             } else {
@@ -363,14 +360,16 @@ impl Scroll {
         if self.changed.take() || resized || rewraps {
             self.keep_held(cx);
         }
-        if !rewraps {
-            if self.shift.borrow().is_some() {
-                window.request_animation_frame();
-            }
-            return;
+        let moving = self.shift.borrow().as_ref().map(|s| s.move_rows);
+        if let (Some(rows), Some(at)) = (moving.filter(|_| rewraps || resized), Arrival::now(cx)) {
+            self.shift_rows(at, rows, cx);
         }
-        self.stop_shift();
-        if self.wrap.replace(Some(wrap)).is_none() {
+        if let Some(shift) = &*self.shift.borrow() {
+            shift.carry.set(None);
+            window.request_animation_frame();
+        }
+        self.drawn.borrow_mut().clear();
+        if !rewraps || self.wrap.replace(Some(wrap)).is_none() {
             return;
         }
         self.busy.set(true);
@@ -381,6 +380,31 @@ impl Scroll {
             self.heights.borrow_mut().remeasure(all);
             // This keeps how far through its item the view starts.
             self.scroller.update(cx, MessageScrollerState::remeasure);
+        }
+    }
+
+    /// When none of the previous rows will still be visible, moving the
+    /// batch from below would leave the entire viewport blank. Measure
+    /// from the end, stopping as soon as one screen is accounted for.
+    fn check_batch(&self, build: &BuildItem, window: &mut Window, cx: &mut App) {
+        let Some((at, first)) = self.shift.borrow().as_ref().map(|shift| {
+            (
+                shift.at,
+                shift.rows.last_key_value().map_or(0, |(&last, _)| last + 1),
+            )
+        }) else {
+            return;
+        };
+        let end = self.heights.borrow().len();
+        let mut room = self.height.get();
+        for item in (first..end).rev() {
+            let known = self.heights.borrow().of(item);
+            room -= known.unwrap_or_else(|| self.lay_out(item, build, window, cx));
+            if room <= Pixels::ZERO {
+                self.settled.set(Some(at));
+                self.stop_shift();
+                return;
+            }
         }
     }
 
@@ -1018,6 +1042,23 @@ impl Transcript {
         }
     }
 
+    /// An updated card moves under the latest tool call. It is still the
+    /// same visible row, even though it now has a different list index.
+    pub(super) fn carry_card(&self, item: usize, surface: &str, entries: &[rho_ui_core::Entry]) {
+        let mut shift = self.scroll.shift.borrow_mut();
+        let Some(shift) = shift.as_mut() else { return };
+        if !shift.rows.contains_key(&item) {
+            let items = self.items.borrow();
+            let old = shift.rows.iter().rev().find_map(|(&i, bounds)| {
+                let shown = self.surface_row(items.locate(i)?.row, entries)?;
+                (shown.surface() == surface && bounds.size.height > Pixels::ZERO).then_some(*bounds)
+            });
+            if let Some(old) = old {
+                shift.rows.insert(item, old);
+            }
+        }
+    }
+
     /// Kit drops an item as soon as its final position leaves the list.
     /// Keep drawing it until the last of it has moved past the upper edge.
     pub(crate) fn leaving_above(&self, first: usize) -> BTreeSet<usize> {
@@ -1177,7 +1218,11 @@ impl Transcript {
             move |bounds, window, cx| {
                 // At another width the list is put where it was.
                 let scrolled = scroll.scrolled.get();
+                let changed = scroll.changed.get();
                 scroll.lays_out(bounds.size, window, cx);
+                if changed {
+                    scroll.check_batch(&build, window, cx);
+                }
                 scroll.place(&build, window, cx);
                 // The user may scroll to the end, to follow it.
                 if !scrolled {

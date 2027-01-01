@@ -243,7 +243,7 @@ fn a_late_answer_does_not_hide_a_file_written_since() {
 
 /// On a phone, an image in a centered column shrinks to it, with no gap
 /// below, as in a column that stretches what it holds. Its picture stands
-/// in the middle, and only a click on it enlarges it.
+/// in the middle, and only a click on it enlarges it, even as it moves.
 #[test]
 fn an_image_stays_within_a_centered_column() {
     let mut board = Board::open("surface-pictures-centered");
@@ -267,6 +267,7 @@ fn an_image_stays_within_a_centered_column() {
     board.ui.wait_until("the pictures", |window, _, _| {
         images.iter().all(|image| shows(window, image, "picture"))
     });
+    board.ui.halfway();
     let [left, left_below, middle, middle_below] =
         images.map(|image| board.ui.bounds_of(control(image)));
     assert!(left.size.width < px(390.), "it shrinks: {left:?}");
@@ -284,7 +285,7 @@ fn an_image_stays_within_a_centered_column() {
 
     let beside = middle.center() - gpui_kit::point(middle.size.width / 4., px(0.));
     ask_first::click_at(&mut board.ui, beside);
-    board.ui.settle();
+    board.ui.frame();
     board.ui.act(|window, _| {
         assert!(!is_visible(window, "lightbox-picture"), "beside it");
     });

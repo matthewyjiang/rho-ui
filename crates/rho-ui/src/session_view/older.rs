@@ -170,7 +170,7 @@ impl SessionView {
                     }
                     self.sync_marks(cx);
                     self.sync_messages(cx);
-                    self.surfaces.sync(&mut self.session, window, cx);
+                    self.surfaces.sync(&mut self.session, None, window, cx);
                     // Who wrote the page's messages, for what they offer.
                     self.show_marks(cx);
                 }

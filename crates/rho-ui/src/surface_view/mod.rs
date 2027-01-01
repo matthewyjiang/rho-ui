@@ -10,6 +10,7 @@
 //! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
 
 mod answers;
+mod changes;
 mod choice_button;
 mod collapsible;
 mod controls;
@@ -138,6 +139,7 @@ fn emit(panel: &Handle, event: SurfaceEvent, cx: &mut App) {
 
 /// One surface, as drawn.
 pub(crate) struct SurfacePanel {
+    changes: changes::Shown,
     focus: FocusHandle,
     surface: String,
     tree: Option<SurfaceTree>,
@@ -184,6 +186,7 @@ impl SurfacePanel {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
+            changes: changes::Shown::default(),
             focus: cx.focus_handle(),
             surface,
             tree: None,
@@ -301,6 +304,7 @@ const SURFACE_WIDTH: Rems = Rems(36.);
 
 impl Render for SurfacePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.changes.frame(window, cx);
         let canvas = render::Canvas {
             window,
             panel: &cx.entity().downgrade(),
@@ -323,11 +327,13 @@ impl Render for SurfacePanel {
             .mx_auto()
             .text_sm()
             .gap_3()
+            .on_prepaint(self.waits.notes_top())
+            .on_prepaint(self.changes.locate())
             .children(root)
             .when(self.framed().is_none(), |panel| {
                 panel.children(self.status(cx))
             })
-            .on_prepaint(self.waits.notes_top())
+            .map(|panel| self.changes.present(panel, self.framed(), cx))
     }
 }
 

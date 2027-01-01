@@ -855,11 +855,17 @@ fn a_reaction_leaves_the_reader_in_place() {
         messages.extend(vec![post; count]);
         ui.fake().start_messages(&id, &messages);
         let last = SharedString::from(format!("post-{}-text", ix + count));
-        // The last post of a batch can start below the viewport. Wait
-        // for delivery, then advance the clock before checking its place.
         ui.wait_for_session("the batch", |s| s.entries().len() >= ix + messages.len());
+        let first = (count > 1).then(|| ui.bounds_of(last.clone()));
         ui.settle();
         ui.act(|w, _| assert!(is_visible(w, last.clone())));
+        if let Some(first) = first {
+            assert_eq!(
+                first,
+                ui.bounds_of(last.clone()),
+                "a batch taller than the viewport lands immediately"
+            );
+        }
         let text = SharedString::from(format!("asked-{ix}-message-1"));
         let view = ui.bounds_of("transcript");
         if matches!(place, "middle" | "cut") {

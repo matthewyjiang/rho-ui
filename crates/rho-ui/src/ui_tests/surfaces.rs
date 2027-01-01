@@ -9,7 +9,9 @@ use gpui_kit::{
     ScrollDelta, ScrollEvent,
 };
 use rho_ui_core::{
-    fake_daemon::surface::REFUSED_EVENT, session_list::LiveSession, surface::Target,
+    fake_daemon::{surface::REFUSED_EVENT, StreamPart},
+    session_list::LiveSession,
+    surface::Target,
 };
 use serde_json::json;
 
@@ -19,6 +21,14 @@ use crate::surface_view::{element_id, Part};
 pub(super) const BASIC_CATALOG: &str =
     "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 pub(super) const RHO_CATALOG: &str = "https://matthewyjiang.github.io/rho/a2ui/v1/catalog.json";
+
+fn streaming(name: &'static str) -> (Harness, SessionId) {
+    let mut ui = Harness::start(name, Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    (ui, session)
+}
 
 /// The ID of what draws the component `component` of `surface`.
 fn control(surface: &str, component: &str) -> SharedString {
@@ -110,11 +120,7 @@ fn a_section_opens_from_the_keyboard_without_answering() {
 /// as it stays, or what the reader sees jumps as a surface appears.
 #[test]
 fn a_board_lays_out_its_buttons_as_it_appears() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-board", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-board");
     let (narrow, phone, wide) = ((340., 700.), (430., 700.), (1320., 700.));
     scale_window(&mut ui, 100, narrow);
     ui.fake().stream(&session, StreamPart::Surface("ask", "access", &[json!({
@@ -172,11 +178,7 @@ fn a_board_lays_out_its_buttons_as_it_appears() {
 /// also where some of them are a picker's options.
 #[test]
 fn a_row_with_room_for_its_buttons_keeps_one_line_at_every_display_scale() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-scales", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-scales");
     let button = |id: &str| {
         [
             json!({"id":id,"component":"Button","child":format!("{id}_label"),
@@ -240,11 +242,7 @@ fn a_row_with_room_for_its_buttons_keeps_one_line_at_every_display_scale() {
 /// edit open what they shut, also not a section that is in two tabs.
 #[test]
 fn a_section_keeps_its_answer_until_its_own_update() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-answers", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-answers");
     let update = |id: &str, text: &str| {
         json!({"version":"1.0", "updateComponents": {
         "surfaceId":"plan", "components":[{"id":id,"component":"Text","text":text}]}})
@@ -301,11 +299,7 @@ fn a_section_keeps_its_answer_until_its_own_update() {
 /// choice stays open.
 #[test]
 fn choices_beside_titles_are_sent_together() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-choices", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-choices");
     let item = |id: &str, title: &str| {
         json!({"id":id,"component":"Collapsible","@catalogId":RHO_CATALOG,
             "title":title,"actions":[format!("{id}_choice")],"content":"more"})
@@ -377,11 +371,7 @@ fn choices_beside_titles_are_sent_together() {
 /// what its button sends tells the two apart.
 #[test]
 fn a_row_does_not_take_the_answer_of_the_one_it_replaces() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-rows", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-rows");
     let first = |component: &str| {
         SharedString::from(format!(
             "surface \"plan\" control {component:?} at \"/prs/0\""
@@ -842,11 +832,7 @@ fn a_press_counts_on_a_button_the_wheel_brought() {
 /// above it pushed it, but a button does where the wheel brought it.
 #[test]
 fn a_press_misses_a_button_that_an_opened_section_pushed() {
-    use rho_ui_core::fake_daemon::StreamPart;
-    let mut ui = Harness::start("surface-pushed", Script::default());
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
-    let session = ui.session().id().clone();
+    let (mut ui, session) = streaming("surface-pushed");
     ui.fake().stream(&session, StreamPart::Surface("ask", "plan", &[json!({
         "version":"1.0", "createSurface":{"surfaceId":"plan", "catalogId":BASIC_CATALOG, "components":[
             {"id":"root","component":"Column","children":["above","logs","merge","below"]},
@@ -1100,5 +1086,132 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
         assert!(is_drawn(window, &picture), "the media tab stays picked");
         assert!(is_visible(window, "step-1"), "the turn stays unfolded");
         assert_eq!(window.find_all(panel.clone()).len(), 1);
+    });
+}
+
+/// If a single incoming form fills the viewport, its last control must
+/// already be in place on the first frame, before any animation ticks.
+#[test]
+fn a_tall_form_shows_its_end_immediately() {
+    use rho_ui_core::fake_daemon::surface;
+    let (mut ui, session) = streaming("surface-tall");
+    scale_window(&mut ui, 100, (430., 480.));
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("ask", "deploy", &surface::form()),
+    );
+    let button = control("deploy", "deploy");
+    ui.wait_until("the form", |w, _, _| is_drawn(w, &button));
+    let first = ui.bounds_of(button.clone());
+    assert!(ui.bounds_of("transcript").contains(&first.center()));
+    ui.settle();
+    assert_eq!(first, ui.bounds_of(button));
+    let sent = ui.fake().surface_actions(&session);
+    assert!(sent.is_empty(), "opening sends nothing: {sent:?}");
+}
+
+// The straight edge records the displayed height and opacity, unlike
+// the layout box which takes its final size at once.
+fn card_edge(ui: &mut Harness) -> (Pixels, Point<Pixels>, Vec<image::Rgba<u8>>) {
+    ui.frame();
+    let card = ui.bounds_of(element_id("travel", Part::Panel));
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, w, _| w.scale_factor())
+        .unwrap();
+    let image = ui.cx.capture_screenshot(ui.window).unwrap();
+    let x = u32::from(card.left().scale(scale));
+    let y = u32::from(card.top().scale(scale));
+    let edge = (y..image.height())
+        .map(|y| (image.get_pixel(x, y), image.get_pixel(x - 1, y)))
+        .skip_while(|(a, b)| a == b)
+        .take_while(|(a, b)| a != b)
+        .map(|(a, _)| *a)
+        .collect::<Vec<_>>();
+    assert!(!edge.is_empty(), "missing outline at {card:?}");
+    let choice = ui.bounds_of(control("travel", "bike"));
+    (card.top(), choice.origin - card.origin, edge)
+}
+
+/// A choice row turns into the picked answer, not a second set of live
+/// controls. Once the turn ends, the original choices work again.
+#[test]
+fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
+    let (mut ui, session) = streaming("surface-choice");
+    ui.fake().stream(&session, StreamPart::Surface("ask", "travel", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"travel", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Card","child":"options"},
+            {"id":"options","component":"Row","children":["rail","bike"]},
+            {"id":"rail","component":"Button","child":"train","action":{"event":{"name":"rail"}}},
+            {"id":"train","component":"Text","text":"Train"},
+            {"id":"bike","component":"Button","child":"ride","action":{"event":{"name":"cycle"}}},
+            {"id":"ride","component":"Text","text":"Bicycle"}
+        ]}}
+    )]));
+    let (first, picked) = (control("travel", "rail"), control("travel", "bike"));
+    ui.wait_until("the alternatives", |w, _, _| is_drawn(w, &picked));
+    let resize = |ui: &mut Harness, width| {
+        ui.act(|w, cx| {
+            w.resize(size(px(width), px(800.)));
+            w.bounds_changed(cx);
+        });
+    };
+    for event in ["grow", "shrink", "resize", "rewrap", "answer"] {
+        ui.cx.advance_clock(Duration::from_millis(80));
+        let before = card_edge(&mut ui);
+        match event {
+            "answer" => {
+                ui.act(|w, cx| w.click(picked.clone(), cx));
+                ui.wait_until("the receipt", |w, _, _| {
+                    !is_drawn(w, &first) && is_drawn(w, &picked)
+                });
+            }
+            "resize" => resize(&mut ui, 610.),
+            "rewrap" => resize(&mut ui, 390.),
+            _ => {
+                let title = if event == "grow" {
+                    "Which ticket should I book?\n\nPick one."
+                } else {
+                    "Which ticket should I book for the trip to the conference?"
+                };
+                ui.fake().stream(&session,StreamPart::Surface(event,"travel",&[json!({"version":"1.0","updateComponents":{"surfaceId":"travel","components":[
+                    {"id":"root","component":"Card","child":"body"},
+                    {"id":"body","component":"Column","children":["title","options"]},
+                    {"id":"title","component":"Text","text":title}]}})]));
+                ui.wait_for_session(event, |s| {
+                    s.entries()
+                        .iter()
+                        .any(|e| matches!(e,Entry::Surface(r) if r.call()==event))
+                });
+            }
+        }
+        assert_eq!(before, card_edge(&mut ui), "{event}");
+    }
+    let button = ui.bounds_of(picked.clone());
+    ui.cx.advance_clock(Duration::from_millis(80));
+    ui.frame();
+    let moving = ui.bounds_of(picked.clone());
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    ui.frame();
+    let settled = ui.bounds_of(picked.clone());
+    ui.settle();
+    assert_eq!(settled, ui.bounds_of(picked.clone()));
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
+    assert!(
+        button.left() > moving.left() && moving.left() > settled.left(),
+        "{button:?} {moving:?} {settled:?}"
+    );
+    assert_eq!(moving.size, settled.size);
+    // At rest the new wrapping and the outline are immediate.
+    resize(&mut ui, 610.);
+    let resized = card_edge(&mut ui);
+    ui.settle();
+    assert_eq!(resized, card_edge(&mut ui));
+    let sent = ui.fake().surface_actions(&session);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].action["action"]["name"], "cycle");
+    ui.fake().stream(&session, StreamPart::Done(""));
+    ui.wait_until("unlocked", |w, _, _| {
+        is_drawn(w, &first) && is_enabled(w, &picked)
     });
 }

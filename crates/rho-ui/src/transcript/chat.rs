@@ -847,7 +847,7 @@ impl Transcript {
                 let delivery = self
                     .arrivals
                     .get(tool.id())
-                    .filter(|_| !self.scroll.reading_above())
+                    .filter(|post| self.scroll.animates(post.at))
                     .copied();
                 let dots = delivery.filter(|post| post.typed).and_then(|post| {
                     let progress = post.at.sample(cx)?;

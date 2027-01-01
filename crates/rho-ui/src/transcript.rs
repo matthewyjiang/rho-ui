@@ -1067,6 +1067,15 @@ impl Transcript {
         self.links.read(cx).shown(ix, &sources)
     }
 
+    pub(crate) fn surface_motion(&self, cx: &App) -> Option<motion::Arrival> {
+        if self.feed != Feed::Live || !self.scroll.follows(cx) {
+            return None;
+        }
+        let at = motion::Arrival::now(cx)?;
+        self.scroll.shift_rows(at, scroll::Rows::Together, cx);
+        Some(at)
+    }
+
     /// Surface `surface` changed: what it shows, or which of its entries
     /// draws it. Its rows are measured again.
     pub(crate) fn surface_changed(&self, surface: &str, entries: &[Entry], cx: &mut App) {
@@ -1802,11 +1811,12 @@ impl Transcript {
         // turn's working, and does not fold with it. A surface that moved
         // under a later call, or was deleted, takes no room here.
         if let Some(shown) = self.surface_row(row, entries) {
-            let panel = surfaces.panel(shown).cloned();
-            return measure
-                .children(panel.map(|panel| div().pb_3().child(panel)))
-                .children(ending)
-                .into_any_element();
+            let panel = surfaces.panel(shown).map(|panel| {
+                self.carry_card(item, shown.surface(), entries);
+                panel.read(cx).limit_entrance(|at| self.scroll.animates(at));
+                div().pb_3().child(panel.clone())
+            });
+            return measure.children(panel).children(ending).into_any_element();
         }
         let hidden = self.is_hidden(row, entries);
         let has_ending = ending.is_some();
@@ -1926,9 +1936,11 @@ impl Transcript {
 
     fn departure(&self, entry: &Entry) -> Option<motion::Departure> {
         match entry {
-            Entry::User(user) if !self.scroll.reading_above() => {
-                self.entered.get(user.id()).copied()
-            }
+            Entry::User(user) => self
+                .entered
+                .get(user.id())
+                .filter(|sent| self.scroll.animates(sent.at))
+                .copied(),
             _ => None,
         }
     }
