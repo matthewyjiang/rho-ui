@@ -3,7 +3,8 @@
 //! with what every account may do there and the folders the bot may read
 //! for it. A click on a channel's name opens the session that answers
 //! there. The daemon pushes every change but a channel's lead, which is read
-//! again as its channel changes ([`Bots::follow_leads`]).
+//! again as its channel changes ([`Bots::follow_leads`]), and its model, which
+//! its session has ([`ChannelModel`]).
 
 mod add;
 mod channel;
@@ -14,7 +15,10 @@ mod token;
 
 pub(crate) use add::edit as edit_bot;
 
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -22,23 +26,24 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SettingField, SettingItem},
+    setting::{RenderOptions, SelectIndex, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord};
+use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord, SessionId};
 
 use super::{
     controls::more_button, navigation::add_button, outdated_item, unreachable_section, Destination,
-    Section, SettingsView, Tone,
+    Section, SettingsView, Tab, Tone,
 };
 use crate::{
+    app::ChannelSessions,
     bot::{BotKey, Bots, KnownBot, Listing},
     bot_face::{face, Portrait},
     design::{space, TOOL},
@@ -50,7 +55,7 @@ use crate::{
     sidebar::SidebarView,
     workspaces::Workspaces,
 };
-use channel::ChannelRow;
+use channel::{ChannelModel, ChannelRow};
 use pick::Choice;
 use token::Token;
 
@@ -69,12 +74,16 @@ pub(super) struct BotFields {
     projects: Entity<Projects>,
     machines: Entity<Machines>,
     open: OpenBot,
+    sessions: ChannelSessions,
     /// The channels unfolded, by machine and id.
     unfolded: HashSet<(BotKey, String)>,
+    /// The model of each of those that its machine has now.
+    models: HashMap<(BotKey, String), Entity<ChannelModel>>,
     _changes: Subscription,
 }
 
 impl BotFields {
+    #[expect(clippy::too_many_arguments, reason = "what the page reads, each once")]
     pub(super) fn new(
         bots: Entity<Bots>,
         sidebar: &Entity<SidebarView>,
@@ -82,12 +91,15 @@ impl BotFields {
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
         open: OpenBot,
+        sessions: ChannelSessions,
+        window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        let changes = cx.observe(&bots, |this, bots, cx| {
+        let changes = cx.observe_in(&bots, window, |this, bots, window, cx| {
             // One just added comes in unfolded: who may use it is next.
             this.bot.unfolded.extend(bots.read(cx).channels_adding());
             bots.update(cx, |bots, cx| bots.follow_leads(&this.bot.unfolded, cx));
+            this.follow_models(window, cx);
             cx.notify();
         });
         Self {
@@ -97,7 +109,9 @@ impl BotFields {
             workspaces: workspaces.clone(),
             machines: machines.clone(),
             open,
+            sessions,
             unfolded: HashSet::new(),
+            models: HashMap::new(),
             _changes: changes,
         }
     }
@@ -197,6 +211,35 @@ pub(crate) fn new_bot(
 }
 
 impl SettingsView {
+    /// Opens on the channels of `bot`, the first unfolded.
+    pub(super) fn start_on_channels(
+        &mut self,
+        bot: &BotKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.start_on(Tab::Bots, cx);
+        // As its page lists them, each in a section.
+        let hosts = bot_hosts(self.machine_list.read(cx), Some(&self.machine(cx)), cx);
+        let bots = self.bot.bots.read(cx);
+        let section = (hosts.iter().flat_map(|host| bots.keys(host)))
+            .filter(|key| self.shown_bot(key, cx).is_some())
+            .position(|key| key == bot);
+        let first = bots.channels(bot).next().map(|channel| channel.id.clone());
+        if section.is_some() {
+            self.panel.update(cx, |panel, cx| {
+                let index = SelectIndex {
+                    page_ix: Tab::Bots.index(),
+                    group_ix: section,
+                };
+                panel.set_selected_index(index, cx);
+            });
+        }
+        if let Some(channel) = first {
+            self.toggle_channel(bot, &channel, window, cx);
+        }
+    }
+
     /// Keep bots on other hosts in reach, with the selected host first.
     pub(super) fn bot_page(&self, cx: &Context<'_, Self>) -> Destination {
         let bots = self.bot.bots.read(cx);
@@ -358,7 +401,7 @@ impl SettingsView {
                 .label("Add channel…")
                 .disabled(waits)
                 .on_click(move |_, window, cx| add_channel(&bots, &machine, window, cx));
-            channel::ruled(cx).child(h_flex().child(add))
+            h_flex().child(add)
         })
     }
 
@@ -374,13 +417,47 @@ impl SettingsView {
     }
 
     /// Unfolds `channel`, or folds it.
-    fn toggle_channel(&mut self, machine: &BotKey, channel: &str, cx: &mut Context<'_, Self>) {
+    fn toggle_channel(
+        &mut self,
+        machine: &BotKey,
+        channel: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let key = (machine.clone(), channel.to_owned());
         if !self.bot.unfolded.remove(&key) {
             (self.bot.bots).update(cx, |bots, cx| bots.read_lead(machine, channel, cx));
             self.bot.unfolded.insert(key);
         }
+        self.follow_models(window, cx);
         cx.notify();
+    }
+
+    /// Has each unfolded channel show its model, read afresh once another
+    /// session answers there, or its machine connected again.
+    fn follow_models(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let bots = self.bot.bots.read(cx);
+        let now: Vec<_> = (self.bot.unfolded.iter())
+            .filter_map(|(key, id)| {
+                // Only a connected machine has a client for its bot.
+                bots.client(key)?;
+                let daemon = bots.daemon(&key.machine)?;
+                Some((key.clone(), bots.channel(key, id)?.clone(), daemon))
+            })
+            .collect();
+        let mut before = std::mem::take(&mut self.bot.models);
+        for (key, channel, daemon) in now {
+            let at = (key.clone(), channel.id.clone());
+            let session = channel.session.clone().map(SessionId::from);
+            let kept = before.remove(&at).filter(|model| {
+                model.update(cx, |model, _| model.goes_on(&daemon, session.as_ref()))
+            });
+            let model = kept.unwrap_or_else(|| {
+                let sessions = self.bot.sessions.clone();
+                cx.new(|cx| ChannelModel::new(sessions, key, &channel, daemon, window, cx))
+            });
+            self.bot.models.insert(at, model);
+        }
     }
 }
 

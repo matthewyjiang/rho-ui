@@ -88,7 +88,7 @@ impl SessionView {
     /// answers its questions, stops its work, changes its settings, and
     /// reads its servers. It holds a subagent's only once its attach
     /// answered.
-    pub(super) fn holds(&self) -> bool {
+    pub(crate) fn holds(&self) -> bool {
         self.writer == Writer::User
     }
 
