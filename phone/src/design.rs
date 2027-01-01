@@ -127,7 +127,6 @@ pub(crate) fn button_shape(button: nsh_base::ButtonElement) -> nsh_base::ButtonE
         .min_h(px(48.))
         .py(px(13.))
         .justify_center()
-        .items_center()
         .rounded(px(14.))
         .active(|s| s.opacity(0.65))
 }
@@ -136,6 +135,7 @@ pub(crate) fn button_shape(button: nsh_base::ButtonElement) -> nsh_base::ButtonE
 pub(crate) fn outline_button(label: String) -> nsh_base::ButtonElement {
     button_shape(nsh_base::button())
         .accessibility_label(label.clone())
+        .items_center()
         // The line around it takes the rest.
         .py(px(12.))
         .border_1()
@@ -159,6 +159,7 @@ pub(crate) fn wide_button(
 ) -> nsh_base::ButtonElement {
     let mut action = button_shape(nsh_base::button())
         .accessibility_label(label.clone())
+        .items_center()
         .bg(fill);
     let mut title = text(label)
         .text_size(BODY)

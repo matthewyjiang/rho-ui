@@ -1227,12 +1227,12 @@ fn code_fill() -> AdaptiveColor {
     }
 }
 
-/// How Markdown's parts look, after rho-ui's `message_style`.
 /// [`markdown_parts`] on a fill, which code stands out from.
 pub(crate) fn filled_parts() -> TextViewParts {
     markdown_parts().part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background))
 }
 
+/// How Markdown's parts look, after rho-ui's `message_style`.
 fn markdown_parts() -> TextViewParts {
     TextViewParts::new()
         .part(TextViewPart::Strong, |s| {
