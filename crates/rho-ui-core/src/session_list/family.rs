@@ -16,7 +16,7 @@ use super::{
 /// Sort keys for a session, alone or representing its family.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Rank {
-    pub(super) updated: i64,
+    pub(super) updated: Option<i64>,
     pub(super) attention: Attention,
 }
 
@@ -311,7 +311,7 @@ impl Families {
         let members = || self.members(top).iter().map(|&ix| &rows[ix]);
         let updated = members()
             .map(|row| row.updated)
-            .fold(starter.updated, i64::max);
+            .fold(starter.updated, Ord::max);
         let busy = !starter.activity.is_idle() || members().any(|row| !row.activity.is_idle());
         let rest = shelf::shelf(starter.mark, updated, now);
         let mut pressing = members()

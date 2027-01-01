@@ -125,8 +125,8 @@ pub struct ListRow {
     /// rho or the person marked it Done, and nothing ran since: as a
     /// workstream, its line is muted.
     pub finished: bool,
-    /// When it last changed, in Unix seconds.
-    pub updated: i64,
+    /// When it last changed, in Unix seconds; `None` when unknown.
+    pub updated: Option<i64>,
     /// The moves its row offers, as rho-ui's sidebar offers them: a pin or
     /// an unpin, the snoozes, then Settle or Restore. No snooze, Settle or
     /// Restore while it, or its family, is busy or pinned, and nothing for

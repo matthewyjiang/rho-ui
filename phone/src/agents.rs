@@ -117,6 +117,7 @@ pub fn badge(
         .pr_4()
         .flex_row()
         .items_center()
+        .justify_end()
         .gap(PART)
         .on_press(move || {
             dismiss_keyboard();
@@ -145,19 +146,25 @@ pub fn badge(
     } else {
         let status = rows::visible_mark(row.status.as_ref()).map(|mark| mark.word.clone());
         let updated = row.updated;
+        let says = status.is_some() || updated.is_some();
         badge = badge
             .accessibility_label(move || {
                 let state = status
                     .clone()
-                    .unwrap_or_else(|| rows::age(updated, now.get()));
-                Some(SharedString::from(format!("{label}, {state}")))
+                    .or_else(|| Some(rows::age(updated?, now.get())));
+                Some(SharedString::from(match state {
+                    Some(state) => format!("{label}, {state}"),
+                    None => label.clone(),
+                }))
             })
-            .child(rows::state(
-                row.status.as_ref(),
-                row.updated,
-                now,
-                rows::StatusPlace::Agents,
-            ));
+            .children(says.then(|| {
+                rows::state(
+                    row.status.as_ref(),
+                    row.updated,
+                    now,
+                    rows::StatusPlace::Agents,
+                )
+            }));
     }
     badge
 }
