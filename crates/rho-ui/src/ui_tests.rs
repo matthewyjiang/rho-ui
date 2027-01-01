@@ -7178,6 +7178,7 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     });
     ui.act(|window, _| assert!(!is_visible(window, "background"), "it left the list"));
     open_from_menu(&mut ui, "Background work");
+    ui.wait_for_panel();
     ui.wait_until("both processes in the ended work", |window, _, _| {
         is_visible(window, "panel-ended-0") && is_visible(window, "panel-ended-1")
     });
@@ -7853,7 +7854,8 @@ fn open_pr_surface_with(
 /// Opens the Pull request surface on the branch's PR 12, and waits for its
 /// checks.
 fn show_branch_pr(ui: &mut Harness) {
-    ui.toggle_panel_key();
+    ui.cx.update(PanelLayout::show);
+    ui.wait_for_panel();
     ui.click("open-surface-pull-request");
     ui.wait_until("the branch row", |window, _, _| {
         is_visible(window, "pr-github.com/acme/widgets#12")
@@ -9984,6 +9986,7 @@ fn a_subagents_session_opens_nested_under_its_parent() {
         },
     );
     open_from_menu(&mut ui, "Background work");
+    ui.wait_for_panel();
     ui.wait_until("the ended run", |window, _, _| {
         is_visible(window, "panel-ended-0")
     });
@@ -10095,6 +10098,7 @@ fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
         "the run ended as the app saw it"
     );
     open_from_menu(&mut ui, "Background work");
+    ui.wait_for_panel();
     ui.wait_until("the ended run", |window, _, _| {
         is_visible(window, "panel-ended-0")
     });
