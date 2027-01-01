@@ -13,6 +13,10 @@ A project can carry its own hooks, plugins and agents. Rho loads them only on a 
 - **A session keeps the trust it opened with.** Turning the switch on or off applies once Rho opens the session again, such as after Rho restarts there. Until then the session goes on as it was.
 - **`RHO_TRUST_PROJECT_HOOKS` wins over the switch** in the environment a session is opened from: `1` trusts, and any other value doesn't.
 
+## Extensions
+
+Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extensions/` that adjust shell commands or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; extensions stay off until you review their permissions, and pause if their file changes.
+
 ## Plugins and agents
 
 These need a variable in the environment Rho UI gives that machine's sessions:

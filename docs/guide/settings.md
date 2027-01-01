@@ -27,10 +27,6 @@ Without **Ask me before the bot posts**, posts you ask for in the [Rho chat](./b
 
 A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Leads under **Folders** only share their notes and get no work. Choosing a lead shares no files.
 
-## Extensions
-
-Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extensions/` that adjust shell commands or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; extensions stay off until you review their permissions, and pause if their file changes.
-
 ## Experimental
 
 **Settings → General → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
@@ -46,6 +42,7 @@ Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extens
 - <a id="the-daemon" href="./daemon">The daemon</a>
 - <a id="updating-rho" href="./update-rho">Updating Rho</a>
 - <a id="mcp-hooks" href="./mcp-servers">MCP servers</a> and <a href="./hooks">hooks</a>
+- [Extensions](./project-trust#extensions)
 - <a id="plugins" href="./plugins">Plugins</a>
 - <a href="./skills">Skills</a>
 - <a href="./prompts">Global instructions, prompt templates and per-model prompts</a>
