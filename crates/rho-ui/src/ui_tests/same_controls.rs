@@ -10,7 +10,7 @@ use std::{
 };
 
 use futures::FutureExt as _;
-use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, Pixels, Point, Window};
 use rho_ui_core::fake_daemon::FakeDaemon;
 use serde::Deserialize;
