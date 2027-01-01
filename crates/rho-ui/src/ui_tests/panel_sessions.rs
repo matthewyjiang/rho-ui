@@ -201,14 +201,19 @@ fn a_session_just_started_takes_no_typing() {
         let mut ui = Harness::open("panel-session-late", target, None, Projects::default());
         ui.open_old_session();
         show(&mut ui, view, Ok(json!({})));
-        for (button, id, types) in [(1, "first", false), (2, "second", true)] {
+        let request = |ui: &mut Harness, button, id| {
             ui.wait_until("the list", |_, _, app| !app.reads_sessions());
             daemon.hold(Answers::SessionLists);
             daemon.start_session("s1", id, "Just started", Started::Idle);
-            press(&mut ui, button);
-            ui.wait_until("the list asked for", |_, _, _| {
-                daemon.waiting(Answers::SessionLists) != 0
+            press(ui, button);
+            // A background refresh can ask for the list before the panel calls openSession.
+            let key = SessionKey::local(id);
+            ui.wait_until("the panel's request", |_, _, app| {
+                app.pending_link() == Some(&key)
             });
+        };
+        for (button, id, types) in [(1, "first", false), (2, "second", true)] {
+            request(&mut ui, button, id);
             if types {
                 ui.type_in("One more ");
                 ui.act(|window, cx| window.press("t", cx));
@@ -228,13 +233,7 @@ fn a_session_just_started_takes_no_typing() {
         ui.toggle_panel_key();
         scale_window(&mut ui, 100, narrow_window::PHONE);
         ui.toggle_panel_key();
-        ui.wait_until("the list", |_, _, app| !app.reads_sessions());
-        daemon.hold(Answers::SessionLists);
-        daemon.start_session("s1", "third", "Just started", Started::Idle);
-        press(&mut ui, 0);
-        ui.wait_until("the list asked for", |_, _, _| {
-            daemon.waiting(Answers::SessionLists) != 0
-        });
+        request(&mut ui, 0, "third");
         ui.act(|window, cx| {
             let empty = ClickOptions::default().with_offset(gpui_kit::point(px(30.), px(300.)));
             window.click_with_options("panel-view", empty, cx);
