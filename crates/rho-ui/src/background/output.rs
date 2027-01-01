@@ -149,7 +149,7 @@ fn render_lines(
         }
     })
     // Kit spaces messages 32px apart; output lines sit together.
-    .with_list_style(StyleRefinement::default().py_0())
+    .with_list_style(StyleRefinement::default().p_0())
     .with_row_style(StyleRefinement::default().pb_0())
     .flex_1()
     .min_h_0()
