@@ -275,17 +275,13 @@ fn panel(
         }
         if !s.levels.is_empty() {
             rows = rows.child(heading("Reasoning"));
-            for levels in s.levels.chunks(2) {
-                let mut pair = view().flex_row().gap(GROUP);
-                for &level in levels {
-                    pair = pair.child(view().flex_1().child(choice(
-                        level.label().into(),
-                        Some(level) == s.reasoning,
-                        true,
-                        move || change(Setting::Reasoning(level)),
-                    )));
-                }
-                rows = rows.child(pair);
+            for level in s.levels {
+                rows = rows.child(choice(
+                    level.label().into(),
+                    Some(level) == s.reasoning,
+                    true,
+                    move || change(Setting::Reasoning(level)),
+                ));
             }
         }
         rows

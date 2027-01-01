@@ -329,7 +329,13 @@ pub(super) fn rule(label: String) -> AnyElement {
         .gap(SIBLING)
         .py(SIBLING)
         .child(divider())
-        .child(text(label).text_size(SMALL).text_color(quiet))
+        .child(
+            text(label)
+                .flex_shrink_1()
+                .text_center()
+                .text_size(SMALL)
+                .text_color(quiet),
+        )
         .child(divider())
         .into_element()
 }
@@ -346,11 +352,7 @@ pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
                 Some(from) => format!("{} → {name}", from.name),
                 None => format!("Handed off to {name}"),
             };
-            let seam = rule(format!(
-                "{change} · {} → {} tokens",
-                tokens_text(before),
-                tokens_text(after)
-            ));
+            let seam = rule(change);
             let direct = computed(move || {
                 open.messaging.get() == rho_mobile_core::Messaging::Direct
                     && open
@@ -373,7 +375,11 @@ pub(super) fn handoff(open: Open, row: HandoffRow) -> AnyElement {
                 .child(seam)
                 .child(disclosure(
                     text("Summary").text_size(SMALL).text_color(quiet),
-                    summary,
+                    format!(
+                        "{} → {} tokens\n\n{summary}",
+                        tokens_text(before),
+                        tokens_text(after)
+                    ),
                     "handoff-summary",
                 ))
                 .into_element()
@@ -682,7 +688,7 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<Events>())).unwrap();
         app.wait_for("text:Queued")?;
         app.press("id:chat")?;
-        app.wait_for("text:Handed off to Large · 800 → 100 tokens")?;
+        app.wait_for("text:Handed off to Large")?;
         assert!(!app.screen().matches("id:handoff-summary")?);
         app.press("id:details")?;
         app.wait_for("text:Review changes")?;
