@@ -17,6 +17,12 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, Styled as _, Window,
 };
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit Select insets the label by border_1 at every scale"
+)]
+const BORDER: Pixels = px(1.);
+
 #[derive(Clone, PartialEq, IntoElement)]
 pub(super) struct Choice {
     pub(super) pick: Pick,
@@ -126,11 +132,6 @@ pub(super) fn field(
             state.update(cx, |state, cx| state.set_selected_value(value, window, cx));
         }
         // Kit's text_sm, input insets + border, one gap and its xsmall check.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Kit Select insets the label by border_1 at every scale"
-        )]
-        const BORDER: Pixels = px(1.);
         let inset = (options.size().input_px() + BORDER) * 2.
             + space::PART.to_pixels(rem)
             + rems(0.75).to_pixels(rem);
