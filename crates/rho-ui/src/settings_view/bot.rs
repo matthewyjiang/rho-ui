@@ -32,8 +32,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord, SessionId};
 
@@ -539,7 +539,7 @@ fn away_row(
             .child(line.children(tag.clone().map(|tag| on_machine(tag, cx))))
             .children(why);
         head(
-            face(Portrait::new(bot.face, bot.look.as_ref()), rems(1.5)),
+            face(Portrait::new(bot.face, bot.look.as_ref()), FACE),
             body,
             div(),
         )
@@ -592,6 +592,9 @@ fn on_machine(tag: MachineTag, cx: &App) -> Div {
     tag.element("bot-on".into(), Some(pick::MACHINE_WIDTH), cx.theme())
 }
 
+/// The size of the face before a bot's name.
+const FACE: Rems = rems(1.5);
+
 /// The bot's own row: its name, how its connection stands unless that is
 /// well, and what can be done to it.
 struct BotRow {
@@ -642,86 +645,105 @@ impl BotRow {
         let name = SharedString::from(self.bot.name.clone());
         let narrow = options.layout().is_vertical();
         let on = self.tag.clone().map(|tag| on_machine(tag, cx));
-        let (under, beside) = if narrow { (on, None) } else { (None, on) };
-        let line = h_flex()
-            .h_6()
-            .gap(space::SIBLING)
-            .child(
-                Button::new(self.machine.element("bot-open"))
-                    .text()
-                    .min_w_0()
-                    .accessibility_label(format!("Message {name}"))
-                    .child(div().truncate().font_semibold().child(name.clone()))
-                    .on_click({
-                        let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            open(&machine, None, window, cx);
-                        }
-                    }),
-            )
-            .children(status.map(|status| {
-                div()
-                    .id(self.machine.element("bot-status"))
-                    .test_support()
-                    .aria_label(status)
-                    .flex_shrink_0()
-                    .text_color(color)
-                    .child(status)
-            }))
-            .children(beside);
-        let body = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(space::PART)
-            .child(line)
-            .children(under)
-            .children(why.cloned().map(|why| {
+        let status = status.map(|status| {
+            div()
+                .id(self.machine.element("bot-status"))
+                .test_support()
+                .aria_label(status)
+                .flex_shrink_0()
+                .text_color(color)
+                .child(status)
+        });
+        let notes = [
+            why.cloned().map(|why| {
                 div()
                     .id(self.machine.element("bot-why"))
                     .test_support()
                     .aria_label(why.clone())
                     .text_color(theme.muted_foreground)
                     .child(why)
-            }))
-            .children(
-                self.bot
-                    .discord
-                    .as_ref()
-                    .and_then(|on| on.picture_waits.clone())
-                    .map(|why| {
-                        div()
-                            .id(self.machine.element("bot-picture-waits"))
-                            .test_support()
-                            .aria_label(why.clone())
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(why)
-                    }),
-            )
-            .children(
-                (self.removal_waits.as_deref())
-                    .map(|why| NotDeleted::new(&self.machine, None, why).render(cx)),
-            )
-            // Kit would stretch it over the row.
-            .children(
-                self.button()
-                    .filter(|_| narrow)
-                    .map(|button| h_flex().child(button)),
-            );
-        let mark = face(Portrait::from(&self.bot), rems(1.5));
-        let end = h_flex()
-            .gap(space::SIBLING)
-            .children(self.button().filter(|_| !narrow))
-            .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
-                end.child(self.edit())
-            })
-            .child(self.menu());
-        head(mark, body, end)
-            .id(self.machine.element("bot-row"))
+                    .into_any_element()
+            }),
+            (self.bot.discord.as_ref())
+                .and_then(|on| on.picture_waits.clone())
+                .map(|why| {
+                    div()
+                        .id(self.machine.element("bot-picture-waits"))
+                        .test_support()
+                        .aria_label(why.clone())
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(why)
+                        .into_any_element()
+                }),
+            (self.removal_waits.as_deref()).map(|why| {
+                NotDeleted::new(&self.machine, None, why)
+                    .render(cx)
+                    .into_any_element()
+            }),
+        ];
+        let notes = notes.into_iter().flatten();
+        let mark = face(Portrait::from(&self.bot), FACE);
+        let end = |button: Option<Button>| {
+            h_flex()
+                .flex_shrink_0()
+                .gap(space::SIBLING)
+                .children(button)
+                .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
+                    end.child(self.edit())
+                })
+                .child(self.menu())
+        };
+        let line = h_flex().min_h_6().child(self.title(options));
+        let body = v_flex().gap(space::PART);
+        let row = if narrow {
+            // All but the name goes under it, across the row.
+            let under = body
+                .pl(rems(FACE.0 + space::PART.0))
+                .text_sm()
+                .children(status)
+                .children(on)
+                .children(notes)
+                // Kit would stretch it over the row.
+                .children(self.button().map(|button| h_flex().child(button)));
+            let name = line.flex_1().min_w_0();
+            (v_flex().w_full().gap(space::PART))
+                .child(head(mark, name, end(None)))
+                .child(under)
+        } else {
+            let line = line.gap(space::SIBLING).children(status).children(on);
+            let body = body.flex_1().min_w_0().child(line).children(notes);
+            head(mark, body, end(self.button()))
+        };
+        row.id(self.machine.element("bot-row"))
             .test_support()
             .aria_label(name)
             .into_any_element()
+    }
+
+    /// Its name, which opens its Rho chat, and wraps where the row is narrow.
+    fn title(&self, options: &RenderOptions) -> Button {
+        let narrow = options.layout().is_vertical();
+        let name = SharedString::from(self.bot.name.clone());
+        let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
+        Button::new(self.machine.element("bot-open"))
+            .text()
+            // Kit keeps a button as wide as its label.
+            .flex_shrink(1.)
+            .min_w_0()
+            .accessibility_label(format!("Message {name}"))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_semibold()
+                    .when(narrow, Styled::whitespace_normal)
+                    .when(!narrow, Styled::truncate)
+                    .child(name),
+            )
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                open(&machine, None, window, cx);
+            })
     }
 
     /// What the bot needs before it can answer.

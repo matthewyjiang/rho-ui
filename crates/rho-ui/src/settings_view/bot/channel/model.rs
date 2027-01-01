@@ -27,6 +27,23 @@ const MODEL_SHARE: f32 = 0.6;
 
 const LABEL: &str = "Model";
 
+/// The session that answers in the channel.
+enum Answering {
+    Nobody,
+    /// Opened by a pick, and the bot has yet to list it.
+    Opened(SessionId),
+    Listed(SessionId),
+}
+
+impl Answering {
+    fn id(&self) -> Option<&SessionId> {
+        match self {
+            Self::Nobody => None,
+            Self::Opened(id) | Self::Listed(id) => Some(id),
+        }
+    }
+}
+
 pub(in super::super) struct ChannelModel {
     sessions: ChannelSessions,
     daemon: Daemon,
@@ -34,10 +51,7 @@ pub(in super::super) struct ChannelModel {
     /// The channel's id, and its name as `#agents`.
     channel: String,
     name: SharedString,
-    /// The session that answers there, if there is one yet.
-    session: Option<SessionId>,
-    /// A pick opened that session, which the bot has yet to list.
-    unlisted: bool,
+    session: Answering,
     /// What was read of it, for as long as no view has it open.
     picker: Option<(Entity<SessionSettings>, [Subscription; 2])>,
     kept: Option<(Followed, [Subscription; 3])>,
@@ -70,8 +84,8 @@ impl ChannelModel {
             key,
             channel: channel.id.clone(),
             name: format!("#{}", channel.name).into(),
-            session: channel.session.clone().map(Into::into),
-            unlisted: false,
+            session: (channel.session.clone())
+                .map_or(Answering::Nobody, |id| Answering::Listed(id.into())),
             picker: None,
             kept: None,
             picked: None,
@@ -89,19 +103,20 @@ impl ChannelModel {
         if !self.daemon.is_same_connection(daemon) {
             return false;
         }
-        if self.session.as_ref() == session {
-            self.unlisted = false;
-            return true;
-        }
-        match session {
+        match (&self.session, session) {
+            (Answering::Nobody | Answering::Opened(_), None) => true,
             // The one a pick is opening.
-            Some(_) => self.session.is_none() && self.picked.is_some(),
-            None => self.unlisted,
+            (Answering::Nobody, Some(_)) => self.picked.is_some(),
+            (Answering::Opened(id) | Answering::Listed(id), Some(now)) if id == now => {
+                self.session = Answering::Listed(now.clone());
+                true
+            }
+            (Answering::Opened(_) | Answering::Listed(_), _) => false,
         }
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(session) = &self.session else {
+        let Some(session) = self.session.id() else {
             self.show_read(None, window, cx);
             return;
         };
@@ -173,8 +188,9 @@ impl ChannelModel {
             let _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok(kept) => {
                     let id = kept.view.read(cx).key().id;
-                    this.unlisted = this.session.as_ref() != Some(&id);
-                    this.session = Some(id);
+                    if this.session.id() != Some(&id) {
+                        this.session = Answering::Opened(id);
+                    }
                     this.follow(kept, window, cx);
                 }
                 Err(why) => this.refused(&why, cx),
@@ -252,7 +268,7 @@ impl Render for ChannelModel {
         };
         let settings = self.settings(cx);
         let model = settings.map(|settings| settings.read(cx).model_name());
-        let (shown, known) = match (model, &self.session) {
+        let (shown, known) = match (model, self.session.id()) {
             (Some(Some(model)), _) => (model, true),
             (Some(None), None) => ("Default".into(), true),
             (Some(None), Some(_)) if self.problem.is_some() => ("Choose a model".into(), true),
