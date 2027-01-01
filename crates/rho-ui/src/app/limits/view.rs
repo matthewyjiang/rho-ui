@@ -189,6 +189,7 @@ impl RhoApp {
             );
         }
         let controls = h_flex()
+            .mb_3()
             .w_full()
             .justify_between()
             .min_w_0()
