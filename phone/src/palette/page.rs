@@ -7,7 +7,7 @@ use crate::{
     design::{GROUP, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, quiet, shows_on},
 };
 use nsh_base::button;
-use nsh_core::{platform::Appearance, prelude::*};
+use nsh_core::{geometry::Axis, platform::Appearance, prelude::*};
 
 const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::System, "System"),
@@ -70,26 +70,42 @@ pub(crate) fn page() -> impl IntoElement {
             .child(
                 sides(view())
                     .pt(SIBLING)
-                    .child(segmented(
-                        &APPEARANCES,
-                        move || pair.get().mode,
-                        || segments_fit(&APPEARANCES.map(|(_, label)| label), page_width()),
-                        move |mode| {
-                            apply(
-                                pair,
-                                Choice {
-                                    mode,
-                                    ..pair.get_untracked()
-                                },
-                            );
-                            tab.set(None)
-                        },
-                    ))
+                    .child(appearance(pair, tab))
                     .child(dynamic(move || sample(pair.get().paint(shown()), shown())))
                     .child(halves(pair, tab)),
             )
             .child(dynamic(move || list(pair, shown()))),
     )
+}
+
+/// Which appearance the app follows. Left and Right move through the words
+/// beside each other, Up and Down through those under each other.
+fn appearance(pair: Signal<Choice>, tab: Signal<Option<bool>>) -> impl IntoElement {
+    let fits = computed(|| segments_fit(&APPEARANCES.map(|(_, label)| label), page_width()));
+    // The arrows are fixed when it is made.
+    dynamic(move || {
+        let axis = if fits.get() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        segmented(
+            &APPEARANCES,
+            move || pair.get().mode,
+            move || fits.get(),
+            move |mode| {
+                apply(
+                    pair,
+                    Choice {
+                        mode,
+                        ..pair.get_untracked()
+                    },
+                );
+                tab.set(None)
+            },
+        )
+        .orientation(axis)
+    })
 }
 
 /// The theme of each appearance. The list shows the picked one's.
