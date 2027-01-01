@@ -29,7 +29,7 @@ pub(super) fn install(open: Open) {
         if current.is_some_and(|page| page.0.get() != Some(open))
             || terminal.is_some_and(|page| page.0.get())
             || open.surfaces.page.with(Option::is_some)
-            || open.detached.get()
+            || open.detached()
         {
             active.set(None);
         }

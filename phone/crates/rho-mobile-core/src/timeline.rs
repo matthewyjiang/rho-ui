@@ -287,7 +287,9 @@ pub enum TurnState {
     },
     /// The session's agent lost its conversation: it can only be read.
     NotRestored {
-        /// Why, as the daemon says.
+        /// What happened, in the desktop's words.
+        title: String,
+        /// Why, as the daemon says; may be empty.
         message: String,
     },
 }

@@ -6,6 +6,7 @@ mod bot_chat;
 mod bot_editor;
 mod bubble;
 mod cards;
+mod closed;
 mod composer;
 mod controls;
 mod design;
@@ -174,6 +175,20 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             client.off_screen();
         }
     };
+    provide_context(Reconnects(stored(Box::new(move |open: session::Open| {
+        open.following.set(session::Following::Trying);
+        let key = open.target.get_untracked();
+        let earlier = follows.with(|tasks| tasks.remove(&key));
+        let task = owner.run(|| {
+            spawn(async move {
+                if let Some(earlier) = earlier {
+                    earlier.await;
+                }
+                open.reconnect().await;
+            })
+        });
+        follows.with(|tasks| tasks.insert(key, task));
+    }))));
     #[derive(PartialEq)]
     struct Visit {
         from: Option<session::Open>,
@@ -546,6 +561,10 @@ fn home(
 #[derive(Clone, Copy)]
 struct ActiveConversation(Memo<Option<session::Open>>);
 
+/// Follows a session again, in turn with opening and leaving it.
+#[derive(Clone, Copy)]
+struct Reconnects(Stored<Box<dyn Fn(session::Open)>>);
+
 #[derive(Clone, Copy)]
 struct TerminalPage(Signal<bool>);
 
@@ -622,13 +641,20 @@ fn page_notices(open: session::Open) -> View {
             },
         ))
         .child(when(
-            move || !open.error.get().is_empty(),
+            move || {
+                let apart = matches!(
+                    open.following.get(),
+                    session::Following::Dropped | session::Following::Trying
+                );
+                !apart && !open.error.get().is_empty()
+            },
             move || {
                 text(move || open.error.get())
                     .text_color(|| theme().destructive)
                     .px_4()
             },
         ))
+        .child(closed::notice(open))
 }
 
 fn header_row() -> View {

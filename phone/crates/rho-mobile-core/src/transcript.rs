@@ -494,6 +494,10 @@ impl Transcript {
                 }
             }
             (RunState::NotRestored(message), _) => TurnState::NotRestored {
+                title: format!(
+                    "{} couldn't restore this conversation",
+                    (session.engine().runtime()).map_or("Its runtime", rho_ui_core::Runtime::name)
+                ),
                 message: message.clone(),
             },
         }
