@@ -38,6 +38,8 @@ fn share_sizes(ui: &mut Harness, step: &str) {
     shots(ui, step);
     scale_window(ui, 100, (390., 844.));
     shots(ui, &format!("{step}-phone"));
+    scale_window(ui, 150, (1200., 800.));
+    shots(ui, &format!("{step}-large"));
     scale_window(ui, 100, (1200., 800.));
 }
 
