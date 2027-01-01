@@ -158,7 +158,12 @@ fn the_panel_comes_along_to_the_session_it_opens() {
         press(&mut ui, 2);
         ui.wait_for_daemon("the ask", |fake| fake.waiting(Answers::BotCalls) == 1);
         ui.fake().release(Answers::BotCalls);
-        tabs(&mut ui, "chat", &[Surface::Custom], true);
+        tabs(
+            &mut ui,
+            "chat",
+            &[Surface::Memory, Surface::Agents, Surface::Custom],
+            true,
+        );
     });
 }
 
