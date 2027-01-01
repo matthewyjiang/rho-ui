@@ -1416,7 +1416,7 @@ impl Composer {
         self
     }
 
-    /// Send, or Stop while a turn runs, which ends the footer.
+    /// Send, or Stop while a turn or a handoff runs, which ends the footer.
     fn render_action(&self, cx: &App) -> Button {
         if !self.mode.stops() {
             return self.render_send(cx);

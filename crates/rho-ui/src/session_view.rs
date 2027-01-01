@@ -121,10 +121,10 @@ use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
     BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
-    Delay, During, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
-    ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime, Session,
-    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
-    TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
+    Delay, During, Entry, HandoffId, HandoffState, InputId, JobActivity, Kind, Location,
+    ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime,
+    Session, SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch,
+    TurnChange, TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
 };
 
 use self::back::Back;
@@ -304,11 +304,17 @@ pub(crate) struct Follow {
     pub(crate) observe: bool,
 }
 
-/// A turn the user asked to stop.
+/// A turn, or a model change's handoff, the user asked to stop.
 enum StoppingTurn {
     /// The one a sent prompt starts, before the daemon said its ID.
     Unnamed,
     Named(TurnId),
+    /// It runs in no turn. `refuses` while this view's own model change
+    /// waits on it, whose refusal then says only that it was stopped.
+    Handoff {
+        id: HandoffId,
+        refuses: bool,
+    },
 }
 
 /// When a message was sent, for one its turn may turn away.
@@ -1867,12 +1873,23 @@ impl SessionView {
         self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(_)))
     }
 
-    /// Whether the user stopped the running turn, which has yet to end.
+    /// The handoff of a model change that writes its summary now, between
+    /// turns, and that a stop here reaches.
+    fn handing_off(&self) -> Option<HandoffId> {
+        if self.is_busy() || !self.holds() || self.awaiting_join() {
+            return None;
+        }
+        self.session.running_handoff()
+    }
+
+    /// Whether the user stopped the running turn or handoff, which has yet
+    /// to end.
     fn is_stopping(&self) -> bool {
         match &self.stopping_turn {
             None => false,
             Some(StoppingTurn::Unnamed) => self.session.running_turn().is_none(),
             Some(StoppingTurn::Named(turn)) => self.session.running_turn() == Some(turn),
+            Some(StoppingTurn::Handoff { id, .. }) => self.handing_off().as_ref() == Some(id),
         }
     }
 
@@ -1914,7 +1931,7 @@ impl SessionView {
                 ComposerMode::Uploading
             }
             Loading::Ready if self.is_stopping() => ComposerMode::Stopping,
-            Loading::Ready if self.is_busy() => ComposerMode::Stop,
+            Loading::Ready if self.is_busy() || self.handing_off().is_some() => ComposerMode::Stop,
             Loading::Ready => ComposerMode::Send,
         }
     }
@@ -3381,6 +3398,10 @@ impl SessionView {
         {
             return;
         }
+        if let Some(handoff) = self.handing_off() {
+            self.stop_handoff(handoff, cx);
+            return;
+        }
         if !self.is_busy() || !self.holds() {
             return;
         }
@@ -3419,6 +3440,37 @@ impl SessionView {
             }
         })
         .detach();
+    }
+
+    /// Stops a model change's handoff: the session stays on its model.
+    fn stop_handoff(&mut self, id: HandoffId, cx: &mut Context<'_, Self>) {
+        if self.is_stopping() {
+            return;
+        }
+        let refuses = self.settings.read(cx).changing();
+        self.stopping_turn = Some(StoppingTurn::Handoff { id, refuses });
+        cx.notify();
+        let daemon = self.daemon.clone();
+        let session = self.session.id().clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = daemon.cancel(&session, None).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.stopping_turn = None;
+                    this.error = Some(format!("Couldn't stop the handoff: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the user's own stop is why the daemon refused `switch`. Only
+    /// the first answer after the stop is that one's.
+    fn stopped_switch(&mut self, switch: Option<&RefusedSwitch>) -> bool {
+        let Some(StoppingTurn::Handoff { refuses, .. }) = &mut self.stopping_turn else {
+            return false;
+        };
+        std::mem::take(refuses) && matches!(switch, Some(RefusedSwitch::Handoff(_)))
     }
 
     /// Shows the first open request in the card, keeping what the user
@@ -4071,6 +4123,7 @@ impl SessionView {
                 return;
             }
             SettingsEvent::Changed(options) => {
+                self.stopped_switch(None);
                 self.error = None;
                 if let Some(options) = options {
                     self.session.set_options(options.clone());
@@ -4078,9 +4131,11 @@ impl SessionView {
             }
             SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();
-                self.error = Some(message.clone());
-                self.refused_switch = switch.clone().map(|refused| (message.clone(), refused));
-                self.drop_explained_error();
+                if !self.stopped_switch(switch.as_ref()) {
+                    self.error = Some(message.clone());
+                    self.refused_switch = switch.clone().map(|refused| (message.clone(), refused));
+                    self.drop_explained_error();
+                }
             }
             // An open session's picker offers another runtime's models as
             // a model change; a prompt that waited for a cleared switch goes

@@ -10,7 +10,7 @@ When you switch models in Rho, the new model starts from a summary, not the full
 
 - **Rho UI asks first**, even mid-turn. Cancel leaves the session unchanged. With nothing to summarize, Rho switches without asking.
 - **The transcript stays visible.** The new model sees earlier tool output and reasoning only if the summary includes them.
-- **The session stays on its model until the summary is written.** A summary can take half a minute. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
+- **The session stays on its model until the summary is written.** A summary can take half a minute. Stop cancels the switch meanwhile. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
 - **Sessions on another runtime** keep their own conversation when their model changes: no summary is written.
 - **A turn can hand off by itself.** When the session's model can't read reasoning another provider's model wrote, as in a session from an older Rho, Rho hands off to it before the turn's first request. If that fails, the prompt isn't sent.
 
