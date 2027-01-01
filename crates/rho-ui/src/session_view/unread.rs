@@ -21,6 +21,8 @@ pub(super) struct UnreadMessages {
     early: Vec<Early>,
     /// What waits in rho's queue: its list names the start of each.
     queued: HashMap<TurnId, Queued>,
+    #[cfg(test)]
+    watched_read: Option<(TurnId, Rc<std::cell::Cell<bool>>)>,
     /// How the ones drawn as waiting are taken back.
     backs: Vec<Back>,
     /// The newest message of the conversation then, by its ID.
@@ -258,15 +260,6 @@ impl SessionView {
         }
     }
 
-    /// Lets a UI test wait until the last reply holding this prompt has run.
-    #[cfg(test)]
-    pub(crate) fn sent_prompt(&self) -> Option<std::rc::Weak<Prompt>> {
-        match &self.outgoing {
-            Some(Outgoing::Sent(prompt, _)) => Some(Rc::downgrade(prompt)),
-            _ => None,
-        }
-    }
-
     /// Whether `prompt` went as the outgoing message, unanswered yet.
     pub(super) fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
         matches!(&self.outgoing, Some(Outgoing::Sent(sent, _)) if Rc::ptr_eq(sent, prompt))
@@ -397,6 +390,14 @@ impl SessionView {
         self.unread.queued = queued;
     }
 
+    /// Signals when the UI has handled the full queue read for `turn`.
+    #[cfg(test)]
+    pub(crate) fn watch_queue_read(&mut self, turn: TurnId) -> Rc<std::cell::Cell<bool>> {
+        let done = Rc::default();
+        self.unread.watched_read = Some((turn, Rc::clone(&done)));
+        done
+    }
+
     /// Reads the message that waits as `turn`, which may be `sent`, one on
     /// its way.
     fn read_whole(
@@ -424,6 +425,10 @@ impl SessionView {
                     queued.whole = true;
                     queued.attached = 0;
                     cx.notify();
+                }
+                #[cfg(test)]
+                if let Some((_, done)) = this.unread.watched_read.take_if(|(id, _)| *id == turn) {
+                    done.set(true);
                 }
             });
         })
