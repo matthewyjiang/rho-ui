@@ -124,7 +124,23 @@ fn a_row_moves_with_the_mouse() {
     assert_eq!(order(&mut ui, &ROWS), ROWS);
     ui.act(|window, cx| window.pointer_up(landing.center(), MouseButton::Left, cx));
 
-    let at = drag(&mut ui, PLAIN, -height * 2.);
+    // A quick flick can deliver just one move between the press and release.
+    ui.act(|window, cx| window.hover(PLAIN, cx));
+    ui.settle();
+    assert!(shows(&mut ui, "session-card"));
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
+    let before = ui.bounds_of(FAR).top();
+    let from = ui.bounds_of(PLAIN).center();
+    let at = from - point(Pixels::ZERO, height * 2.);
+    ui.act(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    ui.act(|window, cx| window.pointer_move(at, Some(MouseButton::Left), cx));
+    assert!(shows(&mut ui, "lifted") && !shows(&mut ui, "session-card"));
+    assert_eq!(ui.bounds_of("landing"), landing);
+    assert_eq!(
+        ui.bounds_of(FAR).top(),
+        before,
+        "the neighbour starts where it was"
+    );
     release(&mut ui, at);
     let moved = [TOP, PLAIN, FAR, LOW];
     assert_eq!(order(&mut ui, &ROWS), moved);

@@ -561,6 +561,10 @@ pub(crate) struct SidebarView {
     pressed: Option<press::Pressed>,
     /// The row the user moves.
     moving: Option<moving::Moving>,
+    /// Neighbours sliding aside.
+    slides: HashMap<SessionKey, moving::Slide>,
+    /// A dropped row stays over its neighbours while they make room.
+    settling: Option<(SessionKey, moving::Slide)>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -731,6 +735,8 @@ impl SidebarView {
             renames: Vec::new(),
             pressed: None,
             moving: None,
+            slides: HashMap::new(),
+            settling: None,
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
@@ -2535,7 +2541,7 @@ impl SidebarView {
         )
         .absolute()
         .size_full();
-        let lifted = self.render_lifted(window, cx);
+        let lifted = self.render_lifted(&sizes, window, cx);
         Self::movable(div(), cx)
             .id("session-list")
             .test_support()

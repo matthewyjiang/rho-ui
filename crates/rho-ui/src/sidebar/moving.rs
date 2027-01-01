@@ -69,6 +69,32 @@ pub(super) struct Moving {
     _escape: Subscription,
 }
 
+/// The layout and the drop target change at once. Only the displaced
+/// rows move, from where they were drawn when the target changed.
+pub(super) struct Slide {
+    from: Pixels,
+    start: Instant,
+}
+
+impl Slide {
+    pub(super) fn offset(&self, cx: &App) -> Pixels {
+        self.from * self.remaining(cx)
+    }
+
+    fn remaining(&self, cx: &App) -> f32 {
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.start);
+        let motion = cx.theme().motion_tokens();
+        if cx.reduce_motion() || elapsed >= motion.duration_fast {
+            return 0.;
+        }
+        let t = elapsed.as_secs_f32() / motion.duration_fast.as_secs_f32();
+        1. - motion.easing_move.sample(t)
+    }
+}
+
 /// What holds the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hold {
@@ -90,11 +116,25 @@ impl Render for DraggedRow {
 impl SidebarView {
     /// Has a mouse drag `element`, which draws `row`, if the user can move
     /// it.
-    pub(super) fn liftable<E: StatefulInteractiveElement>(&self, element: E, row: &Row) -> E {
+    pub(super) fn liftable<E: StatefulInteractiveElement>(
+        &self,
+        element: E,
+        row: &Row,
+        cx: &Context<'_, Self>,
+    ) -> E {
         if !self.list.can_lift(row) || self.renames.iter().any(|open| open.id == row.id) {
             return element;
         }
-        element.on_drag(DraggedRow, |row, _, _, cx| cx.new(|_| *row))
+        let view = cx.weak_entity();
+        element.on_drag(DraggedRow, move |row, _, window, cx| {
+            // GPUI consumes the move that starts a drag. A flick may have no second move.
+            let at = window.mouse_position();
+            let view = view.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = view.update(cx, |this, cx| this.drag_to(at, window, cx));
+            });
+            cx.new(|_| *row)
+        })
     }
 
     /// Has `list` follow a row a mouse drags from it.
@@ -232,6 +272,15 @@ impl SidebarView {
                 let _ = view.update(cx, Self::put_back);
             }
         });
+        let top = self
+            .slides
+            .remove(id)
+            .map_or(top, |slide| top + slide.offset(cx));
+        let top = self
+            .settling
+            .take()
+            .filter(|(key, _)| key == id)
+            .map_or(top, |(_, slide)| top + slide.offset(cx));
         self.moving = Some(Moving {
             pointer: at,
             taken: at,
@@ -267,6 +316,10 @@ impl SidebarView {
     /// The lifted row's item, but for one that would leave its section.
     fn lifted_ix(&self) -> Option<usize> {
         let (id, _) = self.list.lifted()?;
+        self.row_index(id)
+    }
+
+    fn row_index(&self, id: &SessionKey) -> Option<usize> {
         (self.list.items().iter()).position(|item| match *item {
             Item::Session(ix) | Item::Lead(ix) => self.list.row_at(ix).id == *id,
             _ => false,
@@ -312,11 +365,41 @@ impl SidebarView {
             Spot::Own(_) => end + quarter,
             Spot::Automatic => end - quarter,
         };
-        self.list.carry(if top > line {
+        let moved = self.list.carry(if top > line {
             Spot::Automatic
         } else {
             Spot::Own(above)
         });
+        if !moved || cx.reduce_motion() {
+            return;
+        }
+        if let Some((old, new)) = lifted.zip(self.lifted_ix()) {
+            self.slide_aside(old, new, window, cx);
+        }
+    }
+
+    /// Every neighbour crossed moves the height of the lifted row. If the
+    /// pointer doubles back, start where that neighbour is still sliding.
+    fn slide_aside(&mut self, old: usize, new: usize, window: &Window, cx: &App) {
+        let height = self.lifted_height(window, cx);
+        let (crossed, by) = if old < new {
+            (old..new, height)
+        } else {
+            (new + 1..old + 1, -height)
+        };
+        let start = cx.background_executor().now();
+        for &item in &self.list.items()[crossed] {
+            let (Item::Session(ix) | Item::Lead(ix)) = item else {
+                continue;
+            };
+            let row = self.list.row_at(ix);
+            let from = by
+                + self
+                    .slides
+                    .get(&row.id)
+                    .map_or(Pixels::ZERO, |slide| slide.offset(cx));
+            self.slides.insert(row.id.clone(), Slide { from, start });
+        }
     }
 
     fn lifted_height(&self, window: &Window, cx: &App) -> Pixels {
@@ -331,6 +414,18 @@ impl SidebarView {
     /// As the list is drawn: scrolls it under a row held at its top or
     /// bottom, and puts the row back if the drag ended unheard of.
     pub(super) fn keep_moving(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        self.slides
+            .retain(|_, slide| slide.offset(cx) != Pixels::ZERO);
+        if self
+            .settling
+            .as_ref()
+            .is_some_and(|(_, slide)| slide.remaining(cx) <= 0.)
+        {
+            self.settling = None;
+        }
+        if !self.slides.is_empty() || self.settling.is_some() {
+            window.request_animation_frame();
+        }
         let Some(moving) = &mut self.moving else {
             return;
         };
@@ -373,10 +468,23 @@ impl SidebarView {
 
     /// Puts the lifted row down where the list shows it.
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.moving = None;
+        let Some(moving) = self.moving.take() else {
+            return;
+        };
         let Some(id) = self.list.lifted().map(|(id, _)| id.clone()) else {
             return;
         };
+        if let Some(ix) = self.lifted_ix().filter(|_| !cx.reduce_motion()) {
+            let above: Pixels = self.heights(window, cx)[..ix].iter().copied().sum();
+            let from = self.lifted_top(&moving, window, cx) - self.scroll.offset().y - above;
+            self.settling = Some((
+                id.clone(),
+                Slide {
+                    from,
+                    start: cx.background_executor().now(),
+                },
+            ));
+        }
         if let Some(landing) = self.list.let_go(now()) {
             self.land(&id, landing, window, cx);
         }
@@ -386,6 +494,8 @@ impl SidebarView {
     /// The sidebar's layout changed: no row is under the pointer once the
     /// rows are gone, nor held by it, as nothing hears it let go.
     pub(super) fn leave_rows(&mut self, cx: &mut Context<'_, Self>) {
+        self.settling = None;
+        self.slides.clear();
         self.hover = None;
         self.draft_hover = None;
         if self.moving.is_some() {
@@ -396,6 +506,7 @@ impl SidebarView {
 
     fn put_back(&mut self, cx: &mut Context<'_, Self>) {
         self.moving = None;
+        self.slides.clear();
         self.list.put_back();
         self.rebuild(cx);
     }
@@ -478,6 +589,13 @@ impl SidebarView {
     /// The place `row` would land, if it is the lifted one, which hangs from
     /// the pointer instead.
     pub(super) fn landing(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        if self.settling.as_ref().is_some_and(|(id, _)| *id == row.id) {
+            return Some(
+                div()
+                    .h(self.inbox_layout(row, cx).height())
+                    .into_any_element(),
+            );
+        }
         let (id, _) = self.list.lifted()?;
         if *id != row.id {
             return None;
@@ -499,25 +617,39 @@ impl SidebarView {
         Some(slot.child(place).into_any_element())
     }
 
+    fn lifted_top(&self, moving: &Moving, window: &Window, cx: &App) -> Pixels {
+        let height = self.lifted_height(window, cx);
+        let last = (self.bounds.size.height - height).max(Pixels::ZERO);
+        (moving.pointer.y - self.bounds.top() - moving.grip).clamp(Pixels::ZERO, last)
+    }
+
     /// The lifted row, over the list where the pointer has it, with what the
     /// list can't show of where it goes.
     pub(super) fn render_lifted(
         &self,
+        sizes: &[gpui_kit::Size<Pixels>],
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let moving = self.moving.as_ref()?;
-        let (id, _) = self.list.lifted()?;
+        let (id, top) = if let Some((id, slide)) = &self.settling {
+            let index = self.row_index(id)?;
+            let above: Pixels = sizes[..index].iter().map(|size| size.height).sum();
+            (id, above + self.scroll.offset().y + slide.offset(cx))
+        } else {
+            let (id, _) = self.list.lifted()?;
+            (id, self.lifted_top(self.moving.as_ref()?, window, cx))
+        };
         let row = self.list.row(id)?;
         let theme = cx.theme();
         let elsewhere = self.list.lands_elsewhere().map(|section| match section {
             Elsewhere::Working => "Moves to Working".into(),
             Elsewhere::Settled => "Moves to Settled".into(),
         });
-        let note = moving.blocked.clone().or(elsewhere);
-        let height = self.lifted_height(window, cx);
-        let last = (self.bounds.size.height - height).max(Pixels::ZERO);
-        let top = moving.pointer.y - self.bounds.top() - moving.grip;
+        let note = self
+            .moving
+            .as_ref()
+            .and_then(|moving| moving.blocked.clone())
+            .or(elsewhere);
         let card = div()
             .absolute()
             .top(rems(GUTTER_REMS))
@@ -530,12 +662,16 @@ impl SidebarView {
             .bg(theme.popover)
             .shadow_md();
         let lifted = v_flex()
-            .id("lifted")
+            .id(if self.moving.is_some() {
+                "lifted"
+            } else {
+                "settling"
+            })
             .test_support()
             .absolute()
             .left_0()
             .w_full()
-            .top(top.clamp(Pixels::ZERO, last))
+            .top(top)
             .child(card)
             .child(self.render_row(row, Clock::now(), window, cx))
             .when_some(note, |lifted, note| {
@@ -551,6 +687,13 @@ impl SidebarView {
                         .child(note),
                 )
             });
-        Some(lifted.into_any_element())
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(lifted)
+                .into_any_element(),
+        )
     }
 }

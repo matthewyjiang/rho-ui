@@ -11,6 +11,7 @@ use gpui_kit::component::{
     description_list::DescriptionList, h_flex, hover_card::HoverCard, menu::PopupMenu, v_flex,
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, EntityId, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
@@ -149,6 +150,10 @@ impl SidebarView {
         inner: impl IntoElement + 'static,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let shift = match &row {
+            RowId::Session(id) => self.slides.get(id).map(|slide| slide.offset(cx)),
+            _ => None,
+        };
         let pointed = row.clone();
         // As tall as the row, which the element a card hangs on doesn't fill.
         let line = div()
@@ -157,6 +162,7 @@ impl SidebarView {
             .child(inner);
         let hovering = div()
             .id(SharedString::from(format!("{element_id}-hover")))
+            .when_some(shift, |line, dy| line.relative().top(dy))
             .size_full()
             .on_hover(cx.listener(
                 move |this, hovered: &bool, _, cx| match (&pointed, *hovered) {
@@ -185,7 +191,7 @@ impl SidebarView {
         inner: impl IntoElement + 'static,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        if self.layout.squeeze().is_page() {
+        if self.moving.is_some() || self.settling.is_some() || self.layout.squeeze().is_page() {
             return inner.into_any_element();
         }
         let shown = match &self.key_card {
