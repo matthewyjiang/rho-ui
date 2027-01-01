@@ -87,7 +87,7 @@ pub(crate) fn notice(open: Open) -> impl IntoElement {
             body.pt(SIBLING)
                 .pl(|| safe_area().left + px(16.))
                 .pr(|| safe_area().right + px(16.))
-                .pb(|| GROUP + (safe_area().bottom - keyboard_height()).max(px(0.))),
+                .pb(GROUP),
         )
     })
 }

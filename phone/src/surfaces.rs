@@ -318,13 +318,7 @@ impl Cards {
                     .pt(GROUP)
                     .pl(|| safe_area().left + GROUP)
                     .pr(|| safe_area().right + GROUP)
-                    .pb(move || {
-                        if open.writable() {
-                            px(0.)
-                        } else {
-                            safe_area().bottom + GROUP
-                        }
-                    })
+                    .pb(move || if open.writable() { px(0.) } else { GROUP })
                     .child(entry(title, action, move || {
                         if let Some(pair) = &page {
                             self.enter(pair.clone());
