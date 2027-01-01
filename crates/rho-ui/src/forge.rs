@@ -134,7 +134,7 @@ impl Forges {
             .map(|error| match &error.key {
                 // Its value may be a secret, and is no forge's.
                 Some(key) if !key.as_str().starts_with("forges") => {
-                    format!("`{key}` is wrong. Search Settings for `{key}` to see why.")
+                    format!("Rho can't use `{key}`. Search Settings for it to see why.")
                 }
                 _ => without_source(&error.message),
             })
