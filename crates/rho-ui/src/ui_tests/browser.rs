@@ -392,14 +392,68 @@ fn the_browsers_states_without_a_tab_say_why() {
         );
         park_pointer(&mut ui);
         ui.shot(shot);
+        if matches!(shot, "crashed" | "unloaded") {
+            for width in [1200., 390.] {
+                scale_window(&mut ui, 100, (width, 844.));
+                let mut open = false;
+                ui.act(|window, _| open = is_visible(window, id));
+                if !open {
+                    ui.toggle_panel_key();
+                    ui.settle();
+                }
+                shots(&mut ui, &format!("{id}-{width}"));
+            }
+            scale_window(&mut ui, 100, (1200., 844.));
+        }
     }
 
-    // The next call starts it again: the new tab streams.
+    restart_stopped(&mut ui, &key);
+
+    // The agent's next tab streams.
     ui.fake().set_browser(&key.id, running(&["tab-4"], "tab-4"));
     wait_for_watch(&mut ui, "tab-4");
     ui.wait_until("the new tab's frame", |window, _, _| {
         is_visible(window, "browser-frame")
     });
+}
+
+fn restart_stopped(ui: &mut Harness, key: &SessionKey) {
+    // Restarting must not leave an agent waiting for a person to hand back.
+    for (state, driver, id) in [
+        (
+            BrowserState::Crashed,
+            BrowserDriver::Agent,
+            "browser-crashed",
+        ),
+        (
+            BrowserState::Unloaded,
+            BrowserDriver::User,
+            "browser-unloaded",
+        ),
+    ] {
+        let mut browser = stopped(state);
+        browser.driver = driver;
+        ui.fake().set_browser(&key.id, browser);
+        ui.wait_until(id, |window, _, _| is_visible(window, id));
+        ui.click("browser-restart");
+        if driver == BrowserDriver::Agent {
+            ui.wait_for_daemon("the agent has control again", |fake| {
+                actions(fake).ends_with(&[
+                    BrowserCall::Control(BrowserControlDriver::User, None),
+                    BrowserCall::Control(BrowserControlDriver::Agent, None),
+                ])
+            });
+        }
+        ui.wait_for_session("restarted without changing driver", |session| {
+            session.browser().is_some_and(|browser| {
+                browser.state == BrowserState::Running && browser.driver == driver
+            })
+        });
+        ui.wait_until("ready for a tab", |window, _, _| {
+            is_visible(window, "browser-no-tabs")
+                && is_visible(window, "browser-hand-back") == (driver == BrowserDriver::User)
+        });
+    }
 }
 
 /// The page's box, which the person's tabs are sized to, keeps its place
