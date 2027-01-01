@@ -1,4 +1,6 @@
 //! The agents a machine offers, from the same discovery and sign-in state as setup.
+mod defaults;
+
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
@@ -40,7 +42,7 @@ const LINK: &str = "Looking for Claude Code or Antigravity? Open Runtimes";
 
 pub(super) struct Runtimes {
     onboarding: Entity<Onboarding>,
-    pub(super) detail: Option<Runtime>,
+    pub(super) detail: Option<defaults::Detail>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -99,13 +101,7 @@ impl SettingsView {
             .onboarding
             .read(cx)
             .runtime_agents(&machine, cx);
-        let mut agents = agents.unwrap_or_default();
-        agents.sort_by_key(|agent| match agent.runtime {
-            Runtime::Rho | Runtime::ClaudeCode => 0,
-            Runtime::Antigravity => 1,
-            Runtime::Devin => 2,
-            Runtime::Kiro => 3,
-        });
+        let agents = agents.unwrap_or_default();
         if Tab::selected(&self.panel, cx) == Tab::Runtimes {
             let auths = &self.providers.auths;
             let unchecked = agents
@@ -123,9 +119,17 @@ impl SettingsView {
                 auths.update(cx, |state, cx| state.check_listed(&machine, unchecked, cx));
             }
         }
-        if let Some(selected) = self.runtimes.detail {
-            if let Some(agent) = agents.iter().find(|agent| agent.runtime == selected) {
-                return self.runtime_detail(&machine, agent, cx);
+        if let Some(selected) = self.runtimes.detail.as_ref() {
+            if let Some(agent) = agents
+                .iter()
+                .find(|agent| agent.runtime == selected.runtime)
+            {
+                let page = self.runtime_detail(&machine, agent, cx);
+                let daemon = self.rho_settings(cx).daemon(&machine);
+                if let (Some(detail), Some(daemon)) = (&mut self.runtimes.detail, daemon) {
+                    return page.groups(detail.defaults(agent, daemon, cx));
+                }
+                return page;
             }
             self.runtimes.detail = None;
         }
@@ -152,13 +156,20 @@ impl SettingsView {
 
     fn agent_row(&self, agent: &Agent, machine: &MachineId, cx: &Context<'_, Self>) -> SettingItem {
         let runtime = agent.runtime;
-        let company = match runtime {
-            Runtime::ClaudeCode => "By Anthropic",
-            Runtime::Antigravity => "By Google",
-            Runtime::Devin => "By Cognition",
-            Runtime::Kiro => "By AWS",
-            Runtime::Rho => unreachable!("built in"),
-        };
+        let company = agent.company.as_ref().map_or_else(
+            || {
+                match runtime {
+                    Runtime::ClaudeCode => "By Anthropic",
+                    Runtime::Antigravity => "By Google",
+                    Runtime::Devin => "By Cognition",
+                    Runtime::Kiro => "By AWS",
+                    Runtime::Rho => unreachable!("built in"),
+                }
+                .to_owned()
+            },
+            |company| format!("By {company}"),
+        );
+        let name: SharedString = agent.name.clone().into();
         let signs_in = self.providers.auths.read(cx).signs_in(machine, runtime);
         let (status, mark, action) = match &agent.presence {
             Presence::Missing { .. } => ("Not installed", Mark::Off, Some("Install…")),
@@ -166,21 +177,35 @@ impl SettingsView {
                 return super::nothing(runtime.name()).description(why.clone())
             }
             Presence::Found if agent.sign_in == KnownSignIn::Said(RuntimeSignInState::SignedIn) => {
-                ("Signed in", Mark::Good, None)
+                (
+                    "Signed in",
+                    Mark::Good,
+                    agent.defaults.then_some("Configure…"),
+                )
             }
             Presence::Found => match agent.needs_sign_in() {
                 Some(why) => (why, Mark::Off, signs_in.then_some("Sign in…")),
-                None => ("Installed", Mark::Off, signs_in.then_some("Configure…")),
+                None => (
+                    "Installed",
+                    Mark::Off,
+                    (signs_in || agent.defaults).then_some("Configure…"),
+                ),
             },
         };
         let view = cx.weak_entity();
+        let mut keywords = vec![name.clone(), company.clone().into(), status.into()];
+        keywords.extend(action.map(SharedString::from));
+        if agent.defaults {
+            keywords.extend(["New sessions".into(), "Model".into()]);
+        }
         SettingItem::render(move |options, window, cx| {
             let view = view.clone();
             let id = runtime_id(runtime);
-            let label = v_flex()
-                .min_w_0()
-                .child(runtime.name())
-                .child(div().text_color(cx.theme().muted_foreground).child(company));
+            let label = v_flex().min_w_0().child(name.clone()).child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(company.clone()),
+            );
             let state = status_mark(
                 format!("runtime-status-{id}").into(),
                 status,
@@ -196,7 +221,7 @@ impl SettingsView {
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.choose(Tab::Runtimes, window, cx);
-                            this.runtimes.detail = Some(runtime);
+                            this.runtimes.detail = Some(defaults::Detail::new(runtime));
                         });
                     })
             });
@@ -227,7 +252,7 @@ impl SettingsView {
                     .children(button),
             }
         })
-        .keywords([runtime.name(), company, status].into_iter().chain(action))
+        .keywords(keywords)
     }
 
     fn runtime_detail(&self, machine: &MachineId, agent: &Agent, cx: &App) -> Destination {
@@ -275,6 +300,9 @@ impl SettingsView {
                         "Signed in",
                     ),
                 )
+            }
+            Presence::Found if agent.defaults && !auths.read(cx).signs_in(&machine, runtime) => {
+                return Destination::new()
             }
             Presence::Found if !auths.read(cx).signs_in(&machine, runtime) => {
                 super::nothing("Installed")

@@ -4,11 +4,10 @@ title: Rho versions
 
 Rho UI requires Rho 3+. [Update Rho](./update-rho).
 
-[Older versions (3.1–3.19)](./versions-older).
+[Older versions (3.1–3.20)](./versions-older).
 
 | Rho | New in Rho UI |
 | --- | --- |
-| 3.20 | Offering [Devin in Bypass](./switching-models#devin-in-bypass) in a new session. |
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |
 | 3.23 | [CLIProxyAPI setup](./providers#cliproxyapi) and local quota monitoring. |
 | 3.24 | [Usage history](./limits#usage-history) across machines. |
@@ -32,6 +31,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.42 | A subagent's approvals in the session that started it. [Steering](./steering) Antigravity. |
 | 3.43 | Switching an open [lead](./leads#on-claude-code) to Claude Code, and [sessions on Claude Code back to Rho](./switching-models#switching-to-claude-code-or-antigravity). |
 | 3.44 | Names and live output for [background work](./background-work). Whether an [MCP key](./mcp-keys) is stored. [Limits](./limits) in a paired browser. [Forms](./replies) kept after reconnecting. |
+| 3.45 | [Per-runtime model and option defaults](./runtimes#starting-with-an-agent) for new sessions. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 

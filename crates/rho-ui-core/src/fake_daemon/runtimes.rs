@@ -487,7 +487,8 @@ fn runtime_list(
     RuntimeListResponse::new(
         runtimes
             .into_iter()
-            .map(|info| {
+            .map(|mut info| {
+                info.defaults = info.runtime != AgentRuntime::Rho;
                 let modes = takes(info.runtime);
                 info.with_permission_modes(Some(modes))
             })

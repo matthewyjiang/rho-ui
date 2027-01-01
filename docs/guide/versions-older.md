@@ -2,7 +2,7 @@
 title: Older Rho versions
 ---
 
-What Rho 3.1 to 3.19 added in Rho UI. For later releases, see [Rho versions](./versions).
+What Rho 3.1 to 3.20 added in Rho UI. For later releases, see [Rho versions](./versions).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
@@ -23,3 +23,4 @@ What Rho 3.1 to 3.19 added in Rho UI. For later releases, see [Rho versions](./v
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
 | 3.18 | [Devin](./devin). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with them, vouched devices, and revoking or removing on all of them. Revoking [tokens](./machines#over-its-websocket-bridge) on removal. Devin's [platform](./devin), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it. |
+| 3.20 | [Devin in Bypass](./switching-models#devin-in-bypass) for new sessions. |

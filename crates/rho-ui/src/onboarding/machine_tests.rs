@@ -115,6 +115,9 @@ fn fresh(place: Place) -> Facts {
 fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
     Agent {
         runtime,
+        name: runtime.name().into(),
+        company: None,
+        defaults: false,
         preview: runtime == Runtime::Devin,
         modes: Some(modes.to_vec()),
         presence: Presence::Found,
