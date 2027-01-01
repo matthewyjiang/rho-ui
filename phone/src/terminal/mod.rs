@@ -758,32 +758,58 @@ mod tests {
         app.wait_for_gone("id:terminal-bar", std::time::Duration::from_secs(5))
     }
 
-    /// A dropped link must take the keys away without losing focus or ending the shell.
+    /// A lost machine must take the keys away without losing focus or ending
+    /// the shell, whether the app keeps trying it or has to be told to.
     #[test]
     fn kept_shell_recovers_with_the_keyboard_open() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
-        let mut app = open(&desk)?;
-        app.press("id:terminal-grid")?;
-        app.wait_for("id:terminal-keys")?;
-        let fake = desk.shells();
-        use nsh_core::platform::Lifecycle;
-        fake.turn_away(1);
-        fake.crash();
-        app.wait_for("text:Unreachable")?;
-        assert!(!app.screen().matches("id:terminal-keys")?);
-        app.press_char("x")?;
-        app.compose("id:terminal-input", "discard")?;
-        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
-        app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
-        app.wait_for("id:terminal-keys")?;
-        assert!(!app.screen().matches("text:Unreachable")?);
-        app.press_key("Enter")?;
-        app.press_char("y")?;
-        crate::tests::wait_for_machine(&mut app, "input after reconnect", || {
-            fake.shell_input("shell-1") == b"y"
-        });
-        fake.exit_shell("shell-1");
-        app.wait_for("id:new-shell")
+        for refused in [false, true] {
+            let desk = FakeMachine::start_kept();
+            let mut app = open(&desk)?;
+            app.press("id:terminal-grid")?;
+            app.wait_for("id:terminal-keys")?;
+            let fake = desk.shells();
+            use nsh_core::platform::Lifecycle;
+            let (dir, lost) = (
+                tempfile::tempdir().unwrap(),
+                format!(
+                    "text:{}",
+                    if refused {
+                        "Update rho"
+                    } else {
+                        "Connection lost"
+                    }
+                ),
+            );
+            let updated = dir.path().join("rho");
+            if refused {
+                let cost = rho_mobile_core::RestartCost {
+                    in_progress: 0,
+                    clients: 0,
+                };
+                fake.speak_older_protocol(cost, &updated);
+            } else {
+                fake.turn_away(usize::MAX);
+            }
+            fake.crash();
+            app.wait_for(&lost)?;
+            assert!(!app.screen().matches("id:terminal-keys")?);
+            app.press_char("x")?;
+            app.compose("id:terminal-input", "discard")?;
+            fake.turn_away(0);
+            std::fs::write(&updated, "").unwrap();
+            app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+            app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
+            app.wait_for("id:terminal-keys")?;
+            assert!(!app.screen().matches(&lost)?);
+            app.press_key("Enter")?;
+            app.press_char("y")?;
+            crate::tests::wait_for_machine(&mut app, "input after reconnect", || {
+                fake.shell_input("shell-1") == b"y"
+            });
+            fake.exit_shell("shell-1");
+            app.wait_for("id:new-shell")?;
+        }
+        Ok(())
     }
 
     /// Without the key, a phone on its side has no way back to the header.
@@ -800,10 +826,11 @@ mod tests {
         app.wait_for_gone("id:terminal-back", std::time::Duration::from_secs(5))?;
         // A dropped link takes the other keys away, not this one.
         use nsh_core::platform::Lifecycle;
-        desk.shells().turn_away(1);
+        desk.shells().turn_away(usize::MAX);
         desk.shells().crash();
-        app.wait_for("text:Unreachable")?;
+        app.wait_for("text:Connection lost")?;
         assert!(app.screen().matches("label:Hide keyboard")?);
+        desk.shells().turn_away(0);
         app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
         app.set_environment("foreground", |e| e.lifecycle = Lifecycle::Active)?;
         app.wait_for("id:terminal-keys")?;

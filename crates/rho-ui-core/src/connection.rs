@@ -19,9 +19,13 @@
 
 use std::time::Duration;
 
+use rho_protocol::ClientError;
+
 use crate::{
     bridge::BridgeRefusal,
-    daemon::{DaemonError, DaemonTarget, RestartCost, VersionFix, VersionMismatch, UNREADABLE},
+    daemon::{
+        DaemonError, DaemonTarget, Reach, RestartCost, VersionFix, VersionMismatch, UNREADABLE,
+    },
     server,
 };
 
@@ -92,6 +96,20 @@ pub enum Redial {
     /// too, rather than carry on over what the bridge or the user no longer
     /// accepts, and say why.
     Cut,
+}
+
+impl Reach {
+    /// What `error` means, from a Rho `where_` that didn't answer the
+    /// handshake. A bridge, or a proxy in front of it, takes connections
+    /// while its Rho is away and then closes them: that is the network's
+    /// failure, and another try may get through.
+    pub(crate) fn unanswered(self, where_: &str, error: ClientError) -> DaemonError {
+        let why = format!("couldn't reach Rho {where_}: {error}");
+        match (self, DaemonError::from(error)) {
+            (Self::Bridge, DaemonError::Closed) => DaemonError::Offline(why),
+            _ => DaemonError::Unreachable(why),
+        }
+    }
 }
 
 impl DaemonError {
