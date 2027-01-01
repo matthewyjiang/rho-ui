@@ -301,6 +301,11 @@ pub(crate) fn small_text(cx: &App) -> Pixels {
     cx.theme().font_size * 0.875
 }
 
+/// Kit 1.1's `BubbleContent` uses relative(1.625) for its line height.
+pub(crate) fn bubble_line(cx: &App) -> Pixels {
+    small_text(cx) * 1.625
+}
+
 /// How long a copy button shows a check after it copies, as Kit's own
 /// `Clipboard` does.
 pub(crate) const COPIED_FOR: Duration = Duration::from_secs(2);

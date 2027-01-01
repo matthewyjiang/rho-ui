@@ -291,17 +291,23 @@ impl Scroll {
                 return row;
             };
             let top = shift.rows.get(&item).map(Bounds::top);
-            let appended = shift.incoming
-                && shift
-                    .rows
-                    .last_key_value()
-                    .is_some_and(|(&last, _)| item > last);
-            if top.is_none() && !appended {
+            if top.is_none() && (!shift.incoming || shift.rows.is_empty()) {
                 return row;
             }
-            match shift.at.sample(cx) {
-                Some(progress) => progress.row(row, top, Rc::clone(&carry)),
-                None => row,
+            let Some(progress) = shift.at.sample(cx) else {
+                return row;
+            };
+            let moving = progress.row(row, top, Rc::clone(&carry));
+            // An incoming row can be inserted above messages still waiting.
+            // Reveal it in its own space, never over the queue below.
+            if top.is_none() && shift.rows.range(item..).next().is_some() {
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(moving)
+                    .into_any_element()
+            } else {
+                moving
             }
         })
     }

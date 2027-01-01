@@ -886,8 +886,8 @@ impl ComposerState {
         // Kit's multiline input keeps its padding without a frame. Align
         // the first line's center (Input and BubbleContent differ in height).
         let size = gpui_kit::component::Size::Medium;
-        let line = cx.theme().font_size * 1.25;
-        let bubble = crate::transcript::small_text(cx) * 1.625;
+        let line = LINE.to_pixels(cx.theme().font_size);
+        let bubble = crate::transcript::bubble_line(cx);
         let inset = gpui_kit::point(size.input_px(), size.input_py() + (line - bubble) * 0.5);
         Some(crate::motion::Departure {
             at: crate::motion::Arrival::now(cx)?,
