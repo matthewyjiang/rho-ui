@@ -2106,19 +2106,7 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
             assert!(ui.bounds_of("question-reason-text").top() < text.top());
             assert_eq!(ui.bounds_of("question-lang-go"), last);
 
-            // Where even the choices need to scroll, one gesture moves both.
-            scale_window(&mut ui, 100, (320., 568.));
-            let reason = ui.bounds_of("question-reason-text");
-            let first = ui.bounds_of("question-lang-rust");
-            let body = ui.bounds_of("input-card-body");
-            ui.shot("reason-small");
-            low_page::scroll_at(&mut ui, "input-card-body", -body.size.height);
-            let moved = reason.top() - ui.bounds_of("question-reason-text").top();
-            assert!(moved > px(0.));
-            assert_eq!(
-                moved,
-                first.top() - ui.bounds_of("question-lang-rust").top()
-            );
+            check_small_question(&mut ui);
         } else {
             let text = ui.bounds_of("question-reason-text");
             assert!(text.bottom() <= ui.bounds_of("question-reason").bottom());
@@ -2128,6 +2116,31 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
             session.state() == &RunState::Idle && session.inputs().is_empty()
         });
     }
+}
+
+fn check_small_question(ui: &mut Harness) {
+    // Where even the choices need to scroll, one gesture moves both.
+    scale_window(ui, 100, (320., 568.));
+    let reason = ui.bounds_of("question-reason-text");
+    let first = ui.bounds_of("question-lang-rust");
+    let body = ui.bounds_of("input-card-body");
+    ui.shot("reason-small");
+    low_page::scroll_at(ui, "input-card-body", -body.size.height);
+    let moved = reason.top() - ui.bounds_of("question-reason-text").top();
+    assert!(moved > px(0.));
+    assert_eq!(moved, first.top() - ui.bounds_of("question-lang-rust").top());
+
+    // A field being edited stays visible when the reason rejoins the page.
+    scale_window(ui, 100, (1200., 844.));
+    ui.act(|window, cx| {
+        window.activate_window();
+        window.click("question-lang-other", cx);
+        window.input("Zig", cx);
+    });
+    scale_window(ui, 100, (320., 568.));
+    let field = ui.bounds_of("question-lang-other");
+    let body = ui.bounds_of("input-card-body");
+    assert!(field.top() >= body.top() && field.bottom() <= body.bottom(), "{field:?} outside {body:?}");
 }
 
 /// The transcript scrolls where the question was. Reopening it returns
