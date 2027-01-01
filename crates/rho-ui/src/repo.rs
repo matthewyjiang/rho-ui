@@ -149,9 +149,13 @@ pub(crate) fn folder_name(path: &Path) -> String {
 
 /// The last two path segments of a remote URL, without `.git`:
 /// `git@github.com:owner/name.git` and `https://host/owner/name` both give
-/// `owner/name`.
+/// `owner/name`. An HTTP server serving one repository at its root
+/// names it by the host alone, without a port or credentials.
 pub(crate) fn url_name(url: &str) -> Option<String> {
     let path = match url.split_once("://") {
+        Some(("http" | "https", rest)) if !rest.trim_end_matches('/').contains('/') => {
+            return url::Url::parse(url).ok()?.host_str().map(str::to_owned);
+        }
         Some((_, rest)) => rest.split_once('/')?.1,
         None => url,
     };
@@ -284,6 +288,12 @@ mod tests {
 
     #[test]
     fn remote_urls_give_owner_and_name() {
+        for url in [
+            "https://repo.example",
+            "https://user:token@repo.example:8443/",
+        ] {
+            assert_eq!(url_name(url).as_deref(), Some("repo.example"), "{url}");
+        }
         for url in [
             "https://git.example:8443/thing.git",
             "ssh://git@build:22/thing",
