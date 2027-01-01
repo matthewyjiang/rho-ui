@@ -10,20 +10,22 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::{App, Context, Entity, Window};
+use gpui_kit::{App, Context, Entity, WeakEntity, Window};
 use rho_ui_core::{
-    Checkout, Daemon, DaemonError, OpenWith, Prompt, Session, SessionId, SessionSetup,
+    Attached, Checkout, Daemon, DaemonError, HookTrust, OpenWith, Prompt, Session, SessionId,
+    SessionUpdate,
 };
 
 use super::{Connection, RhoApp};
 use crate::{
-    draft::{DraftSettings, DraftView, OpenFailed},
+    draft::{DraftSettings, DraftView, Kept, OpenFailed},
     machines::{MachineId, MachineStatus, Place, SessionKey},
     no_project::{Folder, FolderMaker, Root},
+    workspaces::Workspaces,
 };
 
 /// How [`Opening::open`] opens a session.
-pub(super) enum Opening {
+enum Opening {
     /// A plain session, in the draft's directory checked out so, opened
     /// `with` its runtime and what the draft asks, whose tools reach
     /// `added_dirs` too: the other projects its draft picked.
@@ -62,11 +64,7 @@ impl Opening {
     /// machine isn't connected, a folder can't be made, or the daemon won't
     /// open the session, as a rho without the lead agent won't open a lead,
     /// or one with a directory that no longer exists.
-    pub(super) async fn open(
-        &self,
-        daemon: &Daemon,
-        cwd: &Path,
-    ) -> Result<(SessionSetup, PathBuf), OpenFailed> {
+    async fn open(&self, daemon: &Daemon, cwd: &Path) -> Result<(Session, PathBuf), OpenFailed> {
         let (dir, opened) = match self {
             Opening::Plain {
                 checkout,
@@ -76,7 +74,7 @@ impl Opening {
                 return daemon
                     .new_session(cwd, added_dirs, *checkout, with.clone())
                     .await
-                    .map(|setup| (setup, cwd.to_path_buf()))
+                    .map(|setup| (Session::from_setup(setup), cwd.to_path_buf()))
                     .map_err(OpenFailed::from);
             }
             Opening::Lead {
@@ -102,7 +100,7 @@ impl Opening {
             }
         };
         match opened {
-            Ok(setup) => Ok((setup, dir)),
+            Ok(setup) => Ok((Session::from_setup(setup), dir)),
             Err(error) => {
                 self.unmake(&dir).await;
                 Err(error.into())
@@ -114,7 +112,7 @@ impl Opening {
     /// that was a folder made for the session and it is still empty, as
     /// when its session didn't start, so a retry takes its name again. A
     /// root, a folder that was there and a plain session's directory stay.
-    pub(super) async fn unmake(&self, dir: &Path) {
+    async fn unmake(&self, dir: &Path) {
         match self {
             Opening::Lead {
                 maker,
@@ -127,6 +125,23 @@ impl Opening {
                 ..
             } => maker.unmake(dir).await,
             Opening::Plain { .. } | Opening::Lead { .. } | Opening::Scratch { .. } => {}
+        }
+    }
+
+    /// Takes the scratch root the opening shows in `dir`, the directory it
+    /// opened a session in on `machine`, so that session is in no project
+    /// even if [`RhoApp::find_scratch_root`] didn't find the root.
+    fn remember(
+        &self,
+        workspaces: &Entity<Workspaces>,
+        machine: &MachineId,
+        dir: &Path,
+        cx: &mut App,
+    ) {
+        let style = workspaces.read(cx).path_style(machine);
+        if let Some(root) = self.scratch_root(dir, style) {
+            let root = Place::new(machine.clone(), root);
+            workspaces.update(cx, |workspaces, cx| workspaces.set_scratch_root(root, cx));
         }
     }
 
@@ -150,7 +165,7 @@ impl RhoApp {
     /// one, a session of its own, in a new worktree or, in no project, a
     /// folder named from it, or for a lead that continues another, that
     /// lead's.
-    pub(super) fn opening(&self, draft: &DraftView, first: Option<&Prompt>, cx: &App) -> Opening {
+    fn opening(&self, draft: &DraftView, first: Option<&Prompt>, cx: &App) -> Opening {
         let with = draft.open_with(cx);
         let Some(root) = draft.no_project_root(cx) else {
             return Opening::Plain {
@@ -181,24 +196,6 @@ impl RhoApp {
                 folder,
                 with,
             },
-        }
-    }
-
-    /// Takes the scratch root `opening` shows in `dir`, the directory it
-    /// opened a session in on `machine`, so that session is in no project
-    /// even if [`Self::find_scratch_root`] didn't find the root.
-    pub(super) fn opened_in(
-        &self,
-        opening: &Opening,
-        machine: &MachineId,
-        dir: &Path,
-        cx: &mut App,
-    ) {
-        let style = self.workspaces.read(cx).path_style(machine);
-        if let Some(root) = opening.scratch_root(dir, style) {
-            let root = Place::new(machine.clone(), root);
-            self.workspaces
-                .update(cx, |workspaces, cx| workspaces.set_scratch_root(root, cx));
         }
     }
 
@@ -234,16 +231,211 @@ impl RhoApp {
     }
 }
 
-impl Connection {
-    /// Session `id` in [`Self::starting`], if held there.
-    pub(super) fn starting_mut(&mut self, id: &SessionId) -> Option<&mut Session> {
-        self.starting.iter_mut().find(|held| held.id() == id)
+/// The connection receives replay events before the first attach answers.
+/// Only the attempt that asked for the attach can take its session out.
+#[derive(Default)]
+pub(super) struct Starting(Vec<Session>);
+
+impl Starting {
+    fn held(&mut self, id: &SessionId) -> Option<&mut Session> {
+        self.0.iter_mut().find(|held| held.id() == id)
     }
 
-    /// Takes session `id` from [`Self::starting`], if held there.
-    fn take_starting(&mut self, id: &SessionId) -> Option<Session> {
-        let at = self.starting.iter().position(|held| held.id() == id)?;
-        Some(self.starting.swap_remove(at))
+    pub(super) fn apply(&mut self, id: &SessionId, update: SessionUpdate) {
+        if let Some(held) = self.held(id) {
+            held.apply(update);
+        }
+    }
+
+    pub(super) fn detached(&mut self, id: &SessionId) {
+        if let Some(held) = self.held(id) {
+            held.detached();
+        }
+    }
+
+    fn take(&mut self, id: &SessionId) -> Option<Session> {
+        let at = self.0.iter().position(|held| held.id() == id)?;
+        Some(self.0.swap_remove(at))
+    }
+}
+
+/// A draft can move, disappear, or reconnect while either its settings or
+/// its new session are on the way.
+struct DraftRequest {
+    draft: WeakEntity<DraftView>,
+    request: u64,
+    epoch: u64,
+}
+
+impl DraftRequest {
+    fn waiting(&self, connection: Option<&Connection>, cx: &App) -> Option<Entity<DraftView>> {
+        let draft = self.draft.upgrade()?;
+        (connection?.epoch == self.epoch && draft.read(cx).awaits(self.request)).then_some(draft)
+    }
+}
+
+/// Inputs fixed before asking the daemon. A change in hook trust while the
+/// request is out will make the draft open another session.
+struct DraftOpen {
+    pending: DraftRequest,
+    cwd: Place,
+    daemon: Daemon,
+    opening: Opening,
+    restored: Option<Kept>,
+    hook_trust: Option<HookTrust>,
+}
+
+impl DraftOpen {
+    async fn open(&self) -> Result<(Session, PathBuf), OpenFailed> {
+        let (mut session, dir) = self.opening.open(&self.daemon, &self.cwd.path).await?;
+        if let Some(settings) = &self.restored {
+            settings.give(&self.daemon, &mut session).await;
+        }
+        Ok((session, dir))
+    }
+
+    /// Install before attaching, so even a replay that beats the answer
+    /// reaches the draft. A stale session is left unfollowed and unsaved.
+    fn install(
+        &self,
+        opened: Result<(Session, PathBuf), OpenFailed>,
+        connection: Option<&Connection>,
+        workspaces: &Entity<Workspaces>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<SessionKey> {
+        let draft = self.pending.waiting(connection, cx)?;
+        match opened {
+            Ok((session, dir)) => {
+                self.opening
+                    .remember(workspaces, &self.cwd.machine, &dir, cx);
+                let id = SessionKey::new(self.cwd.machine.clone(), session.id().clone());
+                let opened = (session, self.hook_trust);
+                draft.update(cx, |draft, cx| {
+                    draft.open(self.daemon.clone(), opened, dir, window, cx);
+                });
+                Some(id)
+            }
+            Err(error) => {
+                draft.update(cx, |draft, cx| draft.refuse(error, window, cx));
+                None
+            }
+        }
+    }
+}
+
+/// A first message that needs a fresh worktree or folder. Unlike a draft's
+/// own session, this one must attach before it replaces the draft.
+struct StartAttempt {
+    draft: WeakEntity<DraftView>,
+    settings: Rc<DraftSettings>,
+    prompt: Prompt,
+    cwd: Place,
+    opening: Opening,
+    daemon: Daemon,
+    epoch: u64,
+}
+
+/// Even a refused attach leaves an open session to detach and, possibly,
+/// an empty folder to remove.
+struct Opened {
+    id: SessionId,
+    dir: PathBuf,
+    attached: Result<Attached, DaemonError>,
+}
+
+struct Started {
+    draft: Entity<DraftView>,
+    session: Session,
+    cwd: Place,
+}
+
+enum NotStarted {
+    Refused,
+    Abandoned(PathBuf),
+}
+
+impl StartAttempt {
+    async fn open(&self, hold: impl FnOnce(Session) -> bool) -> Result<Opened, OpenFailed> {
+        let (mut session, dir) = self.opening.open(&self.daemon, &self.cwd.path).await?;
+        let id = session.id().clone();
+        // Nothing follows the session yet. The answers carry the settings.
+        let attached = match self.settings.give(&self.daemon, &mut session).await {
+            Ok(()) if hold(session) => self.daemon.attach(&id, None).await,
+            Ok(()) => Err(DaemonError::Closed),
+            Err(error) => Err(error),
+        };
+        Ok(Opened { id, dir, attached })
+    }
+
+    fn hold(&self, connection: Option<&mut Connection>, session: Session) -> bool {
+        let Some(connection) = connection.filter(|c| c.epoch == self.epoch) else {
+            return false;
+        };
+        connection.starting.0.push(session);
+        true
+    }
+
+    fn wanted(
+        &self,
+        connection: Option<&Connection>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<DraftView>> {
+        let draft = self.draft.upgrade()?;
+        if connection?.epoch != self.epoch || !draft.read(cx).launching(&self.settings) {
+            return None;
+        }
+        draft
+            .update(cx, |draft, cx| draft.keep_launch(&self.prompt, window, cx))
+            .then_some(draft)
+    }
+
+    /// A failed open already removed its folder. A session opened but not
+    /// adopted must be detached and its folder returned for cleanup.
+    fn finish(
+        &self,
+        opened: Result<Opened, OpenFailed>,
+        connection: Option<&mut Connection>,
+        workspaces: &Entity<Workspaces>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Started, NotStarted> {
+        let draft = self.wanted(connection.as_deref(), window, cx);
+        let Opened { id, dir, attached } = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                if let Some(draft) = draft {
+                    draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
+                }
+                return Err(NotStarted::Refused);
+            }
+        };
+        let held = connection.and_then(|c| c.starting.take(&id));
+        match (held, attached, draft) {
+            (Some(mut session), Ok(attached), Some(draft)) => {
+                self.opening
+                    .remember(workspaces, &self.cwd.machine, &dir, cx);
+                let cwd = Place::new(self.cwd.machine.clone(), attached.workspace());
+                session.attached(attached);
+                Ok(Started {
+                    draft,
+                    session,
+                    cwd,
+                })
+            }
+            (_, attached, draft) => {
+                let daemon = self.daemon.clone();
+                cx.spawn(async move |_| {
+                    let _ = daemon.detach(&id).await;
+                })
+                .detach();
+                if let (Err(error), Some(draft)) = (attached, draft) {
+                    draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
+                }
+                Err(NotStarted::Abandoned(dir))
+            }
+        }
     }
 }
 
@@ -277,18 +469,19 @@ impl RhoApp {
             });
             return;
         };
+        let pending = DraftRequest {
+            draft: draft.downgrade(),
+            request,
+            epoch,
+        };
         let reading = self
             .rho_settings
             .update(cx, |settings, _| settings.reading(&machine));
         if let Some(read) = reading {
-            let draft = draft.downgrade();
             cx.spawn_in(window, async move |this, cx| {
                 let _ = read.await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let waiting = draft.upgrade().filter(|draft| {
-                        this.is_current(&machine, epoch) && draft.read(cx).awaits(request)
-                    });
-                    if let Some(draft) = waiting {
+                    if let Some(draft) = pending.waiting(this.connection(&machine), cx) {
                         this.open_draft_session(&draft, window, cx);
                     }
                 });
@@ -297,66 +490,36 @@ impl RhoApp {
             return;
         }
         draft.update(cx, |draft, cx| draft.settle_runtime(window, cx));
-        let opening = self.opening(draft.read(cx), /*first*/ None, cx);
-        let restored = draft.read(cx).restored_settings();
-        let draft = draft.downgrade();
-        // Read before the request goes: a change on its way reads as
-        // outdated, and the draft opens another.
-        let hook_trust = self.rho_settings.read(cx).hook_switch(&machine).trust();
+        let request = DraftOpen {
+            pending,
+            cwd,
+            daemon,
+            opening: self.opening(draft.read(cx), None, cx),
+            restored: draft.read(cx).restored_settings(),
+            hook_trust: self.rho_settings.read(cx).hook_switch(&machine).trust(),
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let opened = match opening.open(&daemon, &cwd.path).await {
-                Ok((setup, dir)) => {
-                    let mut session = Session::from_setup(setup);
-                    if let Some(settings) = restored {
-                        settings.give(&daemon, &mut session).await;
-                    }
-                    Ok((session, dir))
-                }
-                Err(error) => Err(error),
-            };
+            let opened = request.open().await;
             let opened = this.update_in(cx, |this, window, cx| {
-                // A draft dropped meanwhile, or moved to another project,
-                // leaves the session unfollowed, and the daemon discards one
-                // that saved nothing.
-                let draft = draft.upgrade().filter(|draft| {
-                    this.is_current(&machine, epoch) && draft.read(cx).awaits(request)
-                })?;
-                match opened {
-                    Ok((session, dir)) => {
-                        this.opened_in(&opening, &machine, &dir, cx);
-                        let id = SessionKey::new(machine.clone(), session.id().clone());
-                        let daemon = daemon.clone();
-                        let opened = (session, hook_trust);
-                        draft.update(cx, |draft, cx| draft.open(daemon, opened, dir, window, cx));
-                        Some(id)
-                    }
-                    Err(error) => {
-                        draft.update(cx, |draft, cx| draft.refuse(error, window, cx));
-                        None
-                    }
-                }
+                request.install(
+                    opened,
+                    this.connection(&machine),
+                    &this.workspaces,
+                    window,
+                    cx,
+                )
             });
             let Ok(Some(id)) = opened else {
                 return;
             };
-            let attached = daemon.attach(&id.id, None).await;
+            let attached = request.daemon.attach(&id.id, None).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.attached(&daemon, epoch, &id, attached, window, cx);
+                this.attached(&request.daemon, epoch, &id, attached, window, cx);
             });
         })
         .detach();
     }
 
-    /// Starts `draft`'s first message, `prompt`, in a session of its own,
-    /// as [`Self::opening`] says: for a session's draft, in a new worktree
-    /// of its directory, or in no project, in a scratch folder named from
-    /// `prompt`; for a lead's, as a lead in a folder named so, reaching the
-    /// projects its draft picked. Opens it, gives it `settings`, the draft
-    /// session's own and its choice for the sessions it starts, follows it,
-    /// then shows it and sends `prompt`. Until then the draft stays, with
-    /// its own session, so a failure leaves it as it was: only a session
-    /// that starts keeps its worktree, and a folder made for it goes again
-    /// while it is empty.
     pub(super) fn start_in(
         &mut self,
         draft: &Entity<DraftView>,
@@ -374,82 +537,46 @@ impl RhoApp {
             });
             return;
         };
-        let draft = draft.downgrade();
+        let attempt = StartAttempt {
+            draft: draft.downgrade(),
+            settings,
+            prompt,
+            cwd,
+            opening,
+            daemon,
+            epoch,
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let opened = async {
-                let (setup, dir) = opening.open(&daemon, &cwd.path).await?;
-                let mut session = Session::from_setup(setup);
-                let id = session.id().clone();
-                // Nothing follows the session yet, so its events about these
-                // changes go nowhere; the answers carry the settings.
-                let attached = match settings.give(&daemon, &mut session).await {
-                    Ok(()) => {
-                        // Held first: the replay may beat the attach's answer.
-                        // With no connection to hold it, there is none to use.
-                        let held = this.update(cx, |this, _| {
-                            if !this.is_current(&machine, epoch) {
-                                return None;
-                            }
-                            let connection = this.connection_mut(&machine)?;
-                            connection.starting.push(session);
-                            Some(())
-                        });
-                        match held {
-                            Ok(Some(())) => daemon.attach(&id, None).await,
-                            Ok(None) | Err(_) => Err(DaemonError::Closed),
-                        }
-                    }
-                    Err(error) => Err(error),
-                };
-                Ok::<_, OpenFailed>((id, dir, attached))
-            }
-            .await;
-            let abandoned = this.update_in(cx, |this, window, cx| {
-                let draft = draft
-                    .upgrade()
-                    .filter(|draft| {
-                        this.is_current(&machine, epoch) && draft.read(cx).launching(&settings)
+            let opened = attempt
+                .open(|session| {
+                    this.update(cx, |this, _| {
+                        attempt.hold(this.connection_mut(&machine), session)
                     })
-                    .filter(|draft| {
-                        draft.update(cx, |draft, cx| draft.keep_launch(&prompt, window, cx))
-                    });
-                let opened = opened.map(|(id, dir, attached)| {
-                    let held = this
-                        .connection_mut(&machine)
-                        .and_then(|connection| connection.take_starting(&id));
-                    (held, id, dir, attached)
-                });
-                match (opened, draft) {
-                    (Ok((Some(mut session), _, dir, Ok(attached))), Some(draft)) => {
-                        this.opened_in(&opening, &machine, &dir, cx);
-                        let cwd = Place::new(machine.clone(), attached.workspace());
-                        session.attached(attached);
-                        this.start_session(&draft, session, &cwd, prompt, window, cx);
+                    .unwrap_or(false)
+                })
+                .await;
+            let abandoned = this.update_in(cx, |this, window, cx| {
+                let workspaces = this.workspaces.clone();
+                match attempt.finish(
+                    opened,
+                    this.connection_mut(&machine),
+                    &workspaces,
+                    window,
+                    cx,
+                ) {
+                    Ok(Started {
+                        draft,
+                        session,
+                        cwd,
+                    }) => {
+                        this.start_session(&draft, session, &cwd, attempt.prompt, window, cx);
                         None
                     }
-                    (Ok((_, id, dir, attached)), draft) => {
-                        // Not wanted, or not set up: unfollowed and unsaved,
-                        // the daemon discards it, and its clean worktree.
-                        let daemon = daemon.clone();
-                        cx.spawn(async move |_, _| {
-                            let _ = daemon.detach(&id).await;
-                        })
-                        .detach();
-                        if let (Err(error), Some(draft)) = (attached, draft) {
-                            draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
-                        }
-                        Some(dir)
-                    }
-                    (Err(error), Some(draft)) => {
-                        draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
-                        None
-                    }
-                    (Err(_), None) => None,
+                    Err(NotStarted::Abandoned(dir)) => Some((attempt.opening, dir)),
+                    Err(NotStarted::Refused) => None,
                 }
             });
-            // A folder made for a session that won't use it goes while it
-            // is empty.
-            if let Ok(Some(dir)) = abandoned {
+            if let Ok(Some((opening, dir))) = abandoned {
                 opening.unmake(&dir).await;
             }
         })

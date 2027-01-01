@@ -346,7 +346,7 @@ struct Connection {
     /// folder, held from their attach until a view takes them or they are
     /// let go, so the replay that may come first reaches them (see
     /// [`RhoApp::start_in`]).
-    starting: Vec<Session>,
+    starting: opening::Starting,
 }
 
 /// Where a connection's read of its saved sessions stands. The daemon pages
@@ -523,7 +523,7 @@ impl Connection {
             deleted: HashSet::new(),
             saving: 0,
             marked: None,
-            starting: Vec::new(),
+            starting: opening::Starting::default(),
         }
     }
 }
@@ -1733,11 +1733,8 @@ impl RhoApp {
             open.view.update(cx, SessionView::detached);
         } else if let Some(draft) = self.drafts.with_session(session, cx) {
             draft.update(cx, |draft, _| draft.detached());
-        } else if let Some(held) = self
-            .connection_mut(&session.machine)
-            .and_then(|connection| connection.starting_mut(&session.id))
-        {
-            held.detached();
+        } else if let Some(connection) = self.connection_mut(&session.machine) {
+            connection.starting.detached(&session.id);
         }
         match reason {
             // Unless the app let it go meanwhile.
@@ -1809,11 +1806,8 @@ impl RhoApp {
                     }
                 } else if let Some(draft) = self.drafts.with_session(&session, cx) {
                     draft.update(cx, |draft, cx| draft.apply(update, window, cx));
-                } else if let Some(held) = self
-                    .connection_mut(machine)
-                    .and_then(|connection| connection.starting_mut(&session.id))
-                {
-                    held.apply(update);
+                } else if let Some(connection) = self.connection_mut(machine) {
+                    connection.starting.apply(&session.id, update);
                 }
             }
             DaemonEvent::Detached { session, reason } => {
