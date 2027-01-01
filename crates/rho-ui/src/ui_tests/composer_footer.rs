@@ -315,7 +315,7 @@ fn draft_mode_sits_in_the_composer() {
     for (scale, width) in [(150, 1200.), (100, 1200.), (100, 390.)] {
         scale_window(&mut ui, scale, (width, 844.));
         shots(&mut ui, &format!("{width}-{scale}"));
-        assert_eq!(ui.label("config-mode").as_deref(), Some("Mode"));
+        assert_eq!(ui.label("config-mode").as_deref(), Some("Mode, Auto"));
     }
     let mode = ui.bounds_of("config-mode");
     assert!(

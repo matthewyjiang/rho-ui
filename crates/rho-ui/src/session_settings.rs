@@ -2103,6 +2103,7 @@ fn mode_menu(
     let disabled = fixed.is_some();
     let labeled = fit == FooterFit::Labeled;
     let button = Button::new("config-mode")
+        .accessibility_label(format!("Mode, {name}"))
         .custom(ghost_on_secondary(cx))
         .with_size(CHROME)
         .touch_area(window)
@@ -2116,16 +2117,12 @@ fn mode_menu(
                 .when(!disabled, |row| row.child(footer_caret(fit, cx))),
         );
     let button = if labeled {
-        button
-            .accessibility_label("Mode")
-            .when_some(fixed, Button::tooltip)
+        button.when_some(fixed, Button::tooltip)
     } else {
-        button
-            .accessibility_label(format!("Mode, {name}"))
-            .tooltip(match fixed {
-                Some(why) => format!("{name}: {why}").into(),
-                None => SharedString::from(name),
-            })
+        button.tooltip(match fixed {
+            Some(why) => format!("{name}: {why}").into(),
+            None => SharedString::from(name),
+        })
     };
     if disabled {
         return button.into_any_element();
