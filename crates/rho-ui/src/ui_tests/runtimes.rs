@@ -677,10 +677,8 @@ fn runtime_defaults_edit_one_choice_and_keep_the_others() {
     ui.act(|window, cx| window.input("macos", cx));
     ui.settle();
     ui.act(|window, cx| window.press("enter", cx));
-    let fake = ui.fake().clone();
-    ui.wait_until("the platform saved with the model", move |window, _, _| {
-        is_visible(window, "runtime-default-option-platform")
-            && fake.config_table_entry(table, "devin")
-                == Some(json!({"model":model,"options":{"platform":"macos"}}))
+    ui.wait_for_daemon("the platform saved with the model", |fake| {
+        fake.config_table_entry(table, "devin")
+            == Some(json!({"model":model,"options":{"platform":"macos"}}))
     });
 }

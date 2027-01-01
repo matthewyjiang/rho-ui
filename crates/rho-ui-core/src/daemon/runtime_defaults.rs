@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{Daemon, DaemonError};
 use crate::{ModelRef, Runtime, RuntimeInfo};
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,7 +87,17 @@ impl Daemon {
             .config_table(ConfigTable::RuntimeDefaults)
             .await?
             .ok_or_else(unavailable)?;
-        let entry=table.entries.into_iter().find(|entry|entry.key==runtime.session_agent()).map(|entry|serde_json::from_value(entry.value)).transpose().map_err(|_|DaemonError::Refused(format!("Couldn't read {}'s saved defaults in config.toml. Fix or remove that section to edit them here.",runtime.name())))?.unwrap_or_default();
+        let entry = table.entries.into_iter()
+            .find(|entry| entry.key == runtime.session_agent())
+            .map(|entry| serde_json::from_value(entry.value))
+            .transpose()
+            .map_err(|_| {
+                DaemonError::Refused(format!(
+                    "Couldn't read {}'s saved defaults in config.toml. Fix or remove that section to edit them here.",
+                    runtime.name()
+                ))
+            })?
+            .unwrap_or_default();
         Ok(RuntimeDefaults {
             info,
             revision: table.revision,
