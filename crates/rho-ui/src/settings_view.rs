@@ -310,8 +310,15 @@ struct Choice {
 }
 
 impl Choice {
-    fn new(value: SharedString, title: SharedString) -> Self {
-        Self { value, title }
+    fn fonts(cx: &App) -> Vec<Self> {
+        font_families(cx)
+            .into_iter()
+            .map(|family| {
+                let value = SharedString::from(family);
+                let title = font_title(&value);
+                Self { value, title }
+            })
+            .collect()
     }
 }
 
@@ -447,14 +454,7 @@ impl SettingsView {
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
-        let fonts: Vec<Choice> = font_families(cx)
-            .into_iter()
-            .map(|name| {
-                let name = SharedString::from(name);
-                let title = font_title(&name);
-                Choice::new(name, title)
-            })
-            .collect();
+        let fonts = Choice::fonts(cx);
         let (scale, scale_subscription) = scale_select(window, cx);
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
