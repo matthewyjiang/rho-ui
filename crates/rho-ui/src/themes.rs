@@ -257,15 +257,6 @@ impl Themes {
         self.list.iter().find(|theme| theme.name() == name)
     }
 
-    /// The custom theme file the theme called `name` comes from, if one does.
-    pub(crate) fn file_of(&self, name: &str) -> Option<&str> {
-        let file = self
-            .custom
-            .iter()
-            .find(|file| file.themes.iter().any(|theme| theme.name() == name));
-        file.map(|file| file.name.as_str())
-    }
-
     /// The themes for `mode`, in order.
     pub(crate) fn of(&self, mode: ThemeMode) -> impl Iterator<Item = &Offered> {
         self.list.iter().filter(move |theme| theme.mode() == mode)
