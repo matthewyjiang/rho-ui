@@ -180,6 +180,7 @@ impl SettingsView {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Header {
     Tabs,
     TabsAndTools,

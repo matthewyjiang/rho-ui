@@ -160,6 +160,8 @@ enum Note {
     Warning(String),
 }
 
+type SchemaGroups = HashMap<Tab, Vec<Section>>;
+
 impl SettingsView {
     /// rho's own settings on each machine, with the models a model
     /// setting may take.
@@ -396,7 +398,7 @@ impl SettingsView {
         &self,
         scope: &Scope,
         cx: &'a App,
-    ) -> Result<(&'a AgentSettings, Vec<Note>), HashMap<Tab, Vec<Section>>> {
+    ) -> Result<(&'a AgentSettings, Vec<Note>), SchemaGroups> {
         let machines = self.machine_list.read(cx);
         let shared = self.rho.shared.read(cx);
         let mut notes = Vec::new();
@@ -444,7 +446,7 @@ impl SettingsView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> HashMap<Tab, Vec<Section>> {
+    ) -> SchemaGroups {
         self.keep_open(cx);
         let scope = self.rho_scope(cx);
         if self.rho.controls_for.as_ref() != Some(&scope) {
@@ -888,7 +890,7 @@ fn specs(settings: &AgentSettings) -> impl Iterator<Item = &SettingSpec> {
 }
 
 /// Tabs with schema rows even before the machine tells us its schema.
-fn status_groups(status: impl Fn(Tab) -> Option<Section>) -> HashMap<Tab, Vec<Section>> {
+fn status_groups(status: impl Fn(Tab) -> Option<Section>) -> SchemaGroups {
     [
         Tab::Defaults,
         Tab::Behavior,
