@@ -3491,13 +3491,12 @@ fn row_menu(
         .filter(|focused| !list.contains(focused, window))
         .unwrap_or_else(|| list.clone());
     let delete = delete_item(view, row, back.clone());
-    let mut menu = menu.item(
-        PopupMenuItem::new("Rename…")
-            .icon(Icon::new(Lucide::Pencil))
-            .on_click(on_view(view, move |this, window, cx| {
-                this.start_rename(&id, back.clone(), window, cx);
-            })),
-    );
+    let mut menu = menu.item(crate::menus::rename().on_click(on_view(
+        view,
+        move |this, window, cx| {
+            this.start_rename(&id, back.clone(), window, cx);
+        },
+    )));
     if let Some(pin) = row.pin {
         let (pin_icon, pin_label) = match pin {
             Pin::Unpin => (Lucide::PinOff, "Unpin"),
@@ -3553,8 +3552,7 @@ fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: 
             }))
     });
     let menu = edit.into_iter().fold(menu, PopupMenu::item).item(
-        PopupMenuItem::new("Bot settings")
-            .icon(Icon::new(Lucide::Settings))
+        crate::menus::bot_settings()
             .on_click(on_view(view, |_, _, cx| cx.emit(SidebarEvent::BotSettings))),
     );
     agents_item(menu, view, row, cx)
@@ -3649,12 +3647,13 @@ fn snooze_menu(
         move |menu, _, _| {
             snoozes.iter().fold(menu, |menu, &(action, snooze)| {
                 let id = id.clone();
-                menu.item(PopupMenuItem::new(snooze.long).on_click(on_view(
-                    &view,
-                    move |this, _, cx| {
-                        this.shelve(&id, from, action, cx);
-                    },
-                )))
+                menu.item(
+                    PopupMenuItem::new(snooze.long)
+                        .icon(action.icon())
+                        .on_click(on_view(&view, move |this, _, cx| {
+                            this.shelve(&id, from, action, cx);
+                        })),
+                )
             })
         },
     )
@@ -3681,9 +3680,11 @@ fn copy_menu(
         move |menu, _, _| {
             copies.iter().fold(menu, |menu, (label, text)| {
                 let text = text.clone();
-                menu.item(PopupMenuItem::new(*label).on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                }))
+                menu.item(PopupMenuItem::new(*label).icon(Lucide::Copy).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    },
+                ))
             })
         },
     )
@@ -3695,8 +3696,7 @@ fn copy_menu(
 fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
     let place = Place::new(id.machine.clone(), row.cwd.clone());
-    PopupMenuItem::new("Delete…")
-        .icon(Icon::new(Lucide::Trash))
+    crate::menus::delete()
         .disabled(row.busy)
         .on_click(move |_, window, cx| {
             let (view, id) = (view.clone(), id.clone());

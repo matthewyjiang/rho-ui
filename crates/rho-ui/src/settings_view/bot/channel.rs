@@ -379,15 +379,13 @@ impl ChannelRow {
                 let (bots, machine) = (bots.clone(), machine.clone());
                 let (id, name) = (id.clone(), name.clone());
                 let revision = std::rc::Weak::clone(&revision);
-                menu.item(
-                    PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                        if !super::current(&revision, window, cx) {
-                            return;
-                        }
-                        let part = delete::Part::Channel(id.clone());
-                        delete::ask(&bots, &machine, part, &name, window, cx);
-                    }),
-                )
+                menu.item(crate::menus::remove().on_click(move |_, window, cx| {
+                    if !super::current(&revision, window, cx) {
+                        return;
+                    }
+                    let part = delete::Part::Channel(id.clone());
+                    delete::ask(&bots, &machine, part, &name, window, cx);
+                }))
             })
     }
 

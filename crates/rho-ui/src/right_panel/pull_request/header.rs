@@ -176,21 +176,26 @@ impl PullRequestSurface {
             .tooltip("More")
             .loading(is_drafting)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let item = |label: SharedString, act: Act| {
+                let item = |label: SharedString, icon: Lucide, act: Act| {
                     let view = view.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| act(this, window, cx));
-                    })
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| act(this, window, cx));
+                        })
                 };
                 let mut menu = menu.item(item(
                     "Refresh".into(),
+                    Lucide::RefreshCw,
                     Box::new(|this, _, cx| this.refresh(cx)),
                 ));
                 if let Some(head) = head.clone() {
                     let label = format!("Copy branch {head}");
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(head.clone()));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).icon(Lucide::Copy).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(head.clone()));
+                        },
+                    ));
                 }
                 if !steps.is_empty() {
                     menu = menu.separator();
@@ -199,10 +204,12 @@ impl PullRequestSurface {
                     let step = match step {
                         OtherStep::Merge(method, label) => item(
                             label.into(),
+                            Lucide::GitMerge,
                             Box::new(move |this, _, cx| this.confirm_merge(method, cx)),
                         ),
                         OtherStep::Draft(draft) => item(
                             "Convert to draft".into(),
+                            Lucide::GitPullRequestDraft,
                             Box::new(move |this, window, cx| this.act(draft.clone(), window, cx)),
                         ),
                     };
@@ -214,6 +221,7 @@ impl PullRequestSurface {
                 if links {
                     menu = menu.item(item(
                         "Link another pull request".into(),
+                        Lucide::Link,
                         Box::new(PullRequestSurface::start_linking),
                     ));
                 }
@@ -221,6 +229,7 @@ impl PullRequestSurface {
                     let session = session.clone();
                     let unlink = item(
                         label.clone(),
+                        Lucide::Unlink,
                         Box::new(move |this, window, cx| {
                             this.unlink(session.clone(), window, cx);
                         }),

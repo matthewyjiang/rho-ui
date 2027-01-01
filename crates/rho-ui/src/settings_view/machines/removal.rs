@@ -154,6 +154,7 @@ pub(super) fn menu_item(
     label: SharedString,
 ) -> PopupMenuItem {
     PopupMenuItem::new(format!("Remove {label} from all machines…"))
+        .icon(Lucide::Unlink)
         .on_click(move |_, window, cx| confirm(&removal, &label, &view, window, cx))
 }
 

@@ -89,9 +89,11 @@ impl Offer {
     fn items(&self, menu: PopupMenu, host: &str, target: &Where) -> PopupMenu {
         let opens = |label: &'static str, draft: ForgeDraft| {
             let target = target.clone();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                edit::open(target.clone(), draft.clone(), window, cx);
-            })
+            PopupMenuItem::new(label)
+                .icon(Lucide::Pencil)
+                .on_click(move |_, window, cx| {
+                    edit::open(target.clone(), draft.clone(), window, cx);
+                })
         };
         let (entry, draft) = match self {
             Self::Change { entry, draft } => (entry.clone(), draft),
@@ -105,7 +107,7 @@ impl Offer {
             .map(|draft| opens("Edit…", (**draft).clone()));
         let target = target.clone();
         menu.when_some(edit, PopupMenu::item).item(
-            PopupMenuItem::new("Remove…")
+            crate::menus::remove()
                 .on_click(move |_, window, cx| ask_to_remove(&target, &entry, window, cx)),
         )
     }

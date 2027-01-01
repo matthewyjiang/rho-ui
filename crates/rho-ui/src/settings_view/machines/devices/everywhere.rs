@@ -160,12 +160,15 @@ pub(super) fn revoke_button(
             let (everywhere, view) = (everywhere.clone(), view.clone());
             menu.item(
                 PopupMenuItem::new(here.clone())
+                    .icon(Lucide::Unlink)
                     .on_click(move |_, window, cx| confirm_unpair(&unpair, &view_here, window, cx)),
             )
             .item(
-                PopupMenuItem::new("Revoke everywhere…").on_click(move |_, window, cx| {
-                    confirm_everywhere(&everywhere, &view, window, cx);
-                }),
+                PopupMenuItem::new("Revoke everywhere…")
+                    .icon(Lucide::Unlink)
+                    .on_click(move |_, window, cx| {
+                        confirm_everywhere(&everywhere, &view, window, cx);
+                    }),
             )
         })
         .into_any_element()

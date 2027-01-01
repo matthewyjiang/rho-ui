@@ -132,8 +132,10 @@ fn bot_items(
     });
     let of = view.clone();
     let menu = menu
+        .check_side(gpui_kit::component::Side::Right)
         .item(
             PopupMenuItem::new("Show details")
+                .icon(Lucide::Eye)
                 .checked(details == Details::Shown)
                 .on_click(move |_, _, cx| {
                     let _ = of.update(cx, |this, cx| {
@@ -143,7 +145,7 @@ fn bot_items(
                     });
                 }),
         )
-        .item(PopupMenuItem::new(label).on_click({
+        .item(PopupMenuItem::new(label).icon(Lucide::Pencil).on_click({
             move |_, window, cx| {
                 if let Some((bots, owner, revision)) = &asked {
                     if revision.upgrade().is_some() {
@@ -152,11 +154,9 @@ fn bot_items(
                 }
             }
         }))
-        .item(
-            PopupMenuItem::new("Bot settings").on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::OpenBotSettings), cx);
-            }),
-        );
+        .item(crate::menus::bot_settings().on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::OpenBotSettings), cx);
+        }));
     let menu = if surfaces.is_empty() {
         menu
     } else {

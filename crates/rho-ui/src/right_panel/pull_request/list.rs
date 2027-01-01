@@ -121,6 +121,7 @@ impl Filters {
         agent: AgentLinks,
         cx: &App,
     ) -> PopupMenu {
+        menu = menu.check_side(gpui_kit::component::Side::Right);
         let choice = |label: &'static str, next: Self| {
             let view = view.clone();
             PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -134,10 +135,10 @@ impl Filters {
         };
         if agent == AgentLinks::Any || self.work.is_some() {
             menu = menu.label("Working status");
-            for (label, stage) in [
-                ("Needs you", Work::NeedsYou),
-                ("In progress", Work::InProgress),
-                ("Finished", Work::Finished),
+            for (label, stage, icon) in [
+                ("Needs you", Work::NeedsYou, Lucide::CircleAlert),
+                ("In progress", Work::InProgress, Lucide::CircleDashed),
+                ("Finished", Work::Finished, Lucide::CircleCheck),
             ] {
                 let checked = self.work == Some(stage);
                 menu = menu.item(
@@ -148,6 +149,7 @@ impl Filters {
                             ..self
                         },
                     )
+                    .icon(icon)
                     .checked(checked),
                 );
             }
@@ -156,19 +158,24 @@ impl Filters {
         menu = menu.label("Pull request");
         for status in GROUPS {
             let checked = self.status == Some(status);
+            let (label, icon, _) = look(status, cx);
             menu = menu.item(
                 choice(
-                    look(status, cx).0,
+                    label,
                     Self {
                         status: (!checked).then_some(status),
                         ..self
                     },
                 )
+                .icon(icon)
                 .checked(checked),
             );
         }
-        menu.separator()
-            .item(choice("Clear filters", Self::default()).disabled(self == Self::default()))
+        menu.separator().item(
+            choice("Clear filters", Self::default())
+                .icon(Lucide::X)
+                .disabled(self == Self::default()),
+        )
     }
 }
 
@@ -251,30 +258,34 @@ impl ListPage {
             .tooltip(label)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let switched = view.clone();
-                let layout = if board {
-                    "Show as list"
+                let (layout, icon) = if board {
+                    ("Show as list", Lucide::LayoutList)
                 } else {
-                    "Show as board"
+                    ("Show as board", Lucide::Columns2)
                 };
                 let menu = filters.menu(menu, &view, agent, cx).separator().item(
-                    PopupMenuItem::new(layout).on_click(move |_, _, cx| {
-                        let _ = switched.update(cx, |this, cx| {
-                            if let Some(pr_list) = &mut this.pr_list {
-                                pr_list.board = !board;
-                                cx.notify();
-                            }
-                        });
-                    }),
+                    PopupMenuItem::new(layout)
+                        .icon(icon)
+                        .on_click(move |_, _, cx| {
+                            let _ = switched.update(cx, |this, cx| {
+                                if let Some(pr_list) = &mut this.pr_list {
+                                    pr_list.board = !board;
+                                    cx.notify();
+                                }
+                            });
+                        }),
                 );
                 if !links {
                     return menu;
                 }
                 let linked = view.clone();
-                menu.item(PopupMenuItem::new("Link a pull request").on_click(
-                    move |_, window, cx| {
-                        let _ = linked.update(cx, |this, cx| this.start_linking(window, cx));
-                    },
-                ))
+                menu.item(
+                    PopupMenuItem::new("Link a pull request")
+                        .icon(Lucide::Link)
+                        .on_click(move |_, window, cx| {
+                            let _ = linked.update(cx, |this, cx| this.start_linking(window, cx));
+                        }),
+                )
             });
         v_flex()
             .flex_shrink_0()
