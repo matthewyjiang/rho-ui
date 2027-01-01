@@ -18,9 +18,10 @@ Switching a Rho session that has a conversation to another model hands the conve
 
 A Rho session's picker also lists Claude Code's and Antigravity's models, and those of a [preview you switched on](./settings#experimental). Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
 
-- **It's one way for now.** A session on another runtime can't switch back to Rho or to another agent. Start a new session instead.
+- **Claude Code switches back.** With Rho 3.43 or newer, a session on Claude Code also lists Rho's models. Claude writes the summary, or the Rho model does when Claude can't, such as when its plan is out of usage. Of the time on Claude Code, the transcript then shows your messages and Claude's replies, not its tool calls. Sessions on other runtimes can't switch.
+- **[Leads](./leads#on-claude-code) switch too**, with Rho 3.43 or newer, and stay leads. The sessions they started work on and report to them as before.
 - **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused, as [Devin](#devin-in-bypass) refuses any but Bypass.
-- **Some sessions can't switch.** Rho refuses while the session has no reply yet, has sessions, subagents or background work it started still running, or uses what only Rho's loop has, such as added directories. The refusal says why, and the session stays on Rho.
+- **Some sessions can't switch.** Rho refuses while the session has no reply yet, has subagents or workflows still running, or uses what only Rho's loop has, such as added directories. The refusal says why, and the session stays on Rho.
 
 ## Devin in Bypass
 

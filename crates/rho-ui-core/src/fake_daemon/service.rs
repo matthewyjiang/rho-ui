@@ -400,9 +400,10 @@ pub(super) fn detailed(
     .with_seen(session.seen);
     match runtimes {
         RuntimeMethods::Absent => row,
-        RuntimeMethods::Listed | RuntimeMethods::ClaudeDelegates | RuntimeMethods::BeforeSwitch => {
-            row.on_engine(session.engine())
-        }
+        RuntimeMethods::Listed
+        | RuntimeMethods::ClaudeDelegates
+        | RuntimeMethods::SwitchesLeads
+        | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
     }
 }
 
@@ -1399,7 +1400,7 @@ fn open_session(
         return Err(refusal);
     }
     let takes_dirs = engine == AgentRuntime::Rho
-        || (engine == AgentRuntime::ClaudeCli && state.runtimes == RuntimeMethods::ClaudeDelegates);
+        || (engine == AgentRuntime::ClaudeCli && state.runtimes.claude_delegates());
     if !takes_dirs && !params.setup.additional_directories.is_empty() {
         return Err(RpcError::new(
             ErrorCode::SessionOpenFailed,
@@ -1783,6 +1784,7 @@ impl Service for Fake {
         let engine = match state.runtimes {
             RuntimeMethods::Listed
             | RuntimeMethods::ClaudeDelegates
+            | RuntimeMethods::SwitchesLeads
             | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),

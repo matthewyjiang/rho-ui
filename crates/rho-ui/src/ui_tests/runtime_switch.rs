@@ -357,7 +357,7 @@ fn antigravity_models_that_cant_be_listed_say_so() {
     });
 }
 
-/// An open lead stays on rho's loop, whose lead agent runs there alone:
+/// On a rho that runs leads on its own loop alone, an open lead stays there:
 /// its picker offers no other runtime's models, though its engine could
 /// switch, and their headings say why; it asks for none.
 #[test]
@@ -397,6 +397,72 @@ fn an_open_lead_switches_to_no_other_runtime() {
     ui.act(|window, cx| window.press("escape", cx));
     open_on_a_new_list(&mut ui);
     assert_eq!(ui.fake().model_refreshes(), 0, "a lead asks for no models");
+}
+
+/// On a rho whose switched leads stay leads, an open lead switches to
+/// Claude Code and back from its picker, which lists the runtimes a lead
+/// runs on and no other. Each way asks first, leaves its seam, and the
+/// session is the same lead after it, the sessions it started under it.
+#[test]
+fn an_open_lead_switches_to_claude_code_and_back() {
+    let script = Script {
+        runtimes: RuntimeMethods::SwitchesLeads,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-switch-lead-both-ways", script);
+    ui.fake().set_agent("s1", rho_ui_core::LEAD_AGENT);
+    ui.fake()
+        .start_session("s1", "worker", "Write the parser", Started::Idle);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("the lead", |session| {
+        session.agent() == Some(rho_ui_core::LEAD_AGENT) && !session.is_replaying()
+    });
+    ui.send("report");
+    ui.wait_for_session("a reply to hand off", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+
+    let shown = |ui: &mut Harness, step: &str, other: &'static str| {
+        ui.click("config-panel");
+        ui.wait_until("the other runtime's models", |window, _, _| {
+            is_usable(window, other)
+        });
+        ui.act(|window, _| assert!(!is_visible(window, "model-runtime-antigravity")));
+        ui.cx.advance_clock(Duration::from_millis(200));
+        shots(ui, step);
+        ui.click(other);
+        ui.wait_until("the confirm", |window, _, _| {
+            window.try_find_by_label("Switch").is_some()
+        });
+        ui.cx.advance_clock(Duration::from_secs(1));
+        shots(ui, &format!("{step}-asks"));
+        confirm_switch(ui);
+    };
+    let runs_on = |ui: &mut Harness, runtime: Option<Runtime>, switches: usize| {
+        ui.wait_for_session("the lead on the other side", |session| {
+            session.engine().external() == runtime
+                && !session.is_replaying()
+                && handoffs(session).len() == switches
+                && session.agent() == Some(rho_ui_core::LEAD_AGENT)
+        });
+        ui.cx.advance_clock(Duration::from_millis(200));
+    };
+    shown(&mut ui, "on-rho", "model-claude-code/sonnet");
+    runs_on(&mut ui, Some(Runtime::ClaudeCode), 1);
+    shots(&mut ui, "switched");
+
+    ui.send("move");
+    ui.wait_for_session("Claude Code's reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    shown(&mut ui, "on-claude-code", "model-fake/small");
+    runs_on(&mut ui, None, 2);
+    shots(&mut ui, "back");
 }
 
 /// A daemon before rho 3.17 can't switch an open session's runtime: its

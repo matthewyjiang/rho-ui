@@ -692,6 +692,13 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::AgentRuntimes)
     }
 
+    /// Whether a session that switches runtime keeps its agent, and may
+    /// switch while the sessions it started work (`switch_keeps_agent`): an
+    /// earlier daemon would make a lead on Claude Code a plain session.
+    pub fn switch_keeps_agent(&self) -> bool {
+        self.features.contains(&DaemonFeature::SwitchKeepsAgent)
+    }
+
     /// Whether child sessions inherit the choice live and changes apply
     /// even during a turn (`started_sessions_inherit`).
     pub fn inherits_started_sessions(&self) -> bool {
