@@ -200,15 +200,7 @@ impl HistorySurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Keep Escape with the session while it can undo an edit.
-        let editing = self
-            .view
-            .upgrade()
-            .is_some_and(|view| view.read(cx).edit_untouched(cx));
-        if !editing {
-            window.focus(&self.focus, cx);
-        }
-
+        window.focus(&self.focus, cx);
         self.remeasure_open();
         if self.open.as_ref() == Some(id) {
             self.open = None;
@@ -311,6 +303,14 @@ impl HistorySurface {
         }
         let height = self.list.viewport_bounds().size.height;
         match event.keystroke.key.as_str() {
+            "escape" => {
+                let cancelled = self
+                    .view
+                    .update(cx, |view, cx| view.cancel_edit(window, cx));
+                if !matches!(cancelled, Ok(true)) {
+                    return;
+                }
+            }
             "home" => self.list.scroll_to(gpui_kit::ListOffset::default()),
             "end" => self.list.scroll_to_end(),
             "pageup" => self

@@ -795,14 +795,19 @@ impl SessionView {
         });
     }
 
-    /// Whether an edit is open and its prompt still reads as Edit gave it:
-    /// Escape cancels only that, so rewritten text never lands at the end.
-    pub(crate) fn edit_untouched(&self, cx: &App) -> bool {
-        self.history
+    /// Escape from the composer or History leaves a rewritten prompt alone.
+    pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let untouched = self
+            .history
             .notice
             .as_ref()
             .and_then(|notice| notice.undo.as_ref()?.edit.as_ref())
-            .is_some_and(|edit| self.composer.read(cx).is_untouched(&edit.given, cx))
+            .is_some_and(|edit| self.composer.read(cx).is_untouched(&edit.given, cx));
+        if !untouched || self.is_busy() {
+            return false;
+        }
+        self.undo_history(window, cx);
+        true
     }
 
     /// Undoes the last move, from its notice's Undo or from Escape.

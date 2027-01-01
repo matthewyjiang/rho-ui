@@ -51,9 +51,7 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                     this.close_find(window, cx);
                 } else if this.leave_card(window, cx) {
                     // The card keeps what the user filled in.
-                } else if this.edit_untouched(cx) && !this.is_busy() {
-                    this.undo_history(window, cx);
-                } else {
+                } else if !this.cancel_edit(window, cx) {
                     // An idle side chat leaves the key to the panel it is
                     // in, where that shuts on it.
                     if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
