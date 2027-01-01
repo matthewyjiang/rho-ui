@@ -41,10 +41,9 @@ pub(in super::super) struct ChannelModel {
     /// What was read of it, for as long as no view has it open.
     picker: Option<(Entity<SessionSettings>, [Subscription; 2])>,
     kept: Option<(Followed, [Subscription; 3])>,
-    /// Picked, for once the session is open.
-    picked: Option<OptionChange>,
-    /// Itself while it has such a pick, which Settings closing doesn't undo.
-    alive: Option<Entity<Self>>,
+    /// Picked, for once the session is open, with the row itself, which
+    /// Settings closing doesn't end until then.
+    picked: Option<(OptionChange, Entity<Self>)>,
     /// Why the settings couldn't be read, or the last pick not made.
     problem: Option<SharedString>,
 }
@@ -76,7 +75,6 @@ impl ChannelModel {
             picker: None,
             kept: None,
             picked: None,
-            alive: None,
             problem: None,
         }
     }
@@ -167,8 +165,7 @@ impl ChannelModel {
             return;
         }
         self.problem = None;
-        self.picked = Some(change);
-        self.alive = Some(cx.entity());
+        self.picked = Some((change, cx.entity()));
         cx.notify();
         let opened = self.sessions.open(&self.key, &self.channel, window, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -216,8 +213,7 @@ impl ChannelModel {
         };
         let view = kept.view.read(cx);
         if view.takes_changes() {
-            if let Some(change) = self.picked.take() {
-                self.alive = None;
+            if let Some((change, _)) = self.picked.take() {
                 let settings = view.settings().clone();
                 settings.update(cx, |settings, cx| settings.pick(change, window, cx));
             }
@@ -233,7 +229,6 @@ impl ChannelModel {
     /// Says why what was picked isn't so.
     fn refused(&mut self, why: &str, cx: &mut Context<'_, Self>) {
         self.picked = None;
-        self.alive = None;
         self.problem = Some(format!("Couldn't change model: {why}").into());
         cx.notify();
     }
