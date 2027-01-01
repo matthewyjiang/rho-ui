@@ -8,18 +8,11 @@
 //! say what the daemon offers to install. One that offers nothing leaves
 //! the message alone.
 
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    popover::Popover,
-    scroll::ScrollableElement as _,
-    v_flex, ActiveTheme as _, Sizable as _,
-};
+use gpui_kit::component::{button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
+    App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{Daemon, Runtime, RuntimeInfo};
 
@@ -29,9 +22,6 @@ use crate::design::{problem_line, space, Notice, TOOL};
 use crate::machines::MachineId;
 use crate::previews;
 use crate::updates::control_name;
-
-/// The width of what an installer printed, where the window has room.
-const OUTPUT_WIDTH: gpui_kit::Rems = gpui_kit::Rems(28.);
 
 /// Whether a runtime that a message says can't run could after an install,
 /// and the way to that install. The view that shows the message makes one
@@ -296,43 +286,12 @@ pub(crate) fn failure_buttons(
     failure: &Failure,
 ) -> impl IntoElement {
     let id = |part: &str| SharedString::from(format!("{place}-install-{part}"));
-    let printed = id("printed");
-    let details = failure.output.clone().map(|output| {
-        Popover::new(id("details"))
-            .trigger(
-                Button::new(id("output"))
-                    .ghost()
-                    .with_size(TOOL)
-                    .label("Details"),
-            )
-            .content(move |_, window, cx| {
-                installer_output(printed.clone(), output.clone(), window, cx)
-            })
-    });
+    let details = failure
+        .output
+        .clone()
+        .map(|output| crate::design::details(&format!("{place}-install"), output, TOOL));
     h_flex()
         .gap(space::PART)
         .child(super::install::copy_command(id("copy"), command))
         .children(details)
-}
-
-/// What an installer printed, which scrolls, no larger than the window
-/// has room for.
-fn installer_output(
-    id: SharedString,
-    output: SharedString,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement {
-    let room = window.viewport_size();
-    let tallest = rems(14.)
-        .to_pixels(window.rem_size())
-        .min(room.height * 0.5);
-    div()
-        .id(id)
-        .test_support()
-        .w(OUTPUT_WIDTH)
-        .max_w(room.width * 0.85)
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_xs()
-        .child(v_flex().max_h(tallest).child(output).overflow_y_scrollbar())
 }

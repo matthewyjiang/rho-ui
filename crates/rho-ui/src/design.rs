@@ -20,15 +20,16 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
+    popover::Popover,
     scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::{
-    canvas, div, fill, font, linear_color_stop, linear_gradient, point, size, AnyElement, App,
-    Bounds, ContentMask, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
-    TextRun, Window,
+    canvas, div, fill, font, linear_color_stop, linear_gradient, point, rems, size, AnyElement,
+    App, Bounds, ContentMask, Div, ElementId, FontFeatureTag, FontFeatures, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled, StyledText, TextRun, Window,
 };
 
 mod touch;
@@ -337,6 +338,44 @@ impl Notice {
         self.close = Some(button);
         self
     }
+}
+
+/// Diagnostic text can be long. Keep it off the notice, in a scrolling popover.
+pub(crate) fn details(place: &str, output: SharedString, size: Size) -> impl IntoElement {
+    let id = |part: &str| SharedString::from(format!("{place}-{part}"));
+    let printed = id("printed");
+    Popover::new(id("details"))
+        .trigger(
+            Button::new(id("output"))
+                .outline()
+                .with_size(size)
+                .label("Details"),
+        )
+        .content(move |_, window, cx| {
+            diagnostic_output(printed.clone(), output.clone(), window, cx)
+        })
+}
+
+fn diagnostic_output(
+    id: SharedString,
+    output: SharedString,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let room = window.viewport_size();
+    let tallest = rems(14.)
+        .to_pixels(window.rem_size())
+        .min(room.height * 0.5);
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(output.clone())
+        .w(rems(28.))
+        .max_w(room.width * 0.85)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .child(v_flex().max_h(tallest).child(output).overflow_y_scrollbar())
 }
 
 impl RenderOnce for Notice {

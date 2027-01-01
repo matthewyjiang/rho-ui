@@ -2681,7 +2681,18 @@ impl SidebarView {
             {
                 footer_notice(Notice::new(id("unreachable"), Tone::Error, why.clone()))
             }
-            MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
+            MachineStatus::Offline(_) | MachineStatus::Failed(_) => {
+                let why = self.machines.read(cx).unreached(machine, cx)?.why;
+                let text = format!("Can't reach Rho on {label}.");
+                let place = id("unreachable");
+                let details = crate::design::details(&place, why.into(), Size::XSmall);
+                footer_notice(
+                    Notice::new(place, Tone::Error, text)
+                        .ways([reconnect()])
+                        .ways([details]),
+                )
+            }
+            MachineStatus::Refused(_) => {
                 let Unreached { title, why } = self.machines.read(cx).unreached(machine, cx)?;
                 let notice = Notice::new(id("unreachable"), Tone::Error, why).title(title);
                 footer_notice(notice.ways([reconnect()]))
