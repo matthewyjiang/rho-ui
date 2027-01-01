@@ -1934,9 +1934,11 @@ impl Transcript {
 
     fn departure(&self, entry: &Entry) -> Option<motion::Departure> {
         match entry {
-            Entry::User(user) if !self.scroll.reading_above() => {
-                self.entered.get(user.id()).copied()
-            }
+            Entry::User(user) => self
+                .entered
+                .get(user.id())
+                .filter(|sent| self.scroll.animates(sent.at))
+                .copied(),
             _ => None,
         }
     }

@@ -158,6 +158,8 @@ struct Shift {
 pub(super) struct Scroll {
     scroller: Entity<MessageScrollerState>,
     shift: Rc<RefCell<Option<Shift>>>,
+    /// Arrivals through this batch filled the viewport and were shown at rest.
+    settled: Rc<Cell<Option<Arrival>>>,
     /// The items on screen.
     drawn: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     /// Where the scroller shows them.
@@ -204,6 +206,7 @@ impl Scroll {
         Self {
             scroller,
             shift: Rc::default(),
+            settled: Rc::default(),
             drawn: Rc::default(),
             view: Rc::default(),
             put: Rc::default(),
@@ -227,8 +230,8 @@ impl Scroll {
 
     /// The list is mutably borrowed while its items render. Read the
     /// position recorded just before layout, not the list itself.
-    pub(super) fn reading_above(&self) -> bool {
-        self.up.get()
+    pub(super) fn animates(&self, at: Arrival) -> bool {
+        !self.up.get() && self.settled.get().is_none_or(|through| at > through)
     }
 
     pub(super) fn shift(&self, sent: Departure, cx: &App) {
@@ -243,6 +246,7 @@ impl Scroll {
     pub(super) fn shift_rows(&self, at: Arrival, move_rows: Rows, cx: &App) {
         let mut shift = self.shift.borrow_mut();
         if !self.follows(cx)
+            || self.settled.get().is_some_and(|through| at <= through)
             || at.sample(cx).is_none()
             || shift.as_ref().is_some_and(|last| last.at == at)
         {
@@ -381,6 +385,34 @@ impl Scroll {
             self.heights.borrow_mut().remeasure(all);
             // This keeps how far through its item the view starts.
             self.scroller.update(cx, MessageScrollerState::remeasure);
+        }
+    }
+
+    /// When none of the previous rows will still be visible, moving the
+    /// batch from below would leave the entire viewport blank. Measure
+    /// from the end, stopping as soon as one screen is accounted for.
+    fn check_batch(&self, build: &BuildItem, window: &mut Window, cx: &mut App) {
+        let Some((at, first)) = self.shift.borrow().as_ref().map(|shift| {
+            (
+                shift.at,
+                shift.rows.last_key_value().map_or(0, |(&last, _)| last + 1),
+            )
+        }) else {
+            return;
+        };
+        let end = self.heights.borrow().len();
+        if end <= first + 1 {
+            return;
+        }
+        let mut room = self.height.get();
+        for item in (first..end).rev() {
+            let known = self.heights.borrow().of(item);
+            room -= known.unwrap_or_else(|| self.lay_out(item, build, window, cx));
+            if room <= Pixels::ZERO {
+                self.settled.set(Some(at));
+                self.stop_shift();
+                return;
+            }
         }
     }
 
@@ -1177,7 +1209,11 @@ impl Transcript {
             move |bounds, window, cx| {
                 // At another width the list is put where it was.
                 let scrolled = scroll.scrolled.get();
+                let changed = scroll.changed.get();
                 scroll.lays_out(bounds.size, window, cx);
+                if changed {
+                    scroll.check_batch(&build, window, cx);
+                }
                 scroll.place(&build, window, cx);
                 // The user may scroll to the end, to follow it.
                 if !scrolled {

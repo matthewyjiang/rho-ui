@@ -342,7 +342,7 @@ const ENTRANCE_SLACK: u32 = 2;
 
 /// A live change, timed from the event rather than the lifetime of a list
 /// element. The same clock follows a prompt from the queue into history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Arrival(web_time::Instant);
 
 impl Arrival {

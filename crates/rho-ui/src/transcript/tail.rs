@@ -412,7 +412,7 @@ impl Transcript {
                         .children(text)
                         .children(attached),
                 );
-            let departure = drawn.departure.filter(|_| !self.scroll.reading_above());
+            let departure = drawn.departure.filter(|sent| self.scroll.animates(sent.at));
             crate::motion::bubble(bubble, variant, departure, cx)
         });
         let buttons = waits
