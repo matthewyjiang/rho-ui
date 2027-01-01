@@ -484,6 +484,22 @@ impl SettingsView {
                 };
                 if let Some(mut item) = item {
                     if !query.is_empty()
+                        && spec.key.as_str() == "internal_agents.permission-classifier"
+                    {
+                        if let Some(mode) =
+                            settings.spec(&SettingKey::new("behavior.permission_mode"))
+                        {
+                            let (SettingItem::Item {
+                                keywords: terms, ..
+                            }
+                            | SettingItem::Element {
+                                keywords: terms, ..
+                            }) = &mut item;
+                            terms.extend(keywords(mode, &heading).map(SharedString::from));
+                            terms.push(mode.label.clone().into());
+                        }
+                    }
+                    if !query.is_empty()
                         && matches!(
                             spec.key.as_str(),
                             "behavior.advisor_mode" | "behavior.permission_mode"

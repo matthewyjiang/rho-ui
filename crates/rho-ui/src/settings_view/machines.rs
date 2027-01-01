@@ -436,8 +436,8 @@ impl SettingsView {
     }
 
     /// Opens Settings on the page to add a machine.
-    pub(super) fn start_add_machine(&mut self, cx: &mut Context<'_, Self>) {
-        self.start_on(super::Tab::Machines, cx);
+    pub(super) fn start_add_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.choose(super::Tab::Machines, window, cx);
         self.add_machine(cx);
     }
 

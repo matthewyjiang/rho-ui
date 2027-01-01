@@ -179,7 +179,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         match &start {
             Start::HookTrust => view.reveal_hooks(Reveal::Trust, cx),
             Start::HooksFile(asked) => view.reveal_hooks(Reveal::File(asked.path.clone()), cx),
-            Start::AddMachine => view.start_add_machine(cx),
+            Start::AddMachine => view.start_add_machine(window, cx),
             Start::Bot => {
                 view.start_on(Tab::Bots, cx);
             }

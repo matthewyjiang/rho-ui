@@ -443,7 +443,7 @@ fn an_empty_number_box_does_not_step() {
             fake.agent_setting("behavior.agent_concurrency") == Some(SettingValue::Integer(other))
         });
         assert_eq!(ui.fake().agent_setting(KEY), None);
-        search_settings(ui, "compact");
+        search_settings(ui, LABEL);
     };
     step_empty(&mut ui, 20);
     shots(&mut ui, "unset");
@@ -641,7 +641,9 @@ fn a_page_of_settings_stays_put_as_the_window_changes() {
         let mut at = None;
         ui.act(|window, _| {
             let page = window.find("settings-view").bounds();
-            at = bounds(window, "setting-general.auto_compact")
+            at = window
+                .try_find_by_label("Shell timeout")
+                .map(|element| element.bounds())
                 .map(|row| row.origin.y - page.origin.y);
         });
         at.expect("the page's first setting is in view")

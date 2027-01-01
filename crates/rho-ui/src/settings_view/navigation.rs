@@ -411,6 +411,10 @@ impl Destination {
                     beside = beside.child(tools(window, cx).flex_1().flex_nowrap());
                 }
             }
+            let mut action = self
+                .action
+                .as_ref()
+                .map(|action| at_end(action, window, cx));
             let under = if tabbed || scoped {
                 let tabs = super::SettingsView::tabs(tab, front, handle.clone());
                 let mut lines = v_flex().gap(space::SIBLING).child(
@@ -418,16 +422,27 @@ impl Destination {
                         .min_w_0()
                         .justify_between()
                         .child(tabs)
+                        .children(if tab == super::Tab::Worktrees && !below {
+                            action.take()
+                        } else {
+                            None
+                        })
                         .children(picker.as_ref().map(|picker| picker(window, cx))),
                 );
                 if let Some(tools) = self.tools.as_ref().filter(|_| below) {
-                    lines = lines.child(tools(window, cx).flex_nowrap());
+                    lines =
+                        lines.child(tools(window, cx).flex_nowrap().justify_between().children(
+                            if tab == super::Tab::Worktrees {
+                                action.take()
+                            } else {
+                                None
+                            },
+                        ));
                 }
                 Some(narrow::under_title(lines, front, window, cx))
             } else {
                 None
             };
-            let action = (self.action.as_ref()).map(|action| at_end(action, window, cx));
             narrow::title_line(name, beside, action, front, window, cx).children(under)
         });
         (page, found)

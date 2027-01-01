@@ -795,9 +795,9 @@ fn alone_item(view: WeakEntity<SettingsView>) -> SettingItem {
                     .outline()
                     .with_size(options.size())
                     .label("Add machine")
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            this.start_add_machine(cx);
+                            this.start_add_machine(window, cx);
                         });
                     }),
             )

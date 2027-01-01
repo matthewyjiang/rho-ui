@@ -46,7 +46,7 @@ use super::{
 };
 use crate::{
     auths::{Auths, Login, Profiles},
-    bedrock_form::asks_region,
+    bedrock_form::{asks_region, BedrockForm, FormState},
     confirm::{Confirmation, Stakes},
     design::space,
     machines::{MachineId, Machines},
@@ -74,14 +74,23 @@ pub(super) struct ProvidersFields {
 /// removed.
 struct Adding {
     auth: String,
-    /// The key box, of a profile that takes an API key.
-    key: Option<KeyInput>,
+    draft: Option<Draft>,
+}
+
+struct Draft {
+    daemon: Daemon,
+    provider: String,
+    kind: AuthKind,
+    input: InputDraft,
+}
+
+enum InputDraft {
+    Key(KeyInput),
+    Bedrock(Entity<FormState>),
 }
 
 /// The key box of one API-key profile.
 struct KeyInput {
-    daemon: Daemon,
-    provider: String,
     state: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -91,7 +100,6 @@ impl KeyInput {
     fn new(
         machine: &MachineId,
         profile: &AuthSummary,
-        daemon: Daemon,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
@@ -117,8 +125,6 @@ impl KeyInput {
             },
         );
         Self {
-            daemon,
-            provider: profile.provider.clone(),
             state,
             _subscription: subscription,
         }
@@ -168,10 +174,12 @@ impl SettingsView {
                 rows.retain(|row| {
                     auths.profile(id, &row.auth).is_some_and(|profile| {
                         profile.status != AuthStatus::SignedIn
-                            && row.key.as_ref().is_none_or(|key| {
-                                key.daemon.is_same_connection(&daemon)
-                                    && key.provider == profile.provider
-                                    && profile.kind == AuthKind::ApiKey
+                            && row.draft.as_ref().is_none_or(|draft| {
+                                draft.daemon.is_same_connection(&daemon)
+                                    && draft.provider == profile.provider
+                                    && draft.kind == profile.kind
+                                    && asks_region(profile)
+                                        == matches!(draft.input, InputDraft::Bedrock(_))
                             })
                     })
                 });
@@ -187,7 +195,7 @@ impl SettingsView {
             {
                 rows.push(Adding {
                     auth: auth.to_owned(),
-                    key: None,
+                    draft: None,
                 });
             }
         }
@@ -203,15 +211,26 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let key = if asks_region(profile) {
-            None
-        } else if profile.kind == AuthKind::ApiKey {
-            let Some(daemon) = self.providers.auths.read(cx).daemon(machine) else {
+        let draft = if asks_region(profile) || profile.kind == AuthKind::ApiKey {
+            let auths = &self.providers.auths;
+            let Some(daemon) = auths.read(cx).daemon(machine) else {
                 return;
             };
-            let key = KeyInput::new(machine, profile, daemon, window, cx);
-            key.state.update(cx, |input, cx| input.focus(window, cx));
-            Some(key)
+            let input = if asks_region(profile) {
+                InputDraft::Bedrock(
+                    cx.new(|cx| BedrockForm::state(auths, machine, profile, window, cx)),
+                )
+            } else {
+                let key = KeyInput::new(machine, profile, window, cx);
+                key.state.update(cx, |input, cx| input.focus(window, cx));
+                InputDraft::Key(key)
+            };
+            Some(Draft {
+                daemon,
+                provider: profile.provider.clone(),
+                kind: profile.kind,
+                input,
+            })
         } else {
             self.providers.auths.update(cx, |auths, cx| {
                 auths.login_to(machine, &profile.auth, None, cx);
@@ -224,7 +243,7 @@ impl SettingsView {
             .or_default()
             .push(Adding {
                 auth: profile.auth.clone(),
-                key,
+                draft,
             });
         cx.notify();
     }
@@ -241,16 +260,21 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Reconcile requests even when All machines replaces the provider page.
+    pub(super) fn sync_providers(&mut self, cx: &mut Context<'_, Self>) {
+        let machine = self.machine(cx);
+        self.sync_quota(&machine, cx);
+        self.sync_wizard(&machine, cx);
+        self.sync_adding(&machine, cx);
+    }
+
     pub(super) fn providers_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Destination {
         let machine = self.machine(cx);
-        self.sync_quota(&machine, cx);
 
-        self.sync_wizard(&machine, cx);
-        self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
@@ -471,15 +495,19 @@ impl SettingsView {
             format!("{} · {}", profile.provider, how(profile.kind))
         };
         let title = SharedString::from(profile.label.clone());
-        let key = self
+        let draft = self
             .providers
             .adding
             .get(machine)
             .into_iter()
             .flatten()
             .find(|adding| adding.auth == profile.auth)
-            .and_then(|adding| adding.key.as_ref())
-            .map(|key| key.state.clone());
+            .and_then(|adding| adding.draft.as_ref());
+        let (key, bedrock) = match draft.map(|draft| &draft.input) {
+            Some(InputDraft::Key(key)) => (Some(key.state.clone()), None),
+            Some(InputDraft::Bedrock(form)) => (None, Some(form.clone())),
+            None => (None, None),
+        };
         let full_width = logging_in || key.is_some() || asks_region(profile);
         // Sign in again beside Sign out takes more.
         let width = if is_aws_login(profile) {
@@ -498,8 +526,18 @@ impl SettingsView {
             let controls = if profile.status == AuthStatus::SignedIn && !logging_in {
                 signed_in(&ids, &auths, &machine, &profile, size, cx)
             } else {
-                let controls =
-                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx);
+                let controls = if let Some(state) = &bedrock {
+                    BedrockForm {
+                        ids: ids.clone().into(),
+                        auths: auths.clone(),
+                        machine: machine.clone(),
+                        profile: profile.clone(),
+                        size,
+                    }
+                    .controls(state, cx)
+                } else {
+                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx)
+                };
                 let controls = match &key {
                     Some(key) => reverting(key, |_| SharedString::default(), controls),
                     None => div().child(controls),

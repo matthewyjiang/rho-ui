@@ -405,6 +405,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let front = self.front(window);
+        self.sync_providers(cx);
         let mut schema = self.rho_groups(window, cx);
         let scope = self.rho_scope(cx);
         let mut guides = self.setting_guides(&scope, cx);

@@ -128,6 +128,8 @@ fn a_key_is_saved_with_its_region() {
 
     fill(&mut ui, &id("region"), "us-west-2");
     fill(&mut ui, &id("key"), "bedrock-key");
+    click_label(&mut ui, "Defaults");
+    click_label(&mut ui, "Providers");
     ui.act(|window, cx| window.click(id("save"), cx));
     ui.wait_for_daemon("the key saved", |fake| fake.signed_in(AWS_KEY));
     assert_eq!(

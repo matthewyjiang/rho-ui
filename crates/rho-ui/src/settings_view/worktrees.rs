@@ -316,7 +316,10 @@ impl SettingsView {
     fn ask_again(&self, changed: &ChangedSince, window: &mut Window, cx: &mut Context<'_, Self>) {
         let on_page = self.front(window) != Front::List
             && self.panel.read(cx).selected_index().page_ix == Tab::Worktrees.index();
-        if !on_page || self.machine(cx) != changed.machine || confirm::open_dialogs(cx) > 1 {
+        if !on_page
+            || self.rho_scope(cx) != crate::shared_changes::Scope::One(changed.machine.clone())
+            || confirm::open_dialogs(cx) > 1
+        {
             return;
         }
         let asking = Asking::Changed {
