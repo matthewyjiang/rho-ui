@@ -1103,7 +1103,7 @@ impl Transcript {
             None
         };
         if let Some(sent) = departure {
-            self.scroll.shift(sent.at, cx);
+            self.scroll.shift(sent, cx);
             self.entered
                 .retain(|_, flight| flight.at.sample(cx).is_some());
             self.entered.insert(message.id().to_owned(), sent);

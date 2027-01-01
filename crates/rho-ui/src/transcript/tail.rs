@@ -163,7 +163,7 @@ impl Transcript {
     pub(crate) fn sending_prompt(&mut self, departure: Option<Departure>, cx: &App) {
         self.tail.next = departure;
         if let Some(sent) = departure {
-            self.scroll.shift(sent.at, cx);
+            self.scroll.shift(sent, cx);
         }
     }
 
@@ -202,7 +202,7 @@ impl Transcript {
                 drawn.departure = drawn.leaving(cx);
                 drawn.waiting_at.set(None);
                 if let Some(sent) = drawn.departure {
-                    self.scroll.shift(sent.at, cx);
+                    self.scroll.shift(sent, cx);
                 }
             }
             (drawn, gap)

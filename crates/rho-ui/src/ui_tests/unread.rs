@@ -289,17 +289,28 @@ fn a_remote_prompt_clears_the_message_above() {
     ui.wait_until("previous messages", |w, _, _| is_visible(w, "user-11"));
     ui.settle();
     let next = ui.session().entries().len();
-    ui.fake()
-        .start_messages(&id, &[Delivered::Prompt(&LONG.repeat(2))]);
-    ui.wait_for_session("incoming message", |s| s.entries().len() > next);
+    ui.fake().start_messages(
+        &id,
+        &[
+            Delivered::Prompt(&LONG.repeat(2)),
+            Delivered::Prompt("And then?"),
+        ],
+    );
+    ui.wait_for_session("incoming messages", |s| s.entries().len() > next + 1);
     let message = ui.entry_id("user", next);
     ui.cx.advance_clock(Duration::from_millis(50));
     ui.shot("entering");
     let above = ui.bounds_of("user-11");
+    let last = ui.entry_id("user", next + 1);
+    let below = ui.bounds_of(last);
     let entering = ui.bounds_of(message.clone());
     assert!(
         above.bottom() <= entering.top(),
         "{above:?} and {entering:?} overlap"
+    );
+    assert!(
+        entering.bottom() <= below.top(),
+        "{entering:?} and {below:?} overlap"
     );
     ui.settle();
     assert!(ui.bounds_of(message).top() < entering.top());

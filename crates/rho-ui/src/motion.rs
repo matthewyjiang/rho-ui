@@ -388,7 +388,7 @@ pub(crate) fn bubble(
     };
     match origin {
         Some(from) => progress.sent(bubble, variant, from, cx),
-        None => progress.plain(bubble),
+        None => progress.plain(bubble, cx).into_any_element(),
     }
 }
 
@@ -399,15 +399,12 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
-    /// Reveal a new message from its lower edge. A fixed rise would put a
-    /// multiline message over the preceding row while it makes room.
-    pub(crate) fn plain(self, element: impl Styled + IntoElement + 'static) -> AnyElement {
-        Travel {
-            child: Some(element.opacity(1. - self.remaining).into_any_element()),
-            from: FromPlace::Below,
-            progress: self,
-        }
-        .into_any_element()
+    pub(crate) fn plain<E: Styled>(self, element: E, cx: &App) -> E {
+        let rise = cx.theme().motion_tokens().distance_short;
+        element
+            .relative()
+            .top(rise * self.remaining)
+            .opacity(1. - self.remaining)
     }
 
     pub(crate) fn position(self, from: Pixels, to: Pixels) -> Pixels {
@@ -419,10 +416,15 @@ impl Progress {
         (self.through * 2. - 100. / 180.).clamp(0., 1.)
     }
 
-    pub(crate) fn row(self, child: AnyElement, top: Pixels) -> AnyElement {
+    pub(crate) fn row(
+        self,
+        child: AnyElement,
+        top: Option<Pixels>,
+        carry: Rc<Cell<Option<Pixels>>>,
+    ) -> AnyElement {
         Travel {
             child: Some(child),
-            from: FromPlace::Row(top),
+            from: FromPlace::Row { top, carry },
             progress: self,
         }
         .into_any_element()
@@ -455,8 +457,10 @@ impl Progress {
 }
 
 enum FromPlace {
-    Below,
-    Row(Pixels),
+    Row {
+        top: Option<Pixels>,
+        carry: Rc<Cell<Option<Pixels>>>,
+    },
     Input(Point<Pixels>),
 }
 
@@ -467,15 +471,6 @@ struct Travel {
     child: Option<AnyElement>,
     from: FromPlace,
     progress: Progress,
-}
-
-impl Travel {
-    fn shift(&mut self, dy: Pixels, window: &mut Window, cx: &mut App) {
-        if let Some(child) = &mut self.child {
-            window
-                .with_element_offset(point(Pixels::ZERO, dy), |window| child.prepaint(window, cx));
-        }
-    }
 }
 
 impl Element for Travel {
@@ -516,8 +511,23 @@ impl Element for Travel {
     ) {
         let left = self.progress.remaining;
         match self.from {
-            FromPlace::Below => self.shift(bounds.size.height * left, window, cx),
-            FromPlace::Row(top) => self.shift((top - bounds.top()) * left, window, cx),
+            FromPlace::Row { top, ref carry } => {
+                // The list prepaints from the top. Appended rows move by the
+                // same distance as their predecessor, regardless of height.
+                // If the batch filled the viewport, enter from its lower edge.
+                let dy = top
+                    .map(|from| (from - bounds.top()) * left)
+                    .or_else(|| carry.get())
+                    .unwrap_or_else(|| {
+                        (window.content_mask().bounds.bottom() - bounds.top()) * left
+                    });
+                carry.set(Some(dy));
+                if let Some(child) = &mut self.child {
+                    window.with_element_offset(point(Pixels::ZERO, dy), |window| {
+                        child.prepaint(window, cx)
+                    });
+                }
+            }
             FromPlace::Input(origin) => {
                 // Kit's BubbleContent: px_3 and py_2 inside border_1.
                 #[expect(

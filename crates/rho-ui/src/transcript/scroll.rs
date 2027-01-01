@@ -28,7 +28,7 @@ use gpui_kit::{
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::fold::Folding;
-use crate::motion::Arrival;
+use crate::motion::{Arrival, Departure};
 use crate::parts::{Edit, Items};
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;
@@ -141,6 +141,8 @@ pub(crate) fn pad_row<E: Styled>(row: E) -> E {
 
 struct Shift {
     at: Arrival,
+    incoming: bool,
+    carry: Rc<Cell<Option<Pixels>>>,
     rows: BTreeMap<usize, Bounds<Pixels>>,
 }
 
@@ -222,7 +224,8 @@ impl Scroll {
         self.up.get()
     }
 
-    pub(super) fn shift(&self, at: Arrival, cx: &App) {
+    pub(super) fn shift(&self, sent: Departure, cx: &App) {
+        let at = sent.at;
         let mut shift = self.shift.borrow_mut();
         if !self.follows(cx)
             || at.sample(cx).is_none()
@@ -237,11 +240,18 @@ impl Scroll {
                 for (item, row) in &mut rows {
                     if let Some(from) = last.rows.get(item) {
                         row.origin.y = progress.position(from.top(), row.top());
+                    } else if last.incoming {
+                        row.origin.y += last.carry.get().unwrap_or_default();
                     }
                 }
             }
         }
-        *shift = Some(Shift { at, rows });
+        *shift = Some(Shift {
+            at,
+            rows,
+            incoming: sent.origin.is_none(),
+            carry: Rc::default(),
+        });
     }
 
     pub(super) fn stop_shift(&self) {
@@ -264,18 +274,33 @@ impl Scroll {
     }
 
     fn moving_rows(&self, build: BuildItem) -> BuildItem {
-        if self.shift.borrow().is_none() {
+        let Some(carry) = self
+            .shift
+            .borrow()
+            .as_ref()
+            .map(|shift| Rc::clone(&shift.carry))
+        else {
             return build;
-        }
+        };
+        carry.set(None);
         let shift = Rc::clone(&self.shift);
         Rc::new(move |item, window, cx| {
             let row = build(item, window, cx);
-            let start = shift
-                .borrow()
-                .as_ref()
-                .and_then(|s| Some((s.at.sample(cx)?, s.rows.get(&item)?.top())));
-            match start {
-                Some((progress, top)) => progress.row(row, top),
+            let shift = shift.borrow();
+            let Some(shift) = shift.as_ref() else {
+                return row;
+            };
+            let top = shift.rows.get(&item).map(Bounds::top);
+            let appended = shift.incoming
+                && shift
+                    .rows
+                    .last_key_value()
+                    .is_some_and(|(&last, _)| item > last);
+            if top.is_none() && !appended {
+                return row;
+            }
+            match shift.at.sample(cx) {
+                Some(progress) => progress.row(row, top, Rc::clone(&carry)),
                 None => row,
             }
         })
