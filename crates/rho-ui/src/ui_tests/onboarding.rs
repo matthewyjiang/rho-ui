@@ -135,6 +135,86 @@ fn this_machine_sets_up_with_a_login() {
     ui.shot("done");
 }
 
+#[test]
+fn a_replacement_connection_restores_the_method_but_not_its_key() {
+    let mut ui = Harness::start("setup-replaced", unset());
+    next(&mut ui);
+    ui.click("onboarding-provider-0");
+    next(&mut ui);
+    click_label(&mut ui, "API key");
+    ui.click("onboarding-key");
+    ui.act(|window, cx| window.input("discard-me", cx));
+
+    let fresh = FakeDaemon::start(unset());
+    let target = fresh.target();
+    let app = ui.app.clone();
+    let local = MachineId::local();
+    let auths = ui.cx.update(|cx| app.read(cx).auths().clone());
+    let old = ui
+        .cx
+        .update(|cx| auths.read(cx).daemon(&local).expect("connected"));
+    ui.cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let (daemon, _events) = Daemon::connect(target).await.expect("it connects");
+            auths.update(cx, |auths, cx| {
+                auths.connected(&MachineId::local(), daemon, cx)
+            });
+        })
+        .detach();
+    });
+    ui.wait_until("the new connection's sign-in form", |window, cx, app| {
+        let auths = app.auths().read(cx);
+        auths
+            .daemon(&local)
+            .is_some_and(|daemon| !old.is_same_connection(&daemon))
+            && auths.store(&local).is_some()
+            && is_visible(window, "onboarding-key")
+    });
+    ui.cx.update(|cx| {
+        let setup = app.read(cx).onboarding().read(cx);
+        assert!(setup.key(&local).expect("key").read(cx).value().is_empty());
+    });
+    assert!(!fresh.signed_in(KEY_AUTH));
+}
+
+#[test]
+fn a_profile_read_survives_a_recheck_but_not_a_store_change() {
+    use rho_ui_core::fake_daemon::Answers;
+    let daemon = FakeDaemon::start(unset());
+    daemon.miss_os_store();
+    let mut ui = Harness::open(
+        "setup-read",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    ui.click("onboarding-provider-0");
+    next(&mut ui);
+    let local = MachineId::local();
+    let app = ui.app.clone();
+    for (action, accepted) in [
+        ("onboarding-store-retry", true),
+        ("onboarding-store-file", false),
+    ] {
+        ui.fake().hold(Answers::AuthLists);
+        let result = Rc::new(Cell::new(None));
+        let done = Rc::clone(&result);
+        ui.cx.update(|cx| {
+            let auths = app.read(cx).auths().clone();
+            let read = auths.update(cx, |auths, cx| auths.read_again(&local, cx));
+            cx.spawn(async move |_| done.set(Some(read.await))).detach();
+        });
+        ui.wait_for_daemon("profiles waiting", |fake| {
+            fake.waiting(Answers::AuthLists) > 0
+        });
+        ui.click(action);
+        ui.fake().release(Answers::AuthLists);
+        ui.wait_until("profiles returned", |_, _, _| result.get().is_some());
+        assert_eq!(result.get(), Some(accepted), "{action}");
+    }
+}
+
 /// Neither Enter nor rechecking a missing keyring consents to an unencrypted
 /// file. Choosing the file still leaves signing in to the user.
 #[test]
