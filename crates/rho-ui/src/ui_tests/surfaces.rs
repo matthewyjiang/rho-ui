@@ -1112,10 +1112,7 @@ fn a_tall_form_shows_its_end_immediately() {
 
 // The straight edge records the displayed height and opacity, unlike
 // the layout box which takes its final size at once.
-fn card_edge(
-    ui: &mut Harness,
-    picked: &SharedString,
-) -> (Pixels, Point<Pixels>, Vec<image::Rgba<u8>>) {
+fn card_edge(ui: &mut Harness) -> (Pixels, Point<Pixels>, Vec<image::Rgba<u8>>) {
     ui.frame();
     let card = ui.bounds_of(element_id("travel", Part::Panel));
     let scale = ui
@@ -1132,11 +1129,8 @@ fn card_edge(
         .map(|(a, _)| *a)
         .collect::<Vec<_>>();
     assert!(!edge.is_empty(), "missing outline at {card:?}");
-    (
-        card.top(),
-        ui.bounds_of(picked.clone()).origin - card.origin,
-        edge,
-    )
+    let choice = ui.bounds_of(control("travel", "bike"));
+    (card.top(), choice.origin - card.origin, edge)
 }
 
 /// A choice row turns into the picked answer, not a second set of live
@@ -1156,9 +1150,15 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
     )]));
     let (first, picked) = (control("travel", "rail"), control("travel", "bike"));
     ui.wait_until("the alternatives", |w, _, _| is_drawn(w, &picked));
+    let resize = |ui: &mut Harness, width| {
+        ui.act(|w, cx| {
+            w.resize(size(px(width), px(800.)));
+            w.bounds_changed(cx);
+        });
+    };
     for event in ["grow", "shrink", "resize", "rewrap", "answer"] {
         ui.cx.advance_clock(Duration::from_millis(80));
-        let before = card_edge(&mut ui, &picked);
+        let before = card_edge(&mut ui);
         match event {
             "answer" => {
                 ui.act(|w, cx| w.click(picked.clone(), cx));
@@ -1166,13 +1166,8 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
                     !is_drawn(w, &first) && is_drawn(w, &picked)
                 });
             }
-            "resize" | "rewrap" => ui.act(|w, cx| {
-                w.resize(size(
-                    px(if event == "resize" { 610. } else { 390. }),
-                    px(800.),
-                ));
-                w.bounds_changed(cx);
-            }),
+            "resize" => resize(&mut ui, 610.),
+            "rewrap" => resize(&mut ui, 390.),
             _ => {
                 let title = if event == "grow" {
                     "Which ticket should I book?\n\nPick one."
@@ -1190,27 +1185,28 @@ fn a_choice_moves_into_its_receipt_until_the_turn_ends() {
                 });
             }
         }
-        assert_eq!(before, card_edge(&mut ui, &picked), "{event}");
+        assert_eq!(before, card_edge(&mut ui), "{event}");
     }
     let button = ui.bounds_of(picked.clone());
-    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.cx.advance_clock(Duration::from_millis(80));
     ui.frame();
     let moving = ui.bounds_of(picked.clone());
-    ui.settle();
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    ui.frame();
     let settled = ui.bounds_of(picked.clone());
+    ui.settle();
+    assert_eq!(settled, ui.bounds_of(picked.clone()));
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
     assert!(
         button.left() > moving.left() && moving.left() > settled.left(),
         "{button:?} {moving:?} {settled:?}"
     );
     assert_eq!(moving.size, settled.size);
     // At rest the new wrapping and the outline are immediate.
-    ui.act(|w, cx| {
-        w.resize(size(px(610.), px(800.)));
-        w.bounds_changed(cx);
-    });
-    let resized = card_edge(&mut ui, &picked);
+    resize(&mut ui, 610.);
+    let resized = card_edge(&mut ui);
     ui.settle();
-    assert_eq!(resized, card_edge(&mut ui, &picked));
+    assert_eq!(resized, card_edge(&mut ui));
     let sent = ui.fake().surface_actions(&session);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].action["action"]["name"], "cycle");

@@ -21,7 +21,8 @@ use super::{
     Carries, Receipts, SurfacePanel,
 };
 use crate::{
-    machines::Place, pictures::Pictures, session_view::SessionView, workspaces::Workspaces,
+    machines::Place, pictures::Pictures, session_view::SessionView, transcript::Transcript,
+    workspaces::Workspaces,
 };
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
@@ -210,12 +211,7 @@ impl Surfaces {
         self.release_answers(session, None, cx);
     }
 
-    fn release_answers(
-        &mut self,
-        session: &Session,
-        live: Option<&crate::transcript::Transcript>,
-        cx: &mut App,
-    ) {
+    fn release_answers(&mut self, session: &Session, live: Option<&Transcript>, cx: &mut App) {
         if !session.is_replaying() {
             self.receipts.release(session, |surface| {
                 if let Some(drawn) = self.panels.get(surface) {
@@ -325,7 +321,7 @@ impl Surfaces {
     pub(crate) fn sync(
         &mut self,
         session: &mut Session,
-        live: Option<&crate::transcript::Transcript>,
+        live: Option<&Transcript>,
         window: &mut Window,
         cx: &mut Context<'_, SessionView>,
     ) {
@@ -376,7 +372,7 @@ impl Surfaces {
 
     pub(crate) fn stop_arrivals(&self, cx: &mut App) {
         for drawn in self.panels.values() {
-            if drawn.panel.read(cx).changing() {
+            if drawn.panel.read(cx).changes.active().is_some() {
                 drawn.panel.update(cx, |panel, cx| {
                     panel.change(None);
                     cx.notify();

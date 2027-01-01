@@ -55,10 +55,6 @@ impl SurfacePanel {
         start.set(start.get().filter(|at| allow(*at)));
     }
 
-    pub(super) fn changing(&self) -> bool {
-        self.changes.entered.get().is_some() || self.changes.from.is_some()
-    }
-
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
         let shown = &mut self.changes;
         let Some(at) = at.filter(|_| self.tree.is_some()) else {
@@ -111,14 +107,6 @@ impl SurfacePanel {
             .previous(&button.target, cx)
             .filter(|(_, part)| matches!(part.kind, Kind::Button(_)));
         let shown = previous.map_or(1., |(p, _)| p.opacity());
-        let line = h_flex()
-            .id(self.id(super::Part::Control(&button.target)))
-            .test_support()
-            .aria_label(button.accessible_name.clone())
-            .gap(space::PART)
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(IconName::Check).small().opacity(shown))
-            .child(button.label.text.clone());
         let shrinking = previous.map(|(p, old)| {
             let shrink = |side| p.position(side, cx.theme().font_size);
             button_face(div().absolute().top_0().left_0(), button.variant, cx)
@@ -126,16 +114,19 @@ impl SurfacePanel {
                 .h(shrink(old.bounds.size.height))
                 .opacity(1. - shown)
         });
-        let line = div()
+        let line = h_flex()
+            .id(self.id(super::Part::Control(&button.target)))
+            .test_support()
+            .aria_label(button.accessible_name.clone())
+            .gap(space::PART)
+            .text_color(cx.theme().muted_foreground)
             .relative()
             .children(shrinking)
-            .child(line)
+            .child(Icon::new(IconName::Check).small().opacity(shown))
+            .child(button.label.text.clone())
             .into_any_element();
-        let label = button.label.text.clone();
-        Some(
-            self.changes
-                .track(&button.target, label, Kind::Answer, line, cx),
-        )
+        let picked = (&button.target, button.label.text.clone(), Kind::Answer);
+        Some(self.changes.track(picked, line, cx))
     }
 }
 
@@ -149,8 +140,12 @@ fn button_face(line: gpui_kit::Div, variant: ButtonVariant, cx: &App) -> gpui_ki
 }
 
 impl Shown {
+    pub(super) fn active(&self) -> Option<Arrival> {
+        self.from.as_ref().map(|(at, _)| *at).or(self.entered.get())
+    }
+
     fn policy(&self, cx: &App) -> Transition {
-        let at = self.from.as_ref().map(|(at, _)| *at).or(self.entered.get());
+        let at = self.active();
         Progress::transition(at.and_then(|at| at.sample(cx)), cx)
     }
 
@@ -163,7 +158,7 @@ impl Shown {
         self.entered
             .set(self.entered.get().filter(|t| t.sample(cx).is_some()));
         self.from = self.from.take().filter(|(t, _)| t.sample(cx).is_some());
-        if self.entered.get().is_some() || self.from.is_some() {
+        if self.active().is_some() {
             window.request_animation_frame();
         }
     }
@@ -174,19 +169,17 @@ impl Shown {
     }
 
     pub(super) fn part(&self, node: &Node, child: AnyElement, cx: &App) -> AnyElement {
-        let (target, label, kind) = match node {
+        let label = match node {
             Node::Button(b) => (&b.target, b.label.text.clone(), Kind::Button(b.variant)),
             Node::Text(t) => (&t.target, t.text.clone(), Kind::Text(t.style)),
             _ => return child,
         };
-        self.track(target, label, kind, child, cx)
+        self.track(label, child, cx)
     }
 
     fn track(
         &self,
-        target: &Target,
-        label: String,
-        kind: Kind,
+        (target, label, kind): (&Target, String, Kind),
         child: AnyElement,
         cx: &App,
     ) -> AnyElement {
