@@ -220,25 +220,16 @@ impl Composer {
                 .pr(composer.right() - key_end)
                 .py_2()
                 .content(move |_, _, cx| {
-                    h_flex()
-                        .id("suggestion-preview")
-                        .test_support()
-                        .aria_label(suggestion.clone())
+                    let line = h_flex()
                         .gap(space::SIBLING)
                         .text_sm()
                         .child(
-                            v_flex()
+                            div()
+                                .id("suggestion-words")
+                                .test_support()
                                 .flex_1()
                                 .min_w_0()
-                                .max_h(height.max(Pixels::ZERO))
-                                .child(
-                                    div()
-                                        .id("suggestion-words")
-                                        .test_support()
-                                        .flex_shrink_0()
-                                        .child(suggestion.clone()),
-                                )
-                                .overflow_y_scrollbar(),
+                                .child(suggestion.clone()),
                         )
                         .child(
                             h_flex()
@@ -248,6 +239,16 @@ impl Composer {
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(Kbd::label("Tab").appearance(false)),
+                        );
+                    div()
+                        .id("suggestion-preview")
+                        .test_support()
+                        .aria_label(suggestion.clone())
+                        .child(
+                            v_flex()
+                                .max_h(height.max(Pixels::ZERO))
+                                .child(line)
+                                .overflow_y_scrollbar(),
                         )
                 })
         })
