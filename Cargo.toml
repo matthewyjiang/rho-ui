@@ -77,7 +77,7 @@ rust-version = "1.100"
 # usage limits, and says whether an MCP server's key is stored.
 # 1.44 lists extensions, keeps defaults for each runtime, shows the Claude
 # Code account and sends a waiting message while a shell command runs.
-rho-protocol = "1.44.0"
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "8f28fbddffc444727ed3a58ca8ae176d141a432e" }
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has
 # ours, and says why. Cargo.lock keeps the GPUI Fast that Kit was released with;
