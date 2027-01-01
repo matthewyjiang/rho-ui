@@ -5,7 +5,7 @@ use crate::{
     motion::{Arrival, Progress},
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::{Transition, TransitionState};
+use gpui_kit::base::motion::TransitionState;
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -63,7 +63,7 @@ impl SurfacePanel {
         };
         if shown.origin.take().is_some() {
             shown.from = Some((at, shown.parts.take()));
-        } else if shown.from.is_none() && shown.entered.get().is_none() {
+        } else if shown.active().is_none() {
             shown.entered.set(Some(at));
         }
     }
@@ -130,11 +130,15 @@ impl SurfacePanel {
     }
 }
 
+/// Kit has no paint-only button. A fading copy must not take clicks or focus.
 fn button_face(line: gpui_kit::Div, variant: ButtonVariant, cx: &App) -> gpui_kit::Div {
-    let line = line.rounded(cx.theme().radius);
+    let theme = cx.theme();
+    let line = line.rounded(theme.radius);
     match variant {
-        ButtonVariant::Default => line.border_1().border_color(cx.theme().border),
-        ButtonVariant::Primary => line.bg(cx.theme().primary),
+        ButtonVariant::Default => line.border_1().border_color(theme.border),
+        ButtonVariant::Primary => line
+            .bg(theme.button_primary)
+            .text_color(theme.button_primary_foreground),
         ButtonVariant::Borderless => line,
     }
 }
@@ -144,14 +148,12 @@ impl Shown {
         self.from.as_ref().map(|(at, _)| *at).or(self.entered.get())
     }
 
-    fn policy(&self, cx: &App) -> Transition {
-        let at = self.active();
-        Progress::transition(at.and_then(|at| at.sample(cx)), cx)
-    }
-
     pub(super) fn locate(&self) -> impl FnOnce(Rect, &mut Window, &mut App) + use<> {
-        let origin = Rc::clone(&self.origin);
-        move |bounds, _, _| origin.set(Some(bounds.origin))
+        let (origin, parts) = (Rc::clone(&self.origin), Rc::clone(&self.parts));
+        move |bounds, _, _| {
+            origin.set(Some(bounds.origin));
+            parts.borrow_mut().clear();
+        }
     }
 
     pub(super) fn frame(&mut self, window: &Window, cx: &App) {
@@ -204,7 +206,7 @@ impl Shown {
             .map(|p| p.place.clone())
             .or_else(|| old.map(|(_, p)| p.place.clone()))
             .unwrap_or_default();
-        let policy = self.policy(cx);
+        let policy = Arrival::transition(self.active(), cx);
         crate::motion::place(child.into_any_element(), move |mut rect, w, cx| {
             rect.origin -= origin.get().unwrap_or_default();
             let bounds = place.sample(rect, policy, w, cx).value;
@@ -233,7 +235,8 @@ impl Shown {
         cx: &App,
     ) -> impl IntoElement + use<> {
         let height = self.height.clone();
-        let policy = self.policy(cx);
+        let policy = Arrival::transition(self.active(), cx);
+        // Kit's GroupBox cannot paint its border at a different height than its layout.
         let frame = canvas(
             move |bounds, w, cx| height.sample(bounds.size.height, policy, w, cx).value,
             |mut bounds, h, w, cx| {

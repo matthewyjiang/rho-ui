@@ -366,6 +366,13 @@ impl Arrival {
         t * t * (3. - 2. * t)
     }
 
+    pub(crate) fn transition(active: Option<Self>, cx: &App) -> Transition {
+        let progress = active.and_then(|at| at.sample(cx));
+        let t = cx.theme().motion_tokens();
+        let left = progress.map_or(0., |p| 1. - p.through);
+        Transition::new((t.duration_normal * 2).mul_f32(left)).easing(t.easing_move.clone())
+    }
+
     pub(crate) fn sample(self, cx: &App) -> Option<Progress> {
         let age = cx
             .background_executor()
@@ -430,12 +437,6 @@ impl Progress {
     pub(crate) fn opacity(self) -> f32 {
         let t = (self.through * 2.).min(1.);
         t * t * (3. - 2. * t)
-    }
-
-    pub(crate) fn transition(progress: Option<Self>, cx: &App) -> Transition {
-        let t = cx.theme().motion_tokens();
-        let left = progress.map_or(0., |p| 1. - p.through);
-        Transition::new((t.duration_normal * 2).mul_f32(left)).easing(t.easing_move.clone())
     }
 
     pub(crate) fn placeholder(self) -> f32 {
@@ -558,8 +559,8 @@ pub(crate) fn place(
     .into_any_element()
 }
 
-/// Keep the final layout ID. Only a bubble crossing the scroller's clip
-/// needs deferred painting; a row or card part stays inside the list.
+/// Kit has no prepaint-only offset that can cross a scroller's clip.
+/// Keep the final layout ID and defer only the bubbles that cross it.
 struct Travel<F> {
     child: Option<AnyElement>,
     offset: Option<F>,
