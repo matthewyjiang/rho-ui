@@ -110,6 +110,7 @@ impl RhoApp {
         // A held press belongs to the original selection, never newly arrived rows.
         div()
             .flex_shrink_0()
+            .ml_auto()
             .id(SharedString::from(format!("limits-batch-{targets:?}")))
             .child(
                 Button::new("limits-refresh")
@@ -137,6 +138,7 @@ impl RhoApp {
         let is_alone = shown().nth(1).is_none();
         let mut notices = h_flex().flex_wrap().gap_4().w_full();
         let mut has_notices = false;
+        let mut empty = Vec::new();
         for (id, label) in shown() {
             let reading = limits
                 .readings
@@ -147,7 +149,7 @@ impl RhoApp {
                     ("status", "Updating credentials…")
                 }
                 None => ("status", "Offline"),
-                Some(State::Loading { .. }) => ("status", "Loading limits…"),
+                Some(State::Loading) => ("status", "Loading limits…"),
                 Some(State::Failed(error)) => (
                     "status",
                     match error {
@@ -156,7 +158,10 @@ impl RhoApp {
                         rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
                     },
                 ),
-                Some(State::Ready(rows)) if rows.is_empty() => ("empty", "No limits to show"),
+                Some(State::Ready(rows)) if rows.is_empty() => {
+                    empty.push((id, label));
+                    continue;
+                }
                 Some(State::Ready(rows)) => {
                     for (index, source) in rows.iter().enumerate() {
                         Provider::add(
@@ -174,24 +179,35 @@ impl RhoApp {
                 }
             };
             has_notices = true;
-            notices = notices.child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(machine_icon(id, cx))
-                    .child(label.clone())
-                    .child(
-                        detail(status, cx)
-                            .id(SharedString::from(format!("limits-{id}-{kind}")))
-                            .test_support()
-                            .aria_label(status),
-                    ),
-            );
+            notices = notices.child(machine_notice(id, label, kind, status, cx));
+        }
+        if !empty.is_empty() {
+            has_notices = true;
+            if providers.is_empty() {
+                const HINT: &str =
+                    "Sign in to a plan like Claude, Codex or Antigravity to see its limits";
+                notices = notices.child(
+                    detail(HINT, cx)
+                        .min_w_0()
+                        .id("limits-empty")
+                        .test_support()
+                        .aria_label(HINT),
+                );
+            } else {
+                for (id, label) in empty {
+                    notices =
+                        notices.child(machine_notice(id, label, "empty", "No limits to show", cx));
+                }
+            }
         }
         let controls = h_flex()
-            .mb_3()
+            .mb(if compact {
+                space::SIBLING
+            } else {
+                space::GROUP
+            })
             .w_full()
-            .justify_between()
+            .flex_wrap()
             .min_w_0()
             .gap_2()
             .child(limits.picker(machines, cx))
@@ -199,12 +215,11 @@ impl RhoApp {
         let mut list = v_flex()
             .w_full()
             .max_w(PAGE_WIDTH)
-            .gap_2()
+            .gap(space::GROUP)
             .py_4()
-            .when(!compact, gpui_kit::Styled::gap_3)
             .child(controls);
         for (index, provider) in providers.into_iter().enumerate() {
-            let mut group = v_flex()
+            let group = v_flex()
                 .gap_1()
                 .when(!compact, gpui_kit::Styled::gap_1p5)
                 .child(
@@ -212,12 +227,15 @@ impl RhoApp {
                         .id(SharedString::from(format!("limits-provider-{index}")))
                         .test_support(),
                 );
-            for block in provider.blocks() {
-                group = group.child(block.render(layout, window, cx));
-            }
+            let machines = v_flex().gap(space::SIBLING).children(
+                provider
+                    .rows
+                    .into_iter()
+                    .map(|member| member.render(layout, window, cx)),
+            );
             list = list
                 .children((index > 0).then(Separator::horizontal))
-                .child(group);
+                .child(group.child(machines));
         }
         list.children(has_notices.then_some(notices))
     }
@@ -252,6 +270,7 @@ impl Limits {
         Button::new("limits-filter")
             .outline()
             .icon(Lucide::Monitor)
+            .max_w_full()
             .min_w_0()
             .accessibility_label(format!("Machine: {label}"))
             .child(div().min_w_0().truncate().child(label))
@@ -358,6 +377,26 @@ fn machine_icon(machine: &super::MachineId, cx: &App) -> Div {
     leading(icon, cx)
 }
 
+fn machine_notice(
+    id: &MachineId,
+    label: &SharedString,
+    kind: &str,
+    status: &'static str,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .gap_2()
+        .text_sm()
+        .child(machine_icon(id, cx))
+        .child(label.clone())
+        .child(
+            detail(status, cx)
+                .id(SharedString::from(format!("limits-{id}-{kind}")))
+                .test_support()
+                .aria_label(status),
+        )
+}
+
 fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_xs()
@@ -365,72 +404,21 @@ fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-impl groups::Block<'_> {
-    fn render(self, layout: Layout, window: &mut Window, cx: &mut App) -> Div {
-        let group = v_flex().gap_1();
-        let count = self.machine_count();
-        if count < 2 {
-            if let (Some(plan), Some(sample)) = (
-                &self.first.source.subscriptions,
-                self.first.source.row.sample(),
-            ) {
-                return group
-                    .children(self.first.header(Says::Trouble, cx))
-                    .child(plan.render(&self.first, &sample.windows, layout, window, cx));
-            }
-            let group = group.children(self.first.header(Says::Trouble, cx));
-            return self.first.add_meters(group, layout, cx);
-        }
-        let instances: Vec<_> = self.members().map(|m| m.source.instance).collect();
-        let key = SharedString::from(format!("limits-match-{instances:?}"));
-        let expanded = window.use_keyed_state(key.clone(), cx, |_, _| false);
-        let open = *expanded.read(cx);
-        let chevron = if open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-        let title = format!("{count} machines reporting the same limits");
-        let toggle = Button::new(SharedString::from(format!("{}-match", self.first.id())))
-            .ghost()
-            .small()
-            .ml_neg_2()
-            .accessibility_label(format!("{title} for {}", self.first.source.row.label()))
-            .child(h_flex().gap_2().child(leading(chevron, cx)).child(title))
-            .aria_expanded(open)
-            .on_click(move |_, _, cx| {
-                expanded.update(cx, |state, cx| {
-                    *state = !*state;
-                    cx.notify();
-                });
-            });
-        // They read the same, so the newest speaks for all.
-        let read = self.members().filter_map(|m| m.source.row.sample());
-        let age = read.map(|sample| sample.at_unix).max().and_then(old);
-        let age = age.filter(|_| !open).map(|age| {
-            detail(age.clone(), cx)
-                .id(SharedString::from(format!("{}-match-age", self.first.id())))
-                .test_support()
-                .aria_label(age)
-        });
-        let title = h_flex().id(key).flex_wrap().gap_2().child(toggle);
-        let group = group.child(title.children(age)).when(open, |g| {
-            let headers = self.members().filter_map(|m| m.header(Says::Age, cx));
-            g.children(headers.map(gpui_kit::Styled::pl_6))
-        });
-        self.first.add_meters(group, layout, cx)
-    }
-}
-
 impl Member<'_> {
+    fn render(self, layout: Layout, window: &mut Window, cx: &mut Context<'_, RhoApp>) -> Div {
+        let group = v_flex().gap(space::PART).children(self.header(window, cx));
+        if let (Some(plan), Some(sample)) = (&self.source.subscriptions, self.source.row.sample()) {
+            return group.child(plan.render(&self, &sample.windows, layout, window, cx));
+        }
+        self.add_meters(group, layout, cx)
+    }
+
     fn id(&self) -> String {
         format!("limits-{}-{}", self.machine, self.index)
     }
 
-    /// Whose reading it is and what `says` calls for, unless both go
-    /// without saying.
-    fn header(&self, says: Says, cx: &App) -> Option<Div> {
-        let mut status = status(&self.source.row, says);
+    fn header(&self, window: &Window, cx: &mut Context<'_, RhoApp>) -> Option<Div> {
+        let mut status = status(&self.source.row);
         if self.source.refresh.is_some() {
             if self.source.row.sample().is_none() {
                 status = vec!["Checking…".to_owned()];
@@ -442,6 +430,23 @@ impl Member<'_> {
             return None;
         }
         let status = status.join(" · ");
+        // Kit leaves a group margin on either side of a tooltip.
+        let tip_width =
+            window.viewport_size().width - space::GROUP.to_pixels(window.rem_size()) * 2.;
+        let note = detail(status.clone(), cx)
+            .min_w_0()
+            .flex_1()
+            .id(SharedString::from(format!("source-{}", self.id())))
+            .test_support()
+            .aria_label(format!("{}: {status}", self.label))
+            .when(self.source.row.skipped_accounts(), |el| {
+                el.tooltip(crate::tooltip::unless_menu(move || {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        "Some accounts were skipped because Rho couldn't read their limits.",
+                    )
+                    .max_w(tip_width)
+                }))
+            });
         let line = h_flex()
             .w_full()
             .gap_2()
@@ -453,14 +458,20 @@ impl Member<'_> {
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.label.clone()),
             )
-            .child(
-                detail(status.clone(), cx)
-                    .min_w_0()
-                    .flex_1()
-                    .id(SharedString::from(format!("source-{}", self.id())))
-                    .test_support()
-                    .aria_label(format!("{}: {status}", self.label)),
-            );
+            .child(note)
+            .when_some(self.source.row.sign_in(), |line, runtime| {
+                let machine = self.machine.clone();
+                let id = SharedString::from(format!("{}-sign-in", self.id()));
+                let sign_in = Button::new(id)
+                    .outline()
+                    .icon(Lucide::LogIn)
+                    .label("Sign in…")
+                    .disabled(self.source.refresh.is_some())
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.sign_in_for_limits(&machine, runtime, window, cx);
+                    }));
+                line.py(space::SIBLING).child(sign_in)
+            });
         Some(line)
     }
 
@@ -478,25 +489,17 @@ impl Member<'_> {
     }
 }
 
-/// How much is said of a reading that is as it should be.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Says {
-    /// Only what is wrong with it.
-    Trouble,
-    /// When it was taken, too.
-    Age,
-}
-
 /// How long ago `at` was, once a reading from then is [`OLD`].
 fn old(at: i64) -> Option<String> {
     let age = time::now_unix().saturating_sub(at);
     (age >= OLD).then(|| format!("Read {}", time::ago(age)))
 }
 
-fn status(row: &ProviderLimit, says: Says) -> Vec<String> {
+fn status(row: &ProviderLimit) -> Vec<String> {
     let mut parts = Vec::new();
     let failure = row.failure().map(|e| match e {
         LimitsFailure::RateLimited => "Refresh rate limited",
+        LimitsFailure::SignedOut => "Signed out",
         _ => "Refresh failed",
     });
     parts.extend(failure.map(str::to_owned));
@@ -509,10 +512,10 @@ fn status(row: &ProviderLimit, says: Says) -> Vec<String> {
     if sample.partial {
         parts.push("Partial".to_owned());
     }
-    if sample.windows.is_empty() {
+    if sample.windows.is_empty() && !row.skipped_accounts() {
         parts.push("No windows reported".to_owned());
     }
-    if says == Says::Age || failure.is_some() {
+    if failure.is_some() {
         let age = time::now_unix().saturating_sub(sample.at_unix);
         parts.push(format!("Read {}", time::ago(age)));
     } else {
@@ -615,31 +618,35 @@ impl Line {
                 .value(left)
                 .accessibility_label(format!("{name} remaining"))
         });
-        h_flex()
-            .id(SharedString::from(id))
-            .test_support()
-            .aria_label(format!("{name}: {}", amount.replacen('~', "about ", 1)))
+        let label = format!("{name}: {}", amount.replacen('~', "about ", 1));
+        let meter = h_flex()
             .w_full()
             .gap_2()
             .text_sm()
-            .pl_6()
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(rems(if compact { 0. } else { 10. }))
-                    .child(name)
-                    .children(under),
+                    .child(name),
             )
             .children(beside.map(|note| note.min_w_0().text_right()))
             .children(bar.map(|bar| div().w(rems(if compact { 4. } else { 6. })).child(bar)))
             .child(
                 div()
-                    .min_w(rems(5.5))
+                    .when(!compact, |el| el.min_w(rems(5.5)))
                     // Why there is no percentage can take a sentence.
                     .max_w(relative(0.6))
                     .text_right()
                     .font_weight(FontWeight::MEDIUM)
                     .child(amount),
-            )
+            );
+        v_flex()
+            .id(SharedString::from(id))
+            .test_support()
+            .aria_label(label)
+            .w_full()
+            .pl_6()
+            .child(meter)
+            .children(under)
     }
 }

@@ -29,8 +29,66 @@ const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
 #[cfg(feature = "keychain")]
 const DEVBOX: &str = "devbox";
 
-/// Even a bridge forwarding a machine socket's full reply must not expose
-/// local sources or account detail to a paired client.
+/// Only a daemon advertising direct limits gets the opt-in, on both reads.
+/// Its monitor remains anonymous even alongside an authorized direct provider.
+#[test]
+fn a_paired_machine_refreshes_direct_limits_without_exposing_the_local_monitor() {
+    use rho_ui_core::{
+        fake_daemon::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId},
+        LimitsError, LimitsOrigin, LimitsSample, LimitsWindow,
+    };
+    let fake = FakeDaemon::start(Script::default());
+    let mut direct = LimitsSection::new(
+        LimitsSectionId::new("antigravity".into()),
+        "Antigravity".into(),
+    );
+    direct.refreshable = true;
+    let mut monitor = LimitsSection::new(
+        LimitsSectionId::new(format!("cliproxyapi:{}", "a".repeat(64))),
+        "CLIProxyAPI".into(),
+    );
+    fake.answer_limits(vec![direct.clone(), monitor.clone()]);
+    let bridge = FakeBridge::set_up(&fake, TOKEN);
+    block_on(async {
+        let (device, _events) = Daemon::connect(target(bridge.address()))
+            .await
+            .expect("device");
+        let rows = device.provider_limits().await.expect("snapshot");
+        assert_eq!(
+            rows.iter()
+                .map(rho_ui_core::ProviderLimit::label)
+                .collect::<Vec<_>>(),
+            ["Antigravity", "CLIProxyAPI"]
+        );
+        let live = rows[0]
+            .refresh()
+            .await
+            .expect("refresh")
+            .expect("Antigravity");
+        assert!(live.same_source(&rows[0]));
+        assert_eq!(
+            fake.limits_reads(),
+            [
+                LimitsReadParams::snapshot(LimitsScope::Stored).with_direct_providers(),
+                LimitsReadParams::refresh(LimitsScope::Stored, direct.id.clone())
+                    .with_direct_providers()
+            ]
+        );
+        monitor.sample = Some(LimitsSample::new(
+            LimitsOrigin::Cached,
+            10,
+            vec![LimitsWindow::new("Codex 1 / Weekly".into())],
+        ));
+        fake.answer_limits(vec![direct, monitor]);
+        assert_eq!(
+            device.provider_limits().await.unwrap_err(),
+            LimitsError::Denied
+        );
+    });
+}
+
+/// Without the opt-in even a bridge forwarding a machine socket's full reply
+/// must not expose local sources or account detail to a paired client.
 #[test]
 fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     use rho_ui_core::{

@@ -83,8 +83,8 @@ fn check_toolbar(ui: &mut Harness) {
     }
 }
 
-/// Collapsed meters must not collapse the underlying refreshes. A slow
-/// reply can split a match but never change the filter or authorize a sibling.
+/// Equal readings stay separate. A slow machine doesn't block the other,
+/// and refreshing a selection rediscovers only that machine's providers.
 #[test]
 fn compare_and_refresh_selection() {
     let (mut ui, remote, mut codex) = two_machines();
@@ -104,22 +104,14 @@ fn compare_and_refresh_selection() {
     ui.wait_until("remote snapshot", |_, _, _| {
         remote.waiting(Answers::Limits) == 1
     });
+    wait_for_readings(&mut ui);
     ui.shot("loading");
     remote.release(Answers::Limits);
     ui.wait_for_label("limits-workstation-1-0", "Account 1 · Window 1: Unknown");
-    ui.wait_until("shared meters", |w, _, _| {
-        is_usable(w, "limits-local-0-match")
-    });
-    assert_eq!(ui.label("limits-workstation-0-0"), None);
-    wait_for_readings(&mut ui);
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
+    ui.wait_for_label("source-limits-local-0", "local: ");
+    ui.wait_for_label("source-limits-workstation-0", "workstation: ");
     check_toolbar(&mut ui);
-    ui.click("limits-local-0-match");
-    ui.wait_until("both sources", |w, _, _| {
-        is_visible(w, "source-limits-workstation-0")
-    });
-    assert_eq!(ui.label("limits-workstation-0-0"), None);
-    ui.shot("expanded");
-    ui.click("limits-local-0-match");
     scale_window(&mut ui, 100, (720., 640.));
     ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
     ui.settle();
@@ -129,7 +121,7 @@ fn compare_and_refresh_selection() {
     ui.shot("narrow");
     let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
     let refresh = LimitsReadParams::refresh(LimitsScope::Stored, codex.id.clone());
-    let opened = [snapshot, refresh.clone()];
+    let opened = [snapshot.clone(), refresh.clone()];
     assert_eq!(ui.fake().limits_reads(), opened);
     assert_eq!(remote.limits_reads(), opened);
     ui.fake().answer_limits(vec![codex.clone()]);
@@ -150,24 +142,25 @@ fn compare_and_refresh_selection() {
     ui.shot("filtered");
     remote.release(Answers::Limits);
     ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    wait_for_readings(&mut ui);
     codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(64.);
     codex.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
     remote.answer_limits(vec![codex]);
     ui.click("limits-refresh");
     ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
+    wait_for_readings(&mut ui);
     ui.click("limits-filter");
     click_menu_item(&mut ui, "All machines");
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
     ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
-    assert_eq!(ui.label("limits-local-0-match"), None);
     ui.shot("split");
-    ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
+    assert_eq!(ui.label("limits-workstation-1-0"), None);
+    assert_eq!(ui.label("limits-local-1-0"), None);
+    assert_eq!(ui.fake().limits_reads()[2..], opened);
     assert_eq!(
-        ui.label("limits-local-1-0").as_deref(),
-        Some("Weekly: 0% left")
+        remote.limits_reads()[2..],
+        [snapshot.clone(), refresh.clone(), snapshot, refresh]
     );
-    assert_eq!(ui.fake().limits_reads().last(), Some(&refresh));
-    assert_eq!(remote.limits_reads()[2..], [refresh.clone(), refresh]);
     remote.answer_limits(Vec::new());
     remote.restart();
     ui.wait_until("machine empty after restart", |w, _, _| {
@@ -216,6 +209,9 @@ fn an_outdated_reading_says_so() {
     sample.at_unix -= 3 * 60 * 60;
     sample.windows[0].resets_at_unix = Some(sample.at_unix + 60 * 60);
     let mut monitor = anonymous();
+    let mut skipped = LimitsWindow::new("Monitor".into());
+    skipped.note = Some("2 skipped: no supported quota route".into());
+    monitor.sample.as_mut().unwrap().windows.push(skipped);
     let window = &mut monitor.sample.as_mut().expect("a sample").windows[0];
     window.label = "Codex 1 / 5-hour".into();
     window.remaining_percent = Some(3.);
@@ -227,10 +223,20 @@ fn an_outdated_reading_says_so() {
     remote.answer_limits(vec![codex]);
     remote.release(Answers::Limits);
     ui.click("open-limits");
-    ui.wait_for_label("limits-local-0-match-age", "Read 3 hours ago");
+    ui.wait_for_label("source-limits-local-0", "local: Read 3 hours ago");
+    ui.wait_for_label(
+        "source-limits-workstation-0",
+        "workstation: Read 3 hours ago",
+    );
     for note in ["limits-local-0-0-note", "limits-local-1-summary-0-note"] {
         assert_eq!(ui.label(note).as_deref(), Some("Has reset since"), "{note}");
     }
+    ui.settle();
+    ui.act(|w, cx| w.hover("source-limits-local-1", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("why the reading is partial", |w, _, _| {
+        is_visible(w, "tooltip")
+    });
     ui.shot("outdated");
 }
 
@@ -304,7 +310,7 @@ fn sign_out_on_the_same_connection() {
     ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
     ui.fake().release(Answers::Limits);
     ui.wait_until("no previous readings", |w, _, _| {
-        is_visible(w, "limits-local-empty")
+        is_visible(w, "limits-empty")
     });
 }
 
@@ -327,9 +333,55 @@ fn late_refresh_after_leaving() {
     ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
     ui.fake().release(Answers::Limits);
     ui.wait_until("no visible sources", |w, _, _| {
-        is_visible(w, "limits-local-empty")
+        is_visible(w, "limits-empty")
     });
-    ui.act(|w, _| assert!(!is_usable(w, "limits-refresh")));
+    ui.fake()
+        .answer_limits(vec![section("antigravity", "Antigravity", Some(75.))]);
+    ui.click("limits-refresh");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 75% left");
+    wait_for_readings(&mut ui);
+    assert_eq!(
+        ui.fake()
+            .limits_reads()
+            .last()
+            .unwrap()
+            .refresh
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "antigravity"
+    );
+}
+
+/// Completing the existing agent login must refresh the affected provider,
+/// without waiting for another visit.
+#[test]
+fn signing_in_refreshes_the_signed_out_provider() {
+    use rho_ui_core::{fake_daemon::runtime_logins::AGENT_CODE, LimitsFailure, RuntimeSignInState};
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
+    let mut ui = Harness::start_on("limits-login", daemon, &[]);
+    let mut row = section("claude-code", "Claude Code", None);
+    row.failure = Some(LimitsFailure::SignedOut);
+    row.sample = None;
+    ui.fake().answer_limits(vec![row]);
+    ui.click("open-limits");
+    ui.wait_for_label("source-limits-local-0", "local: Signed out");
+    wait_for_readings(&mut ui);
+    ui.click("limits-local-0-sign-in");
+    super::agent_sign_in::wait_for_page(&mut ui);
+    let before = ui.fake().limits_reads().len();
+    let signed_in = section("claude-code", "Claude Code", Some(82.));
+    ui.fake().answer_refresh(vec![signed_in.clone()]);
+    super::agent_sign_in::paste_code(&mut ui, AGENT_CODE);
+    ui.wait_for_label("limits-local-0-0", "Weekly: 82% left");
+    assert_eq!(
+        ui.fake().limits_reads()[before..],
+        [
+            LimitsReadParams::snapshot(LimitsScope::Stored),
+            LimitsReadParams::refresh(LimitsScope::Stored, signed_in.id)
+        ]
+    );
 }
 
 mod subscriptions {
@@ -471,8 +523,10 @@ mod subscriptions {
                 && is_visible(w, "limits-local-0-original-4")
         });
         ui.click("limits-refresh");
+        // Both rediscovery and the subsequent live read replace the account list.
         ui.wait_until("replacement from the monitor", |w, _, _| {
-            w.find("limits-local-0-Codex").expanded() == Some(false)
+            is_usable(w, "limits-refresh")
+                && w.find("limits-local-0-Codex").expanded() == Some(false)
         });
         ui.click("limits-local-0-Codex");
         ui.wait_until(
@@ -496,7 +550,12 @@ mod subscriptions {
         ui.shot("partial");
         assert_eq!(
             ui.fake().limits_reads(),
-            [snapshot.clone(), refresh.clone(), refresh.clone()]
+            [
+                snapshot.clone(),
+                refresh.clone(),
+                snapshot.clone(),
+                refresh.clone()
+            ]
         );
         assert_eq!(remote.limits_reads(), [snapshot, refresh]);
     }
