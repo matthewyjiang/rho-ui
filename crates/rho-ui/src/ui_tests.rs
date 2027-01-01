@@ -7179,6 +7179,7 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     ui.act(|window, _| assert!(!is_visible(window, "background"), "it left the list"));
     open_from_menu(&mut ui, "Background work");
     ui.wait_for_panel();
+    ui.click("panel-finished");
     ui.wait_until("both processes in the ended work", |window, _, _| {
         is_visible(window, "panel-ended-0") && is_visible(window, "panel-ended-1")
     });
