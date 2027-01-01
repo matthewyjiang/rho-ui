@@ -112,6 +112,19 @@ impl SettingsView {
             return page.group(status);
         }
         let forges = self.source_control.forges.read(cx);
+        // Config diagnostics arrive independently of the forge listing.
+        let entries = forges.entries(&machine);
+        let problem = match forges.loads(&machine, cx) {
+            Some(Err(why)) => {
+                let why = format!("{why}\nRho uses no change to it until it loads.");
+                Some(config_item("Doesn't load", why.into()))
+            }
+            _ => entries
+                .err()
+                .map(|why| config_item("Can't be read", why.clone())),
+        };
+        let page = page.groups(problem.map(|item| Section::new().item(item)));
+        let entries = entries.unwrap_or_default();
         if forges.too_old(&machine, cx) {
             let on = pull_requests::on(&machine);
             let text = format!("Update Rho on {on} to see its forges here.");
@@ -138,21 +151,6 @@ impl SettingsView {
                 return page.group(status("Checking…".to_owned()).reading());
             }
         };
-        let (page, entries) = match forges.entries(&machine) {
-            Ok(entries) => (page, entries),
-            Err(why) => {
-                let item = config_item("Can't be read", why.clone());
-                (page.group(Section::new().item(item)), &[][..])
-            }
-        };
-        let unloaded = forges
-            .loads(&machine, cx)
-            .and_then(Result::err)
-            .filter(|_| forges.entries(&machine).is_ok());
-        let page = page.groups(unloaded.map(|why| {
-            let why = format!("{why}\nRho uses no change to it until it loads.");
-            Section::new().item(config_item("Doesn't load", why.into()))
-        }));
         let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
         let none = none.then(|| Section::new().item(nothing("No forges")));
         // Those rho lists, then the entries it doesn't: one just added, or
