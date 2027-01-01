@@ -45,7 +45,7 @@
   "new-session": { "from": "start", "open": ["new-session"], "shows": "config-panel" },
   "models": { "from": "new-session", "open": ["config-panel"], "shows": "model-claude-code/opus" },
 
-  "settings": { "from": "start", "open": ["open-settings"], "shows": "stream-Off" },
+  "settings": { "window": [1200, 2000], "open": ["open-settings"], "shows": "about-stop-local" },
   "settings-appearance": { "from": "settings", "open": ["Appearance"], "shows": "setting-ui-font" },
   "settings-notifications": { "from": "start", "search": "Notifications", "open": ["open-settings"], "shows": "needs_you" },
   "settings-machines": { "from": "settings", "open": ["Machines"], "shows": "machine-graph" },
