@@ -460,6 +460,14 @@ fn an_open_lead_switches_to_claude_code_and_back() {
         session.state() == &RunState::Idle
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
+    // A custom lead that now requires Rho must still have a way back.
+    ui.fake().keep_leads_on_rho();
+    let mut ui = ui.reopen("runtime-switch-lead-return");
+    ui.wait_until("saved lead", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    runs_on(&mut ui, Some(Runtime::ClaudeCode), 1);
     shown(&mut ui, "on-claude-code", "model-fake/small");
     runs_on(&mut ui, None, 2);
     shots(&mut ui, "back");
