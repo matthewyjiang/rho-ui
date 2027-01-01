@@ -23,6 +23,8 @@ pub(crate) struct Live {
     machines: Signal<Vec<LiveMachine>>,
     pub sessions: Signal<SessionListing>,
     pub unreadable_bots: Signal<Vec<String>>,
+    /// Changes with any machine's bots: read `Client::machine_bots` again.
+    pub bots: Signal<()>,
     retiring: Stored<HashMap<String, usize>>,
     pub open: Signal<Option<Open>>,
 }
@@ -37,6 +39,7 @@ impl Live {
             machines: signal(Vec::new()),
             sessions: signal_with(SessionListing::default(), SignalEquals::Never),
             unreadable_bots: signal(Vec::new()),
+            bots: signal_with((), SignalEquals::Never),
             retiring: stored(HashMap::new()),
             open: signal(None),
         };
@@ -219,14 +222,17 @@ impl Live {
                         .update(|rows| rows.retain(|row| row.saved.id != machine));
                 }
             }
-            BotsChanged { bots } => self.unreadable_bots.set(
-                bots.into_iter()
-                    .filter(|entry| {
-                        matches!(entry.listing, rho_mobile_core::BotListing::Failed { .. })
-                    })
-                    .map(|entry| entry.machine)
-                    .collect(),
-            ),
+            BotsChanged { bots } => {
+                self.unreadable_bots.set(
+                    bots.into_iter()
+                        .filter(|entry| {
+                            matches!(entry.listing, rho_mobile_core::BotListing::Failed { .. })
+                        })
+                        .map(|entry| entry.machine)
+                        .collect(),
+                );
+                self.bots.set(());
+            }
             SessionsChanged { list } => {
                 self.sessions
                     .set(if self.retiring.with(|counts| counts.is_empty()) {

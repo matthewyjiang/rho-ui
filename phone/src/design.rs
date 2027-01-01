@@ -178,6 +178,8 @@ pub(crate) enum Icon {
     Think,
     Fetch,
     Other,
+    Dice,
+    Pipette,
 }
 
 impl Icon {
@@ -210,6 +212,8 @@ impl Icon {
             Self::Think => asset!("icons/brain.svg"),
             Self::Fetch => asset!("icons/globe.svg"),
             Self::Other => asset!("icons/wrench.svg"),
+            Self::Dice => asset!("icons/dices.svg"),
+            Self::Pipette => asset!("icons/pipette.svg"),
         }
     }
 }

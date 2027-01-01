@@ -4,8 +4,9 @@
 use std::{future::Future, time::Duration};
 
 use rho_mobile_core::{
-    BotChannelEdit, BotChatRow, BotConnectionState, BotFace, BotLevel, BotListing, BotPartKind,
-    Client, ClientEvent, FakeMachine, ListBotKind, ListItem, Machine, MachineBotEntry,
+    BotChange, BotChannelEdit, BotChatRow, BotConnectionState, BotEditor, BotFace, BotLevel,
+    BotListing, BotLook, BotPartKind, BotSaveError, BotSaved, BotTarget, Client, ClientEvent,
+    FakeMachine, ListBotKind, ListItem, Machine, MachineBotEntry, MachineBots,
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
@@ -1032,4 +1033,100 @@ fn stop_quoted_steers_while_switching() {
             matches!(&timeline().bot_chat.unwrap().rows[0], BotChatRow::Post { reaction: Some(mark), .. } if mark.taken)
         );
     }));
+}
+
+/// Opens Pine, which is on Discord, in an editor.
+async fn editing_pine() -> (FakeMachine, Client, BotEditor) {
+    let machine = FakeMachine::two_bots();
+    let client = Client::new();
+    client
+        .connect(&machine.machine("desk".into()))
+        .expect("connect");
+    wait_for_bots(&client, |bots| bots.len() == 2).await;
+    let Some(MachineBots::Known { bots, .. }) = client.machine_bots("desk") else {
+        panic!("the bots are known");
+    };
+    let pine = bots.into_iter().find(|bot| bot.name == "Pine");
+    let target = BotTarget::Kept(pine.expect("Pine").id);
+    let editor = client.bot_editor("desk", target).expect("an editor");
+    (machine, client, editor)
+}
+
+fn as_rocket(name: &str) -> BotChange {
+    BotChange {
+        name: name.into(),
+        face: BotFace::Chat,
+        look: Some(BotLook {
+            shape: "rocket".into(),
+            body: "#1f7cf2".into(),
+            eyes: "#ffffff".into(),
+            material: "metal".into(),
+            depth: 6,
+        }),
+        on_discord: true,
+    }
+}
+
+/// The check before the picture is drawn can't see what changes meanwhile.
+#[test]
+fn an_edit_overtaken_while_its_picture_is_drawn_saves_nothing() {
+    block_on(async {
+        for (gone, expected) in [
+            (false, BotSaveError::ChangedElsewhere),
+            (true, BotSaveError::Gone),
+        ] {
+            let (machine, client, editor) = editing_pine().await;
+            let daemon = machine.shells();
+            let pine = daemon.bots()[1].id.clone();
+            let overtake = async {
+                daemon.edit_bot_by_id(&pine, |bot| {
+                    if gone {
+                        *bot = None;
+                    } else if let Some(bot) = bot {
+                        bot.face = rho_ui_core::BotFace::Cloud;
+                    }
+                });
+                within("the change", async {
+                    while client.machine_bots("desk").is_some_and(|bots| match bots {
+                        MachineBots::Known { bots, .. } => bots
+                            .iter()
+                            .any(|bot| bot.name == "Pine" && bot.face == BotFace::Sprout),
+                        _ => true,
+                    }) {
+                        client.next_event().await;
+                    }
+                })
+                .await;
+                Ok(vec![1])
+            };
+            let saved = client.save_bot(&editor, as_rocket("Pine"), overtake).await;
+            assert_eq!(saved, Err(expected));
+            assert!(daemon.bot_picture().0.is_none());
+        }
+    });
+}
+
+#[test]
+fn a_look_is_saved_without_the_picture_that_failed_and_keeps_a_name_from_elsewhere() {
+    block_on(async {
+        let (machine, client, editor) = editing_pine().await;
+        let daemon = machine.shells();
+        let pine = daemon.bots()[1].id.clone();
+        daemon.edit_bot_by_id(&pine, |bot| {
+            bot.as_mut().expect("Pine").name = "Fir".into();
+        });
+        wait_for_bots(&client, |bots| {
+            bots.iter().any(
+                |entry| matches!(&entry.listing, BotListing::Present { bot } if bot.name == "Fir"),
+            )
+        })
+        .await;
+        let failed = async { Err("no room".to_owned()) };
+        let saved = client.save_bot(&editor, as_rocket("Pine"), failed).await;
+        assert_eq!(saved, Ok(BotSaved::WithoutPicture));
+        let bot = daemon.bot_by_id(&pine).expect("the bot");
+        assert_eq!(bot.name, "Fir");
+        assert_eq!(bot.look.expect("a look").shape.as_str(), "rocket");
+        assert_eq!(daemon.bot_picture(), (None, false));
+    });
 }

@@ -82,8 +82,17 @@ impl Page {
                                                 .text_size(BODY)
                                                 .text_color(ink),
                                         )
-                                        .child(icon(Icon::Folded, 18., quiet)),
-                                )
+                                        .child(view().mr(px(-5.)).child(icon(
+                                            Icon::Folded,
+                                            16.,
+                                            quiet,
+                                        ))),
+                                );
+                                rows = rows.child(crate::bot_editor::section(
+                                    live,
+                                    m.saved.id.clone(),
+                                    m.saved.label.clone(),
+                                ))
                             }
                             ConnectionState::Failed {
                                 failure:

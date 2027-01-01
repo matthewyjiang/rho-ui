@@ -25,7 +25,7 @@ env_logger = "0.11"
 log = "0.4"
 rho-mobile-core = { path = "crates/rho-mobile-core" }
 rho-ui-core = { workspace = true, features = ["scaling"] }
-rho-ui-mascot = { path = "../crates/rho-ui-mascot" }
+rho-ui-mascot = { path = "../crates/rho-ui-mascot", features = ["discord-png"] }
 
 
 [target.'cfg(target_os = "android")'.dependencies]

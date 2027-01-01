@@ -1,5 +1,6 @@
 use crate::{
     composer::DOUBLE_TAP,
+    controls,
     design::{
         BODY, GROUP, PART, REPLY_RISE, SIBLING, SMALL, SWAP_MS, chat_fill, ink, main_button, quiet,
     },
@@ -447,24 +448,8 @@ fn approval_controls(
                 editor.blur();
             }
         });
-        view()
+        controls::field_frame(|| theme().background, move || focused.get(), || false)
             .on_layout(move |b: &Bounds<Points>| field_top.set(b.top()))
-            .flex_row()
-            .items_center()
-            .rounded(px(14.))
-            .bg(|| theme().background)
-            .border_2()
-            .border_color(move || {
-                let t = theme();
-                let bg = color(t.background);
-                if !focused.get() {
-                    t.background
-                } else if bg.contrast_ratio(bg.blend(color(t.ring))) < 3. {
-                    ink()
-                } else {
-                    t.ring
-                }
-            })
             .child(
                 input()
                     .element_ref(&editor)

@@ -3,9 +3,11 @@
 mod agents;
 mod attachments;
 mod bot_chat;
+mod bot_editor;
 mod bubble;
 mod cards;
 mod composer;
+mod controls;
 mod design;
 mod draft;
 mod images;
@@ -100,6 +102,8 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     let themes = signal(false);
     let shell = signal(false);
     provide_context(TerminalPage(shell));
+    let editors = bot_editor::Editors::new(live);
+    provide_context(editors);
     let pair = pair::Pair::new();
     let query = signal(String::new());
     let filter = signal(None::<search::Filter>);
@@ -326,6 +330,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         }
     };
     let removed = move |id: &str| {
+        editors.removed(id);
         if let Some(open) = untracked(active)
             && open.target.with_untracked(|(machine, _)| machine == id)
         {
@@ -343,6 +348,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
     #[cfg(any(test, target_os = "ios"))]
     notifications::listen(live, move |destination| {
         pair.dismiss();
+        editors.close();
         pending.set(None);
         browser.dismiss();
         shell.set(false);
@@ -367,7 +373,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
             query.set(String::new());
         }
     });
-    nav_stack()
+    let pages = nav_stack()
         .flex_1()
         .child(
             nav_page()
@@ -467,11 +473,13 @@ fn application(saved: machines::Listing) -> impl IntoElement {
         ))
         .child(pair.machine.detail(live, pair, removed))
         .child(pair.machine.devices(live, removed))
+        .child(editors.page())
         .child(pair.page(live, move || {
             query.set(String::new());
             filter.set(None);
             back();
-        }))
+        }));
+    view().flex_1().child(pages).child(editors.notice())
 }
 
 fn home(
@@ -593,7 +601,13 @@ fn conversation(
         ))
         .child(when(
             move || writable.get(),
-            move || composer::composer(open, list, owner),
+            move || {
+                view()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        open.message_box.set(bounds.size.height);
+                    })
+                    .child(composer::composer(open, list, owner))
+            },
         ))
 }
 

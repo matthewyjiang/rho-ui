@@ -119,6 +119,11 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
             })
         },
         move || {
+            let editors = use_context::<crate::bot_editor::Editors>();
+            let edits = move || {
+                let (machine, session) = open.target.get();
+                editors?.of_chat(&machine, &session)
+            };
             menu_button()
                 .test_id("chat-details")
                 .accessibility_label("Chat menu")
@@ -133,6 +138,11 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                                 .icon("arrow.up.right.square"),
                         );
                     }
+                    items.extend(
+                        edits().map(|(words, _)| {
+                            MenuButtonItem::new("edit-bot", words).icon("pencil")
+                        }),
+                    );
                     items
                         .push(MenuButtonItem::new("details", "Show details").icon("sidebar.right"));
                     items
@@ -141,6 +151,11 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                     "details" => {
                         dismiss_keyboard();
                         open.details.set(true);
+                    }
+                    "edit-bot" => {
+                        if let (Some(editors), Some((_, target))) = (editors, untracked(edits)) {
+                            editors.show(&open.target.get_untracked().0, target);
+                        }
                     }
                     "discord" => {
                         if let Some(url) = header(open).and_then(|h| h.url) {
@@ -679,7 +694,7 @@ fn discord(open: Open, entry: u32, m: &DiscordChatLine, mark: Option<Mark>) -> A
         .into_element()
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{DragOptions, Headless};
@@ -689,7 +704,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    fn choose(app: &mut Headless, label: &str) -> Result<(), String> {
+    pub(crate) fn choose(app: &mut Headless, label: &str) -> Result<(), String> {
         for node in app.screen().layout_nodes() {
             let selector = format!("view:{}", node.id);
             let Ok(Some(menu)) = app.screen().native_component(&selector) else {

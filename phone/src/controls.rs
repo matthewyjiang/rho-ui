@@ -1,0 +1,278 @@
+//! Controls that several screens draw alike. Each is made once, here.
+
+use nsh_base::{CheckboxElement, Input, TabsElement, button, checkbox, tab, tabs, theme, toast};
+use nsh_core::prelude::*;
+
+use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, quiet};
+
+/// The side margin of a page.
+pub(crate) const MARGIN: Points = px(16.);
+
+/// A text field's outline and fill, around its input.
+pub(crate) fn field_frame(
+    fill: fn() -> AdaptiveColor,
+    focused: impl Fn() -> bool + 'static,
+    invalid: impl Fn() -> bool + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .rounded(px(14.))
+        .bg(fill)
+        .border_2()
+        .border_color(move || {
+            let theme = theme();
+            let ground = color(theme.background).blend(color(fill()));
+            if invalid() {
+                theme.destructive
+            } else if !focused() {
+                fill()
+            } else if ground.contrast_ratio(ground.blend(color(theme.ring))) < 3. {
+                ink()
+            } else {
+                theme.ring
+            }
+        })
+}
+
+/// A field's height, its outline included.
+pub(crate) fn field_height() -> Points {
+    px(48.).max(px(22.) * font_scale() + px(26.))
+}
+
+/// Sets `input` up for [`field_frame`], its line in the field's middle: an
+/// input is as high as the font's own line, which isn't 22 points.
+pub(crate) fn field_input(input: Input) -> Input {
+    let height = || field_height() - px(4.);
+    input
+        .flex_1()
+        .min_w(px(0.))
+        .h(height)
+        .px(GROUP)
+        .py(move || {
+            let font = format!("{}px system-ui", BODY.0 * font_scale());
+            let line = nsh_core::element::text_metrics(&font, "Name").height;
+            (height() - line).max(px(0.)) * 0.5
+        })
+        .text_size(BODY)
+        .text_color(ink)
+        .placeholder_color(|| color(quiet()))
+        .caret_color(|| color(ink()))
+}
+
+/// The words over a group of rows.
+pub(crate) fn section_heading(label: &'static str) -> Text {
+    text(label)
+        .text_size(SMALL)
+        .line_height(px(20.))
+        .text_color(quiet)
+}
+
+/// A box to check, and its words.
+pub(crate) fn check_row(
+    label: &'static str,
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> CheckboxElement {
+    let mark = view()
+        .size(px(20.))
+        .rounded(px(6.))
+        .items_center()
+        .justify_center()
+        .border(px(1.5))
+        .border_color(move || if checked() { ink() } else { quiet() })
+        .bg(move || {
+            if checked() {
+                ink()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .child(when(checked, || {
+            icon(Icon::Check, 14., || theme().background)
+        }));
+    checkbox()
+        .accessibility_label(label)
+        .checked(checked)
+        .on_change(move |next: &bool| change(*next))
+        .min_h(px(44.))
+        .justify_center()
+        .active(|s| s.opacity(0.65))
+        .child(
+            view()
+                .flex_row()
+                .items_start()
+                .gap(GROUP)
+                // The mark stays on the first line if the words wrap.
+                .child(
+                    view()
+                        .h(|| px(22.) * font_scale())
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(mark),
+                )
+                .child(
+                    text(label)
+                        .flex_shrink_1()
+                        .text_size(BODY)
+                        .line_height(px(22.))
+                        .text_color(ink),
+                ),
+        )
+}
+
+const TAB_PADDING: Points = px(8.);
+
+/// Whether the words of [`segmented`] fit beside each other in `width`.
+pub(crate) fn segments_fit(labels: &[&str], width: Points) -> bool {
+    let font = format!("500 {}px system-ui", BODY.0 * font_scale());
+    let part = (width - PART * 2.) / labels.len() as f32 - TAB_PADDING * 2.;
+    labels
+        .iter()
+        .all(|label| nsh_core::element::text_metrics(&font, label).width <= part)
+}
+
+/// The height of [`segmented`].
+pub(crate) fn segments_height(count: usize, fit: bool) -> Points {
+    let part = px(44.).max(px(22.) * font_scale());
+    PART * 2.
+        + if fit {
+            part
+        } else {
+            part * count as f32 + PART * (count as f32 - 1.)
+        }
+}
+
+/// One of a few views of the same thing, under each other if their words
+/// don't fit beside each other.
+pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
+    parts: &'static [(T, &'static str)],
+    picked: impl Fn() -> T + Copy + 'static,
+    fit: impl Fn() -> bool + Copy + 'static,
+    pick: impl Fn(T) + Copy + 'static,
+) -> TabsElement {
+    tabs()
+        .p(PART)
+        .gap(move || if fit() { px(0.) } else { PART })
+        .rounded(px(18.))
+        .bg(crate::design::chat_fill)
+        .style_when(fit, |s| s.flex_row())
+        .children(parts.iter().map(move |&(part, label)| {
+            tab()
+                .selected(move || picked() == part)
+                .on_press(move || pick(part))
+                .accessibility_label(label)
+                .min_h(|| px(44.).max(px(22.) * font_scale()))
+                .items_center()
+                .justify_center()
+                .rounded(px(14.))
+                .style_when(fit, |s| s.flex_1())
+                .active(|s| s.opacity(0.65))
+                .bg(move || {
+                    if picked() == part {
+                        theme().background
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .child(
+                    text(label)
+                        .text_size(BODY)
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || if picked() == part { ink() } else { quiet() }),
+                )
+        }))
+}
+
+/// The top of a sheet's title, and the height of its row.
+pub(crate) const SHEET_TOP: Points = px(12.);
+
+pub(crate) fn sheet_title_height() -> Points {
+    px(52.).max(px(24.) * font_scale())
+}
+
+/// What a sheet from the bottom shows, under its title.
+pub(crate) fn sheet_panel(
+    title: impl IntoReactive<SharedString>,
+    done: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> View {
+    view()
+        .bg(|| theme().background)
+        .rounded_t(px(24.))
+        .pl(|| MARGIN + safe_area().left)
+        .pr(|| MARGIN + safe_area().right)
+        .pt(SIBLING)
+        .child(
+            view()
+                .self_center()
+                .w(px(36.))
+                .h(px(4.))
+                .rounded(px(2.))
+                .bg(|| theme().input),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .min_h(sheet_title_height)
+                // Over content that reaches up under it.
+                .z_index(1)
+                .child(
+                    text(title)
+                        .flex_1()
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink),
+                )
+                .child(
+                    button()
+                        .test_id("done")
+                        .accessibility_label("Done")
+                        .min_w(px(44.))
+                        .min_h(px(44.))
+                        .justify_center()
+                        .items_end()
+                        .active(|s| s.opacity(0.65))
+                        .on_press(done)
+                        .child(
+                            text("Done")
+                                .text_size(BODY)
+                                .line_height(px(22.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ink),
+                        ),
+                ),
+        )
+        .child(content)
+}
+
+/// The black message over a page's bottom, with what can be done about it.
+pub(crate) fn notice(
+    message: &'static str,
+    dismiss: impl Fn() + 'static,
+    action: Option<impl IntoElement>,
+) -> impl IntoElement {
+    toast()
+        .accessibility_label(message)
+        .on_dismiss_request(dismiss)
+        .child(
+            view()
+                .bg(ink)
+                .rounded(GROUP)
+                .min_h(px(54.))
+                .flex_row()
+                .items_center()
+                .pl_4()
+                .child(
+                    text(message)
+                        .py(SIBLING)
+                        .flex_1()
+                        .text_size(BODY)
+                        .text_color(|| theme().background),
+                )
+                .children(action),
+        )
+}
