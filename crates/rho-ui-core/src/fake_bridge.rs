@@ -446,6 +446,11 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
             }
         }
         tokio::select! {
+            // First, so nothing that comes after `stall` gets through.
+            biased;
+            changed = darkness.changed() => if changed.is_err() {
+                return;
+            },
             message = source.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     let mut message = serde_json::from_str::<serde_json::Value>(text.as_str())
@@ -491,9 +496,6 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
                 if sink.send(message).await.is_err() {
                     return;
                 }
-            },
-            changed = darkness.changed() => if changed.is_err() {
-                return;
             },
         }
     }

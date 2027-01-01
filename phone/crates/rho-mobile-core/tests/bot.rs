@@ -860,7 +860,7 @@ fn older_rho_has_no_message_actions() {
 /// and a separate uploaded file keep the reply's original message identity.
 #[test]
 fn quoted_attachments_and_receipts() {
-    use rho_mobile_core::{OutgoingAttachment, PromptKey, UploadPart};
+    use rho_mobile_core::{OutgoingAttachment, PromptKey, UploadError, UploadPart};
     block_on(within("quoted attachments", async {
         let machine = FakeMachine::start_with_bot();
         machine.enable_named_uploads();
@@ -897,7 +897,7 @@ fn quoted_attachments_and_receipts() {
             path: file.path().to_owned(),
             name: "chart.bin".into(),
         };
-        assert!(client
+        let uploaded = client
             .upload(
                 "devbox",
                 &chat,
@@ -906,10 +906,15 @@ fn quoted_attachments_and_receipts() {
                 vec![part],
                 None,
                 std::future::pending(),
-                |_| {}
+                |_| {},
             )
-            .await
-            .is_ok());
+            .await;
+        match uploaded {
+            Ok(()) => {}
+            Err(UploadError::Refused(why)) => panic!("the upload was refused: {why}"),
+            Err(UploadError::Cancelled) => panic!("nobody cancels the upload"),
+            Err(UploadError::Uncertain(_)) => panic!("the upload's answer was lost"),
+        }
         loop {
             let rows = client
                 .timeline("devbox", &chat)
