@@ -590,8 +590,8 @@ impl Element for Travel {
             }
             FromPlace::Dots(origin) => {
                 let delta = (origin - bounds.origin).map(|n| n * left);
-                let side = crate::bot_face::BESIDE.to_pixels(window.rem_size());
-                let size = bounds.size.map(|n| (n * (1. - left)).max(side));
+                let minimum = crate::bot_face::BESIDE.to_pixels(window.rem_size());
+                let size = bounds.size.map(|n| (n * (1. - left)).max(minimum));
                 let mask = ContentMask {
                     bounds: Bounds::new(bounds.origin + delta, size),
                 };
