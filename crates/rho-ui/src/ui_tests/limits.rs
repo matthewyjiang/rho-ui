@@ -194,6 +194,13 @@ fn a_failed_reading_leaves_the_others() {
     wait_for_readings(&mut ui);
     let failed = ui.label("source-limits-local-0").expect("a failure");
     assert!(failed.contains("Refresh failed"), "{failed}");
+    // A duplicate section makes the entire rediscovery unavailable.
+    let duplicate = section("codex", "Codex", Some(99.));
+    ui.fake().answer_limits(vec![duplicate.clone(), duplicate]);
+    ui.click("limits-refresh");
+    wait_for_readings(&mut ui);
+    let failed = ui.label("source-limits-local-1").expect("failed discovery");
+    assert!(failed.contains("Refresh failed"), "{failed}");
     for (row, left) in [("limits-local-0-0", 64), ("limits-local-1-0", 24)] {
         assert_eq!(ui.label(row), Some(format!("Weekly: {left}% left")));
     }

@@ -293,20 +293,27 @@ impl Reading {
                 };
                 reading.snapshot = None;
                 reading.instance = instance();
-                reading.state = match result {
-                    Ok(rows) => State::Ready(
-                        rows.into_iter()
-                            .map(|row| {
-                                let mut source = Source::new(row);
-                                if source.row.can_refresh() {
-                                    source.start_refresh(&request, cx);
-                                }
-                                source
-                            })
-                            .collect(),
-                    ),
-                    Err(error) => State::Failed(error),
-                };
+                match (result, &mut reading.state) {
+                    (Ok(rows), state) => {
+                        *state = State::Ready(
+                            rows.into_iter()
+                                .map(|row| {
+                                    let mut source = Source::new(row);
+                                    if source.row.can_refresh() {
+                                        source.start_refresh(&request, cx);
+                                    }
+                                    source
+                                })
+                                .collect(),
+                        );
+                    }
+                    (Err(LimitsError::Unavailable), State::Ready(rows)) if !rows.is_empty() => {
+                        for source in rows {
+                            *source = Source::new(source.row.unavailable());
+                        }
+                    }
+                    (Err(error), state) => *state = State::Failed(error),
+                }
                 cx.notify();
             });
         }));

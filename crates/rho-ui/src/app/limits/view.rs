@@ -99,16 +99,18 @@ impl RhoApp {
         .into_any_element()
     }
 
-    fn refresh_button(
+    fn limits_toolbar(
         &self,
         limits: &Limits,
+        machines: &[(MachineId, SharedString)],
+        layout: Layout,
         cx: &Context<'_, Self>,
     ) -> impl gpui_kit::IntoElement {
         let targets = self.refresh_targets(limits, cx);
         let busy = targets.is_none();
         let targets = targets.unwrap_or_default();
         // A held press belongs to the original selection, never newly arrived rows.
-        div()
+        let refresh = div()
             .flex_shrink_0()
             .ml_auto()
             .id(SharedString::from(format!("limits-batch-{targets:?}")))
@@ -120,7 +122,19 @@ impl RhoApp {
                     .loading(busy)
                     .disabled(targets.is_empty())
                     .on_click(cx.listener(move |app, _, _, cx| app.refresh_limits(&targets, cx))),
-            )
+            );
+        h_flex()
+            .mb(if layout == Layout::Compact {
+                space::SIBLING
+            } else {
+                space::GROUP
+            })
+            .w_full()
+            .flex_wrap()
+            .min_w_0()
+            .gap_2()
+            .child(limits.picker(machines, cx))
+            .child(refresh)
     }
 
     fn limit_groups(
@@ -200,24 +214,12 @@ impl RhoApp {
                 }
             }
         }
-        let controls = h_flex()
-            .mb(if compact {
-                space::SIBLING
-            } else {
-                space::GROUP
-            })
-            .w_full()
-            .flex_wrap()
-            .min_w_0()
-            .gap_2()
-            .child(limits.picker(machines, cx))
-            .child(self.refresh_button(limits, cx));
         let mut list = v_flex()
             .w_full()
             .max_w(PAGE_WIDTH)
             .gap(space::GROUP)
             .py_4()
-            .child(controls);
+            .child(self.limits_toolbar(limits, machines, layout, cx));
         for (index, provider) in providers.into_iter().enumerate() {
             let group = v_flex()
                 .gap_1()
