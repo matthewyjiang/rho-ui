@@ -494,7 +494,7 @@ fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
     ui.wait_until("the blank key blocks the test", |window, _, _| {
         is_visible(window, "mcp-value-stored-0")
     });
-    assert!(ui.fake().probes().is_empty());
+    assert_eq!(ui.fake().probes(), vec![]);
     retype(&mut ui, "mcp-name", "another");
     retype(&mut ui, "mcp-name", "linear");
     ui.wait_until("the warning clears on edit", |window, _, _| {
@@ -513,14 +513,20 @@ fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
     ui.act(|window, cx| window.press("enter", cx));
     wait_gone(&mut ui, "confirm-ok");
     assert!(ui.fake().mcp_server("linear").is_none());
-    assert!(ui.fake().asked_secret("linear", "Authorization").as_deref() == Some("previous"));
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "previous"));
     ui.click("mcp-save");
     ui.wait_until("confirmation again", |window, _, _| {
         is_visible(window, "confirm-ok")
     });
     ui.click("confirm-ok");
     wait_gone(&mut ui, "mcp-form");
-    assert!(ui.fake().asked_secret("linear", "Authorization").as_deref() == Some("replacement"));
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "replacement"));
 }
 
 /// Paste config fills Add server… in, and its save names the header in
@@ -541,7 +547,10 @@ fn a_pasted_server_is_saved_with_its_values_in_the_store() {
         serde_json::json!(["Authorization"])
     );
     assert!(literals.is_empty(), "no value in config.toml");
-    assert!(ui.fake().asked_secret("linear", "Authorization").as_deref() == Some("Bearer lin_api"));
+    assert!(ui
+        .fake()
+        .asked_secret("linear", "Authorization")
+        .is_some_and(|key| key == "Bearer lin_api"));
 }
 
 /// Add key, on a server a session found waiting for a key, opens Edit…

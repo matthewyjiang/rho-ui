@@ -81,7 +81,7 @@ impl ServerForm {
                 let view = cx.entity().downgrade();
                 replace(&draft.identity, &stored).ask(window, cx, move |window, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.proceed(action, draft, &connection, window, cx)
+                        this.proceed(action, draft, &connection, window, cx);
                     });
                 });
             });
@@ -99,7 +99,7 @@ impl ServerForm {
     ) {
         match action {
             Action::Save => {
-                settle::say(self, Trouble::Refused(error.to_string().into()), window, cx)
+                settle::say(self, Trouble::Refused(error.to_string().into()), window, cx);
             }
             Action::Test => {
                 let why = Err(McpProbeError::Daemon(error));
