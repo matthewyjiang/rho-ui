@@ -33,6 +33,15 @@ impl FakeDaemon {
         shell.changed.notify_waiters();
     }
 
+    /// Names the program in the foreground of a kept shell, which has none
+    /// until then.
+    ///
+    /// # Panics
+    /// If `id` isn't a kept shell on this machine.
+    pub fn run_in_shell(&self, id: &str, program: &str) {
+        self.service.lock().host.shells.script(id).program = Some(program.to_owned());
+    }
+
     /// Leave a final status for the next reader, as when a job finishes offline.
     /// # Panics
     /// If `id` isn't a kept shell on this machine.
@@ -105,6 +114,7 @@ pub(super) struct Shell {
     pub(super) info: KeptShell,
     cwd: HostPath,
     opened_at: u64,
+    pub(super) program: Option<String>,
     pub(super) input: Vec<u8>,
     output: Arc<Mutex<Output>>,
     changed: Arc<Notify>,
@@ -166,6 +176,7 @@ impl Shells {
             ),
             cwd: params.cwd,
             opened_at: self.serial,
+            program: None,
             input: Vec::new(),
             output: Arc::default(),
             changed: Arc::default(),
@@ -191,6 +202,7 @@ impl Shells {
                         shell.opened_at,
                         attached,
                     );
+                    row.program.clone_from(&shell.program);
                     row.end.clone_from(&lock(&shell.output).end);
                     row
                 })

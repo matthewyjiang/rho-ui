@@ -247,6 +247,26 @@ fn typing_sideways() -> bool {
     keyboard_height() > px(0.) && window().width > window().height
 }
 
+/// What the list calls each of `shells`: a kept one by its program, as a tab
+/// on the desktop, else by its folder. The same name again gets a number, the
+/// oldest shell first.
+fn listed_titles(shells: &[Arc<Terminal>]) -> Vec<String> {
+    let mut oldest: Vec<_> = (0..shells.len()).rev().collect();
+    oldest.sort_by_key(|&at| shells[at].opened_at());
+    let mut titles = vec![String::new(); shells.len()];
+    for at in oldest {
+        let name = (shells[at].listed_program()).unwrap_or_else(|| shell_title(&shells[at]));
+        let mut title = name.clone();
+        let mut number = 1;
+        while titles.contains(&title) {
+            number += 1;
+            title = format!("{name} {number}");
+        }
+        titles[at] = title;
+    }
+    titles
+}
+
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -432,7 +452,8 @@ fn switcher<E: IntoElement + 'static>(
         }
         let mut kept = Vec::new();
         let mut rows = Vec::new();
-        for shell in shells {
+        let titles = listed_titles(&shells);
+        for (shell, title) in shells.into_iter().zip(titles) {
             let checked = selected
                 .get_untracked()
                 .is_some_and(|s| Arc::ptr_eq(&s, &shell));
@@ -440,7 +461,7 @@ fn switcher<E: IntoElement + 'static>(
             if shell.opened_at().is_some() {
                 kept.push(ended);
             }
-            rows.push(row(shell, checked, ended, busy, select, close));
+            rows.push(row(shell, title, checked, ended, busy, select, close));
         }
         content = content.child(scroll().min_h(px(0.)).flex_shrink(1.).children(rows));
         content.child(
@@ -479,6 +500,7 @@ fn new_terminal(
 
 fn row(
     shell: Arc<Terminal>,
+    title: String,
     checked: bool,
     ended: Signal<bool>,
     busy: Signal<bool>,
@@ -486,14 +508,20 @@ fn row(
     close: impl Fn(Arc<Terminal>) + Copy + 'static,
 ) -> impl IntoElement {
     let number = shell.number();
-    let title = shell_title(&shell);
+    let folder = folder_name(shell.folder()).to_owned();
     let detail = match shell.opened_at() {
-        Some(time) => opened_at(time).unwrap_or_default(),
-        None => folder_name(shell.folder()).to_owned(),
+        Some(time) => {
+            let time = opened_at(time).unwrap_or_default();
+            match shell.listed_program() {
+                Some(_) => format!("{folder} · {time}"),
+                None => time,
+            }
+        }
+        None => folder,
     };
     let action = format!("Close {title}");
     let program = signal(None);
-    if !shell.ended() {
+    if shell.opened_at().is_none() && !shell.ended() {
         let shell = shell.clone();
         spawn(async move { program.set(shell.foreground().await) });
     }
@@ -745,6 +773,34 @@ mod tests {
         app.set_environment("keyboard closed", |e| e.keyboard_height = px(0.))?;
         app.press("id:terminal-back")?;
         app.wait_for("id:composer")
+    }
+
+    /// Shells of one folder must be told apart before one is closed.
+    #[test]
+    fn listed_shells_have_names_of_their_own() -> Result<(), String> {
+        let desk = FakeMachine::start_kept();
+        let mut app = open(&desk)?;
+        let timeout = std::time::Duration::from_secs(5);
+        for _ in 0..2 {
+            app.press("id:terminals")?;
+            app.wait_for("id:new-terminal")?;
+            app.press("id:new-terminal")?;
+            app.wait_until("Terminals available again", timeout, |screen| {
+                screen.matches("id:done") == Ok(false) && screen.enabled("id:terminals") == Ok(true)
+            })?;
+        }
+        for (shell, program) in [
+            ("shell-1", "bash"),
+            ("shell-2", "cargo"),
+            ("shell-3", "bash"),
+        ] {
+            desk.shells().run_in_shell(shell, program);
+        }
+        app.press("id:terminals")?;
+        for name in ["bash", "cargo", "bash 2"] {
+            app.wait_for(&format!("label:Close {name}"))?;
+        }
+        Ok(())
     }
 
     /// At capacity, ending another shell must free a slot without losing the active one.
