@@ -855,8 +855,11 @@ fn a_reaction_leaves_the_reader_in_place() {
         messages.extend(vec![post; count]);
         ui.fake().start_messages(&id, &messages);
         let last = SharedString::from(format!("post-{}-text", ix + count));
-        ui.wait_until("last post", |w, _, _| is_visible(w, last.clone()));
+        // The last post of a batch can start below the viewport. Wait
+        // for delivery, then advance the clock before checking its place.
+        ui.wait_for_session("the batch", |s| s.entries().len() >= ix + messages.len());
         ui.settle();
+        ui.act(|w, _| assert!(is_visible(w, last.clone())));
         let text = SharedString::from(format!("asked-{ix}-message-1"));
         let view = ui.bounds_of("transcript");
         if matches!(place, "middle" | "cut") {
@@ -1551,6 +1554,8 @@ fn bot_activity_above_the_end() {
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Done, Some("Done.")));
     ui.wait_for_label("live-line", "Working");
+    ui.halfway();
+    assert_eq!(ui.bounds_of("post-16"), post);
     assert_eq!(ui.bounds_of("live-line").origin, anchor);
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
@@ -1625,32 +1630,20 @@ fn bot_activity() {
     );
     ui.wait_until("delivery", |w, _, _| is_visible(w, "post-3"));
     assert_eq!(ui.label("live-line").as_deref(), Some("Working"));
-    ui.shot("arrival");
-    let start = ui.bounds_of("post-3");
-    ui.cx.advance_clock(Duration::from_millis(50));
-    ui.shot("middle");
-    let middle = ui.bounds_of("post-3");
-    ui.settle();
-    ui.shot("landed");
-    let end = ui.bounds_of("post-3");
-    assert!(
-        start.top() > middle.top() && middle.top() >= end.top(),
-        "{start:?}, {middle:?}, {end:?}"
-    );
-    assert_eq!(start.size, end.size);
+    let end = landing(&mut ui);
     ui.fake().stream(&id, StreamPart::Post(Status::Done, None));
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
-    assert_eq!(ui.bounds_of("post-3"), end);
+    assert_eq!(ui.bounds_of("post-3-text"), end);
     ui.click("session-local-s1");
     ui.settle();
     ui.click("bot-local");
     ui.wait_until("remounted", |w, _, _| is_visible(w, "post-3"));
     ui.shot("remount");
-    assert_eq!(ui.bounds_of("post-3"), end);
+    assert_eq!(ui.bounds_of("post-3-text"), end);
     reconnect_chat(&mut ui, &id);
     ui.shot("reconnect");
-    assert_eq!(ui.bounds_of("post-3"), end);
+    assert_eq!(ui.bounds_of("post-3-text"), end);
     ui = ui.reopen_on(
         "bot-history",
         Machines {
@@ -1660,7 +1653,7 @@ fn bot_activity() {
     );
     ui.wait_until("history", |w, _, _| is_visible(w, "post-3"));
     ui.shot("history");
-    assert_eq!(ui.bounds_of("post-3"), end);
+    assert_eq!(ui.bounds_of("post-3-text"), end);
     ui.cx.update(|cx| cx.set_reduce_motion(true));
     ui.send("stream");
     ui.wait_for_session("another turn", |session| session.running_turn().is_some());
@@ -1675,6 +1668,7 @@ fn bot_activity() {
         label_of(w, "live-line").as_deref() == Some("Working")
     });
     ui.shot("reduced");
+    let post = format!("{post}-text");
     let delivered = ui.bounds_of(post.clone());
     ui.settle();
     ui.shot("reduced-end");
@@ -1694,6 +1688,29 @@ fn bot_activity() {
         ui.wait_for_label("live-line", "Working");
         ui.fake().stream(&id, StreamPart::Done(""));
     }
+}
+
+fn landing(ui: &mut Harness) -> Bounds<Pixels> {
+    ui.shot("arrival");
+    let row = ui.bounds_of("post-3");
+    let start = ui.bounds_of("post-3-text");
+    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.shot("middle");
+    let middle = ui.bounds_of("post-3-text");
+    ui.settle();
+    ui.shot("landed");
+    let end = ui.bounds_of("post-3-text");
+    assert_eq!(
+        ui.bounds_of("post-3"),
+        row,
+        "the row has its final place throughout"
+    );
+    assert!(
+        start.top() > middle.top() && middle.top() >= end.top(),
+        "{start:?}, {middle:?}, {end:?}"
+    );
+    assert_eq!(start.size, end.size);
+    end
 }
 
 /// The end of a turn in its private chat is told while the person is away,

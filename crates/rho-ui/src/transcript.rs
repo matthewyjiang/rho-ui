@@ -636,7 +636,7 @@ pub(crate) struct Transcript {
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
     sending: HashMap<String, bool>,
-    arrivals: Vec<(String, web_time::Instant)>,
+    arrivals: HashMap<String, chat::Delivery>,
     avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, crate::bot_face::Portrait)>,
@@ -714,7 +714,7 @@ impl Transcript {
             reaction_images: crate::emoji::ReactionImages::default(),
             chat: None,
             sending: HashMap::new(),
-            arrivals: Vec::new(),
+            arrivals: HashMap::new(),
             avatars: Rc::new(chat::Avatars::new(&cwd.machine, workspaces)),
             bots: Vec::new(),
             discord: HashMap::new(),

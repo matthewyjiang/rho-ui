@@ -139,9 +139,16 @@ pub(crate) fn pad_row<E: Styled>(row: E) -> E {
     row.px_4()
 }
 
+/// Only the rows already present move when a bubble has its own path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rows {
+    Previous,
+    Together,
+}
+
 struct Shift {
     at: Arrival,
-    incoming: bool,
+    move_rows: Rows,
     carry: Rc<Cell<Option<Pixels>>>,
     rows: BTreeMap<usize, Bounds<Pixels>>,
 }
@@ -225,7 +232,15 @@ impl Scroll {
     }
 
     pub(super) fn shift(&self, sent: Departure, cx: &App) {
-        let at = sent.at;
+        let rows = if sent.origin.is_some() {
+            Rows::Previous
+        } else {
+            Rows::Together
+        };
+        self.shift_rows(sent.at, rows, cx);
+    }
+
+    pub(super) fn shift_rows(&self, at: Arrival, move_rows: Rows, cx: &App) {
         let mut shift = self.shift.borrow_mut();
         if !self.follows(cx)
             || at.sample(cx).is_none()
@@ -240,7 +255,7 @@ impl Scroll {
                 for (item, row) in &mut rows {
                     if let Some(from) = last.rows.get(item) {
                         row.origin.y = progress.position(from.top(), row.top());
-                    } else if last.incoming {
+                    } else if last.move_rows == Rows::Together {
                         row.origin.y += last.carry.get().unwrap_or_default();
                     }
                 }
@@ -249,7 +264,7 @@ impl Scroll {
         *shift = Some(Shift {
             at,
             rows,
-            incoming: sent.origin.is_none(),
+            move_rows,
             carry: Rc::default(),
         });
     }
@@ -291,7 +306,7 @@ impl Scroll {
                 return row;
             };
             let top = shift.rows.get(&item).map(Bounds::top);
-            if top.is_none() && (!shift.incoming || shift.rows.is_empty()) {
+            if top.is_none() && (shift.move_rows == Rows::Previous || shift.rows.is_empty()) {
                 return row;
             }
             let Some(progress) = shift.at.sample(cx) else {
