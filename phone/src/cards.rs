@@ -186,6 +186,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
             let approval = prompt.for_person && matches!(prompt.form, InputForm::Choices { .. });
             let question = signal(px(0.));
             let (list_top, asked_first) = (signal(px(0.)), signal(px(0.)));
+            let first_choice = signal(px(0.));
             let viewport = signal(px(0.));
             let asks = matches!(prompt.form, InputForm::Questions { .. });
             let title = if approval {
@@ -319,6 +320,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                                     editor,
                                     missing,
                                     (index == 0).then_some(asked_first),
+                                    (index == 0).then_some(first_choice),
                                     too_soon,
                                 )
                                 .element_ref(&asked),
@@ -367,6 +369,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     Room {
                         question,
                         asked: computed(move || list_top.get() + asked_first.get()),
+                        choice: first_choice,
                         problem,
                         field,
                         viewport,
@@ -432,6 +435,8 @@ struct Room {
     question: Signal<Points>,
     /// Down to the end of the first question, if it asks any.
     asked: Memo<Points>,
+    /// The first choice, so a pinned card can keep that option readable.
+    choice: Signal<Points>,
     problem: Signal<Option<&'static str>>,
     field: Field,
     viewport: Signal<Points>,
@@ -443,6 +448,7 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
     let Room {
         question,
         asked,
+        choice,
         problem,
         field,
         viewport,
@@ -459,12 +465,20 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
         // The title and one choice stay readable. Capping the title let the
         // first option sit as a faded sliver under the actions at large type.
         let title = question.get();
-        let choice = px(44.).max(px(22.) * font_scale() + px(16.));
+        let line = px(44.).max(px(22.) * font_scale() + px(16.));
         fixed()
             + if let Field::Inside(_) = field {
-                title.max(asked.get()).max(controls::field_height())
+                let lead = title.max(asked.get()).max(controls::field_height());
+                if choice.get() > px(0.) {
+                    // The first option, description included, has to fit in
+                    // the body. Otherwise the card scrolls and the option
+                    // stays readable instead of a sliver above Send.
+                    lead + (ROW - controls::ANSWER_PAD) + choice.get()
+                } else {
+                    lead
+                }
             } else {
-                title + choice
+                title + line
             }
     };
     // The stack sizes itself from this card, so its viewport cannot be the
@@ -768,6 +782,7 @@ fn question_view(
     own: Editor,
     missing: Memo<bool>,
     height: Option<Signal<Points>>,
+    choice: Option<Signal<Points>>,
     too_soon: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     // The header names the question for the agent's tabs. Read out, it still
@@ -809,7 +824,7 @@ fn question_view(
     if listed {
         body = body.child(view().h(ROW - controls::ANSWER_PAD));
     }
-    for item in q.choices {
+    for (index, item) in q.choices.into_iter().enumerate() {
         let value = item.value.clone();
         let selected = computed(move || picks.with(|p| p.contains(&value)));
         let kind = if q.multiple {
@@ -818,14 +833,20 @@ fn question_view(
             Mark::Choice
         };
         let suggested = q.suggested.contains(&item.value);
+        let mut option = button()
+            .accessibility_label(item.label.clone())
+            .selected(selected)
+            .active(|s| s.opacity(0.65))
+            .min_h(controls::ANSWER)
+            .justify_center()
+            .py(controls::ANSWER_PAD);
+        if index == 0
+            && let Some(choice) = choice
+        {
+            option = option.on_layout(move |b: &Bounds<Points>| choice.set(b.size.height));
+        }
         body = body.child(
-            button()
-                .accessibility_label(item.label.clone())
-                .selected(selected)
-                .active(|s| s.opacity(0.65))
-                .min_h(controls::ANSWER)
-                .justify_center()
-                .py(controls::ANSWER_PAD)
+            option
                 .child(
                     view()
                         .flex_row()
@@ -1225,22 +1246,27 @@ mod tests {
             .layout("text:Which language should the tool use?")?
             .unwrap()
             .bounds;
-        let rust = app.screen().layout("label:Rust")?.unwrap().bounds;
+        let rust = app.screen().layout("text:Rust")?.unwrap().bounds;
         let composer = app.screen().layout("id:composer")?.unwrap().bounds;
         let send = app
             .screen()
             .layout("id:request >> label:Send")?
             .unwrap()
             .bounds;
-        let line = px(22.) * (47. / 17.);
         assert!(
             rust.top() >= title.bottom(),
             "Rust starts under the question title: title {title:?} rust {rust:?}"
         );
         assert!(
-            rust.top() + line <= send.top().min(composer.top()),
-            "Rust is clipped under the title or the actions: title {title:?} rust {rust:?} send {send:?} composer {composer:?}"
+            rust.bottom() <= composer.top(),
+            "Rust is clipped above the composer: rust {rust:?} composer {composer:?}"
         );
+        if send.bottom() <= composer.top() {
+            assert!(
+                rust.bottom() <= send.top(),
+                "Rust is clipped under Send: rust {rust:?} send {send:?}"
+            );
+        }
         Ok(())
     }
 }
