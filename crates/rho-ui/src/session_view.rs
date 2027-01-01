@@ -323,7 +323,7 @@ enum Outgoing {
     Upload(uploads::Upload),
     Fork(Rc<Prompt>),
     /// Sent; the daemon has yet to answer.
-    Sent(Rc<Prompt>),
+    Sent(Rc<Prompt>, unread::Receipt),
     /// Its try reached a daemon that was stopping, or a connection that
     /// ended, so its turn may or may not have begun. It goes again under
     /// the same key once an attach answers, which the daemon then takes
@@ -1516,7 +1516,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<ComposerState>> {
-        if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
+        if let Some(Outgoing::Sent(prompt, _)) = &self.outgoing {
             let prompt = Prompt::clone(prompt);
             let prompt = self.with_held(prompt);
             self.give_back(prompt, window, cx);
@@ -1869,13 +1869,6 @@ impl SessionView {
     /// Whether a turn runs, or a prompt is on its way to start one.
     fn is_busy(&self) -> bool {
         self.outgoing.is_some() || self.turn_runs()
-    }
-
-    /// Whether the daemon has yet to answer the prompt just sent, so the
-    /// next message waits behind it. With the connection down, the next is
-    /// refused instead.
-    pub(crate) fn awaits_answer(&self) -> bool {
-        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(_)))
     }
 
     /// The handoff of a model change that writes its summary now, between
@@ -2986,8 +2979,7 @@ impl SessionView {
         } = message;
         let after = if tried { after } else { self.newest_message() };
         let prompt = Rc::new(prompt);
-        self.prompts_early(&prompt, during, after.clone());
-        self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
+        self.begin_send(&prompt, during, after.clone());
         self.error = None;
         // What the user wants next is this, not what waits.
         self.stopped = None;
@@ -3008,7 +3000,9 @@ impl SessionView {
                 (daemon.prompt_during(&id, &prompt, &key, during).await).map(Some)
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if !matches!(&this.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, &prompt)) { return; }
+                if !this.is_outgoing(&prompt) {
+                    return;
+                }
                 this.outgoing = None;
                 // A stop that came before the turn may not have reached it,
                 // so Stop works again while the turn runs.

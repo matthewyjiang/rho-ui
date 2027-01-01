@@ -2,7 +2,7 @@
 //! app keeps across runs ([`crate::unsent`]), and what a restart of rho-ui would cut
 //! short in it.
 
-use super::{Outgoing, SessionView};
+use super::{unread::Receipt, Outgoing, SessionView};
 use crate::{
     unsent::{KeptSession, Message},
     updates::Hold,
@@ -20,14 +20,13 @@ impl SessionView {
             ..Message::from(prompt)
         };
         let outgoing = match &self.outgoing {
-            None => None,
+            // A verified send would come back beside the one in the queue.
+            None | Some(Outgoing::Sent(_, Receipt::Verified)) => None,
             Some(Outgoing::Waiting(waiting)) => Some(Message {
                 maybe_sent: waiting.unanswered,
                 ..Message::from(&waiting.prompt)
             }),
-            // It would come back beside the one in the queue.
-            Some(Outgoing::Sent(prompt)) if self.is_kept_by_rho(prompt) => None,
-            Some(Outgoing::Sent(prompt)) => Some(answerless(prompt)),
+            Some(Outgoing::Sent(prompt, Receipt::Pending)) => Some(answerless(prompt)),
             Some(Outgoing::Fork(question)) => {
                 let mut asked = Message::from(&**question);
                 asked.text.insert_str(0, "/side ");

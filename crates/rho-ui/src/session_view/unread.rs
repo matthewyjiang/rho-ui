@@ -3,10 +3,7 @@
 //! go, each from the moment it is sent until its entry comes, whoever holds
 //! it meanwhile.
 
-use std::{
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use rho_ui_core::{During, Entry, Origin, Prompt, QueuedMessage, SteerId, TurnId, UserMessage};
@@ -24,13 +21,18 @@ pub(super) struct UnreadMessages {
     early: Vec<Early>,
     /// What waits in rho's queue: its list names the start of each.
     queued: HashMap<TurnId, Queued>,
+    #[cfg(test)]
+    watched_read: Option<(TurnId, Rc<std::cell::Cell<bool>>)>,
     /// How the ones drawn as waiting are taken back.
     backs: Vec<Back>,
     /// The newest message of the conversation then, by its ID.
     newest: Option<String>,
-    /// The outgoing message, once rho's queue listed one with all it says,
-    /// though rho has yet to answer.
-    kept_by_rho: Weak<Prompt>,
+}
+
+/// Has the queue confirmed this send before its prompt answer arrived?
+pub(super) enum Receipt {
+    Pending,
+    Verified,
 }
 
 struct Early {
@@ -160,7 +162,7 @@ impl SessionView {
     /// `prompt` goes to rho now, for a turn of its own or for the one that
     /// runs, as `during` says. It first went when `after` was the newest
     /// message.
-    pub(super) fn prompts_early(
+    pub(super) fn begin_send(
         &mut self,
         prompt: &Rc<Prompt>,
         during: During,
@@ -172,6 +174,7 @@ impl SessionView {
             During::Wait => Role::Queues,
         };
         self.goes_early(prompt, role, after);
+        self.outgoing = Some(Outgoing::Sent(Rc::clone(prompt), Receipt::Pending));
     }
 
     fn goes_early(&mut self, prompt: &Rc<Prompt>, role: Role, after: Option<String>) {
@@ -249,7 +252,7 @@ impl SessionView {
             Some(Outgoing::Waiting(message)) => {
                 message.tried && self.has_message(&message.prompt, message.after.as_deref())
             }
-            Some(Outgoing::Sent(sent)) => {
+            Some(Outgoing::Sent(sent, _)) => {
                 let mut early = self.unread.early.iter();
                 !early.any(|early| Rc::ptr_eq(&early.prompt, sent))
             }
@@ -258,14 +261,18 @@ impl SessionView {
     }
 
     /// Whether `prompt` went as the outgoing message, unanswered yet.
-    fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
-        matches!(&self.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, prompt))
+    pub(super) fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
+        matches!(&self.outgoing, Some(Outgoing::Sent(sent, _)) if Rc::ptr_eq(sent, prompt))
     }
 
-    /// Whether rho has `prompt`, the outgoing message, though its answer is
-    /// yet to come.
-    pub(super) fn is_kept_by_rho(&self, prompt: &Rc<Prompt>) -> bool {
-        std::ptr::eq(self.unread.kept_by_rho.as_ptr(), Rc::as_ptr(prompt))
+    fn confirm_queued(&mut self, sent: &Rc<Prompt>, cx: &mut Context<'_, Self>) {
+        let Some(Outgoing::Sent(current, receipt)) = &mut self.outgoing else {
+            return;
+        };
+        if Rc::ptr_eq(current, sent) {
+            *receipt = Receipt::Verified;
+            cx.notify();
+        }
     }
 
     /// The message that waits as `turn`, if it is here whole.
@@ -383,6 +390,14 @@ impl SessionView {
         self.unread.queued = queued;
     }
 
+    /// Signals when the UI has handled the full queue read for `turn`.
+    #[cfg(test)]
+    pub(crate) fn watch_queue_read(&mut self, turn: TurnId) -> Rc<std::cell::Cell<bool>> {
+        let done = Rc::default();
+        self.unread.watched_read = Some((turn, Rc::clone(&done)));
+        done
+    }
+
     /// Reads the message that waits as `turn`, which may be `sent`, one on
     /// its way.
     fn read_whole(
@@ -401,8 +416,7 @@ impl SessionView {
             let turn = listed.turn;
             let _ = this.update(cx, |this, cx| {
                 if let Some(sent) = sent.filter(|sent| **sent == prompt) {
-                    this.unread.kept_by_rho = Rc::downgrade(&sent);
-                    cx.notify();
+                    this.confirm_queued(&sent, cx);
                 }
                 let queued = this.unread.queued.get_mut(&turn);
                 // Rho's answer to one sent here may have named it first.
@@ -411,6 +425,10 @@ impl SessionView {
                     queued.whole = true;
                     queued.attached = 0;
                     cx.notify();
+                }
+                #[cfg(test)]
+                if let Some((_, done)) = this.unread.watched_read.take_if(|(id, _)| *id == turn) {
+                    done.set(true);
                 }
             });
         })
@@ -531,7 +549,7 @@ impl SessionView {
 
     fn held_for(&self) -> &'static str {
         match self.outgoing {
-            Some(Outgoing::Sent(_) | Outgoing::Waiting(_)) => "Sends after the last message",
+            Some(Outgoing::Sent(..) | Outgoing::Waiting(_)) => "Sends after the last message",
             _ => WHEN_DONE,
         }
     }

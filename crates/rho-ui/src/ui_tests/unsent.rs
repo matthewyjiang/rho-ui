@@ -183,6 +183,61 @@ fn a_steer_listed_before_its_answer_comes_back_once() {
     assert_eq!(ui.session().queue().messages.len(), 1);
 }
 
+/// A late read of the first steer must not bring the second one back in
+/// the composer after Rho has confirmed both in its queue.
+#[test]
+fn a_late_queue_read_does_not_restore_the_next_steer() {
+    let mut ui = Harness::start("unsent-late-read", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.wait_for_answer();
+
+    let first = "Wait for the review";
+    let second = "Wait for the tests";
+    ui.fake().hold(Answers::QueueRead(0));
+    ui.fake().hold(Answers::PromptAnswers);
+    ui.send(first);
+    ui.wait_for_daemon("the first read and answer held", |fake| {
+        fake.waiting(Answers::QueueRead(0)) == 1 && fake.waiting(Answers::PromptAnswers) == 1
+    });
+    ui.fake().release(Answers::PromptAnswers);
+    ui.wait_for_answer();
+
+    ui.fake().hold(Answers::PromptAnswers);
+    ui.type_in(second);
+    wait_for_kept(&mut ui, "s1", Some(second));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the second answer held", |fake| {
+        fake.waiting(Answers::PromptAnswers) == 1
+    });
+    ui.wait_for_session("both steers listed", |session| {
+        session.queue().messages.len() == 2
+    });
+    wait_for_kept(&mut ui, "s1", None);
+    assert_eq!(ui.fake().waiting(Answers::QueueRead(0)), 1);
+    let turn = ui.session().queue().messages[0].turn.clone();
+    let app = ui.app.clone();
+    let handled = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, _| view.watch_queue_read(turn))
+    });
+    ui.fake().release(Answers::QueueRead(0));
+    ui.wait_until("the first read handled", |_, _, _| handled.get());
+
+    let mut ui = ui.reopen("unsent-late-read-back");
+    open_session(&mut ui, "session-local-s1");
+    ui.wait_until("both steers waiting", |window, _, _| {
+        is_visible(window, "edit-unread-1")
+    });
+    let session = ui.session();
+    let waiting: Vec<_> = (session.queue().messages.iter())
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(waiting, [first, second]);
+    assert_eq!(ui.composer_text(), "");
+}
+
 /// A new session's first message, which the daemon hasn't taken, is a draft
 /// again: the daemon saved nothing of the session to open it in.
 #[test]

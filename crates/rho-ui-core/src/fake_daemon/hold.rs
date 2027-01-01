@@ -122,6 +122,8 @@ pub enum Answers {
     /// `rho/session/cancel`, carried out once released, as by a daemon slow
     /// to stop a turn's work.
     Cancels,
+    /// A whole message read at this queue index, answered once released.
+    QueueRead(usize),
     /// A request to remove a waiting message, before the queue changes.
     QueueRemoveRequests,
     /// A successful removal after publishing the changed queue.
