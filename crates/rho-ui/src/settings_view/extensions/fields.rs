@@ -7,10 +7,13 @@ use super::{
     message, path_row, problem, review::permissions, ExtensionEntry, ExtensionWrite, Section,
     Status, Target,
 };
-use crate::design::{space, FIELD, TOOL};
+use crate::{
+    design::{space, FIELD, TOOL},
+    typed::{textarea, waits_while, OnRestart, Waits},
+};
 use gpui_kit::component::{
     button::Button,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, TextareaState},
     setting::{SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
@@ -92,10 +95,9 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
     groups
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InputKind {
-    Integer,
-    Text,
+struct Text {
+    input: gpui_kit::Entity<TextareaState>,
+    waits: Waits,
 }
 
 #[derive(Clone)]
@@ -132,7 +134,23 @@ impl Editor {
             return read_only();
         }
         let label = title.clone();
+        let invalid = field.error.is_some();
         let control: Control = match (&field.default, value) {
+            (Value::Bool(_), Value::Bool(_)) if invalid => {
+                let items = ["On", "Off"].map(|name| choices::Choice {
+                    value: name.into(),
+                    label: name.into(),
+                });
+                Box::new(choices::control(
+                    id,
+                    label,
+                    &self.key(),
+                    items.into(),
+                    None,
+                    "Not set",
+                    move |v, _, cx| editor.save(&key, Some(Value::Bool(v == "On")), cx),
+                ))
+            }
             (Value::Bool(_), Value::Bool(on)) => {
                 let on = *on;
                 Box::new(move |_, _, _| {
@@ -160,17 +178,27 @@ impl Editor {
                     label,
                     &self.key(),
                     items,
-                    Some((text.clone().into(), choices::Layout::Search)),
+                    (!invalid).then(|| (text.clone().into(), choices::Layout::Search)),
                     "Not set",
                     move |v, _, cx| editor.save(&key, Some(Value::String(v.to_string())), cx),
                 ))
             }
-            (Value::Int(_), Value::Int(n)) => {
-                self.input(id, label, key, n.to_string(), InputKind::Integer)
-            }
-            (Value::String(_), Value::String(text)) => {
-                self.input(id, label, key, text.clone(), InputKind::Text)
-            }
+            (Value::Int(_), Value::Int(n)) => self.integer(
+                id,
+                label,
+                key,
+                if invalid {
+                    String::new()
+                } else {
+                    n.to_string()
+                },
+            ),
+            (Value::String(_), Value::String(text)) => self.text(
+                id,
+                label,
+                key,
+                if invalid { String::new() } else { text.clone() },
+            ),
             _ => return read_only(),
         };
         let editor = self.clone();
@@ -212,13 +240,12 @@ impl Editor {
         format!("{}-{}", self.target.read, self.revision)
     }
 
-    fn input(
+    fn integer(
         &self,
         id: SharedString,
         label: SharedString,
         key: String,
         initial: String,
-        kind: InputKind,
     ) -> Control {
         let editor = self.clone();
         Box::new(move |_, window, cx| {
@@ -235,13 +262,8 @@ impl Editor {
                         if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                             && text.as_ref() != initial
                         {
-                            let value = if kind == InputKind::Integer {
-                                let Ok(n) = text.parse() else { return };
-                                Value::Int(n)
-                            } else {
-                                Value::String(text.to_string())
-                            };
-                            editor.save(&key, Some(value), cx);
+                            let Ok(n) = text.parse() else { return };
+                            editor.save(&key, Some(Value::Int(n)), cx);
                         }
                         cx.notify();
                     })
@@ -250,8 +272,7 @@ impl Editor {
                 },
             );
             let input = state.read(cx).clone();
-            let invalid =
-                kind == InputKind::Integer && input.read(cx).value().parse::<i64>().is_err();
+            let invalid = input.read(cx).value().parse::<i64>().is_err();
             v_flex()
                 .w(rems(CONTROL_REMS))
                 .max_w_full()
@@ -267,6 +288,46 @@ impl Editor {
                         .text_color(cx.theme().danger)
                         .child("Enter a whole number.")
                 }))
+                .into_any_element()
+        })
+    }
+
+    fn text(&self, id: SharedString, label: SharedString, key: String, initial: String) -> Control {
+        let editor = self.clone();
+        Box::new(move |_, window, cx| {
+            let state = window.use_keyed_state(
+                SharedString::from(format!("{id}-{}", editor.key())),
+                cx,
+                |window, cx| {
+                    let input =
+                        cx.new(|cx| TextareaState::new(window, cx).default_value(initial.clone()));
+                    let saved = initial.clone();
+                    let waits = waits_while(cx, move |text: &Text, cx| {
+                        text.input.read(cx).value().as_ref() != saved
+                    });
+                    let (editor, key, initial) = (editor.clone(), key.clone(), initial.clone());
+                    cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Blur) {
+                            let value = input.read(cx).value();
+                            if value.as_ref() != initial {
+                                editor.save(&key, Some(Value::String(value.to_string())), cx);
+                            }
+                        }
+                    })
+                    .detach();
+                    Text { input, waits }
+                },
+            );
+            let text = state.read(cx);
+            div()
+                .w(rems(CONTROL_REMS))
+                .max_w_full()
+                .child(
+                    textarea(&text.input, OnRestart::Waits(&text.waits))
+                        .accessibility_id(id.clone())
+                        .aria_label(label.clone())
+                        .disabled(editor.target.busy),
+                )
                 .into_any_element()
         })
     }
