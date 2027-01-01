@@ -31,7 +31,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.42 | A subagent's approvals in the session that started it. [Steering](./steering) Antigravity. |
 | 3.43 | Switching an open [lead](./leads#on-claude-code) to Claude Code, and [sessions on Claude Code back to Rho](./switching-models#switching-to-claude-code-or-antigravity). |
 | 3.44 | Names and live output for [background work](./background-work). Whether an [MCP key](./mcp-keys) is stored. [Limits](./limits) in a paired browser. [Forms](./replies) kept after reconnecting. |
-| 3.45 | [Per-runtime defaults](./runtimes#starting-with-an-agent). Claude Code [account status and sign-out](./runtimes). |
+| 3.45 | [Per-runtime defaults](./runtimes#starting-with-an-agent). Claude Code [account status and sign-out](./runtimes). [Extensions](./project-trust#extensions). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 
