@@ -878,16 +878,23 @@ fn prompts_and_answers_an_approval() {
             Some("deny"),
             "the reason goes with Deny"
         );
-        let timeline = client.timeline("devbox", "s1").expect("attached");
+        // The daemon publishes the input request before the turn's waiting state.
+        let (timeline, turn) = within("the turn waits on the approval", async {
+            loop {
+                let timeline = client.timeline("devbox", "s1").expect("attached");
+                if let TurnState::NeedsYou { turn } = timeline.state.clone() {
+                    break (timeline, turn);
+                }
+                client.next_event().await;
+            }
+        })
+        .await;
         assert_eq!(timeline.inputs, vec![request.clone()]);
         let prompt = timeline.turns.len() - 1;
         assert!(
             matches!(&timeline.rows[byte(timeline.turns[prompt].rows.start)], TimelineRow::User { text, .. } if text == "list files"),
             "{timeline:?}"
         );
-        let TurnState::NeedsYou { turn } = &timeline.state else {
-            panic!("the turn waits on the approval: {:?}", timeline.state);
-        };
         assert_eq!(turn.index, Some(u32::try_from(prompt).expect("a turn")));
         assert!(turn.since <= std::time::SystemTime::now());
 
