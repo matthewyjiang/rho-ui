@@ -440,6 +440,12 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
         label_of(window, "turn-printed").as_deref()
             == Some(rho_ui_core::fake_daemon::runtime_logins::AGENT_SIGNED_OUT)
     });
+    ui.act(|window, _| {
+        assert_eq!(
+            window.find("turn-printed").role(),
+            Some(gpui_kit::Role::Label)
+        );
+    });
     shots(&mut ui, "details");
     ui.act(|window, cx| window.press("escape", cx));
     // Its agent can say it is signed in while its service refuses it: only

@@ -369,6 +369,7 @@ fn diagnostic_output(
     div()
         .id(id)
         .test_support()
+        .role(Role::Label)
         .aria_label(output.clone())
         .w(rems(28.))
         .max_w(room.width * 0.85)
