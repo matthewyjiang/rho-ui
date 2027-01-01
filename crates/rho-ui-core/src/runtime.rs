@@ -148,6 +148,8 @@ pub struct RuntimeInfo {
     pub company: Option<String>,
     /// Whether the daemon offers per-machine defaults for this runtime.
     pub defaults: bool,
+    /// Whether this runtime supports identifying an account for sign-out.
+    pub account: bool,
     unavailable: Option<String>,
     install: Option<String>,
     models: RuntimeModels,
@@ -234,6 +236,7 @@ impl RuntimeInfo {
             name: info.name.clone(),
             company: info.company.clone(),
             defaults: info.defaults,
+            account: info.account,
             unavailable: info.unavailable.clone(),
             install: info.install.as_ref().map(|install| install.command.clone()),
             models,

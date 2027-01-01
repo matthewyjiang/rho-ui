@@ -1,4 +1,5 @@
 //! The agents a machine offers, from the same discovery and sign-in state as setup.
+mod account;
 mod defaults;
 
 use gpui_kit::component::{
@@ -180,7 +181,7 @@ impl SettingsView {
                 (
                     "Signed in",
                     Mark::Good,
-                    agent.defaults.then_some("Configure…"),
+                    (agent.defaults || agent.account).then_some("Configure…"),
                 )
             }
             Presence::Found => match agent.needs_sign_in() {
@@ -257,6 +258,11 @@ impl SettingsView {
 
     fn runtime_detail(&self, machine: &MachineId, agent: &Agent, cx: &App) -> Destination {
         let runtime = agent.runtime;
+        if agent.account && agent.presence == Presence::Found {
+            if let Some(account) = self.runtime_account(machine, agent, cx) {
+                return Destination::new().group(Section::new().item(account));
+            }
+        }
         let id = runtime_id(runtime);
         let auths = self.providers.auths.clone();
         let machine = machine.clone();

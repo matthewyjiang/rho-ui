@@ -11,7 +11,8 @@
 
 use rho_protocol::{
     methods, ClientEnvironment, DaemonFeature, LoginId, RuntimeLoginCodeParams, RuntimeLoginParams,
-    RuntimeSignInStatusParams, RuntimeSignInStatusResponse,
+    RuntimeLogoutOutcome, RuntimeLogoutParams, RuntimeSignInStatusParams,
+    RuntimeSignInStatusResponse,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo};
@@ -49,6 +50,27 @@ impl Daemon {
             .request::<methods::RuntimeSignInStatus>(&params)
             .await?;
         Ok(status)
+    }
+
+    /// Signs out only the account the person confirmed, in the session's environment.
+    ///
+    /// # Errors
+    /// A refusal or lost reply is not evidence of sign-out. Never resend automatically.
+    pub async fn logout_runtime(
+        &self,
+        runtime: Runtime,
+        expected_account: String,
+    ) -> Result<RuntimeLogoutOutcome, DaemonError> {
+        let params = RuntimeLogoutParams::new(
+            runtime.to_wire(),
+            ClientEnvironment::clone(&self.environment),
+            expected_account,
+        );
+        let response = self
+            .client
+            .request::<methods::RuntimeLogout>(&params)
+            .await?;
+        Ok(response.outcome)
     }
 
     /// Starts signing `runtime`'s agent in.

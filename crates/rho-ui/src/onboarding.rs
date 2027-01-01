@@ -1037,6 +1037,7 @@ fn agents_in(runtimes: &[RuntimeInfo], before: Option<&[Agent]>) -> Vec<Agent> {
                     .unwrap_or_else(|| runtime.name().to_owned()),
                 company: info.company.clone(),
                 defaults: info.defaults,
+                account: info.account,
                 preview: info.preview(),
                 modes: info.permission_modes().map(<[_]>::to_vec),
                 presence,

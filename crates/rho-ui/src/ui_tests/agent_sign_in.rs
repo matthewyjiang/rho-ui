@@ -510,3 +510,37 @@ fn runtimes_waits_for_a_choice_before_asking_antigravity() {
         is_visible(window, "setting-model")
     });
 }
+
+/// A confirmation must not sign out a different account, even if a terminal
+/// replaced the sign-in while the dialog was open.
+#[test]
+fn runtime_sign_out_requires_the_account_shown_at_confirmation() {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.sign_in_agents(RuntimeSignInState::SignedIn, RuntimeSignInState::Unknown);
+    daemon.claude_account("ada@example.test");
+    let mut ui = open("runtime-account", daemon);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Runtimes");
+    ui.wait_for_label("runtime-status-claude-code", "Signed in");
+    ui.click("runtime-open-claude-code");
+    let sign_out = "runtime-logout-claude-code";
+    ui.wait_for_label(sign_out, "Sign out…");
+    ui.click(sign_out);
+    ui.settle();
+    ui.click("confirm-cancel");
+    ui.settle();
+    ui.click(sign_out);
+    ui.settle();
+    ui.fake().claude_account("grace@example.test");
+    ui.click("confirm-ok");
+    let refresh = "runtime-account-refresh-claude-code";
+    ui.wait_for_label(refresh, "Refresh");
+    ui.click(refresh);
+    ui.wait_for_label(sign_out, "Sign out…");
+    ui.click(sign_out);
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_for_label("runtime-login-claude-code", "Sign in…");
+    ui.click("settings-back");
+    ui.wait_for_label("runtime-status-claude-code", "Signed out");
+}

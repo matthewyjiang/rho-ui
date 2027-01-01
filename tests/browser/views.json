@@ -63,6 +63,7 @@
   "settings-providers": { "from": "settings", "open": ["Models"], "shows": "providers-store-file" },
   "settings-runtimes": { "from": "settings-providers", "open": ["open-runtimes"], "shows": "runtime-choose-models" },
   "settings-runtime-account": { "from": "settings-runtimes", "open": ["runtime-open-claude-code"], "shows": "runtime-default-model" },
+  "settings-runtime-logout": { "from": "settings-runtime-account", "open": ["runtime-logout-claude-code"], "shows": "confirm-ok" },
   "settings-runtime-model": { "from": "settings-runtime-account", "open": ["runtime-default-model"], "shows": "Sonnet" },
   "settings-runtime-devin": { "from": "settings", "open": ["experimental-devin", "Runtimes", "runtime-open-devin"], "shows": "runtime-default-option-platform" },
   "settings-runtime-platform": { "from": "settings-runtime-devin", "open": ["runtime-default-option-platform"], "shows": "macos" },
