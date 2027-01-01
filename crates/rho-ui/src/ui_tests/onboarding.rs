@@ -350,7 +350,7 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
         },
     );
     ui.click("session-workstation-s1");
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("workstation's setup", |window, cx, app| {
         is_visible(window, "onboarding-machine")
             && onboarding(cx, app, &MachineId::remote("workstation"))

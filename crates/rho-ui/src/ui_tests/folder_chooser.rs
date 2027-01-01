@@ -207,9 +207,7 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
         Some(daemon),
         Projects::of([app.clone()]),
     );
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
     ui.cx.update(|cx| cx.set_reduce_motion(true));
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
     open_chooser(&mut ui);

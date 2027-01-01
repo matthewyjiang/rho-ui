@@ -196,6 +196,56 @@ fn an_older_rho_is_offered_its_own_folders_alone() {
     ui.act(|window, _| assert!(window.try_find(theirs).is_none()));
 }
 
+/// A machine that supports multiple bots needn't wait to learn whether
+/// another machine already has the first one.
+#[test]
+fn new_bot_uses_a_ready_machine_while_another_reads_its_bots() {
+    let (local, remote) = (bot_peers::keeper(), keeper());
+    remote.hold(Answers::BotCalls);
+    let mut ui = open_bots(
+        "bot-reading",
+        &local,
+        &[("lab", Some(&remote))],
+        StateDb::in_memory(),
+    );
+    ui.wait_until("Lab's list pending and local ready", |window, _, _| {
+        remote.waiting(Answers::BotCalls) > 0 && is_usable(window, "bot-add")
+    });
+    close_dialogs(&mut ui);
+    ui.choose_new("Bot");
+    ui.wait_for_label("bot-machine", "workstation");
+    ui.click("bot-name");
+    ui.act(|window, cx| window.input("helper", cx));
+    ui.click("bot-add-ok");
+    ui.wait_until("the local bot", |window, _, _| {
+        is_visible(window, "bot-local:fake-1")
+    });
+    assert_eq!(local.bots().len(), 1);
+    remote.release(Answers::BotCalls);
+}
+
+#[test]
+fn a_ready_machine_does_not_hide_a_failed_bot_list() {
+    let remote = FakeDaemon::start(Script {
+        bot: BotMethods::Refused,
+        ..Script::default()
+    });
+    let local = bot_peers::keeper();
+    let mut ui = open_bots(
+        "bot-list-refused",
+        &local,
+        &[("lab", Some(&remote))],
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the failed list beside Add bot", |window, _, _| {
+        is_usable(window, "bot-add")
+            && label_of(window, "bot-list-status")
+                .is_some_and(|why| why.contains("The bot's file can't be read."))
+    });
+    ui.click("bot-add");
+    ui.wait_for_label("bot-machine", "workstation");
+}
+
 /// With several machines the dialog names the one that will keep the bot,
 /// and adds it to the one chosen. Another's shows below it.
 #[test]

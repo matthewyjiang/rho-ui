@@ -37,7 +37,7 @@ fn workstation(remote: &FakeDaemon) -> Harness {
 
 fn start_draft(ui: &mut Harness) {
     open_a_local_session(ui);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the new session", |w, _, _| is_visible(w, "draft-view"));
     pick_project(ui, "project-local:/w/app");
     ui.wait_until("the local checkout", draft_at(MachineId::local(), "/w/app"));

@@ -241,7 +241,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send(PROMPT);
     let reply = reply(&mut ui);
@@ -377,7 +377,7 @@ fn a_page_downloads_a_sessions_files() {
         cx.set_global(AsPage);
         cx.set_global(kept.clone());
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send(PROMPT);
     let reply = reply(&mut ui);

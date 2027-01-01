@@ -34,7 +34,7 @@ fn every_finished_turn_knows_how_long_it_worked() {
     worked(&mut ui, 1);
     ui.shot("saved");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("pictures");
     ui.wait_for_session("the prompt's turn", |session| {

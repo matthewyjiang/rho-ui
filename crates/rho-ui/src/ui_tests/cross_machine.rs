@@ -359,7 +359,7 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
         "as this machine heard of it, on the mac"
     );
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     super::close_project_window(&mut ui);
     ui.click("draft-no-project");
     ui.click("project-machine");

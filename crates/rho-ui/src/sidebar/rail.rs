@@ -1,5 +1,5 @@
 //! The collapsed sidebar: a rail of buttons in the open sidebar's places.
-//! The toggle and Settings stay where they were, New session sits under the
+//! The toggle and Settings stay where they were, New sits under the
 //! toggle, and a machine that isn't connected, a clone that runs, or a
 //! session that waits, failed, is Done or works, still shows as an icon
 //! ([`Mark`]). A phone's page has no room for it, and shows one of those
@@ -19,9 +19,7 @@ use gpui_kit::{
     Styled as _, Window,
 };
 
-use super::{
-    elsewhere, new_session_button, settings_button, status_icon, SidebarEvent, SidebarView,
-};
+use super::{elsewhere, settings_button, status_icon, SidebarEvent, SidebarView};
 use crate::{
     design::{Touch as _, CHROME, PANE_INSET},
     machines::{unreachable_note, Connection, MachineStatus, Presence},
@@ -215,7 +213,7 @@ impl SidebarView {
     /// The collapsed sidebar. Every button sits on one column at the open
     /// sidebar's inset, so the toggle and Settings don't move when it
     /// collapses, and a second click on the toggle undoes the first. Under
-    /// New session, an icon stands for the machines that aren't connected,
+    /// New, an icon stands for the machines that aren't connected,
     /// one for the clones that run, one for the sessions that wait for a
     /// person, one for those whose turn failed, one for those Done and one
     /// for those working, so collapsing hides neither a lost connection nor
@@ -245,7 +243,7 @@ impl SidebarView {
                     .when(under_lights, |column| {
                         column.child(toggle_button(Layout::Rail, window, cx))
                     })
-                    .child(new_session_button(cx))
+                    .child(crate::new_menu::button())
                     // Status, not actions: a group of its own.
                     .child(
                         v_flex()

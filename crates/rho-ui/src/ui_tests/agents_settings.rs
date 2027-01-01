@@ -315,10 +315,8 @@ fn new_agent_starts_in_the_checkout_not_a_new_worktree() {
         Some(daemon),
         Projects::of([main.clone()]),
     );
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
-    ui.click("new-session");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Session");
     ui.wait_until("the project", |window, _, _| is_visible(window, main_row));
     ui.click(main_row);
     ui.click("project-checkout");

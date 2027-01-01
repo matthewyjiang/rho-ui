@@ -150,7 +150,7 @@ fn a_remote_machine_installs_its_own() {
     });
     ui.act(|window, cx| window.press("escape", cx));
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     wait_for_row(&mut ui, CLAUDE, Row::Unpicked);
     ui.click(CLAUDE);
     wait_for_install(&mut ui);

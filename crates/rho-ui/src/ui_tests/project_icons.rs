@@ -208,7 +208,7 @@ fn a_project_shows_its_own_icon_in_place_of_its_initials() {
     let chosen = [dirs[0].as_path(), dirs[1].as_path(), dirs[2].as_path()];
     shot_filter(&mut ui, &chosen, "dark");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the project window", |window, _, _| {
         is_visible(window, "project-picker")
     });

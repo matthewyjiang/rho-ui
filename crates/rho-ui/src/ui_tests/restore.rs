@@ -264,7 +264,7 @@ fn a_page_that_reloads_is_as_it_was() {
     });
     assert_eq!(ui.composer_text(), "typed in a session");
     assert_eq!(daemon.attaches("old"), 2, "it goes on in the session, once");
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("a draft", |_, _, app| app.draft().is_some());
     ui.type_in("typed in a draft");
     drop(ui);

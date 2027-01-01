@@ -124,7 +124,7 @@ fn a_list_lands_while_the_jobs_keep_changing() {
         Machines::default(),
     );
     ui.wait_until("the jobs followed", |window, _, _| {
-        is_visible(window, "new-session")
+        is_visible(window, "new")
     });
 
     // Each round a worker's turn starts or ends, then one page is answered.
@@ -1132,7 +1132,7 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
     ui.fake().release(Answers::SessionLists);
     ui.wait_until("that list read", |_, _, app| !app.reads_sessions());
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_for_daemon("it let go", |fake| fake.followers("oldest") == 0);
     ui.fake().retitle("oldest", "oldest");
     advance_until(&mut ui, RELIST, "the title it had", |ui| {

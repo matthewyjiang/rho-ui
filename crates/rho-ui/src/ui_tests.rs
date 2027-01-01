@@ -887,7 +887,7 @@ impl Harness {
     /// and has the keyboard, once the shell printed something.
     fn with_terminal(name: &'static str) -> Self {
         let mut ui = Self::start(name, Script::default());
-        ui.click("new-session");
+        ui.choose_new("Session");
         ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
         ui.send("background");
         ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
@@ -1111,7 +1111,7 @@ impl Harness {
     /// attach's replay instead, which differs: as in rho's, a `/compact`
     /// turn replays as its compaction alone, and a card has no time.
     fn open_draft(&mut self) {
-        self.click("new-session");
+        self.choose_new("Session");
         self.wait_until("the draft's session followed", |_, cx, app| {
             app.draft().is_some_and(|draft| {
                 let session = draft.read(cx).session();
@@ -1180,6 +1180,11 @@ impl Harness {
             is_usable(window, id)
         });
         self.act(|window, cx| window.click(id, cx));
+    }
+
+    fn choose_new(&mut self, name: &str) {
+        self.click("new");
+        click_menu_item(self, name);
     }
 
     /// Opens Working in the sidebar, once a session is there. Each rebuild
@@ -1748,7 +1753,12 @@ fn new_session_runs_a_turn_through_an_approval() {
     });
     ui.shot("sidebar");
 
-    ui.click("new-session");
+    ui.click("new");
+    ui.wait_until("the New menu", |window, _, _| {
+        menu_labels(window) == ["Session", "Lead", "Bot", "Project"]
+    });
+    ui.shot("new");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
         window.input("list files", cx);
@@ -1850,7 +1860,7 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
@@ -2506,7 +2516,7 @@ fn a_sent_message_can_be_selected_copied_and_quoted() {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
         window.input("list **files**", cx);
@@ -2866,7 +2876,7 @@ fn a_draft_opened_while_connecting_waits_for_the_daemon() {
         Some(daemon),
         Projects::default(),
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, _| {
         assert!(
@@ -3376,8 +3386,8 @@ fn start_lead(shots: &'static str) -> (Harness, tempfile::TempDir) {
         ..Machines::default()
     };
     let mut ui = Harness::open_with(shots, daemon.target(), Some(daemon), machines);
-    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
-    ui.click("new-lead");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Lead");
     ui.wait_until("the lead's draft", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())
@@ -3410,7 +3420,7 @@ fn a_lead_starts_in_a_folder_of_its_own_and_lists_apart() {
     });
     ui.shot("listed");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("a session's draft", |_, _, app| app.draft().is_some());
     let app = ui.app.clone();
     ui.act(|_, cx| {
@@ -3439,13 +3449,11 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("scratch", daemon.target(), Some(daemon), machines);
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
     let scratch = platform::canonicalize(rho_home.path())
         .expect("the rho home")
         .join("scratch");
-    ui.click("new-session");
+    ui.choose_new("Session");
     // Moved sooner, the draft would open no session in /tmp first.
     ui.wait_until(
         "the draft's session, No project offered",
@@ -3647,7 +3655,7 @@ fn drafts_are_free_quiet_sessions_start_settled_and_sessions_delete() {
 
     // Leaving an unused draft drops it and stops following its session,
     // which, never prompted, the daemon doesn't list.
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the draft's session", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "config-panel")
@@ -3663,7 +3671,7 @@ fn drafts_are_free_quiet_sessions_start_settled_and_sessions_delete() {
     });
 
     // A draft that gets a message becomes a session.
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
@@ -3736,7 +3744,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
     });
     ui.shot("back");
     // New session leaves a draft with a message listed, for a fresh one.
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("a fresh draft", |window, cx, app| {
         app.draft()
@@ -3751,7 +3759,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
             && !is_visible(window, first.clone())
     });
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     let empty = draft_row(&mut ui);
     ui.click("session-local-s1");
@@ -3763,7 +3771,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
 /// Opens a draft, types `text` in it once its session opens, and leaves
 /// it for session s1. Returns its sidebar row's element ID and its session.
 fn leave_a_draft(ui: &mut Harness, text: &str) -> (SharedString, SessionKey) {
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(ui);
     ui.wait_until("the draft's session", |_, cx, app| {
         app.draft()
@@ -3909,7 +3917,7 @@ fn the_menu_bar_offers_only_what_works() {
     assert!(works, "View > Back does nothing in a child session");
 
     ui.search_sidebar("");
-    ui.click("new-session");
+    ui.choose_new("Session");
     // The draft's composer has the keyboard, so the Edit items apply.
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, _| window.activate_window());
@@ -3953,7 +3961,7 @@ fn settings_open_apply_and_close() {
             "settings take three quarters of the window's height"
         );
         assert!(
-            is_visible(window, "new-session"),
+            is_visible(window, "new"),
             "the sidebar shows behind settings"
         );
         // Kit's dialog surface, which the panel fills.
@@ -4347,7 +4355,7 @@ fn a_result_after_the_reply_ends_the_turn_it_joined() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     let id = SessionId::from("new-1");
     let says = |session: &Session, text: &str| matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text() == text);
@@ -4395,7 +4403,7 @@ fn every_wake_turn_keeps_its_reply_after_a_replay() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     // A prompt: a read and a reply.
     ui.send("pictures");
@@ -4495,7 +4503,7 @@ fn news_after_a_compaction_says_why_rho_went_on() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("pictures");
     let idle_after =
@@ -4796,7 +4804,7 @@ fn find_steps_through_matches_into_folded_work() {
     };
     let mut ui = Harness::start("find", script);
     // With no session open, it finds sessions: the sidebar's search.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| window.press("secondary-f", cx));
     let app = ui.app.clone();
@@ -5223,7 +5231,7 @@ fn a_long_reply_streams_in_as_parts() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("report");
     ui.wait_for_session("the report", |session| {
@@ -5710,7 +5718,7 @@ fn an_open_session_survives_lag_and_restarts() {
 
     // A new session's first message, which the restart cuts off before
     // rho saved the session anywhere.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.fake().restart_at_next_prompt();
     ui.send("list files");
@@ -6371,7 +6379,7 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
 
     // Off screen again, another turn ends: Done until another client sees
     // it, though it is never opened here.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
     ui.wait_for_label("session-local-tui-1-status", "Done");
@@ -6530,7 +6538,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
 #[test]
 fn a_turn_that_leaves_only_a_service_running_does_not_wait_on_it() {
     let mut ui = Harness::start("service", Script::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("service");
     ui.wait_until("the turn over, its row at rest", |window, cx, app| {
@@ -6791,7 +6799,7 @@ fn the_sidebar_collapses_to_a_rail_and_back() {
     );
     ui.shot("collapsed");
 
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("a draft beside the rail", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "sidebar-rail")
     });
@@ -6865,7 +6873,7 @@ fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("figures");
     ui.wait_for_session("the reply", |session| {
@@ -6980,7 +6988,7 @@ fn reply_with_pictures(
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("pictures");
     ui.wait_for_session("the reply", |session| {
@@ -7192,7 +7200,7 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the turn to end with its process running", |session| {
@@ -7293,7 +7301,7 @@ fn a_background_process_output_is_followed_until_it_ends() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the turn to end with its process running", |session| {
@@ -7414,7 +7422,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, _| {
         assert!(!is_visible(window, "right-panel"), "hidden until shown");
@@ -7904,7 +7912,7 @@ fn open_pr_session_in(
 ) -> (Harness, SessionKey) {
     keep(&daemon, &["s1"]);
     let mut ui = Harness::open(name, daemon.target(), Some(daemon), Projects::default());
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the turn to end", |session| {
@@ -8411,7 +8419,7 @@ fn pull_requests_link_by_hand() {
 #[test]
 fn closing_the_overview_keeps_the_sessions_links() {
     let mut ui = Harness::start_with("pull-request-no-branch-pr", Script::default(), &["s1"]);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the turn to end", |session| {
@@ -8483,7 +8491,7 @@ fn a_refused_unlink_shows_on_its_pr() {
 #[test]
 fn sessions_on_one_branch_each_watch_their_pr() {
     let (mut ui, first) = open_pr_surface("pull-request-two-sessions", None);
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
@@ -8762,7 +8770,7 @@ fn the_diff_surface_follows_the_sessions_changes() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     // The turn ends with its process running, which saves the session.
     ui.send("background");
@@ -8824,7 +8832,7 @@ fn the_files_surface_opens_the_sessions_files() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |_| true);
@@ -8901,7 +8909,7 @@ fn files_need_rho_3_11() {
             ..Machines::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |_| true);
@@ -8930,7 +8938,7 @@ fn the_terminal_needs_rho_3_12() {
             ..Script::default()
         },
     );
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
@@ -9315,7 +9323,7 @@ fn a_machine_runs_ten_terminals_at_most() {
     ui.wait_for_shell();
 
     // Another session on the machine counts them too.
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
@@ -9982,7 +9990,7 @@ fn a_subagents_session_opens_nested_under_its_parent() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("subagent");
     ui.wait_for_session("the turn to end with its subagent running", |session| {
@@ -10194,7 +10202,7 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("list files");
     ui.wait_until("the approval card", |window, _, _| {
@@ -10491,7 +10499,7 @@ fn pasted_images_show_as_removable_tiles() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
 
     // A wide image, a tall one, and a square one.
@@ -10585,7 +10593,7 @@ fn images_go_with_the_message() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.paste(pasted_png(320, 180, RED));
     ui.act(|window, cx| {
@@ -10701,7 +10709,7 @@ fn attached_files_go_with_the_message() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
         let attach = window.find("composer-attach");
@@ -10773,7 +10781,7 @@ fn a_copy_offered_as_image_and_file_attaches_once() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.paste_entries(vec![
         ClipboardEntry::Image(pasted_png(64, 36, BLUE)),
@@ -10859,7 +10867,7 @@ fn a_new_session_starts_in_the_project_picked_in_its_window() {
 
     // Nothing on screen: the draft starts in the launch directory, which
     // is no project, so the window's keyboard is on the newest project.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", draft_in(&std::env::temp_dir()));
     ui.wait_until("the project window", |window, cx, app| {
         is_visible(window, "project-local:/w/a")
@@ -11038,9 +11046,7 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
             ..Machines::default()
         },
     );
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
     ui.wait_until("the draft", draft_in(&std::env::temp_dir()));
     let url = format!("file://{}/thing", dir.display());
@@ -11103,10 +11109,8 @@ fn the_clone_folders_folders_are_projects() {
             ..Machines::default()
         },
     );
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
-    ui.click("new-session");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Session");
     ui.wait_until("the added and the found project", |window, _, _| {
         is_visible(window, "project-local:/w/a") && is_visible(window, row("found"))
     });
@@ -11122,7 +11126,7 @@ fn the_clone_folders_folders_are_projects() {
 
     std::fs::create_dir(folder.join("later")).expect("another project folder");
     close_project_window(&mut ui);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the folder made since", |window, _, _| {
         is_visible(window, row("later"))
     });
@@ -11149,10 +11153,8 @@ fn a_new_session_can_work_in_a_new_worktree() {
         Some(daemon),
         Projects::of([main.clone(), "/w/a".into()]),
     );
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
-    ui.click("new-session");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Session");
     ui.wait_until("the project", |window, _, _| is_visible(window, main_row));
     ui.click(main_row);
     ui.wait_until(
@@ -11218,10 +11220,8 @@ fn a_new_session_can_work_in_a_new_worktree() {
 
     // After a restart, a new draft in the project starts in a new worktree.
     let mut ui = ui.reopen_with("worktree-reopened", Projects::of([main.clone()]));
-    ui.wait_until("the sidebar", |window, _, _| {
-        is_visible(window, "new-session")
-    });
-    ui.click("new-session");
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
+    ui.choose_new("Session");
     ui.wait_until("the project", |window, _, _| is_visible(window, main_row));
     ui.click(main_row);
     ui.wait_until("remembered", in_checkout(&main, Checkout::NewWorktree));
@@ -11363,7 +11363,7 @@ fn the_composer_completes_commands_and_skills() {
         is_visible(window, "session-local-s1")
     });
     // A draft offers its session's names too.
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.type_in("$");
     ui.wait_until("the draft's skills", |window, _, _| {
@@ -11582,7 +11582,7 @@ fn machines_list_side_by_side() {
     // A new session from there starts there, and moves to the
     // workstation's project.
     let draft_at = |path| draft_at(there.clone(), path);
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft's session on the workstation", draft_at("/w/a"));
     let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     assert!(
@@ -11980,7 +11980,7 @@ fn a_signed_out_session_signs_in_from_its_card() {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the sign-in card", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "sign-in-card")
     });

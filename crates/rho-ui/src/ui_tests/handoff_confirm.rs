@@ -219,7 +219,7 @@ fn a_switch_with_nothing_to_hand_off_asks_nothing() {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
 
     pick(&mut ui, "model-fake/large");

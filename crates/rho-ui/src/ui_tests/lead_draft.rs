@@ -88,10 +88,10 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     let here = MachineId::local();
     let [rho_ui_row, rho_row, petal_row, lunar_row] =
         [&rho_ui, &rho, &petal, &lunar].map(|path| project_row(&here, path));
-    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new"));
 
     ui.fake().hold(Answers::Attaches);
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     let rows = [rho_ui_row, rho_row, petal_row, lunar_row];
     ui.wait_until(
         "the lead's draft, its projects unchecked in the window",
@@ -360,7 +360,7 @@ fn a_leads_picks_follow_its_machine() {
     projects.add(Place::new(there.clone(), &ws_rho));
     let mut ui = open_on_three_machines(projects, rho_home.path(), &workstation, &gpu);
 
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     ui.wait_until("the lead's draft here", draft_on(here.clone()));
     let (petal_here, rho_ui_here) = (project_row(&here, &petal), project_row(&here, &rho_ui));
     show_window(&mut ui);
@@ -482,7 +482,7 @@ fn a_lead_can_uncheck_a_project_while_cloning_it() {
     remote.daemon.hold(Answers::Clones);
     let gpu = Remote::start();
     let mut ui = open_on_three_machines(Projects::of([&local]), tmp.path(), &remote, &gpu);
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     ui.wait_until("new lead", draft_on(MachineId::local()));
     show_window(&mut ui);
     let row = project_row(&MachineId::local(), &local);

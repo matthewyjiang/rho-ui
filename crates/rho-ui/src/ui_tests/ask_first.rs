@@ -196,7 +196,7 @@ fn a_discarded_draft_sends_nothing() {
         is_visible(window, "session-local-s1")
     });
     ui.fake().hold(Answers::Attaches);
-    ui.click("new-session");
+    ui.choose_new("Session");
     close_project_window(&mut ui);
     ui.wait_for_daemon("the draft's attach asked", |fake| {
         fake.waiting(Answers::Attaches) == 1

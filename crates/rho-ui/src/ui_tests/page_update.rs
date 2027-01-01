@@ -132,7 +132,7 @@ impl Page {
             ..machines
         };
         let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
-        ui.click("new-session");
+        ui.choose_new("Session");
         ui.wait_until("a draft", |_, _, app| app.draft().is_some());
         let (asks, asked) = mpsc::unbounded();
         let update = Self::update(&mut ui);
