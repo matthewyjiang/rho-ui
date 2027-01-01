@@ -36,10 +36,10 @@ use gpui_kit::{
 
 use crate::{keys::in_page, settings::Settings};
 
-/// How a wheel notch's distance is spread over frames: the remainder decays
-/// with this time constant, so 95% lands within three of them (about
-/// 270 ms). A starting point; tune it by feel.
-const WHEEL_EASE: Duration = Duration::from_millis(90);
+/// A cubic ease-out starts at three times its average speed. At 270 ms
+/// it starts as fast as the old 90 ms exponential but ends where that one
+/// still had 5% to go, keeping hover off with tiny wheel events.
+const WHEEL_TIME: Duration = Duration::from_millis(270);
 
 /// How fast a fling slows: speed decays with this time constant. iOS's
 /// normal deceleration (0.998 per ms) is about 500 ms; this is a little
@@ -68,90 +68,125 @@ const MAX_FRAME: Duration = Duration::from_millis(50);
 /// clocks. Distances are in GPUI's scroll direction.
 #[derive(Debug, Default)]
 pub(crate) struct Glide {
-    /// Wheel distance not yet delivered.
-    pending: Point<Pixels>,
-    /// Fling speed, in pixels per second, once the fingers lift.
-    velocity: Point<Pixels>,
-    /// Touchpad deltas from the last [`VELOCITY_WINDOW`], to measure the
-    /// fling speed.
-    samples: Vec<(Instant, Point<Pixels>)>,
+    motion: Motion,
     last_tick: Option<Instant>,
 }
 
+#[derive(Debug, Default)]
+enum Motion {
+    #[default]
+    Still,
+    Wheel {
+        remaining: Point<Pixels>,
+        velocity: Point<Pixels>,
+        left: Duration,
+    },
+    /// The last `VELOCITY_WINDOW` of touchpad deltas, already applied.
+    Touchpad(Vec<(Instant, Point<Pixels>)>),
+    /// Pixels per second after the fingers lift.
+    Fling(Point<Pixels>),
+}
+
 impl Glide {
-    /// A wheel notch: glide `delta` over the next frames.
     pub(crate) fn wheel(&mut self, delta: Point<Pixels>) {
-        self.velocity = Point::default();
-        self.samples.clear();
-        self.pending += delta;
+        let (pending, speed) = match self.motion {
+            Motion::Wheel {
+                remaining,
+                velocity,
+                ..
+            } => (remaining, Some(velocity)),
+            _ => (Point::default(), None),
+        };
+        let remaining = pending + delta;
+        let initial = remaining * (3. / WHEEL_TIME.as_secs_f32());
+        // Continue at the current speed, limited to what the new distance
+        // allows without overshooting if the wheel turned back.
+        let zero = Point::default();
+        let velocity = speed
+            .unwrap_or(initial)
+            .clamp(&initial.min(&zero), &initial.max(&zero));
+        self.motion = Motion::Wheel {
+            remaining,
+            velocity,
+            left: WHEEL_TIME,
+        };
     }
 
-    /// A touchpad delta, already applied by the caller. Stops any glide and
-    /// remembers the speed for a fling.
     pub(crate) fn touchpad(&mut self, delta: Point<Pixels>, now: Instant) {
-        self.pending = Point::default();
-        self.velocity = Point::default();
-        self.samples
-            .retain(|(at, _)| now.duration_since(*at) <= VELOCITY_WINDOW);
-        self.samples.push((now, delta));
+        if let Motion::Touchpad(samples) = &mut self.motion {
+            samples.retain(|(at, _)| now.duration_since(*at) <= VELOCITY_WINDOW);
+            samples.push((now, delta));
+        } else {
+            self.motion = Motion::Touchpad(vec![(now, delta)]);
+        }
     }
 
-    /// Stops all motion, as when the user clicks.
     pub(crate) fn stop(&mut self) {
         *self = Self::default();
     }
 
-    /// Whether frames are still needed.
     pub(crate) fn is_moving(&self) -> bool {
-        self.pending != Point::default()
-            || self.velocity != Point::default()
-            || !self.samples.is_empty()
+        !matches!(self.motion, Motion::Still)
     }
 
     /// The distance to scroll this frame, if any.
     pub(crate) fn tick(&mut self, now: Instant) -> Option<Point<Pixels>> {
+        if !self.is_moving() {
+            return None;
+        }
         let dt = self
             .last_tick
+            .replace(now)
             .map_or(Duration::from_millis(4), |last| now.duration_since(last))
-            .min(MAX_FRAME)
-            .as_secs_f32();
-        self.last_tick = Some(now);
-
-        let mut step = Point::default();
-        if self.pending != Point::default() {
-            let share = 1. - (-dt / WHEEL_EASE.as_secs_f32()).exp();
-            let mut part = self.pending * share;
-            if (self.pending - part).magnitude() < 0.5 {
-                part = self.pending;
+            .min(MAX_FRAME);
+        if let Motion::Touchpad(samples) = &self.motion {
+            let &(last, _) = samples.last()?;
+            if now.duration_since(last) <= LIFT_GAP {
+                return None;
             }
-            self.pending -= part;
-            step += part;
+            let velocity = fling_velocity(samples);
+            if velocity.magnitude() < MIN_FLING {
+                self.stop();
+                return None;
+            }
+            self.motion = Motion::Fling(velocity);
         }
-
-        if let Some(&(last, _)) = self.samples.last() {
-            if now.duration_since(last) > LIFT_GAP {
-                self.velocity = fling_velocity(&self.samples);
-                if self.velocity.magnitude() < MIN_FLING {
-                    self.velocity = Point::default();
+        let step = match &mut self.motion {
+            Motion::Wheel {
+                remaining,
+                velocity,
+                left,
+            } => {
+                // The cubic from here to rest at the target, and its derivative.
+                let seconds = left.as_secs_f32();
+                let t = (dt.as_secs_f32() / seconds).min(1.);
+                let rest = 1. - t;
+                let part =
+                    *remaining * (t * t * (3. - 2. * t)) + *velocity * (seconds * t * rest * rest);
+                if dt >= *left || (*remaining - part).magnitude() < 0.5 {
+                    let all = *remaining;
+                    self.stop();
+                    all
+                } else {
+                    *velocity =
+                        *remaining * (6. * t * rest / seconds) + *velocity * (rest * (1. - 3. * t));
+                    *remaining -= part;
+                    *left -= dt;
+                    part
                 }
-                self.samples.clear();
             }
-        }
-
-        if self.velocity != Point::default() {
-            // Exact integral of exponential decay over the frame.
-            let tau = FLING_DECAY.as_secs_f32();
-            let decay = (-dt / tau).exp();
-            step += self.velocity * (tau * (1. - decay));
-            self.velocity *= decay;
-            if self.velocity.magnitude() < STOP_SPEED {
-                self.velocity = Point::default();
+            Motion::Fling(velocity) => {
+                let tau = FLING_DECAY.as_secs_f32();
+                let decay = (-dt.as_secs_f32() / tau).exp();
+                let step = *velocity * (tau * (1. - decay));
+                *velocity *= decay;
+                if velocity.magnitude() < STOP_SPEED {
+                    self.stop();
+                }
+                step
             }
-        }
-
-        if !self.is_moving() {
-            self.last_tick = None;
-        }
+            Motion::Still | Motion::Touchpad(_) => return None,
+        };
         (step != Point::default()).then_some(step)
     }
 }
@@ -387,6 +422,32 @@ mod tests {
         assert!(!glide.is_moving());
     }
 
+    /// The next notch extends the glide without a speed jump. After the
+    /// last one, no trailing wheel events keep hover off over a still row.
+    #[test]
+    fn successive_notches_glide_to_a_stop() {
+        let mut glide = Glide::default();
+        let start = Instant::now();
+        let mut distance = 0.;
+        let mut previous = 0.;
+        // One millisecond either side of a notch exposes a speed discontinuity.
+        for ms in 0..=100 + 270 {
+            if matches!(ms, 0 | 50 | 100) {
+                glide.wheel(down(120.));
+            }
+            let step = glide
+                .tick(start + Duration::from_millis(ms))
+                .map_or(0., |step| f32::from(step.y));
+            if matches!(ms, 50 | 100) {
+                assert!((step - previous).abs() < 0.1, "{previous} to {step} px/ms");
+            }
+            distance += step;
+            previous = step;
+        }
+        assert!(!glide.is_moving());
+        assert!((distance - 360.).abs() < 0.01, "{distance} px");
+    }
+
     #[test]
     fn a_fast_touchpad_swipe_flings_on_and_a_slow_one_stops() {
         let start = Instant::now();
@@ -447,7 +508,7 @@ mod tests {
         glide.wheel(down(60.));
         glide.tick(start);
         glide.touchpad(down(1.), start);
-        assert_eq!(glide.pending, Point::default());
+        assert!(glide.tick(start + Duration::from_millis(16)).is_none());
         glide.stop();
         assert!(!glide.is_moving());
     }
