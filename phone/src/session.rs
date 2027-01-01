@@ -308,9 +308,17 @@ impl Open {
     fn notify_rows(self, chat: bool, keys: std::ops::Range<i64>) {
         self.watchers.with(|w| w.notify_range(chat, keys));
     }
+    /// Asks the daemon to follow the session again. A session still followed
+    /// answers [`Client::attach`] with nothing, so the follow is dropped first.
     pub(crate) fn reconnect(self) {
-        self.error.set(String::new());
         spawn(async move {
+            if !self.detached.get_untracked() {
+                let (m, id) = self.target.get_untracked();
+                self.client.get_untracked().end_follow(&m, &id).await;
+            }
+            if self.history.get_untracked() == History::Left {
+                return;
+            }
             self.attach().await;
         });
     }
@@ -1712,5 +1720,49 @@ mod tests {
     fn close_resets_state_and_streaming_notifies_changed_rows_only() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<CloseAndStreaming>())).unwrap();
         app.wait_for("text:Verified")
+    }
+
+    #[component]
+    fn ReconnectFollow() -> impl IntoElement {
+        let client = Arc::new(Client::new());
+        let open = Open::new(
+            signal_with(client.clone(), SignalEquals::Never),
+            "desk".into(),
+            "atlas".into(),
+        );
+        let done = signal(false);
+        spawn(async move {
+            let machine = FakeMachine::start();
+            machine.save_session("atlas", "Chart routes");
+            client.connect(&machine.machine("desk".into())).unwrap();
+            loop {
+                match client.next_event().await {
+                    ClientEvent::SessionListState {
+                        state: rho_mobile_core::ListState::Current,
+                        ..
+                    } => open.attach().await,
+                    event @ (ClientEvent::TimelineReplaced { .. }
+                    | ClientEvent::SessionDetached { .. }) => {
+                        let replaced = matches!(event, ClientEvent::TimelineReplaced { .. });
+                        open.apply(event);
+                        if replaced && machine.attaches("atlas") == 1 {
+                            open.reconnect();
+                        } else if replaced && machine.attaches("atlas") >= 2 {
+                            done.set(true);
+                            break;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        });
+        text(move || if done.get() { "Reattached" } else { "Opening" })
+    }
+
+    /// Reconnect on a session the client still follows must ask the daemon again.
+    #[test]
+    fn reconnect_reattaches_a_session_still_followed() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<ReconnectFollow>())).unwrap();
+        app.wait_for("text:Reattached")
     }
 }
