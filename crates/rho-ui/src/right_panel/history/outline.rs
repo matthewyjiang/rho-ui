@@ -26,6 +26,14 @@ pub(super) enum Line {
 }
 
 impl Line {
+    pub(super) fn indent(&self) -> usize {
+        match self {
+            Self::Day(_, indent) | Self::Fold { indent, .. } | Self::Entry { indent, .. } => {
+                *indent
+            }
+        }
+    }
+
     pub(super) fn entry(&self) -> Option<&TreeNodeId> {
         match self {
             Self::Entry { id, .. } => Some(id),
@@ -100,7 +108,6 @@ pub(super) fn lines(tree: &SessionTree, expanded: &HashSet<Group>, query: &str) 
         let path = &paths[ix];
         let indent = path.entries.first().map_or(0, |entry| entry.indent);
         let mut result = Vec::new();
-        let mut day = None;
         let mut entries = path.entries.iter().rev().peekable();
         while let Some(first) = entries.next() {
             let row = first.row;
@@ -109,12 +116,6 @@ pub(super) fn lines(tree: &SessionTree, expanded: &HashSet<Group>, query: &str) 
                     .prompt()
                     .is_some_and(|p| p.text.to_lowercase().contains(query));
             let date = time(row).map(|at| at.date_naive());
-            if matches && day != date {
-                day = date;
-                if let Some(day) = day {
-                    result.push(Line::Day(day, indent));
-                }
-            }
             if matches {
                 let mut group = vec![row];
                 if let Some(kind) = quiet(row).filter(|_| !searching && first.forks.is_empty()) {
@@ -175,5 +176,34 @@ pub(super) fn lines(tree: &SessionTree, expanded: &HashSet<Group>, query: &str) 
         }
         rendered[ix] = result;
     }
-    std::mem::take(&mut rendered[0])
+    with_days(tree, std::mem::take(&mut rendered[0]))
+}
+
+/// A day spans adjacent branches too. Only an entry or message group
+/// starts one, never the control that opens a branch.
+fn with_days(tree: &SessionTree, rows: Vec<Line>) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut day = None;
+    for row in rows {
+        let id = match &row {
+            Line::Entry { id, .. }
+            | Line::Fold {
+                group: Group::Messages(id),
+                ..
+            } => Some(id),
+            _ => None,
+        };
+        if let Some(date) = id
+            .and_then(|id| tree.row(id))
+            .and_then(time)
+            .map(|at| at.date_naive())
+        {
+            if day != Some(date) {
+                lines.push(Line::Day(date, row.indent()));
+                day = Some(date);
+            }
+        }
+        lines.push(row);
+    }
+    lines
 }

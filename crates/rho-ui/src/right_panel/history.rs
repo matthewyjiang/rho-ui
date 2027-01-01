@@ -257,7 +257,11 @@ impl HistorySurface {
             window.on_next_frame(move |_, cx| {
                 let _ = surface.update(cx, |this, cx| {
                     if let Some(at) = this.open_index() {
-                        this.list.scroll_to_reveal_item(at);
+                        if at + 1 == this.lines.len() {
+                            this.list.scroll_to_end();
+                        } else {
+                            this.list.scroll_to_reveal_item(at);
+                        }
                         cx.notify();
                     }
                 });
@@ -438,8 +442,9 @@ impl HistorySurface {
         let row = ListItem::new(key)
             .w_full()
             .min_w_0()
-            .pl(inset(indent, 1.))
-            .pr_4()
+            .pl(inset(indent, 0.5))
+            .pr_2()
+            .rounded(cx.theme().radius)
             .accessibility_label(label.to_owned())
             .child(
                 h_flex()
@@ -470,10 +475,20 @@ impl HistorySurface {
                 });
             })
         });
-        v_flex().w_full().child(row).into_any_element()
+        v_flex().w_full().px_2().child(row).into_any_element()
     }
 
     fn render_line(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
+        let content = self.render_content(at, cx);
+        if let Some([current, next]) = self.lines.get(at..=at + 1) {
+            if current.indent() > next.indent() && !matches!(next, Line::Day(..)) {
+                return div().pb_2().child(content).into_any_element();
+            }
+        }
+        content
+    }
+
+    fn render_content(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
         let (Some(line), Some(HistoryShown::Read { marks, moves, .. }), Some(tree)) =
             (self.lines.get(at), self.history.as_ref(), self.tree())
         else {
@@ -545,26 +560,28 @@ impl HistorySurface {
             .children(clock);
         let item = ListItem::new(SharedString::from(format!("history-row-{id}")))
             .accessibility_label(title)
-            .pl(inset(indent, 1.))
-            .pr_4()
+            .pl(inset(indent, 0.5))
+            .pr_2()
             .py_1()
+            .when(open, |item| item.py_2())
+            .rounded(cx.theme().radius)
             .selected(open)
             .on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
                     this.toggle(&id, message.as_deref(), window, cx);
                 });
             })
-            .child(v_flex().w_full().gap_1().child(header).when(open, |v| {
+            .child(v_flex().w_full().gap_2().child(header).when(open, |v| {
                 v.when_some(changes(row), |v, detail| {
                     v.child(div().text_xs().text_color(muted).child(detail))
                 })
+                .children(self.render_actions(row, shown))
             }));
         v_flex()
             .w_full()
+            .px_2()
+            .when(open, |v| v.py_1())
             .child(item)
-            .when(open, |this| {
-                this.child(self.render_actions(row, shown, indent))
-            })
             .into_any_element()
     }
 
@@ -580,7 +597,7 @@ impl HistorySurface {
 
     /// What open row `row` offers: its prompt's moves on the current path,
     /// or the switch to its branch off it.
-    fn render_actions(&self, row: TreeRow<'_>, shown: Shown, indent: usize) -> AnyElement {
+    fn render_actions(&self, row: TreeRow<'_>, shown: Shown) -> Option<AnyElement> {
         let id = row.id().as_str();
         let prompt = row.prompt();
         let mut buttons: Vec<Button> = Vec::new();
@@ -589,9 +606,6 @@ impl HistorySurface {
             let node = row.id().clone();
             buttons.push(
                 Button::new(SharedString::from(format!("history-switch-{id}")))
-                    .outline()
-                    .with_size(TOOL)
-                    .icon(Lucide::GitFork)
                     .label("Switch to this branch")
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |view, cx| view.switch_branch(&node, window, cx));
@@ -611,9 +625,6 @@ impl HistorySurface {
             if marks.continues {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-continue-{id}")))
-                        .outline()
-                        .with_size(TOOL)
-                        .icon(Lucide::GitFork)
                         .label("Continue from here")
                         .on_click(take(MoveKind::Continue)),
                 );
@@ -621,9 +632,6 @@ impl HistorySurface {
             if marks.edits {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-edit-{id}")))
-                        .ghost()
-                        .with_size(TOOL)
-                        .icon(Lucide::Pencil)
                         .label("Edit and resend")
                         .on_click(take(MoveKind::Edit)),
                 );
@@ -631,34 +639,26 @@ impl HistorySurface {
             if marks.rewinds {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-rewind-{id}")))
-                        .ghost()
-                        .with_size(TOOL)
-                        .icon(Lucide::Undo2)
                         .label("Rewind…")
                         .on_click(take(MoveKind::Rewind)),
                 );
             }
         }
-        // Laid out as the list item lays out its row, so it starts under
-        // the title.
-        h_flex()
-            .px_3()
-            .pb_2()
-            .gap(space::SIBLING)
-            .pl(inset(indent, 1.))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_wrap()
-                    .gap(space::PART)
-                    .children(
-                        buttons
-                            .into_iter()
-                            .map(|button| button.disabled(shown.moves == Moves::Wait)),
-                    ),
-            )
-            .into_any_element()
+        (!buttons.is_empty()).then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .gap(space::PART)
+                .children(buttons.into_iter().map(|button| {
+                    button
+                        .secondary()
+                        .with_size(TOOL)
+                        .compact()
+                        .disabled(shown.moves == Moves::Wait)
+                }))
+                .into_any_element()
+        })
     }
 }
 
