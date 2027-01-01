@@ -1017,6 +1017,25 @@ impl Client {
         session: &str,
         shown: Option<crate::RunningTurn>,
     ) -> Result<crate::StoppedDraft, ClientError> {
+        self.stop_keeping(machine, session, shown, |_| true).await
+    }
+}
+
+impl Client {
+    /// As [`Self::stop`], giving `keep` the whole draft before any of it
+    /// leaves the queue: the app may end before the answer. If `keep` can't
+    /// save it (`false`), it all stays in the queue.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stop`].
+    pub async fn stop_keeping(
+        &self,
+        machine: &str,
+        session: &str,
+        shown: Option<crate::RunningTurn>,
+        keep: impl FnOnce(&crate::StoppedDraft) -> bool,
+    ) -> Result<crate::StoppedDraft, ClientError> {
         let link = self.inner.machine(machine)?;
         let mut changes = link.changes.subscribe();
         let (daemon, write) = link.daemon_for_write(machine)?;
@@ -1062,43 +1081,58 @@ impl Client {
             }
             changes.changed().await.map_err(|_| ClientError::Closed)?;
         };
-        let mut draft = rho_ui_core::Prompt::default();
+        let stopped = |messages: &[(_, rho_ui_core::Prompt)]| {
+            let mut draft = rho_ui_core::Prompt::default();
+            for (_, message) in messages {
+                draft.append(message.clone());
+            }
+            let reply = rho_ui_core::chat::quote(draft.about())
+                .map(|about| Arc::new(crate::Reply::new(machine, session, about.clone())));
+            crate::StoppedDraft {
+                text: draft.into_parts().0,
+                reply,
+            }
+        };
+        let mut messages = Vec::new();
         for item in waiting {
-            let turn = &item.turn;
             // The queue only lists a one-line excerpt. Leave anything the
             // composer can't represent with the session.
             let Ok(message) = daemon.read_waiting(&id, &item).await else {
                 continue;
             };
-            if !message.attachments().is_empty() {
-                continue;
+            if message.attachments().is_empty() {
+                messages.push((item.turn, message));
             }
-            match daemon.remove_queued(&id, turn).await {
-                Ok(rho_ui_core::Unqueued::Removed) => draft.append(message),
+        }
+        if messages.is_empty() || !keep(&stopped(&messages)) {
+            return Ok(crate::StoppedDraft::default());
+        }
+        let mut removed = Vec::new();
+        for (turn, message) in messages {
+            match daemon.remove_queued(&id, &turn).await {
+                Ok(rho_ui_core::Unqueued::Removed) => removed.push((turn, message)),
                 Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
                     // Back ends the follow, not the draft. Wait for a fresh replay.
                     let generation = write.generation;
                     drop(daemon);
                     drop(write);
                     if link
-                        .restore_after_reconnect(session, turn, generation, &mut changes)
+                        .restore_after_reconnect(session, &turn, generation, &mut changes)
                         .await
                     {
-                        draft.append(message);
+                        removed.push((turn, message));
                     }
                     break;
                 }
                 _ => (),
             }
         }
-        let reply = rho_ui_core::chat::quote(draft.about())
-            .map(|about| Arc::new(crate::Reply::new(machine, session, about.clone())));
-        Ok(crate::StoppedDraft {
-            text: draft.into_parts().0,
-            reply,
-        })
+        Ok(stopped(&removed))
     }
+}
 
+#[uniffi::export]
+impl Client {
     /// Answers request `input` of attached `session` with `reply`. A
     /// request another client answered first counts as answered. One the
     /// connection cuts off goes again once the session is followed again,

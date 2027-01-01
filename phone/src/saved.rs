@@ -70,10 +70,13 @@ fn store() -> Option<&'static Store> {
     }))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", test)))]
 fn store() -> Option<&'static Store> {
     None
 }
+
+#[cfg(all(test, not(target_os = "ios")))]
+use tests::store;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Pending {
@@ -220,7 +223,7 @@ impl Rotation {
     }
 }
 
-struct Store {
+pub(crate) struct Store {
     file: PathBuf,
     drafts: Mutex<Option<Vec<Draft>>>,
 }
@@ -540,4 +543,4 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

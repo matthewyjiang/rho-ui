@@ -468,3 +468,162 @@ fn cancelling_a_restored_quote_keeps_the_missing_attachment_warning() -> Result<
     assert!(app.screen().matches(warning)?);
     Ok(())
 }
+
+thread_local! {
+    /// The draft file of this thread's app, if it has one.
+    pub(crate) static STORE: std::cell::Cell<Option<&'static Store>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn store() -> Option<&'static Store> {
+    STORE.get()
+}
+
+/// Stop, and the app closes before Rho's answer: the message it takes out of
+/// the queue is a saved draft by then, and nothing of it is sent.
+#[test]
+fn a_stopped_message_is_a_draft_before_it_leaves_the_queue() -> Result<(), String> {
+    use rho_mobile_core::Answers;
+    // Rho removed it, and Rho never heard the request.
+    for hold in [Answers::QueueRemovals, Answers::QueueRemoveRequests] {
+        let (desk, dir) = (stop_desk(), tempfile::tempdir().unwrap());
+        let app = stopping(&desk, dir.path(), hold)?;
+        drop(app);
+        desk.release(hold);
+        let app = opened(&desk, dir.path())?;
+        assert_eq!(app.screen().input_text("id:composer")?, Some(WAITS));
+        assert_eq!(desk.prompts("atlas"), 1);
+    }
+    Ok(())
+}
+
+/// Rho answers that a turn has the message: it leaves the saved draft again,
+/// and what the person typed meanwhile stays.
+#[test]
+fn a_message_that_ran_leaves_the_saved_draft() -> Result<(), String> {
+    use rho_mobile_core::Answers::QueueRemoveRequests;
+    for typed in ["", "Later"] {
+        let (desk, dir) = (stop_desk(), tempfile::tempdir().unwrap());
+        let mut app = stopping(&desk, dir.path(), QueueRemoveRequests)?;
+        if !typed.is_empty() {
+            app.type_text("id:composer", typed)?;
+        }
+        // `Store::open` would delete the file the app is writing.
+        let saved = || {
+            let store = Store {
+                file: drafts(dir.path()),
+                drafts: Mutex::default(),
+            };
+            store.text(&shown())
+        };
+        assert_eq!(saved(), crate::session::joined(WAITS.into(), typed));
+        // Only the file has the message until Rho answers, not the box.
+        let shown = app.screen().input_text("id:composer")?;
+        assert_eq!(shown.unwrap_or_default(), typed);
+        read_elsewhere(&desk);
+        desk.release(QueueRemoveRequests);
+        crate::tests::wait_for_machine(&mut app, "the saved draft", || saved() == typed);
+        assert_eq!(
+            app.screen().input_text("id:composer")?.unwrap_or_default(),
+            typed
+        );
+    }
+    Ok(())
+}
+
+/// Without a copy on the phone, the message stays in Rho's queue.
+#[test]
+fn a_message_that_cannot_be_saved_stays_in_the_queue() -> Result<(), String> {
+    let (desk, dir) = (stop_desk(), tempfile::tempdir().unwrap());
+    let mut app = steered(&desk, dir.path())?;
+    fs::create_dir(drafts(dir.path()).with_extension("new")).unwrap();
+    app.press("label:Stop")?;
+    app.wait_for("text:Couldn’t save draft")?;
+    // Long enough for a removal that should not go out.
+    app.wait(std::time::Duration::from_millis(350))?;
+    drop(app);
+    let app = opened(&desk, dir.path())?;
+    assert!(app.screen().matches(&format!("text:{WAITS}"))?);
+    assert_eq!(
+        app.screen().input_text("id:composer")?.unwrap_or_default(),
+        ""
+    );
+    Ok(())
+}
+
+/// The app's session, as its draft file names it.
+fn shown() -> BoxId {
+    BoxId::Session {
+        machine: "Desk".into(),
+        session: "atlas".into(),
+    }
+}
+
+const WAITS: &str = "Wait for the map";
+const LONG: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn drafts(dir: &std::path::Path) -> PathBuf {
+    dir.join("drafts")
+}
+
+fn stop_desk() -> rho_mobile_core::FakeMachine {
+    let desk = rho_mobile_core::FakeMachine::start();
+    desk.save_session("atlas", "Chart routes");
+    desk
+}
+
+/// The app, started anew on the draft file in `dir`, on the session's page.
+fn opened(
+    desk: &rho_mobile_core::FakeMachine,
+    dir: &std::path::Path,
+) -> Result<nsh_testing::Headless, String> {
+    STORE.set(Some(Box::leak(Box::new(Store::open(drafts(dir))))));
+    let mut app = crate::tests::phone(desk, None);
+    app.wait_for_within("label:Chart routes", LONG)?;
+    app.press("label:Chart routes")?;
+    app.wait_for_within("id:composer", LONG)?;
+    Ok(app)
+}
+
+/// A message waits for the turn under way.
+fn steered(
+    desk: &rho_mobile_core::FakeMachine,
+    dir: &std::path::Path,
+) -> Result<nsh_testing::Headless, String> {
+    let mut app = opened(desk, dir)?;
+    app.type_text("id:composer", "flaky")?;
+    app.press("id:send")?;
+    app.wait_for("label:Stop")?;
+    app.type_text("id:composer", WAITS)?;
+    app.press("id:send")?;
+    crate::tests::wait_for_machine(&mut app, "the steer", || {
+        desk.steer_texts("atlas").len() == 1
+    });
+    // The button ignores a second press for a moment.
+    app.wait(std::time::Duration::from_millis(350))?;
+    Ok(app)
+}
+
+/// Stop waits at `hold` for Rho to take the message out of the queue.
+fn stopping(
+    desk: &rho_mobile_core::FakeMachine,
+    dir: &std::path::Path,
+    hold: rho_mobile_core::Answers,
+) -> Result<nsh_testing::Headless, String> {
+    let mut app = steered(desk, dir)?;
+    desk.hold(hold);
+    app.press("label:Stop")?;
+    crate::tests::wait_for_machine(&mut app, "the removal", || desk.waiting(hold));
+    Ok(app)
+}
+
+/// Another device starts a turn, which reads the waiting message.
+fn read_elsewhere(desk: &rho_mobile_core::FakeMachine) {
+    let other = Client::new();
+    other.connect(&desk.machine("desk".into())).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(other.prompt("desk", "atlas", "flaky", vec![], &PromptKey::new()))
+        .unwrap();
+    desk.shells().read_steer("atlas", WAITS);
+}
