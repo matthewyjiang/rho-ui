@@ -391,12 +391,17 @@ impl QueueService for Fake {
         &self,
         params: SessionQueueMessageParams,
     ) -> Result<SessionQueueReadResponse, RpcError> {
-        let mut state = self.lock();
-        let messages = &state.session(&params.session)?.messages;
-        let at = messages.at(&params.turn).ok_or_else(|| {
-            RpcError::new(ErrorCode::InvalidParams, "that message no longer waits")
-        })?;
-        let content = messages.waiting[at].params.content.clone();
+        let (content, wait) = {
+            let mut state = self.lock();
+            let messages = &state.session(&params.session)?.messages;
+            let at = messages.at(&params.turn).ok_or_else(|| {
+                RpcError::new(ErrorCode::InvalidParams, "that message no longer waits")
+            })?;
+            let content = messages.waiting[at].params.content.clone();
+            let wait = state.answer_holds.of(Answers::QueueRead(at)).arrive();
+            (content, wait)
+        };
+        hold::released(wait).await?;
         Ok(SessionQueueReadResponse::new(content))
     }
 
