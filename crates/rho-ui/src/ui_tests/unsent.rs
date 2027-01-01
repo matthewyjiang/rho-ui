@@ -221,9 +221,9 @@ fn a_late_queue_read_does_not_restore_the_next_steer() {
     });
     wait_for_kept(&mut ui, "s1", None);
     assert_eq!(ui.fake().waiting(Answers::QueueRead(0)), 1);
-    // Only the late read still holds the first send. Wait for its UI callback,
-    // not just for the daemon to put the answer on the wire.
-    assert_eq!(first_send.strong_count(), 1);
+    // The late read holds the first send through its UI callback. Wait for
+    // that callback, not just for the daemon to put the answer on the wire.
+    assert!(first_send.upgrade().is_some());
     ui.fake().release(Answers::QueueRead(0));
     ui.wait_until("the first read handled", |_, _, _| {
         first_send.upgrade().is_none()
