@@ -178,7 +178,7 @@ impl SettingsView {
                 super::navigation::add_button("extension-add", "Add extension…", window, cx)
                     .disabled(target.busy)
                     .on_click(move |_, window, cx| {
-                        add::open(target.clone(), project.clone(), window, cx)
+                        add::open(target.clone(), project.clone(), window, cx);
                     })
             });
         if matches!(self.detail, Some(super::Detail::Extension(_))) {

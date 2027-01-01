@@ -2,7 +2,7 @@ use super::{review, Target};
 use crate::design::{space, FIELD};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    dialog::{DialogEntrance, DialogFooter},
+    dialog::{DialogEntrance, DialogFooter, DialogId},
     input::{Input, InputEvent, InputState},
     radio::{Radio, RadioGroup},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -19,6 +19,7 @@ use std::{cell::Cell, path::PathBuf};
 
 struct Add {
     target: Target,
+    dialog: Option<DialogId>,
     source: Entity<InputState>,
     path: Entity<InputState>,
     git_ref: Entity<InputState>,
@@ -45,6 +46,7 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
     let git_ref = input("Optional");
     let view = cx.new(|cx| Add {
         target,
+        dialog: None,
         project,
         path,
         git_ref,
@@ -59,7 +61,8 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
         source: source.clone(),
     });
     let first = Cell::new(true);
-    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
+    let form = view.clone();
+    let id = crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             source.focus_handle(cx).focus(window, cx);
         }
@@ -78,6 +81,7 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
             })
             .child(view.clone())
     });
+    form.update(cx, |this, _| this.dialog = Some(id));
 }
 
 impl Add {
@@ -138,8 +142,9 @@ impl Add {
                         selected: None,
                     },
                     Ok(Response::Review { preview }) if preview.update.is_none() => {
+                        let Some(id) = this.dialog else { return };
                         window.defer(cx, move |window, cx| {
-                            window.close_dialog(cx);
+                            window.close_dialog_by_id(id, cx);
                             review::change(target, request, *preview, window, cx);
                         });
                         Step::Closed

@@ -28,7 +28,7 @@ pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) ->
     let locked = target.busy || matches!(state, State::Preparing { .. });
     let id = entry.id.clone();
     let target = target.clone();
-    let mut group = Section::new().item(SettingItem::render(move |_, _, _| {
+    let group = Section::new().item(SettingItem::render(move |_, _, _| {
         let button = |key, label, action: Action| {
             let target = target.clone();
             Button::new(key)
@@ -74,8 +74,7 @@ pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) ->
         }
         State::Failed(error) => super::problem(error.clone(), "extension-check-error"),
     };
-    group = group.item(note);
-    group
+    group.item(note)
 }
 
 impl Target {
@@ -147,7 +146,7 @@ impl Target {
         let (done, answer) = futures::channel::oneshot::channel();
         self.send(ExtensionWrite::Apply(params, done), cx);
         if add {
-            let _ = self.view.update(cx, |_, cx| {
+            let _ = self.view.clone().update(cx, |_, cx| {
                 cx.spawn_in(window, async move |view, cx| {
                     if answer.await.is_err() {
                         return;
