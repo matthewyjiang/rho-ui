@@ -4129,6 +4129,7 @@ impl RhoApp {
     fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
             view.update(cx, |view, cx| {
+                view.disarm(cx);
                 view.leave_videos(cx);
                 view.stop_arrivals(cx);
             });

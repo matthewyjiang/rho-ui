@@ -98,7 +98,7 @@ impl SessionView {
             return;
         }
         if matches!(self.outgoing, Some(Outgoing::Waiting(_))) {
-            self.stop(window, cx);
+            self.stop(super::StopBy::Click, window, cx);
         }
     }
 
@@ -113,6 +113,7 @@ impl SessionView {
     /// The composer's text moved: once it holds another message than the
     /// last send refused, nothing says why that one stayed.
     pub(super) fn message_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.disarm(cx);
         (self.refused).take_if(|(_, message)| *message != self.composer.read(cx).prompt(cx));
         cx.notify();
     }

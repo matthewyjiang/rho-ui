@@ -35,6 +35,7 @@
 
 mod mcp;
 mod quotes;
+pub(crate) mod stop;
 mod suggestion;
 mod unsent;
 
@@ -1376,6 +1377,7 @@ pub(crate) struct Composer {
     page_share: f32,
     on_send: Handler,
     on_stop: Handler,
+    stop_key: stop::Shortcut,
     on_queue: Option<Handler>,
 }
 
@@ -1404,6 +1406,7 @@ impl Composer {
             page_share: PAGE_SHARE,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
+            stop_key: stop::Shortcut::Once,
             on_queue: None,
         }
     }
@@ -1444,17 +1447,47 @@ impl Composer {
         self
     }
 
-    fn render_stop(&self) -> Button {
+    pub(crate) fn stop_key(mut self, key: stop::Shortcut) -> Self {
+        self.stop_key = key;
+        self
+    }
+
+    fn render_stop(&self, window: &Window, cx: &App) -> Button {
         let on_stop = Rc::clone(&self.on_stop);
         let stopping = self.mode == ComposerMode::Stopping;
-        let label = if stopping { "Stopping…" } else { "Stop" };
+        let (label, tooltip) = match &self.stop_key {
+            _ if stopping => ("Stopping…", "Stopping…"),
+            stop::Shortcut::Once => ("Stop", "Stop (Esc)"),
+            stop::Shortcut::Twice => ("Stop", "Stop (Esc twice)"),
+            stop::Shortcut::Armed(_) => (stop::AGAIN, "Stop (Esc twice)"),
+        };
         Button::new("composer-stop")
             .danger()
             .with_size(CHROME)
-            .icon(IconName::Square)
-            .rounded(ButtonRounded::Large)
+            .map(|button| {
+                let stop::Shortcut::Armed(anchor) = &self.stop_key else {
+                    return button.rounded(ButtonRounded::Large).icon(IconName::Square);
+                };
+                let anchor = Rc::clone(anchor);
+                button
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .foreground(cx.theme().danger_foreground)
+                            .hover(cx.theme().danger_active)
+                            .active(cx.theme().danger_active),
+                    )
+                    .bg(cx.theme().danger_active)
+                    .rounded(stop::RADIUS.to_pixels(window.rem_size()))
+                    .p_0()
+                    .size(FOOTER_HEIGHT)
+                    .child(
+                        div()
+                            .size_full()
+                            .on_prepaint(move |bounds, _, _| anchor.set(bounds)),
+                    )
+            })
             .accessibility_label(label)
-            .tooltip(if stopping { label } else { "Stop (Esc)" })
+            .tooltip(tooltip)
             .loading(stopping)
             .on_click(move |click, window, cx| {
                 // Stop may have just replaced Send under the pointer or finger.
@@ -1480,7 +1513,9 @@ impl Composer {
     /// On touch, put the alternative beside the main action instead of behind Alt.
     fn render_actions(&self, window: &Window, cx: &App) -> (Option<Button>, Button) {
         match self.mode {
-            ComposerMode::Stop | ComposerMode::Stopping => return (None, self.render_stop()),
+            ComposerMode::Stop | ComposerMode::Stopping => {
+                return (None, self.render_stop(window, cx))
+            }
             ComposerMode::During(During::Wait) => {
                 return (None, Self::render_queue(&self.on_send, cx))
             }
@@ -1569,9 +1604,9 @@ impl Composer {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let actions = actions
-            .flex_shrink_0()
-            .when(self.mode.stops(), |row| row.child(self.render_stop()));
+        let actions = actions.flex_shrink_0().when(self.mode.stops(), |row| {
+            row.child(self.render_stop(window, cx))
+        });
         if matches!(request, crate::input_card::Shape::Alone) {
             return actions.into_any_element();
         }

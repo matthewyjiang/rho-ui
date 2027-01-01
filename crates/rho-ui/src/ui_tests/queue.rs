@@ -197,7 +197,7 @@ fn unread_steers_come_back_after_a_reopen_and_a_stop() {
     });
     shots(&mut ui, "waiting");
     ui.type_in("typed since");
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     ui.wait_until("both in the box", |_, cx, app| {
         app.active_session().is_some_and(|view| {
             view.read(cx).composer_text(cx)

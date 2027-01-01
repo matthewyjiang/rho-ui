@@ -145,7 +145,7 @@ fn streaming_interruptions() {
     ui.wait_for_session("second turn", |session| session.state().is_busy());
     chunk(&mut ui, Reply("Before cancellation"), "cancellation");
     let ix = ui.session().entries().len() - 1;
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     shown(&mut ui, ix, "Before cancellation");
     ui.fake().restart();
     ui.wait_for_daemon("reattachment", |fake| fake.attaches("new-1") == 2);

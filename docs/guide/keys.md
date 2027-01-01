@@ -31,7 +31,8 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
 | <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
-| <kbd>Escape</kbd> | Close menu, cancel unchanged edit, stop turn or [model handoff](./switching-models) |
+| <kbd>Escape</kbd> | Close the menu, cancel an unchanged edit or stop a [model handoff](./switching-models) |
+| <kbd>Escape</kbd> twice | Stop the turn |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | [Add the selection](./files-and-changes#add-to-prompt) |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
@@ -41,7 +42,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | --- | --- |
 | <kbd>Tab</kbd> | Move from a new approval or plan to its answers. Until then, <kbd>Space</kbd> and <kbd>Enter</kbd> do nothing |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll a long command or plan until you <kbd>Tab</kbd> to the answers |
-| <kbd>Escape</kbd> | Go to the composer, keeping your answers. Pressed again, stop the turn. In a request for a secret, decline it |
+| <kbd>Escape</kbd> | Return to the composer, keeping your answers. Press <kbd>Escape</kbd> twice more to stop. Decline requests for secrets |
 
 ## Project window
 

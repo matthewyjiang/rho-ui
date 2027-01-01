@@ -354,7 +354,7 @@ fn a_stopped_message_does_not_wait_for_the_connection() {
         remote.waiting(Answers::Prompts) == 1
     });
     send_behind(&mut ui, "then tell me");
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     assert_eq!(ui.composer_text(), "then tell me", "the stop returns it");
     sshd.unreachable();
     sshd.cut();

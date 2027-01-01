@@ -17,9 +17,7 @@ use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
 use crate::transcript::Beside;
-use crate::{
-    CycleStreaming, FindInTranscript, GoBack, NextNeedsYou, NextTurn, PreviousTurn, StopTurn,
-};
+use crate::{CycleStreaming, FindInTranscript, GoBack, NextNeedsYou, NextTurn, PreviousTurn};
 
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
@@ -41,8 +39,18 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
         // Escape closes what was said with another session first, then calls
         // off a jump, then closes the find bar, then leaves the card, then
         // cancels an untouched edit or stops the turn.
-        .on_action(
-            window.listener_for(session, |this, _: &StopTurn, window, cx| {
+        // An action loses the repeat bit. Let bindings (including the
+        // secret card's StopTurn) go first, then take the actual press.
+        .on_key_down(window.listener_for(
+            session,
+            |this, key: &gpui_kit::KeyDownEvent, window, cx| {
+                if key.keystroke.key != "escape" || key.keystroke.modifiers.modified() {
+                    return;
+                }
+                cx.stop_propagation();
+                if key.is_held {
+                    return;
+                }
                 if this.close_messages(window, cx) {
                     // Over all the others.
                 } else if this.transcript.call_off_jump() {
@@ -56,11 +64,12 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                     // in, where that shuts on it.
                     if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
                         cx.propagate();
+                        return;
                     }
-                    this.stop(window, cx);
+                    this.stop(super::StopBy::Escape, window, cx);
                 }
-            }),
-        )
+            },
+        ))
         .on_action(
             window.listener_for(session, |this, _: &GoBack, window, cx| {
                 if !this.close_messages(window, cx) {
@@ -122,6 +131,10 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
                 .cached(StyleRefinement::default().size_full()),
         )
         .child(session.read(cx).live.clone())
+        .children(session.read(cx).stop.ring().map(|ring| {
+            ring.clone()
+                .cached(StyleRefinement::default().absolute().size_full())
+        }))
 }
 
 impl SessionView {
