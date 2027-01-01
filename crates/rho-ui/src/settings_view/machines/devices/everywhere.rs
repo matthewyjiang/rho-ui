@@ -6,9 +6,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::Button, h_flex, menu::PopupMenuItem, v_flex, ActiveTheme as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     div, Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
@@ -159,16 +157,15 @@ pub(super) fn revoke_button(
             let (unpair, view_here) = (unpair.clone(), view.clone());
             let (everywhere, view) = (everywhere.clone(), view.clone());
             menu.item(
-                PopupMenuItem::new(here.clone())
-                    .icon(Lucide::Unlink)
+                crate::menus::action(here.clone(), Lucide::Unlink)
                     .on_click(move |_, window, cx| confirm_unpair(&unpair, &view_here, window, cx)),
             )
             .item(
-                PopupMenuItem::new("Revoke everywhere…")
-                    .icon(Lucide::Unlink)
-                    .on_click(move |_, window, cx| {
+                crate::menus::action("Revoke everywhere…", Lucide::Unlink).on_click(
+                    move |_, window, cx| {
                         confirm_everywhere(&everywhere, &view, window, cx);
-                    }),
+                    },
+                ),
             )
         })
         .into_any_element()

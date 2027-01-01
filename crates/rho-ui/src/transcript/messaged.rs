@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -177,10 +177,9 @@ impl Transcript {
                     let (open, links) = (Rc::clone(&open), links.clone());
                     let name = party.name.clone();
                     let link = Link::Messages(of.session.clone(), of.entry);
-                    let item = PopupMenuItem::element(move |window, cx| {
+                    let item = crate::menus::choice_row(name, move |window, cx| {
                         recipient(n, &of.session, &party, &links, window, cx)
                     });
-                    let item = item.accessibility_label(name);
                     menu = menu.item(item.on_click(move |_, window, cx| {
                         // Once the list gave the keyboard back to the line.
                         let (open, link) = (Rc::clone(&open), link.clone());

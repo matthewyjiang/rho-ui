@@ -45,24 +45,22 @@ impl ChannelRow {
             .dropdown_caret(true)
             .disabled(asked.is_some())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                MODES
-                    .into_iter()
-                    .fold(menu.check_side(Side::Right), |menu, choice| {
-                        let current = mode == Some(choice);
-                        let label = if choice == PermissionMode::Bypass && !current {
-                            format!("{}…", choice.label())
-                        } else {
-                            choice.label().to_owned()
-                        };
-                        let row = row.clone();
-                        menu.item(PopupMenuItem::new(label).checked(current).on_click(
-                            move |_, window, cx| {
-                                if !current {
-                                    row.choose_mode(choice, window, cx);
-                                }
-                            },
-                        ))
-                    })
+                MODES.into_iter().fold(menu, |menu, choice| {
+                    let current = mode == Some(choice);
+                    let label = if choice == PermissionMode::Bypass && !current {
+                        format!("{}…", choice.label())
+                    } else {
+                        choice.label().to_owned()
+                    };
+                    let row = row.clone();
+                    menu.item(crate::menus::choice(label).checked(current).on_click(
+                        move |_, window, cx| {
+                            if !current {
+                                row.choose_mode(choice, window, cx);
+                            }
+                        },
+                    ))
+                })
             });
         let help = (mode == Some(PermissionMode::Bypass)).then_some(BYPASS);
         Some(setting(LABEL, button, help, cx))

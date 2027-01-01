@@ -30,7 +30,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
     list::{List, ListEvent, ListItem, ListState},
-    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
@@ -730,7 +729,7 @@ impl FolderChooser {
                         .dropdown_menu(move |menu, _, _| {
                             hidden.iter().fold(menu, |menu, (name, path)| {
                                 menu.item(
-                                    PopupMenuItem::new(name.clone()).on_click(go(path.clone())),
+                                    crate::menus::choice(name.clone()).on_click(go(path.clone())),
                                 )
                             })
                         }),

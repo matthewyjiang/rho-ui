@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{menu::PopupMenuItem, ActiveTheme as _, Icon};
+use gpui_kit::component::{menu::PopupMenuItem, ActiveTheme as _};
 use gpui_kit::{
     App, AppContext as _, DevicePixels, Entity, Global, Rgba, Size, SvgRenderer, SvgSize, Window,
 };
@@ -77,8 +77,7 @@ impl CopyImage {
 
     /// The menu item that copies it.
     pub(crate) fn item(self) -> PopupMenuItem {
-        PopupMenuItem::new("Copy image")
-            .icon(Icon::new(Lucide::Copy))
+        crate::menus::action("Copy image", Lucide::Copy)
             .on_click(move |_, window, cx| self.copy(window, cx, |_, _, _| {}))
     }
 }

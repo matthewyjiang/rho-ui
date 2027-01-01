@@ -14,9 +14,8 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
-    menu::PopupMenuItem,
     tooltip::Tooltip,
-    ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, Size, StyleSized as _,
+    ActiveTheme as _, Disableable as _, Placement, Sizable as _, Size, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -680,8 +679,7 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
             let menu = items.steps.iter().fold(menu, |menu, step| {
                 let surface = surface.clone();
                 menu.item(
-                    PopupMenuItem::new(step.label)
-                        .icon(Icon::new(step.icon))
+                    crate::menus::action(step.label, step.icon)
                         .disabled(!items.steps_act)
                         .on_click(move |_, _, cx| {
                             let _ = surface.update(cx, |this, cx| {
@@ -696,8 +694,7 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
                 Some(act) => {
                     let surface = surface.clone();
                     menu.item(
-                        PopupMenuItem::new("New tab")
-                            .icon(Icon::new(Lucide::Plus))
+                        crate::menus::action("New tab", Lucide::Plus)
                             .disabled(!act)
                             .on_click(move |_, window, cx| {
                                 let _ = surface.update(cx, |this, cx| {
@@ -711,13 +708,11 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
             };
             let surface = surface.clone();
             menu.item(
-                PopupMenuItem::new("Close browser")
-                    .icon(Icon::new(Lucide::X))
-                    .on_click(move |_, _, cx| {
-                        let _ = surface.update(cx, |this, cx| {
-                            this.while_connected(cx, BrowserSurface::close_browser);
-                        });
-                    }),
+                crate::menus::action("Close browser", Lucide::X).on_click(move |_, _, cx| {
+                    let _ = surface.update(cx, |this, cx| {
+                        this.while_connected(cx, BrowserSurface::close_browser);
+                    });
+                }),
             )
         })
 }

@@ -15,11 +15,10 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogEntrance, DialogFooter},
     group_box::GroupBoxVariant,
     h_flex,
-    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     setting::{SettingField, SettingItem, SettingPage},
     switch::Switch,
-    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _, Size,
+    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, Size,
     WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -749,27 +748,23 @@ fn conflict_item(
                 let answers = (0..asked.choices.len())
                     .map(Answer::Use)
                     .chain([Answer::KeepSeparate]);
-                answers.fold(
-                    menu.scrollable(true).check_side(Side::Right),
-                    |menu, answer| {
-                        let label = match answer {
-                            Answer::Use(choice) => asked
-                                .choices
-                                .get(choice)
-                                .map_or_default(|choice| choice.text.clone()),
-                            Answer::KeepSeparate => KEEP_SEPARATE.to_owned(),
-                        };
-                        let (asked, view) = (asked.clone(), view.clone());
-                        menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(answer == asked.answer)
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        view.update(cx, |this, cx| this.answer(&asked, answer, cx));
-                                }),
-                        )
-                    },
-                )
+                answers.fold(menu.scrollable(true), |menu, answer| {
+                    let label = match answer {
+                        Answer::Use(choice) => asked
+                            .choices
+                            .get(choice)
+                            .map_or_default(|choice| choice.text.clone()),
+                        Answer::KeepSeparate => KEEP_SEPARATE.to_owned(),
+                    };
+                    let (asked, view) = (asked.clone(), view.clone());
+                    menu.item(
+                        crate::menus::choice(label)
+                            .checked(answer == asked.answer)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.answer(&asked, answer, cx));
+                            }),
+                    )
+                })
             })
     });
     SettingItem::new(difference.label.clone(), field)

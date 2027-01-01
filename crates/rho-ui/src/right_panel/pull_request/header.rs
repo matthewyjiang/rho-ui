@@ -9,7 +9,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
@@ -178,11 +177,9 @@ impl PullRequestSurface {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let item = |label: SharedString, icon: Lucide, act: Act| {
                     let view = view.clone();
-                    PopupMenuItem::new(label)
-                        .icon(icon)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| act(this, window, cx));
-                        })
+                    crate::menus::action(label, icon).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| act(this, window, cx));
+                    })
                 };
                 let mut menu = menu.item(item(
                     "Refresh".into(),
@@ -191,7 +188,7 @@ impl PullRequestSurface {
                 ));
                 if let Some(head) = head.clone() {
                     let label = format!("Copy branch {head}");
-                    menu = menu.item(PopupMenuItem::new(label).icon(Lucide::Copy).on_click(
+                    menu = menu.item(crate::menus::action(label, Lucide::Copy).on_click(
                         move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(head.clone()));
                         },

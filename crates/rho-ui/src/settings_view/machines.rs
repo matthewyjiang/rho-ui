@@ -21,10 +21,9 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
     h_flex,
     input::{InputEvent, InputState},
-    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     setting::{SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Icon, Sizable as _, Size as ButtonSize,
+    v_flex, ActiveTheme as _, Sizable as _, Size as ButtonSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -904,36 +903,36 @@ impl SettingsView {
                 let from = from.clone();
                 menu.when(links, |menu| {
                     menu.item(
-                        PopupMenuItem::new("Link machines…")
-                            .icon(Icon::new(Lucide::Link))
-                            .on_click(move |_, window, cx| {
+                        crate::menus::action("Link machines…", Lucide::Link).on_click(
+                            move |_, window, cx| {
                                 link_dialog::open(&link, from.clone(), None, window, cx);
-                            }),
+                            },
+                        ),
                     )
                 })
                 .when(by_address, |menu| {
                     menu.item(
-                        PopupMenuItem::new("Add by address…")
-                            .icon(Icon::new(Lucide::Globe))
-                            .on_click(move |_, _, cx| {
+                        crate::menus::action("Add by address…", Lucide::Globe).on_click(
+                            move |_, _, cx| {
                                 let _ = address.update(cx, Self::add_by_address);
-                            }),
+                            },
+                        ),
                     )
                 })
                 .item(
-                    PopupMenuItem::new("Copy settings…")
-                        .icon(Icon::new(Lucide::Copy))
-                        .on_click(move |_, _, cx| {
+                    crate::menus::action("Copy settings…", Lucide::Copy).on_click(
+                        move |_, _, cx| {
                             let _ =
                                 copy.update(cx, |this, cx| this.open_panel(Inspected::Sync, cx));
-                        }),
+                        },
+                    ),
                 )
                 .item(
-                    PopupMenuItem::new("Sync settings…")
-                        .icon(Icon::new(Lucide::RefreshCw))
-                        .on_click(move |_, window, cx| {
+                    crate::menus::action("Sync settings…", Lucide::RefreshCw).on_click(
+                        move |_, window, cx| {
                             let _ = sync.update(cx, |this, cx| this.open_sync_settings(window, cx));
-                        }),
+                        },
+                    ),
                 )
             })
     }

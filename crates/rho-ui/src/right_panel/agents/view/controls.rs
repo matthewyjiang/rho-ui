@@ -1,10 +1,6 @@
 //! Filters and layout shared by leads and bots.
 
-use gpui_kit::component::{
-    button::ButtonVariants as _,
-    h_flex,
-    menu::{PopupMenu, PopupMenuItem},
-};
+use gpui_kit::component::{button::ButtonVariants as _, h_flex, menu::PopupMenu};
 use gpui_kit::Anchor;
 use rho_ui_core::PullRequestState;
 
@@ -61,7 +57,7 @@ impl Filters {
     fn menu(self, mut menu: PopupMenu, view: &gpui_kit::WeakEntity<AgentsSurface>) -> PopupMenu {
         let choice = |label: &'static str, next: Self| {
             let view = view.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            crate::menus::choice(label).on_click(move |_, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.filter(next, cx);
                 });

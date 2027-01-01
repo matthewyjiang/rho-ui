@@ -144,6 +144,10 @@ pub(crate) fn button() -> impl IntoElement {
         })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "New requires an icon here and lays its shortcut above a wrapping caption"
+)]
 fn menu_item(
     name: &'static str,
     caption: &'static str,

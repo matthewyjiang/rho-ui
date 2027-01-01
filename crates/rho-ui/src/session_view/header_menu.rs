@@ -6,8 +6,8 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{PopupMenu, PopupMenuItem},
-    Icon, IconName, Sizable as _,
+    menu::PopupMenu,
+    IconName, Sizable as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, ClickEvent, Context, IntoElement, ParentElement as _,
@@ -53,11 +53,11 @@ impl SessionView {
             let menu = crate::app::export::menu_item(menu, &view, cx);
             let view = view.clone();
             menu.item(
-                PopupMenuItem::new("Share session…")
-                    .icon(Icon::new(Lucide::Share2))
-                    .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                crate::menus::action("Share session…", Lucide::Share2).on_click(
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = view.update(cx, |this, cx| this.open_share(window, cx));
-                    }),
+                    },
+                ),
             )
         });
         div()
@@ -132,10 +132,8 @@ fn bot_items(
     });
     let of = view.clone();
     let menu = menu
-        .check_side(gpui_kit::component::Side::Right)
         .item(
-            PopupMenuItem::new("Show details")
-                .icon(Lucide::Eye)
+            crate::menus::action("Show details", Lucide::Eye)
                 .checked(details == Details::Shown)
                 .on_click(move |_, _, cx| {
                     let _ = of.update(cx, |this, cx| {
@@ -145,7 +143,7 @@ fn bot_items(
                     });
                 }),
         )
-        .item(PopupMenuItem::new(label).icon(Lucide::Pencil).on_click({
+        .item(crate::menus::action(label, Lucide::Pencil).on_click({
             move |_, window, cx| {
                 if let Some((bots, owner, revision)) = &asked {
                     if revision.upgrade().is_some() {
@@ -176,22 +174,22 @@ fn menu_items(
     for (surface, label) in surfaces {
         let (surface, view) = (*surface, view.clone());
         menu = menu.item(
-            PopupMenuItem::new(label.clone())
-                .icon(Icon::new(surface.icon()))
-                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            crate::menus::action(label.clone(), surface.icon()).on_click(
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     let request = PanelRequest::Surface(surface);
                     let _ = view.update(cx, |_, cx| cx.emit(SessionEvent::Panel(request)));
-                }),
+                },
+            ),
         );
     }
     if let Some((label, dirs)) = dirs {
-        menu = menu.separator().item(
-            PopupMenuItem::new(label)
-                .icon(Icon::new(Lucide::FolderPlus))
-                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        menu = menu
+            .separator()
+            .item(crate::menus::action(label, Lucide::FolderPlus).on_click(
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     let _ = dirs.update(cx, AddedDirs::show);
-                }),
-        );
+                },
+            ));
     }
     menu
 }

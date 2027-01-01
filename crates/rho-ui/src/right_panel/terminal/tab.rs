@@ -10,7 +10,7 @@ use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, PopupMenu},
     resizable::{h_resizable, resizable_panel, v_resizable},
     Icon, IconName,
 };
@@ -453,8 +453,7 @@ impl TerminalTab {
         let full = tab.upgrade().is_some_and(|tab| tab.read(cx).full(cx));
         let command = |label: &'static str, icon: Icon, command: PaneCommand| {
             let tab = tab.clone();
-            PopupMenuItem::new(label)
-                .icon(icon)
+            crate::menus::action(label, icon)
                 .disabled(full && matches!(command, PaneCommand::Split(_)))
                 .action(Box::new(TerminalShortcut::Pane(command)))
                 .on_click(move |_, window, cx| {
@@ -463,8 +462,7 @@ impl TerminalTab {
         };
         let copy = terminal.clone();
         menu.item(
-            PopupMenuItem::new("Copy")
-                .icon(IconName::Copy)
+            crate::menus::action("Copy", IconName::Copy)
                 .disabled(!selected)
                 .on_click(move |_, _, cx| {
                     if let Some(view) = &copy {
@@ -473,8 +471,7 @@ impl TerminalTab {
                 }),
         )
         .item(
-            PopupMenuItem::new("Paste")
-                .icon(Icon::new(Lucide::ClipboardPaste))
+            crate::menus::action("Paste", Lucide::ClipboardPaste)
                 .disabled(read_only)
                 .on_click(move |_, window, cx| {
                     if let Some(view) = &terminal {

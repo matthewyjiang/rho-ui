@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -174,7 +174,7 @@ impl Transcript {
                 for (n, news) in news.iter().cloned().enumerate() {
                     let (open, links) = (Rc::clone(&open), links.clone());
                     let (whole, link) = (news.whole.clone(), news.link.clone());
-                    let item = PopupMenuItem::element(move |_, cx| {
+                    let item = crate::menus::choice_row(whole, move |_, cx| {
                         let icon = match &news.session {
                             Some(session) => {
                                 mark(format!("news-mark-{n}"), session, SMALL, &links, cx)
@@ -189,7 +189,6 @@ impl Transcript {
                             .child(icon)
                             .child(div().min_w_0().truncate().child(news.whole.clone()))
                     });
-                    let item = item.accessibility_label(whole);
                     menu = menu.item(item.on_click(move |_, window, cx| {
                         let Some(link) = link.clone() else {
                             return;

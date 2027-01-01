@@ -317,7 +317,7 @@ impl SettingsView {
                     .dropdown_menu(move |menu, _, _| {
                         page.tabs.iter().fold(menu, |menu, &(to, title)| {
                             let view = view.clone();
-                            menu.item(PopupMenuItem::new(title).checked(to == tab).on_click(
+                            menu.item(crate::menus::choice(title).checked(to == tab).on_click(
                                 move |_, window, cx| {
                                     let _ = view.update(cx, |this, cx| this.choose(to, window, cx));
                                 },

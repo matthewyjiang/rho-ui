@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -109,26 +109,23 @@ fn items(
         // Read each time it is drawn, as a run may start or end while the
         // menu is open.
         let (triggers, machine, of) = (triggers.clone(), machine.clone(), name.clone());
-        PopupMenuItem::element(move |_, cx| {
+        crate::menus::note(move |_, cx| {
             let listed = triggers.read(cx).get(&machine, &of);
             div().children(listed.map(|listed| facts(listed, cx)))
         })
         .accessibility_label(name.clone())
-        .disabled(true)
     };
     let item = |label: &'static str, icon: Lucide, ask: Ask| {
         let (triggers, machine, name) = (triggers.clone(), machine.clone(), name.clone());
-        PopupMenuItem::new(label)
-            .icon(Icon::new(icon))
-            .on_click(move |_, window, cx| {
-                if ask == Ask::Delete {
-                    ask_to_delete(&triggers, &machine, &name, window, cx);
-                } else {
-                    triggers.update(cx, |triggers, cx| {
-                        triggers.ask(&machine, &name, ask, window, cx);
-                    });
-                }
-            })
+        crate::menus::action(label, icon).on_click(move |_, window, cx| {
+            if ask == Ask::Delete {
+                ask_to_delete(&triggers, &machine, &name, window, cx);
+            } else {
+                triggers.update(cx, |triggers, cx| {
+                    triggers.ask(&machine, &name, ask, window, cx);
+                });
+            }
+        })
     };
     menu.item(facts)
         .item(item("Run now", Lucide::Play, Ask::Run).disabled(runs))

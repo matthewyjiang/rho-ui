@@ -12,7 +12,6 @@ use gpui_kit::component::text::Text;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::PopupMenuItem,
     separator::Separator,
     setting::{SettingGroup, SettingItem, SettingPage},
     v_flex, Icon, IconName, Sizable as _,
@@ -263,7 +262,7 @@ fn jump_menu(
                     let panel = panel.clone();
                     let group_ix = Some(*index);
                     menu.item(
-                        PopupMenuItem::new(title.clone()).on_click(move |_, window, cx| {
+                        crate::menus::choice(title.clone()).on_click(move |_, window, cx| {
                             panel.update(cx, |state, cx| {
                                 state.set_query("", window, cx);
                                 let page_ix = state.selected_index().page_ix;

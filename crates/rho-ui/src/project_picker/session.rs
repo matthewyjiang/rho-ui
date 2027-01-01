@@ -25,7 +25,6 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     list::{List, ListItem, ListState},
-    menu::PopupMenuItem,
     separator::Separator,
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
 };
@@ -423,7 +422,7 @@ impl ProjectPicker {
                 .fold(menu, |menu, (checkout, name)| {
                     let view = view.clone();
                     menu.item(
-                        PopupMenuItem::new(name)
+                        crate::menus::choice(name)
                             .checked(checkout == current)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |_, cx| Self::set_checkout(checkout, cx));
@@ -743,13 +742,15 @@ impl ProjectList {
                         };
                         let picker = picker.clone();
                         menu.item(
-                            PopupMenuItem::new(format!("Clone to {here}"))
-                                .icon(Icon::new(gpui_kit::assets::IconName::Download))
-                                .on_click(move |_, window, cx| {
-                                    let _ = picker.update(cx, |picker, cx| {
-                                        picker.clone_repo(source.clone(), window, cx);
-                                    });
-                                }),
+                            crate::menus::action(
+                                format!("Clone to {here}"),
+                                gpui_kit::assets::IconName::Download,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = picker.update(cx, |picker, cx| {
+                                    picker.clone_repo(source.clone(), window, cx);
+                                });
+                            }),
                         )
                     }),
             )

@@ -2035,11 +2035,12 @@ impl SidebarView {
                 let discard = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<'_, _>| {
                     let menu = with_card_head(menu, &view, &on, cx).separator();
                     menu.item(
-                        PopupMenuItem::new("Discard draft")
-                            .icon(Icon::new(Lucide::Trash))
-                            .on_click(on_view(&view, move |_, _, cx| {
+                        crate::menus::action("Discard draft", Lucide::Trash).on_click(on_view(
+                            &view,
+                            move |_, _, cx| {
                                 cx.emit(SidebarEvent::DiscardDraft(id));
-                            })),
+                            },
+                        )),
                     )
                 };
                 self.with_menu(this, row.clone(), discard, cx)
@@ -3474,13 +3475,12 @@ fn row_menu(
             Pin::Pin => (Lucide::Pin, "Pin"),
         };
         let id = row.id.clone();
-        menu = menu.item(
-            PopupMenuItem::new(pin_label)
-                .icon(Icon::new(pin_icon))
-                .on_click(on_view(view, move |this, _, cx| {
-                    this.set_pinned(&id, pin, cx);
-                })),
-        );
+        menu = menu.item(crate::menus::action(pin_label, pin_icon).on_click(on_view(
+            view,
+            move |this, _, cx| {
+                this.set_pinned(&id, pin, cx);
+            },
+        )));
     }
     menu = agents_item(menu, view, row, cx);
     menu = move_menu(menu, view, row, window, cx);
@@ -3493,9 +3493,10 @@ fn row_menu(
         .then(|| MenuRow::new(parent))
     }) {
         let target = view.clone();
-        menu = menu.submenu_with_icon(
-            Some(Icon::new(Lucide::Plug)),
+        menu = crate::menus::submenu(
+            menu,
             format!("All via {}", group.title),
+            Lucide::Plug,
             window,
             cx,
             move |menu, window, cx| move_menu(menu, &target, &group, window, cx),
@@ -3514,13 +3515,14 @@ fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: 
     let edit = view.upgrade().filter(|_| row.is_bot).map(|sidebar| {
         let bots = sidebar.read(cx).bots.read(cx);
         let revision = bots.revision(&machine);
-        PopupMenuItem::new(bots.edit_label(&machine))
-            .icon(Icon::new(Lucide::Pencil))
-            .on_click(on_view(view, move |_, _, cx| {
+        crate::menus::action(bots.edit_label(&machine), Lucide::Pencil).on_click(on_view(
+            view,
+            move |_, _, cx| {
                 if revision.upgrade().is_some() {
                     cx.emit(SidebarEvent::EditBot(machine.clone()));
                 }
-            }))
+            },
+        ))
     });
     let menu = edit.into_iter().fold(menu, PopupMenu::item).item(
         crate::menus::bot_settings()
@@ -3543,11 +3545,12 @@ fn agents_item(
     }) {
         let id = row.id.clone();
         return menu.item(
-            PopupMenuItem::new("Open Agents")
-                .icon(Icon::new(Lucide::Network))
-                .on_click(on_view(view, move |_, _, cx| {
+            crate::menus::action("Open Agents", Lucide::Network).on_click(on_view(
+                view,
+                move |_, _, cx| {
                     cx.emit(SidebarEvent::Agents(id.clone()));
-                })),
+                },
+            )),
         );
     }
     menu
@@ -3567,11 +3570,12 @@ fn move_menu(
         if !matches!(action, ShelfAction::Snooze(_)) {
             let id = row.id.clone();
             menu = menu.item(
-                PopupMenuItem::new(action.label())
-                    .icon(action.icon())
-                    .on_click(on_view(view, move |this, _, cx| {
+                crate::menus::action(action.label(), action.icon()).on_click(on_view(
+                    view,
+                    move |this, _, cx| {
                         this.shelve(&id, from, action, cx);
-                    })),
+                    },
+                )),
             );
         }
     }
@@ -3610,21 +3614,21 @@ fn snooze_menu(
     }
     let (view, id) = (view.clone(), row.id.clone());
     let from = row.shelf;
-    menu.submenu_with_icon(
-        Some(Icon::new(Lucide::AlarmClock)),
+    crate::menus::submenu(
+        menu,
         "Snooze",
+        Lucide::AlarmClock,
         window,
         cx,
         move |menu, _, _| {
             snoozes.iter().fold(menu, |menu, &(action, snooze)| {
                 let id = id.clone();
-                menu.item(
-                    PopupMenuItem::new(snooze.long)
-                        .icon(action.icon())
-                        .on_click(on_view(&view, move |this, _, cx| {
-                            this.shelve(&id, from, action, cx);
-                        })),
-                )
+                menu.item(crate::menus::choice(snooze.long).on_click(on_view(
+                    &view,
+                    move |this, _, cx| {
+                        this.shelve(&id, from, action, cx);
+                    },
+                )))
             })
         },
     )
@@ -3643,22 +3647,14 @@ fn copy_menu(
         ("Resume command", format!("rho -R {}", row.id.id)),
         ("Folder path", row.cwd.display().to_string()),
     ];
-    menu.submenu_with_icon(
-        Some(Icon::new(Lucide::Copy)),
-        "Copy",
-        window,
-        cx,
-        move |menu, _, _| {
-            copies.iter().fold(menu, |menu, (label, text)| {
-                let text = text.clone();
-                menu.item(PopupMenuItem::new(*label).icon(Lucide::Copy).on_click(
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ))
-            })
-        },
-    )
+    crate::menus::submenu(menu, "Copy", Lucide::Copy, window, cx, move |menu, _, _| {
+        copies.iter().fold(menu, |menu, (label, text)| {
+            let text = text.clone();
+            menu.item(crate::menus::choice(*label).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }))
+        })
+    })
 }
 
 /// Delete…, which asks first, and is greyed out while the session is busy,

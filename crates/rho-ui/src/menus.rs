@@ -13,37 +13,86 @@ use gpui_kit::component::{
     menu::{self, PopupMenu, PopupMenuItem},
     popover::Popover,
     scroll::ScrollableElement as _,
-    v_flex,
+    v_flex, Icon, Side,
 };
-use gpui_kit::{Anchor, Context, IntoElement, ParentElement as _, Rems, Styled as _, Window};
+use gpui_kit::{
+    Anchor, App, Context, IntoElement, ParentElement as _, Rems, SharedString, Styled as _, Window,
+};
 
 use crate::{
     design::space,
     window_fit::{popup_room, Room},
 };
 
+/// A command in a popup menu. Use the same icon wherever it appears.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the constructor for menu actions"
+)]
+pub(crate) fn action(label: impl Into<SharedString>, icon: impl Into<Icon>) -> PopupMenuItem {
+    PopupMenuItem::new(label).icon(icon)
+}
+
+/// One value in a picker. The menu puts any check on the right.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the constructor for menu choices"
+)]
+pub(crate) fn choice(label: impl Into<SharedString>) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+}
+
+/// A value drawn with its own mark or description, named for screen readers.
+#[expect(clippy::disallowed_methods, reason = "a choice with custom content")]
+pub(crate) fn choice_row<E: IntoElement>(
+    label: impl Into<SharedString>,
+    render: impl Fn(&mut Window, &mut App) -> E + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::element(render).accessibility_label(label)
+}
+
+/// Non-interactive context, such as a session card above its actions.
+#[expect(clippy::disallowed_methods, reason = "not a command or choice")]
+pub(crate) fn note<E: IntoElement>(
+    render: impl Fn(&mut Window, &mut App) -> E + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::element(render).disabled(true)
+}
+
+#[expect(clippy::disallowed_methods, reason = "a submenu always has an icon")]
+pub(crate) fn submenu(
+    menu: PopupMenu,
+    label: impl Into<SharedString>,
+    icon: impl Into<Icon>,
+    window: &mut Window,
+    cx: &mut Context<'_, PopupMenu>,
+    build: impl Fn(PopupMenu, &mut Window, &mut Context<'_, PopupMenu>) -> PopupMenu + 'static,
+) -> PopupMenu {
+    menu.submenu_with_icon(Some(icon.into()), label, window, cx, build)
+}
+
 pub(crate) fn delete() -> PopupMenuItem {
-    PopupMenuItem::new("Delete…").icon(Lucide::Trash)
+    action("Delete…", Lucide::Trash)
 }
 
 pub(crate) fn remove() -> PopupMenuItem {
-    PopupMenuItem::new("Remove…").icon(Lucide::Trash)
+    action("Remove…", Lucide::Trash)
 }
 
 pub(crate) fn update() -> PopupMenuItem {
-    PopupMenuItem::new("Update").icon(Lucide::CircleArrowUp)
+    action("Update", Lucide::CircleArrowUp)
 }
 
 pub(crate) fn rename() -> PopupMenuItem {
-    PopupMenuItem::new("Rename…").icon(Lucide::Pencil)
+    action("Rename…", Lucide::Pencil)
 }
 
 pub(crate) fn edit() -> PopupMenuItem {
-    PopupMenuItem::new("Edit…").icon(Lucide::Pencil)
+    action("Edit…", Lucide::Pencil)
 }
 
 pub(crate) fn bot_settings() -> PopupMenuItem {
-    PopupMenuItem::new("Bot settings").icon(Lucide::Settings)
+    action("Bot settings", Lucide::Settings)
 }
 
 /// `menu`, no taller than a phone's page has room for: the rest scrolls.
@@ -52,6 +101,7 @@ pub(crate) fn bot_settings() -> PopupMenuItem {
     reason = "one of the two places that cap a menu"
 )]
 pub(crate) fn fit(menu: PopupMenu, window: &Window) -> PopupMenu {
+    let menu = menu.check_side(Side::Right);
     match Room::of(window) {
         Room::Page => menu.scrollable(true).max_h(popup_room(window).height),
         Room::Sides => menu,

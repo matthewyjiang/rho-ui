@@ -8,9 +8,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, DropdownButton},
-    h_flex,
-    menu::PopupMenuItem,
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -333,11 +331,11 @@ fn merge_button(
             for &(method, words) in &others {
                 let view = view.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(words.label)
-                        .icon(Lucide::GitMerge)
-                        .on_click(move |_, _, cx| {
+                    crate::menus::action(words.label, Lucide::GitMerge).on_click(
+                        move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| this.confirm_merge(method, cx));
-                        }),
+                        },
+                    ),
                 );
             }
             menu
