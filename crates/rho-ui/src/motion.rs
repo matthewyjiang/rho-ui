@@ -451,7 +451,7 @@ impl Progress {
                     (w.content_mask().bounds.bottom() - bounds.top()) * self.remaining
                 });
             carry.set(Some(dy));
-            point(Pixels::ZERO, dy)
+            (point(Pixels::ZERO, dy), None)
         })
     }
 
@@ -490,9 +490,20 @@ impl Progress {
             .content(content)
             .child(outline)
             .child(text.opacity(tokens.easing_move.sample(fade).clamp(0., 1.)));
+        self.overlay(bubble, move |_| from)
+    }
+
+    fn overlay(
+        self,
+        bubble: Bubble,
+        start: impl FnOnce(&Window) -> Point<Pixels> + 'static,
+    ) -> AnyElement {
         Travel {
             child: Some(bubble.into_any_element()),
-            from: FromPlace::Dots(from, self.remaining),
+            overlay: true,
+            offset: Some(move |bounds: Rect, w: &mut Window, _: &mut App| {
+                ((start(w) - bounds.origin).map(|n| n * self.remaining), None)
+            }),
         }
         .into_any_element()
     }
@@ -514,44 +525,44 @@ impl Progress {
             surface.bg(cx.theme().muted.opacity(opacity))
         };
         let bubble = bubble.content(surface);
-        Travel {
-            child: Some(bubble.into_any_element()),
-            from: FromPlace::Input(from, self.remaining),
-        }
-        .into_any_element()
+        self.overlay(bubble, move |w| {
+            // BubbleContent's px_3, py_2 and border_1.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Kit's border_1 is one physical pixel"
+            )]
+            let border = gpui_kit::px(1.);
+            from - point(w.rem_size() * 0.75 + border, w.rem_size() * 0.5 + border)
+        })
     }
 }
 
-type Offset = dyn FnMut(Bounds<Pixels>, &mut Window, &mut App) -> Point<Pixels>;
+type Rect = Bounds<Pixels>;
+type Offset = (Point<Pixels>, Option<gpui_kit::ContentMask<Pixels>>);
 
 pub(crate) fn place(
     child: AnyElement,
-    offset: impl FnMut(Bounds<Pixels>, &mut Window, &mut App) -> Point<Pixels> + 'static,
+    offset: impl FnOnce(Rect, &mut Window, &mut App) -> Offset + 'static,
 ) -> AnyElement {
     Travel {
         child: Some(child),
-        from: FromPlace::Local(Box::new(offset)),
+        offset: Some(offset),
+        overlay: false,
     }
     .into_any_element()
 }
 
-enum FromPlace {
-    Local(Box<Offset>),
-    Dots(Point<Pixels>, f32),
-    Input(Point<Pixels>, f32),
-}
-
-/// Kit's transitions animate style, but cannot cross a scroller's clip.
-/// Keep the child's layout ID and move only its presentation. The list
-/// measures the final row, even on the first frame.
-struct Travel {
+/// Keep the final layout ID. Only a bubble crossing the scroller's clip
+/// needs deferred painting; a row or card part stays inside the list.
+struct Travel<F> {
     child: Option<AnyElement>,
-    from: FromPlace,
+    offset: Option<F>,
+    overlay: bool,
 }
 
-impl Element for Travel {
+impl<F: FnOnce(Rect, &mut Window, &mut App) -> Offset + 'static> Element for Travel<F> {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui_kit::ContentMask<Pixels>>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -584,40 +595,19 @@ impl Element for Travel {
         (): &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
-        match self.from {
-            FromPlace::Local(ref mut offset) => {
-                let delta = offset(bounds, window, cx);
-                if let Some(child) = &mut self.child {
-                    window.with_element_offset(delta, |window| child.prepaint(window, cx));
-                }
+    ) -> Self::PrepaintState {
+        let (delta, mask) = self.offset.take().expect("one prepaint")(bounds, window, cx);
+        if self.overlay {
+            window.request_animation_frame();
+            if let Some(child) = self.child.take() {
+                window.defer_draw(child, window.element_offset() + delta, 0, None);
             }
-            FromPlace::Dots(origin, left) => {
-                let delta = (origin - bounds.origin).map(|n| n * left);
-                window.request_animation_frame();
-                if let Some(child) = self.child.take() {
-                    window.defer_draw(child, window.element_offset() + delta, 0, None);
-                }
-            }
-            FromPlace::Input(origin, left) => {
-                // Kit's BubbleContent: px_3 and py_2 inside border_1.
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "Kit's border_1 is one physical pixel"
-                )]
-                let border = gpui_kit::px(1.);
-                let inset = point(
-                    window.rem_size() * 0.75 + border,
-                    window.rem_size() * 0.5 + border,
-                );
-                let delta = origin - inset - bounds.origin;
-                let offset = window.element_offset() + point(delta.x * left, delta.y * left);
-                window.request_animation_frame();
-                if let Some(child) = self.child.take() {
-                    window.defer_draw(child, offset, 0, None);
-                }
-            }
+        } else if let Some(child) = &mut self.child {
+            window.with_content_mask(mask, |w| {
+                w.with_element_offset(delta, |w| child.prepaint(w, cx))
+            });
         }
+        mask
     }
 
     fn paint(
@@ -626,12 +616,12 @@ impl Element for Travel {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
-        (): &mut (),
+        mask: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         if let Some(child) = &mut self.child {
-            child.paint(window, cx);
+            window.with_content_mask(*mask, |w| child.paint(w, cx));
         }
     }
 }

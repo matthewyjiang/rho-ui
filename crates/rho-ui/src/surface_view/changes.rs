@@ -223,13 +223,18 @@ impl Shown {
             let part = Part {
                 retained: Cell::default(),
                 bounds,
-                label: label.clone(),
+                label,
                 kind,
                 opacity,
-                place: place.clone(),
+                place,
             };
-            parts.borrow_mut().insert(key.clone(), part);
-            bounds.origin - rect.origin
+            parts.borrow_mut().insert(key, part);
+            let mask = (!button && bounds.size.height < rect.size.height).then(|| {
+                let mut clip = bounds;
+                clip.origin += origin.get().unwrap_or_default();
+                gpui_kit::ContentMask { bounds: clip }
+            });
+            (bounds.origin - rect.origin, mask)
         })
     }
 

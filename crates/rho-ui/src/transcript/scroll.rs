@@ -288,20 +288,13 @@ impl Scroll {
         {
             self.stop_shift();
         }
-        self.drawn.borrow_mut().clear();
         self.up.set(self.is_scrolled_up(cx));
     }
 
     fn moving_rows(&self, build: BuildItem) -> BuildItem {
-        let Some(carry) = self
-            .shift
-            .borrow()
-            .as_ref()
-            .map(|shift| Rc::clone(&shift.carry))
-        else {
+        if self.shift.borrow().is_none() {
             return build;
-        };
-        carry.set(None);
+        }
         let shift = Rc::clone(&self.shift);
         Rc::new(move |item, window, cx| {
             let row = build(item, window, cx);
@@ -316,7 +309,7 @@ impl Scroll {
             let Some(progress) = shift.at.sample(cx) else {
                 return row;
             };
-            let moving = progress.row(row, top, Rc::clone(&carry));
+            let moving = progress.row(row, top, Rc::clone(&shift.carry));
             // An incoming row can be inserted above messages still waiting.
             // Reveal it in its own space, never over the queue below.
             if top.is_none() && shift.rows.range(item..).next().is_some() {
@@ -367,9 +360,16 @@ impl Scroll {
         if self.changed.take() || resized || rewraps {
             self.keep_held(cx);
         }
-        if self.shift.borrow().is_some() {
+        let moving = self.shift.borrow().as_ref().map(|s| s.move_rows);
+        if let Some(rows) = moving {
+            if rewraps || resized {
+                if let Some(at) = Arrival::now(cx) {
+                    self.shift_rows(at, rows, cx);
+                }
+            }
             window.request_animation_frame();
         }
+        self.drawn.borrow_mut().clear();
         if !rewraps || self.wrap.replace(Some(wrap)).is_none() {
             return;
         }
