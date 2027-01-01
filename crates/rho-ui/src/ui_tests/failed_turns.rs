@@ -75,7 +75,7 @@ fn a_failed_turn_shows_until_it_is_dealt_with() {
     let failed = ("session-local-s1".to_owned(), "Failed".to_owned());
     assert_eq!(posted, [failed]);
 
-    ui.click("agents-layout");
+    ui.click("agents-show-board");
     ui.wait_until("the board", |window, _, _| {
         is_visible(window, "agents-board")
     });

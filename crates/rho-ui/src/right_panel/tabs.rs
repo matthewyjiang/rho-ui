@@ -23,7 +23,7 @@ use super::{
     pull_request::PullRequestSurface,
     tab_mark::TabSpots,
     terminal::TerminalTab,
-    Home, Owner, RightPanel, Surface,
+    Family, Home, Owner, RightPanel, Surface,
 };
 use rho_ui_core::Kind;
 
@@ -177,6 +177,15 @@ impl Tab {
     }
 }
 
+/// Until the bot is identified, its channels can open Agents like any
+/// children. Only that automatic choice gives way to Memory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentsOffer {
+    Pending,
+    Automatic,
+    Chosen,
+}
+
 /// One session's open surfaces, which show while it is on screen.
 pub(super) struct TabSet {
     /// The session's view while it is open: one made again for the same
@@ -205,15 +214,12 @@ pub(super) struct TabSet {
     next_side_chat: u32,
     /// The number the next custom panel's tab gets.
     next_custom: u32,
-    /// The session's own kind: a lead alone lists its own ([`Surface::home`]), and
-    /// Agents and Brief open as a lead's is decided. `None` until its agent is known,
-    /// which may be after the set is made; decided once, so tabs the user
-    /// closed stay closed.
-    pub(super) kind: Option<Kind>,
+    /// The family for which we already offered the default tabs.
+    pub(super) kind: Option<Family>,
     /// Whether Agents has had a tab: it opens by itself only before
     /// ([`super::RightPanel::offer_agents`]), so one the user closed stays
     /// closed.
-    pub(super) agents_offered: bool,
+    pub(super) agents_offered: AgentsOffer,
     /// Whether Browser has had a tab: it opens by itself only before
     /// ([`super::RightPanel::offer_browser`]), so one the user closed stays
     /// closed.
@@ -278,7 +284,7 @@ impl TabSet {
             next_side_chat: 1,
             next_custom: 1,
             kind: None,
-            agents_offered: false,
+            agents_offered: AgentsOffer::Pending,
             browser_offered: false,
         }
     }
@@ -298,21 +304,33 @@ impl TabSet {
 
     /// The session's kind as its view knows it now, for [`Self::kind`]
     /// ([`SessionView::own_kind`]).
-    pub(super) fn known_kind(&self, cx: &App) -> Option<Kind> {
-        self.view.upgrade()?.read(cx).own_kind()
+    pub(super) fn known_kind(&self, cx: &App) -> Option<Family> {
+        let view = self.view.upgrade()?;
+        let view = view.read(cx);
+        if view.bot_session().is_some() {
+            return Some(Family::Bot);
+        }
+        Some(match view.own_kind()? {
+            Kind::Lead => Family::Lead,
+            Kind::Session => Family::Session,
+        })
     }
 
     /// Whose session the panel lists surfaces for: a plain one's until its
     /// kind is decided.
     pub(super) fn owner(&self, cx: &App) -> Owner {
-        let kind = self.kind.unwrap_or(Kind::Session);
+        let kind = if self.kind == Some(Family::Lead) {
+            Kind::Lead
+        } else {
+            Kind::Session
+        };
         self.view
             .upgrade()
             .map_or(Owner::Session(kind), |view| view.read(cx).owner(kind, cx))
     }
 
-    /// The surfaces an empty panel lists, in [`Surface::ALL`]'s order: a
-    /// lead's own for a lead, then the work surfaces ([`Surface::home`]);
+    /// The surfaces an empty panel lists, in [`Surface::ALL`]'s order: the
+    /// owner's defaults, then the work surfaces ([`Surface::home`]);
     /// Side chat while the session can start one
     /// ([`SessionView::side_chat_refusal`]); none whose capability the
     /// session's runtime lacks ([`SessionView::lacks`]). The session
@@ -325,13 +343,12 @@ impl TabSet {
         let owner = self.owner(cx);
         Surface::ALL
             .into_iter()
-            .filter(move |surface| matches!(surface.home(owner), Some(Home::Lead | Home::Work)))
+            .filter(move |surface| matches!(surface.home(owner), Some(Home::Own | Home::Work)))
             .filter(|surface| self.lacks(*surface, cx).is_none())
             .filter(move |surface| *surface != Surface::SideChat || side_chats)
     }
 
-    /// Whether it is a session of the machine's bot, in which no surface
-    /// opens by itself.
+    /// Whether it is a session of the machine's bot.
     pub(super) fn is_bots(&self, cx: &App) -> bool {
         matches!(self.owner(cx), Owner::Bot { .. })
     }
@@ -436,12 +453,17 @@ impl TabSet {
     /// the user may have scrolled it away.
     pub(super) fn show(&mut self, key: TabKey) {
         self.active = Some(key);
+        if self.agents_offered == AgentsOffer::Automatic {
+            self.agents_offered = AgentsOffer::Chosen;
+        }
         self.in_view.set(None);
     }
 
     /// Adds `tab` at the end.
     pub(super) fn push(&mut self, tab: Tab) {
-        self.agents_offered |= tab.key().surface == Surface::Agents;
+        if tab.key().surface == Surface::Agents {
+            self.agents_offered = AgentsOffer::Chosen;
+        }
         self.browser_offered |= tab.key().surface == Surface::Browser;
         self.tabs.push(tab);
     }

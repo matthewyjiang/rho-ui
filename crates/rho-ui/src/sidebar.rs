@@ -149,8 +149,11 @@ mod page_button;
 mod press;
 #[cfg(test)]
 pub(crate) use children::Under;
+pub(crate) use filter::filter_button;
 pub(crate) use lead_card::says_shown;
-pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
+pub(crate) use lead_card::{
+    pr_state, progress_mark, question, rollup_line, rollup_text, stream_glyph,
+};
 mod rail;
 
 use faces::Faces;
@@ -3033,19 +3036,22 @@ impl Render for SidebarView {
     }
 }
 
+/// The filter field shared by the sidebar and Agents. Its fill marks it at
+/// rest; Kit's focus ring still draws over the transparent border.
+pub(crate) fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(state)
+        .with_size(FIELD)
+        .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+        .border_color(cx.theme().transparent)
+        .cleanable(true)
+}
+
 impl SidebarView {
     /// The open sidebar's contents: its header, search, filters, list and
     /// footer.
     fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
         self.follow_keyboard(window, cx);
-        let search = Input::new(&self.search)
-            .with_size(FIELD)
-            .prefix(Icon::new(IconName::Search).text_color(muted))
-            // Its fill marks it at rest; Kit's focus ring still draws over
-            // this.
-            .border_color(cx.theme().transparent)
-            .cleanable(true);
+        let search = search_field(&self.search, cx);
         // Tab goes in the order things are drawn. The search is drawn after
         // what is beside and under it, so that Tab goes from it to the list.
         // The header's inset, so the filter lines up under New session.

@@ -2,12 +2,16 @@
 title: Child sessions and subagents
 ---
 
-A session can start two kinds of children:
+**Agents** lists both kinds of children:
 
-- **Child sessions**, which it starts with Rho's `sessions` tool. Each is a full session of its own that stays after its starter is gone, and then lists on its own. The inbox shows the starter rather than a row for each child, except a [lead](./leads), which has its own. Find a child by name with **Filter sessions** to open it directly.
-- **Subagents**, which its `agent` tool runs. A subagent's result returns into its parent's turn, and its session belongs to the parent. Subagents aren't in the sidebar. See [Subagents](./subagents).
+- **Child sessions** started with Rho's `sessions` tool outlive their starter. The inbox groups them under the starter, except for [leads](./leads). Use **Filter sessions** to find a child directly.
+- **[Subagents](./subagents)** run by the `agent` tool return their results into the parent's turn. Their sessions belong to the parent and aren't in the sidebar.
 
-**Agents** lists both kinds. The top session includes its whole family; a child session lists its own children. A lead's lists its whole tree, its orchestrators' workers too. Background processes and workflow runs are listed under Background work instead, as is an ended subagent that Rho no longer lists.
+A top session lists its whole family, a child its own children. **Background work** lists processes, workflow runs and ended subagents Rho no longer lists.
+
+Leads and bots have an **Agents** tab from the start. A bot’s panel opens on **Memory**. Closing **Agents** keeps it closed even when new work starts.
+
+Both can [filter agents or group them by stage](./workstreams). A lead includes its orchestrators' workers. A bot includes the trees of leads it started. Channels appear in the list, not on the board. Search matches titles and row details, even under **Finished**. Clearing it restores your place.
 
 If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 
@@ -20,4 +24,4 @@ If exactly one child needs you, the starter’s activity opens that child direct
 - **A session an agent mentions is a link** with that session's project and its title as it is now, whichever of your machines it is on. One that Rho UI doesn't list, such as a deleted one, keeps the name the agent gave it. IDs in older messages stay as they are.
 - **A child session runs as its runtime's own session agent**, so Rho UI names its agent only when it is a Rho agent other than the default, such as a lead.
 
-A session whose starter isn't listed, because it was deleted or is a fork, shows on its own. A busy machine can take a while to list its sessions after Rho UI connects; until that first list comes, a child at work whose starter isn't listed yet stays out of the inbox, rather than showing on its own. A child that needs you, as for an approval or a question, shows at once.
+If a starter was deleted or is a fork, its children appear separately. Until a busy machine sends its first full list, working children whose starter hasn't appeared yet stay out of the inbox. Children who need you appear immediately.

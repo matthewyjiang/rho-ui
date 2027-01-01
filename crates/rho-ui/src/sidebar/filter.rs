@@ -277,6 +277,23 @@ impl Offer {
     }
 }
 
+pub(crate) fn filter_button(id: &'static str, parts: usize, cx: &App) -> Button {
+    let accent = cx.theme().blue;
+    Button::new(id)
+        .ghost()
+        .with_size(FIELD)
+        .icon(Lucide::ListFilter)
+        .when(parts > 0, |button| {
+            button.custom(
+                ButtonCustomVariant::new(cx)
+                    .color(accent.opacity(0.15))
+                    .foreground(accent)
+                    .hover(accent.opacity(0.25))
+                    .active(accent.opacity(0.3)),
+            )
+        })
+}
+
 /// The filter's button, in the accent color with a count of what it holds
 /// while it hides anything, and the popover it opens: see [`menu`]. With
 /// more than [`SEARCH_FROM`] projects, the popover's search takes the
@@ -294,21 +311,9 @@ pub(super) fn button(
             InputState::new(window, cx).placeholder("Find a project")
         })
     });
-    let trigger = Button::new("sidebar-filter")
-        .ghost()
-        .with_size(FIELD)
-        .icon(Lucide::ListFilter)
+    let trigger = filter_button("sidebar-filter", parts, cx)
         .accessibility_label("Filter")
-        .tooltip("Filter by project or machine")
-        .when(parts > 0, |button| {
-            button.custom(
-                ButtonCustomVariant::new(cx)
-                    .color(accent.opacity(0.15))
-                    .foreground(accent)
-                    .hover(accent.opacity(0.25))
-                    .active(accent.opacity(0.3)),
-            )
-        });
+        .tooltip("Filter by project or machine");
     let view = cx.entity().downgrade();
     let popover = fit_popover(Popover::new("sidebar-filter-popover"), window)
         .anchor(Anchor::TopRight)

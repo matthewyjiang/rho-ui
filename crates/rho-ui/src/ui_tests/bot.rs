@@ -1146,11 +1146,16 @@ fn the_private_chat_shows_only_what_was_said() {
     show_details(&mut ui);
     ui.act(|window, _| assert_eq!(has_details(window), (true, true)));
     ui.toggle_pane("toggle-right-panel");
+    ui.click("panel-surfaces");
+    ui.wait_until("the bot’s work surfaces", |window, _, _| {
+        !menu_labels(window).is_empty()
+    });
     ui.act(|window, _| {
-        let offered = |id| is_visible(window, id);
-        assert!(offered("open-surface-context") && offered("open-surface-files"));
+        let labels = menu_labels(window);
+        let offered = |name: &str| labels.iter().any(|label| label == name);
+        assert!(offered("Context") && offered("Files"));
         // It is the bot's only conversation, and its folder no repository.
-        assert!(!offered("open-surface-side-chat") && !offered("open-surface-diff"));
+        assert!(!offered("Side chat") && !offered("Changes"));
     });
 }
 
@@ -2158,6 +2163,147 @@ fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
     });
 }
 
+/// A bot's panel opens before it has work. Its list includes its channel
+/// and a started lead's tree; the board filters work, never channels.
+#[test]
+fn a_bot_has_agents_beside_memory() {
+    let mut ui = open_bot("bot-agents", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the channel", |w, _, _| is_visible(w, "title-bot"));
+    let channel = ui.session().id().clone();
+    ui.click("title-back");
+    ui.wait_for_session("the chat", |session| {
+        *session.id() != channel && !session.is_replaying()
+    });
+    let bot = ui.session().id().clone();
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_until("the bot's tabs", |window, cx, app| {
+        is_visible(window, "panel-tab-agents")
+            && app.panel_tabs(cx) == [Surface::Memory, Surface::Agents]
+    });
+    ui.click("panel-tab-agents");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.fake()
+        .start_session(bot.as_str(), "docs", "Update the guide", Started::Idle);
+    ui.fake().start_session(
+        bot.as_str(),
+        "review",
+        "Review the parser",
+        Started::Working,
+    );
+    ui.fake()
+        .start_session(bot.as_str(), "lead", "Parser release", Started::Working);
+    ui.fake().set_agent("lead", LEAD_AGENT);
+    ui.fake()
+        .start_session("lead", "lexer", "Check the lexer", Started::Working);
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.wait_for_label("agents-leads", "Leads");
+    ui.act(|window, _| assert!(is_visible(window, "agents-item-local-lexer")));
+    ui.shot("list");
+    ui.click("agents-search");
+    ui.act(|window, cx| window.input("GUIDE", cx));
+    ui.wait_until("the folded match", |w, _, _| {
+        is_visible(w, "agents-item-local-docs")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.act(|window, _| assert!(!is_visible(window, "agents-item-local-docs")));
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Finished");
+    ui.wait_until("no idle channel among finished sessions", |w, _, _| {
+        is_visible(w, "agents-item-local-docs") && w.try_find("agents-channels").is_none()
+    });
+    ui.click("agents-clear-stage");
+    ui.click("agents-show-board");
+    ui.wait_for_label("agents-in-progress", "In progress · 2");
+    ui.act(|window, _| {
+        assert!(window
+            .try_find(format!("agents-item-local-{channel}"))
+            .is_none());
+    });
+    ui.shot("board");
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Finished");
+    ui.wait_for_label("agents-item-local-docs", "Update the guide");
+    ui.act(|window, _| assert!(window.try_find("agents-in-progress").is_none()));
+    ui.click("agents-search");
+    ui.act(|window, cx| window.input("Working", cx));
+    ui.wait_until("no finished session is working", |w, _, _| {
+        w.try_find("agents-board").is_none()
+    });
+    ui.click("agents-clear-stage");
+    ui.wait_for_label("agents-in-progress", "In progress · 2");
+    ui.act(|window, _| assert!(window.try_find("agents-finished").is_none()));
+    ui.click("clean");
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.act(|window, cx| window.hover("panel-tab-agents", cx));
+    ui.click("close-panel-tab-agents");
+    ui.click("panel-surfaces");
+    click_menu_item(&mut ui, "Agents");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.toggle_pane("toggle-right-panel");
+    assert!(!agents_tab::header_menu(&mut ui)
+        .iter()
+        .any(|label| label == "Agents"));
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_for_label("agents-channels", "Channels");
+    ui.fake()
+        .start_session("lexer", "tokens", "Check tokens", Started::Working);
+    ui.fake()
+        .start_session("tokens", "deep", "Token boundaries", Started::Working);
+    ui.fake()
+        .pose("deep", Pose::Question("Include whitespace?"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-ask-local-deep-0-question", "Include whitespace?");
+    ui.shot("phone");
+}
+
+/// A bot's two layouts find both a question from a direct child and a
+/// subagent delegated by a lead. Neither is a workstream of that lead.
+#[test]
+fn a_bot_searches_questions_and_a_leads_subagents() {
+    let (mut ui, bot) = open_chat("bot-search");
+    let fake = ui.fake();
+    fake.start_session(bot.as_str(), "lead", "Release", Started::Idle);
+    fake.set_agent("lead", LEAD_AGENT);
+    ui.send_from_elsewhere("lead", "subagent", Send::Prompt);
+    ui.toggle_pane("toggle-right-panel");
+    ui.click("panel-tab-agents");
+    let task = rho_ui_core::fake_daemon::SUBAGENT_TASK;
+    ui.wait_for_label("agents-item-local-sub-1-rollup", "Working");
+    ui.fake()
+        .start_session(bot.as_str(), "review", "Review code", Started::Working);
+    ui.fake()
+        .pose("review", Pose::Question("Include whitespace?"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-needs-you", "Needs you");
+    ui.click("agents-search");
+    ui.act(|w, cx| w.input("whitespace", cx));
+    ui.wait_until("matching question", |w, _, _| {
+        is_visible(w, "agents-item-local-review") && w.try_find("agents-leads").is_none()
+    });
+    ui.click("agents-show-board");
+    ui.wait_for_label("agents-needs-you", "Needs you · 1");
+    ui.click("agents-search");
+    ui.act(|w, cx| {
+        w.press("secondary-a", cx);
+        w.input(task, cx);
+    });
+    ui.wait_for_label("agents-item-local-sub-1", task);
+    ui.click("agents-show-list");
+    ui.wait_for_label("agents-leads", "Leads");
+    ui.fake().pose("sub-1", Pose::Approval("cargo check"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-item-local-sub-1-rollup", "Needs you");
+    ui.act(|w, _| {
+        assert!(is_visible(w, "agents-ask-local-sub-1-0-question"));
+        assert!(is_visible(w, "agents-item-local-sub-1"));
+    });
+}
+
 /// The bot keeps one memory, which the person opens from any of its chats,
 /// with how full it is.
 #[test]
@@ -2185,7 +2331,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         ui.settle();
         ui.toggle_pane("toggle-right-panel");
         ui.settle();
-        ui.click("open-surface-memory");
+        ui.wait_for_label("panel-tab-memory", "Memory");
         ui.wait_until("what it noted", |_, cx, app| {
             app.note_text(cx).as_deref() == Some(noted)
         });
@@ -2437,10 +2583,16 @@ fn a_link_in_the_private_chat_opens_a_pr_nobody_has() {
     ui.act(|window, cx| window.hover("panel-tab-pull-request", cx));
     ui.click("close-panel-tab-pull-request");
     ui.settle();
-    ui.act(|window, _| {
-        assert!(is_visible(window, "open-surface-files"));
-        assert!(!is_visible(window, "open-surface-pull-request"));
+    ui.click("panel-surfaces");
+    ui.wait_until("the bot’s work surfaces", |window, _, _| {
+        menu_labels(window).iter().any(|label| label == "Files")
     });
+    ui.act(|window, _| {
+        assert!(!menu_labels(window)
+            .iter()
+            .any(|label| label == "Pull requests"));
+    });
+    ui.act(|window, cx| window.press("escape", cx));
     let read = ui.fake().pull_requests_read().len();
     ui.cx.advance_clock(Duration::from_secs(90));
     ui.settle();

@@ -393,13 +393,12 @@ fn lead_filters_follow_workers_between_layouts() {
         &[agent_row("tests"), agent_row("lexer")],
     );
     ui.wait_for_label("agents-filter", "Filter agents");
-    ui.wait_for_label("agents-layout", "Switch to board view");
-    ui.act(|window, cx| window.hover("agents-layout", cx));
+    ui.wait_for_label("agents-show-board", "Switch to board view");
+    ui.act(|window, cx| window.hover("agents-show-board", cx));
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("list");
-    tab_to(&mut ui, "agents-layout");
-    ui.act(|window, cx| window.press("space", cx));
-    ui.wait_for_label("agents-layout", "Switch to list view");
+    tab_to(&mut ui, "agents-show-list");
+    ui.act(|window, cx| window.press("right", cx));
     ui.wait_until("two lanes", |window, _, _| {
         is_visible(window, "agents-in-progress") && is_visible(window, "agents-finished")
     });
@@ -426,9 +425,8 @@ fn lead_filters_follow_workers_between_layouts() {
     ui.click("agents-filter");
     ui.shot("menu");
     click_menu_item(&mut ui, "Open");
-    for target in ["Switch to board view", "Switch to list view"] {
-        ui.click("agents-layout");
-        ui.wait_for_label("agents-layout", target);
+    for target in ["agents-show-list", "agents-show-board"] {
+        ui.click(target);
         ui.act(|window, _| {
             assert!(is_visible(window, agent_row("lexer")));
             for id in ["parser", "tests", "docs"] {
