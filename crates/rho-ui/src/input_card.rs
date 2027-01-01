@@ -1426,6 +1426,23 @@ impl InputCard {
             .collect()
     }
 
+    fn inset<E: Styled>(&self, card: E, window: &Window) -> E {
+        if self.minimized() || !matches!(self.shape, Shape::Whole) {
+            return card.py_1();
+        }
+        // A question can fill the view. Match the footer's side insets
+        // where the card would otherwise run into the title bar.
+        let card = if self.has_question_reason() {
+            card.mt_4()
+        } else {
+            card
+        };
+        match Room::of(window) {
+            Room::Sides => card.py_3(),
+            Room::Page => card.py_2(),
+        }
+    }
+
     fn has_question_reason(&self) -> bool {
         matches!(self.body, Body::Questions { .. }) && self.prose.is_some()
     }
@@ -1838,18 +1855,7 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(row_gap(window))
-            // A question can fill the view. Match the footer's side insets
-            // where the card would otherwise run into the title bar.
-            .when(
-                !minimized && self.has_question_reason() && matches!(self.shape, Shape::Whole),
-                Styled::mt_4,
-            )
-            .map(|this| match (self.shape, Room::of(window)) {
-                (Shape::Folded | Shape::Alone, _) => this.py_1(),
-                (Shape::Whole, _) if minimized => this.py_1(),
-                (Shape::Whole, Room::Sides) => this.py_3(),
-                (Shape::Whole, Room::Page) => this.py_2(),
-            })
+            .map(|this| self.inset(this, window))
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.
