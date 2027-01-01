@@ -1,6 +1,6 @@
 //! Keep the page and its editors mounted as the core publishes each keystroke.
 
-use super::{Activation, choices, fields, title, tree};
+use super::{Activation, Live, choices, fields, title, tree};
 use crate::{
     controls::{field_height, page_width, row_detail, row_title, segments, segments_fit, sides},
     design::{self, BLOCK, GROUP, Icon, PART, ROW, SIBLING, chat_fill, icon, quiet},
@@ -305,25 +305,8 @@ impl Form {
                     ))
                     .into_element()
             }
-            Node::Button(action) => {
-                let form = self.clone();
-                dynamic(move || {
-                    let (button, revision) = form.button(&action.target)?;
-                    Some(form.result(Node::Button(button), revision))
-                })
-                .into_element()
-            }
-            other => self.result(other, self.card().map_or(0, |card| card.revision)),
+            other => tree::draw(&self.live(), &other, tree::Place::FORM),
         }
-    }
-
-    fn result(&self, node: Node, revision: u64) -> AnyElement {
-        tree::draw(
-            self.open,
-            node,
-            self.press(revision),
-            self.pending().as_ref(),
-        )
     }
 
     /// The first control with something wrong that must be fixed.
@@ -387,43 +370,11 @@ impl Form {
         });
     }
 
-    /// The button whose answer is on its way.
-    fn pending(&self) -> Option<Target> {
-        let sending = self.open.surfaces.sending;
-        sending.with(|all| all.get(&self.id).cloned())
-    }
-
-    fn press(&self, revision: u64) -> impl Fn(Activation) + Clone + 'static {
-        let open = self.open;
-        let id = self.id.clone();
-        move |action: Activation| {
-            let revision = if matches!(action, Activation::Link(_)) {
-                let Some(now) = open
-                    .surfaces
-                    .shown
-                    .with_untracked(|cards| cards.get(&id).map(|card| card.revision))
-                else {
-                    return;
-                };
-                now
-            } else {
-                revision
-            };
-            open.surfaces.activate(open, id.clone(), revision, action);
+    fn live(&self) -> Live {
+        Live {
+            open: self.open,
+            id: self.id.clone(),
         }
-    }
-
-    fn button(&self, target: &Target) -> Option<(SurfaceButton, u64)> {
-        let card = self.card()?;
-        let mut current = None;
-        visit(card.root.as_ref()?, &mut |n| {
-            if let Node::Button(b) = n
-                && b.target == *target
-            {
-                current = Some(b.clone());
-            }
-        });
-        Some((current?, card.revision))
     }
 
     /// The buttons under the form, side by side while their words fit.
@@ -460,14 +411,14 @@ impl Form {
                     .basis(px(0.))
                     .min_w(move || width().min(page_width()))
                     .child(dynamic(move || {
-                        let (button, revision) = form.button(&button.target)?;
+                        let (button, revision) = form.live().button(&button.target)?;
                         Some(form.footer_button(button, revision))
                     }))
             }))
     }
 
     fn footer_button(&self, action: SurfaceButton, revision: u64) -> impl IntoElement + use<> {
-        let pending = self.pending();
+        let pending = self.live().pending();
         let sending = pending.as_ref() == Some(&action.target);
         // Pressed, it shows what is wrong instead.
         let held = (!action.enabled && pending.is_none())
@@ -500,7 +451,7 @@ impl Form {
                 }
             })
         });
-        let press = self.press(revision);
+        let press = self.live().press(revision);
         view()
             .gap(PART)
             .child(
@@ -575,7 +526,7 @@ pub(super) fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
 
 // Field values and validation change on every key. They bind directly to the
 // native editor and its action instead of replacing the scroll view.
-fn layout(node: &mut Node) {
+pub(super) fn layout(node: &mut Node) {
     match node {
         Node::Field(field) => {
             field.value.clear();
@@ -796,7 +747,7 @@ fn below() -> Points {
 }
 
 /// The width of a button under the form with its label on one line.
-fn word_width(button: &SurfaceButton) -> impl Fn() -> Points + 'static {
+pub(super) fn word_width(button: &SurfaceButton) -> impl Fn() -> Points + 'static {
     let label = button.label.text.clone();
     let glyph = if button.label.icon.is_some() {
         px(18.) + SIBLING
@@ -809,7 +760,7 @@ fn word_width(button: &SurfaceButton) -> impl Fn() -> Points + 'static {
     }
 }
 
-fn actions(node: &Node) -> bool {
+pub(super) fn actions(node: &Node) -> bool {
     match node {
         Node::Button(_) => true,
         Node::Row { children, .. } => {
@@ -1033,7 +984,7 @@ mod tests {
         app.wait_for("label:Service")?;
         assert_eq!(app.screen().input_text("label:Service")?, Some("api"));
         app.press("label:Deploy")?;
-        app.wait_for("text:Deploy a service · Answered")
+        app.wait_for("label:Deploy a service · Answered")
     }
 
     #[test]

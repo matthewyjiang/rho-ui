@@ -134,19 +134,30 @@ enum Item {
     Waiting(String),
 }
 
-fn row_space(previous: Option<&TimelineRow>, item: &Item) -> Points {
+fn row_space(
+    previous: Option<&TimelineRow>,
+    item: &Item,
+    line: impl Fn(&TimelineRow) -> bool,
+) -> Points {
     let gap = match (previous, item) {
         (_, Item::Row(TimelineRow::User { origin: None, .. }, _) | Item::Waiting(_)) => px(24.),
         (Some(TimelineRow::User { origin: None, .. }) | None, _) => px(14.),
         _ => GROUP,
     };
-    if matches!(previous, Some(TimelineRow::Work(_)))
-        || matches!(item, Item::Row(TimelineRow::Work(_), _))
-    {
+    if previous.is_some_and(&line) || matches!(item, Item::Row(row, _) if line(row)) {
         gap - GROUP
     } else {
         gap
     }
+}
+
+fn is_card(row: &BotChatRow) -> bool {
+    matches!(
+        row,
+        BotChatRow::Detail {
+            row: TimelineRow::Surface { .. }
+        }
+    )
 }
 
 // A failure before the turn starts has no row in the projection.
@@ -377,6 +388,10 @@ fn messages(
                 }
             })
         });
+        // The height of a line holds some of the room around it.
+        let is_line = move |row: &TimelineRow| {
+            matches!(row, TimelineRow::Work(_)) || !details && open.surfaces.ended(row)
+        };
         let space = computed(move || {
             timeline.with(|t| {
                 let Some(t) = t else { return GROUP };
@@ -386,13 +401,16 @@ fn messages(
                     return match (previous, chat.rows.get(index)) {
                         (Some(BotChatRow::Person { .. }), Some(BotChatRow::Person { .. }))
                         | (Some(BotChatRow::Post { .. }), Some(BotChatRow::Post { .. })) => PART,
+                        (previous, row) if [previous, row].into_iter().flatten().any(is_card) => {
+                            GROUP
+                        }
                         _ => px(14.),
                     };
                 }
                 let previous = at.index().checked_sub(1).and_then(|i| t.rows.get(i));
                 item.with(|item| {
                     item.as_ref()
-                        .map_or(GROUP, |item| row_space(previous, item))
+                        .map_or(GROUP, |item| row_space(previous, item, is_line))
                 })
             })
         });
@@ -506,10 +524,7 @@ fn messages(
                     Item::Chat(row) => {
                         if matches!(row, BotChatRow::Person { .. } | BotChatRow::Post { .. }) {
                             provide_context(video::Bubble(signal(false)));
-                            provide_context(
-                                markdown_parts()
-                                    .part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background)),
-                            );
+                            provide_context(filled_parts());
                         }
                         crate::bot_chat::draw(row, mark, open, showing, steps, reveals)?
                     }
@@ -943,7 +958,7 @@ pub(crate) fn still(text: String) -> Memo<String> {
     computed(move || text.clone())
 }
 
-fn filled_markdown(
+pub(crate) fn filled_markdown(
     markdown: Memo<String>,
     fill: fn() -> AdaptiveColor,
 ) -> nsh_base::TextViewElement {
@@ -1210,6 +1225,11 @@ fn code_fill() -> AdaptiveColor {
     } else {
         design::chat_fill()
     }
+}
+
+/// [`markdown_parts`] on a fill, which code stands out from.
+pub(crate) fn filled_parts() -> TextViewParts {
+    markdown_parts().part(TextViewPart::CodeBlock, |s| s.bg(|| theme().background))
 }
 
 /// How Markdown's parts look, after rho-ui's `message_style`.

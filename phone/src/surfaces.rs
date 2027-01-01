@@ -8,12 +8,16 @@ mod tree;
 
 use crate::{
     composer::DOUBLE_TAP,
-    design::{BODY, GROUP, Icon, SMALL, chat_fill, icon, ink, on_primary, quiet},
+    design::{
+        BODY, BODY_LINE, GROUP, Icon, SMALL, SMALL_LINE, chat_fill, icon, ink, on_primary, quiet,
+    },
     session::Open,
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, text_view::Parser, theme};
 use nsh_core::{prelude::*, time};
-use rho_mobile_core::{BotChatRow, Surface, SurfaceNode, SurfaceState, SurfaceTarget, TimelineRow};
+use rho_mobile_core::{
+    BotChatRow, Surface, SurfaceButton, SurfaceNode, SurfaceState, SurfaceTarget, TimelineRow,
+};
 use std::{collections::HashMap, rc::Rc};
 
 const NOT_SENT: &str = "Couldn’t send answer";
@@ -31,6 +35,57 @@ pub(crate) struct Cards {
 enum Activation {
     Press(SurfaceTarget),
     Link(String),
+}
+
+/// What of a card needs drawing anew when it changes.
+#[derive(Clone, PartialEq)]
+enum Shape {
+    Line(Icon, Option<String>, &'static str),
+    Form(String),
+    Card(SurfaceNode),
+}
+
+/// The card `id` as it is now, for a button that stays while it changes.
+#[derive(Clone)]
+struct Live {
+    open: Open,
+    id: String,
+}
+
+impl Live {
+    /// The button `target`, and the revision of the card it is in.
+    fn button(&self, target: &SurfaceTarget) -> Option<(SurfaceButton, u64)> {
+        let card = (self.open.surfaces.shown).with(|cards| cards.get(&self.id).cloned())?;
+        let mut current = None;
+        page::visit(card.root.as_ref()?, &mut |node| {
+            if let SurfaceNode::Button(button) = node
+                && button.target == *target
+            {
+                current = Some(button.clone());
+            }
+        });
+        Some((current?, card.revision))
+    }
+
+    /// The button whose answer is on its way.
+    fn pending(&self) -> Option<SurfaceTarget> {
+        let sending = self.open.surfaces.sending;
+        sending.with(|all| all.get(&self.id).cloned())
+    }
+
+    /// Presses what was drawn of `revision`, and nothing that replaced it.
+    fn press(&self, revision: u64) -> impl Fn(Activation) + Clone + 'static {
+        let Self { open, id } = self.clone();
+        move |action| (open.surfaces).activate(open, id.clone(), revision, action)
+    }
+
+    fn link(&self, url: String) {
+        let cards = self.open.surfaces.shown;
+        let now = cards.with_untracked(|cards| cards.get(&self.id).map(|card| card.revision));
+        if let Some(revision) = now {
+            self.press(revision)(Activation::Link(url));
+        }
+    }
 }
 
 impl Cards {
@@ -72,46 +127,55 @@ impl Cards {
         });
     }
 
-    pub(crate) fn row(self, open: Open, id: &str, call: &str) -> Option<AnyElement> {
-        let key = id.to_owned();
-        let current = computed(move || self.shown.with(|all| all.get(&key).cloned()));
-        let card = current.get()?;
-        if card.call.as_deref() != Some(call) {
-            return None;
-        }
-        let title = title(&card);
-        let label = |status: &str| match &title {
-            Some(name) => format!("{name} · {status}"),
-            None => status.to_owned(),
+    fn shown(self, id: &str, call: &str) -> Option<Rc<Surface>> {
+        self.shown
+            .with(|all| all.get(id).cloned())
+            .filter(|card| card.call.as_deref() == Some(call))
+    }
+
+    /// Whether `row` is a card of which only a line is left.
+    pub(crate) fn ended(self, row: &TimelineRow) -> bool {
+        let TimelineRow::Surface { surface, call, .. } = row else {
+            return false;
         };
-        match card.state {
-            SurfaceState::Answered => {
-                return Some(ended(Icon::Check, label("Answered")).into_element());
+        self.shown(surface, call)
+            .is_some_and(|card| matches!(card.state, SurfaceState::Answered | SurfaceState::Closed))
+    }
+
+    pub(crate) fn row(self, open: Open, id: &str, call: &str) -> Option<AnyElement> {
+        let pair = (id.to_owned(), call.to_owned());
+        // A press changes only buttons. Drawn anew, a picture would blink.
+        let shape = computed(move || {
+            let card = self.shown(&pair.0, &pair.1)?;
+            let name = title(&card);
+            Some(match card.state {
+                SurfaceState::Answered => Shape::Line(Icon::Check, name, "Answered"),
+                SurfaceState::Closed => Shape::Line(Icon::Stopped, name, "Form closed"),
+                _ => {
+                    let mut root = card.root.clone()?;
+                    if inline(&root) {
+                        page::layout(&mut root);
+                        Shape::Card(root)
+                    } else {
+                        Shape::Form(name.unwrap_or_else(|| "Form".to_owned()))
+                    }
+                }
+            })
+        });
+        Some(match shape.get()? {
+            Shape::Line(glyph, name, status) => ended(glyph, name, status).into_element(),
+            Shape::Form(name) => {
+                let pair = (id.to_owned(), call.to_owned());
+                entry(name, "Answer", move || self.enter(pair.clone())).into_element()
             }
-            SurfaceState::Closed => {
-                return Some(ended(Icon::Stopped, label("Form closed")).into_element());
+            Shape::Card(root) => {
+                let live = Live {
+                    open,
+                    id: id.to_owned(),
+                };
+                tree::card(&live, &root)
             }
-            _ => {}
-        }
-        let root = card.root.as_ref()?;
-        if !inline(root) {
-            let pair = (id.to_owned(), call.to_owned());
-            return Some(
-                entry(
-                    title.unwrap_or_else(|| "Form".to_owned()),
-                    "Answer",
-                    move || self.enter(pair.clone()),
-                )
-                .into_element(),
-            );
-        }
-        let key = id.to_owned();
-        let pending = computed(move || self.sending.with(|all| all.get(&key).cloned()));
-        let busy = pending.get();
-        let revision = card.revision;
-        let id = id.to_owned();
-        let press = move |action| self.activate(open, id.clone(), revision, action);
-        Some(tree::draw(open, root.clone(), press, busy.as_ref()).into_element())
+        })
     }
 
     fn enter(self, pair: (String, String)) {
@@ -291,7 +355,7 @@ fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> imp
             text(title)
                 .flex_1()
                 .text_size(BODY)
-                .line_height(px(22.))
+                .line_height(BODY_LINE)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink)
                 .number_of_lines(1),
@@ -310,43 +374,53 @@ fn entry(title: String, action: &'static str, press: impl Fn() + 'static) -> imp
                 .child(
                     text(action)
                         .text_size(SMALL)
-                        .line_height(px(20.))
+                        .line_height(SMALL_LINE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(on_primary),
                 ),
         )
 }
 
-/// What is left of a card that takes no more answers.
-fn ended(glyph: Icon, label: String) -> impl IntoElement {
+/// What is left of a card that takes no more answers. A long name gives way
+/// to the status.
+fn ended(glyph: Icon, name: Option<String>, status: &'static str) -> impl IntoElement {
+    let words = |words: String| {
+        text(words)
+            .text_size(SMALL)
+            .line_height(SMALL_LINE)
+            .text_color(quiet)
+            .number_of_lines(1)
+    };
+    let (label, status) = match &name {
+        Some(name) => (format!("{name} · {status}"), format!("\u{a0}· {status}")),
+        None => (status.to_owned(), status.to_owned()),
+    };
     view()
+        .accessible(true)
+        .label(label)
         .flex_row()
         .items_center()
-        .gap(px(7.))
         .min_h(px(44.))
         .child(icon(glyph, 16., quiet))
-        .child(
-            text(label)
-                .flex_1()
-                .text_size(SMALL)
-                .line_height(px(20.))
-                .text_color(quiet),
-        )
+        .child(view().w(px(7.)).flex_shrink_0())
+        .children(name.map(|name| words(name).flex_shrink_1().min_w(px(0.))))
+        .child(words(status).flex_shrink_0())
 }
 
+/// The first line of the first text that isn't a caption, without its
+/// Markdown.
 fn title(card: &Surface) -> Option<String> {
-    let mut node = card.root.as_ref()?;
-    loop {
-        node = match node {
-            SurfaceNode::Card { child } => child,
-            SurfaceNode::Column { children, .. } => children.first()?,
-            SurfaceNode::Text { text, .. } => {
-                let heading = text.lines().next()?.trim_start_matches('#').trim();
-                return (!heading.is_empty()).then(|| heading.to_owned());
-            }
-            _ => return None,
-        }
-    }
+    let parts = tree::leaves(card.root.as_ref()?, true);
+    let text = parts.into_iter().find_map(|part| match part {
+        SurfaceNode::Text {
+            text,
+            caption: false,
+        } => Some(text),
+        _ => None,
+    })?;
+    let name = Parser::new().markdown(text).plain_text();
+    let name = name.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(name.to_owned())
 }
 
 fn inline(node: &SurfaceNode) -> bool {
@@ -371,7 +445,9 @@ mod tests {
     use super::*;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
-    use rho_mobile_core::{ButtonVariant, SurfaceButton, SurfaceLabel};
+    use rho_mobile_core::{
+        Align, ButtonVariant, Justify, SurfaceChild, SurfaceLabel, SurfaceWidth,
+    };
     use rho_ui_core::fake_daemon::{StreamPart, surface::FAILED_EVENT};
     use serde_json::json;
 
@@ -479,21 +555,20 @@ mod tests {
         };
         cards.changed(shown(1));
         let sent = signal(0);
+        // Each press that counts is answered by another card at once.
+        effect(move || {
+            if cards.last.get().is_some() {
+                untracked(|| {
+                    sent.update(|n| *n += 1);
+                    let revision = cards.shown.with(|all| all["proof"].revision);
+                    cards.changed(shown(revision + 1));
+                });
+            }
+        });
         view()
             .child(dynamic(move || {
-                let card = cards.shown.with(|all| all["proof"].clone());
-                let revision = card.revision;
-                tree::draw(
-                    open,
-                    card.root.clone().expect("button"),
-                    move |target| {
-                        if cards.begin("proof", revision, &target) {
-                            sent.update(|n| *n += 1);
-                            cards.changed(shown(revision + 1));
-                        }
-                    },
-                    None,
-                )
+                let call = cards.shown.with(|all| all["proof"].call.clone())?;
+                cards.row(open, "proof", &call)
             }))
             .child(
                 button()
@@ -501,7 +576,113 @@ mod tests {
                     .on_press(move || cards.sending.set(HashMap::new()))
                     .child(text("Finish")),
             )
+            .child(
+                button()
+                    .test_id("hold")
+                    .on_press(move || {
+                        let target = SurfaceTarget {
+                            component: "print".into(),
+                            item: None,
+                        };
+                        cards.sending.set(HashMap::from([("proof".into(), target)]));
+                    })
+                    .child(text("Hold")),
+            )
             .child(text(move || format!("Sent {}", sent.get())))
+    }
+
+    fn words(text: &str, caption: bool) -> SurfaceNode {
+        SurfaceNode::Text {
+            text: text.into(),
+            caption,
+        }
+    }
+
+    fn column(children: Vec<SurfaceNode>) -> SurfaceNode {
+        SurfaceNode::Column {
+            children,
+            align: Align::Stretch,
+        }
+    }
+
+    fn proof(root: SurfaceNode) -> Surface {
+        Surface {
+            id: "proof".into(),
+            revision: 1,
+            call: Some("show".into()),
+            state: SurfaceState::Waiting,
+            parts: vec![],
+            stale: None,
+            refused: vec![],
+            root: Some(root),
+        }
+    }
+
+    /// The line left of an answered card must say which card it was.
+    #[test]
+    fn a_card_is_named_by_its_first_words() {
+        let icon = SurfaceNode::Icon { name: None };
+        let card = |parts| title(&proof(column(parts)));
+        let heading = words("## Print **80** copies?\nUncoated", false);
+        let parts = vec![icon.clone(), words("Draft", true), heading];
+        assert_eq!(card(parts).as_deref(), Some("Print 80 copies?"));
+        assert_eq!(card(vec![icon, words("Draft", true)]), None);
+    }
+
+    fn action(label: &str, variant: ButtonVariant) -> SurfaceChild {
+        SurfaceChild {
+            node: SurfaceNode::Button(SurfaceButton {
+                target: SurfaceTarget {
+                    component: label.into(),
+                    item: None,
+                },
+                label: SurfaceLabel {
+                    text: label.into(),
+                    icon: None,
+                },
+                accessible_name: label.into(),
+                variant,
+                enabled: true,
+                sends: true,
+                failures: vec![],
+            }),
+            width: SurfaceWidth::Own,
+        }
+    }
+
+    #[component]
+    fn Pair() -> impl IntoElement {
+        let open = Open::new(
+            signal_with(
+                std::sync::Arc::new(rho_mobile_core::Client::new()),
+                SignalEquals::Never,
+            ),
+            "desk".into(),
+            "work".into(),
+        );
+        open.surfaces.changed(proof(SurfaceNode::Row {
+            children: vec![
+                action("Try another", ButtonVariant::Default),
+                action("Use this one", ButtonVariant::Primary),
+            ],
+            justify: Justify::Start,
+            align: Align::Start,
+        }));
+        view().children(open.surfaces.row(open, "proof", "show"))
+    }
+
+    /// Words that don't fit in half the card must not be cut.
+    #[test]
+    fn two_answers_stand_under_each_other_when_their_words_need_it() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Pair>())).unwrap();
+        app.wait_for("label:Use this one")?;
+        let bounds = |app: &Headless, name| app.screen().layout(name).unwrap().unwrap().bounds;
+        let (other, strong) = ("label:Try another", "label:Use this one");
+        let (left, right) = (bounds(&app, other), bounds(&app, strong));
+        assert!(left.right() <= right.left() && left.size == right.size);
+        app.set_environment("large text", |e| e.font_scale = 53. / 17.)?;
+        assert!(bounds(&app, strong).bottom() <= bounds(&app, other).top());
+        Ok(())
     }
 
     #[test]
@@ -515,7 +696,8 @@ mod tests {
         assert!(app.screen().matches("text:Sent 1")?);
         app.press("label:Print")?;
         app.wait(DOUBLE_TAP)?;
-        app.press("label:Print")?;
+        app.press("id:hold")?;
+        assert!(app.press("label:Sending…").is_err(), "a button is disabled");
         assert!(app.screen().matches("text:Sent 2")?);
         Ok(())
     }
