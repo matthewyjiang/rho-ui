@@ -8985,8 +8985,9 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.41.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=2868d2b105c3790ef8c4472823bd52d0c044dd4e#2868d2b105c3790ef8c4472823bd52d0c044dd4e"
+version = "1.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d430ed2732eb00e98bf47dde8aa86842776f8a0257f332146084798638b92243"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -9005,7 +9006,7 @@ dependencies = [
 
 [[package]]
 name = "rho-ui"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "arboard",
  "async-io",
