@@ -119,7 +119,6 @@ impl AgentsSurface {
         let filter = sidebar::filter_button("agents-filter", filters.count(), cx)
             .touch_area(window)
             .accessibility_label(label)
-            .tooltip(label)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 filters.menu(menu, &view)
             });
