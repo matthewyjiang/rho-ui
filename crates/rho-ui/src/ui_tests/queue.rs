@@ -105,6 +105,48 @@ fn a_stop_gives_back_the_first_message_and_holds_the_rest() {
     assert_eq!(sent[sent.len() - 3..], ["list files", "one", "three"]);
 }
 
+/// Send now hands off the running shell, not the rest of its step. The
+/// message must stay staged exactly once until the agent reads it.
+#[test]
+fn send_now_moves_a_shell_without_resending_the_message() {
+    let mut ui = Harness::start("send-now", Script::default());
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    ui.wait_for_session("the running turn", |session| {
+        session.running_turn().is_some()
+    });
+    ui.send("Wait for the tests");
+    ui.wait_for_label("waits-for-0", "Sends after this step");
+    ui.act(|window, _| assert!(!is_visible(window, "send-now-0")));
+    ui.fake().start_shell("s1");
+    ui.wait_until("a command to move", |window, _, _| {
+        is_usable(window, "send-now-0")
+    });
+    for (layout, size) in [("wide", (1200., 800.)), ("narrow", (390., 844.))] {
+        scale_window(&mut ui, 100, size);
+        shots(&mut ui, layout);
+    }
+    let line = ui.bounds_of("waits-for-0");
+    let button = ui.bounds_of("send-now-0");
+    assert!(button.size.height >= px(44.) && button.bottom() > line.bottom());
+    history::tap_at(
+        &mut ui,
+        gpui_kit::point(button.center().x, button.bottom() - px(1.)),
+    );
+    ui.wait_for_session("only the other tools remain", |session| {
+        matches!(&session.queue().messages[..], [message] if message.steer && !message.can_send_now)
+    });
+    ui.wait_until("the action gone", |window, _, _| {
+        !is_visible(window, "send-now-0")
+    });
+    ui.wait_for_label("waits-for-0", "Sends after this step");
+    assert_eq!(ui.bounds_of("waits-for-0").size.height, line.size.height);
+    assert_eq!(
+        ui.fake().steers("s1"),
+        [rho_ui_core::Prompt::from("Wait for the tests")]
+    );
+}
+
 /// Messages the turn has yet to read outlast the app too. A stop then gives
 /// them all back, over what was typed since, and holds the rest.
 #[test]

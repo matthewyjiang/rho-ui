@@ -2876,7 +2876,7 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if prompt.about().is_some() {
+        if prompt.about().is_some() || self.instant_chat() {
             self.send_prompt(Unsent::new(prompt, During::Steer, cx), window, cx);
         } else if self.in_channel()
             || self.link != Link::Following
@@ -4265,7 +4265,7 @@ impl SessionView {
     /// The messages that wait for a session that has no rows yet, under what
     /// stands in for them.
     fn render_unread_alone(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
-        let take_back = Self::take_back_handler(&cx.entity().downgrade());
+        let act = Self::waiting_handler(&cx.entity().downgrade());
         let tail = self.transcript.tail_items();
         v_flex()
             .size_full()
@@ -4282,10 +4282,9 @@ impl SessionView {
                     .overflow_y_scroll()
                     .px_4()
                     .pb_3()
-                    .children(tail.map(|item| {
-                        self.transcript
-                            .render_tail(item, &[], &take_back, window, cx)
-                    })),
+                    .children(
+                        tail.map(|item| self.transcript.render_tail(item, &[], &act, window, cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -4313,7 +4312,7 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
-        let take_back = Self::take_back_handler(view);
+        let act = Self::waiting_handler(view);
         let view = view.clone();
         move |ix, window, cx| match view.upgrade() {
             Some(view) => {
@@ -4322,7 +4321,7 @@ impl SessionView {
                     return this.transcript.render_tail(
                         ix,
                         this.loading.drawn(&this.session).unwrap_or_default(),
-                        &take_back,
+                        &act,
                         window,
                         cx,
                     );
@@ -4651,7 +4650,9 @@ impl SessionView {
                 mode
             };
         }
-        if self.turn_runs() && self.can_steer(&prompt) {
+        if self.instant_chat() {
+            ComposerMode::Send
+        } else if self.turn_runs() && self.can_steer(&prompt) {
             ComposerMode::During(During::Steer)
         } else {
             ComposerMode::During(During::Wait)

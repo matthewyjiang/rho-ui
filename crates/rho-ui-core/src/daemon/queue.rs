@@ -113,6 +113,19 @@ impl Daemon {
         Ok(prompt)
     }
 
+    /// Asks running shells to move to the background for an already staged message.
+    /// A shell that ended before the request arrived needs no further action.
+    ///
+    /// # Errors
+    /// Fails if the daemon refuses or the connection is gone.
+    pub async fn send_now(&self, id: &SessionId, turn: &TurnId) -> Result<(), DaemonError> {
+        let params = SessionQueueMessageParams::new(id.to_wire(), turn.to_wire());
+        self.client
+            .request::<methods::SessionQueueSendNow>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// Takes the message that waits as `turn` out of session `id`'s queue.
     ///
     /// # Errors

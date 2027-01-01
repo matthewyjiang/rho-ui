@@ -12,8 +12,8 @@ use rho_protocol::{
     QueueRemoval, QueueService, QueuedMessage, RpcError, SearchLocation, SessionCancelParams,
     SessionCancelResponse, SessionCapability, SessionEvent, SessionPromptAnswer,
     SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
-    SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse, SteerId,
-    TurnId,
+    SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse,
+    SessionQueueSendNowResponse, SteerId, TurnId,
 };
 
 use super::{
@@ -74,6 +74,7 @@ struct Waiting {
 #[derive(Debug, Default)]
 pub(super) struct FakeQueue {
     held: bool,
+    shell_running: bool,
     waiting: Vec<Waiting>,
     /// The turn of a message the person didn't write, and who did.
     from: Option<(TurnId, MessageOrigin)>,
@@ -105,6 +106,7 @@ impl FakeQueue {
             );
             message.about.clone_from(&waiting.about);
             if waiting.during == During::Steer {
+                message.can_send_now = self.shell_running;
                 message.steering()
             } else {
                 message
@@ -152,6 +154,17 @@ impl FakeQueue {
 }
 
 impl FakeDaemon {
+    /// A shell starts in a step with other tools, so handing it over does not finish the step.
+    ///
+    /// # Panics
+    /// If the session is missing.
+    pub fn start_shell(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a test session");
+        session.messages.shell_running = true;
+        session.publish_queue();
+    }
+
     /// Session `id`'s newest waiting message is from `origin`.
     ///
     /// # Panics
@@ -385,6 +398,19 @@ impl QueueService for Fake {
         })?;
         let content = messages.waiting[at].params.content.clone();
         Ok(SessionQueueReadResponse::new(content))
+    }
+
+    async fn send_now(
+        &self,
+        params: SessionQueueMessageParams,
+    ) -> Result<SessionQueueSendNowResponse, RpcError> {
+        let mut state = self.lock();
+        let session = state.session(&params.session)?;
+        let queue = &mut session.messages;
+        let requested = queue.at(&params.turn).is_some_and(|at| at < queue.steers())
+            && std::mem::take(&mut queue.shell_running);
+        session.publish_queue();
+        Ok(SessionQueueSendNowResponse::new(requested))
     }
 
     async fn remove(

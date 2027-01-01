@@ -12,7 +12,7 @@ use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use rho_ui_core::{During, Entry, Origin, Prompt, QueuedMessage, SteerId, TurnId, UserMessage};
 
 use super::{Link, Outgoing, SessionView, TICK};
-use crate::transcript::tail::{TakeBack, TakeBackHandler, Unread};
+use crate::transcript::tail::{TakeBack, Unread, WaitingAction, WaitingHandler};
 
 const AFTER_STEP: &str = "Sends after this step";
 const WHEN_DONE: &str = "Sends when done";
@@ -111,6 +111,13 @@ fn from(origin: &Origin) -> String {
     }
 }
 
+fn with_origin(message: &QueuedMessage, why: &str) -> String {
+    match &message.from {
+        Some(origin) => format!("{} · {why}", from(origin)),
+        None => why.to_owned(),
+    }
+}
+
 fn waits(prompt: &Prompt, why: impl Into<SharedString>) -> Unread {
     Unread {
         prompt: prompt.clone(),
@@ -118,6 +125,7 @@ fn waits(prompt: &Prompt, why: impl Into<SharedString>) -> Unread {
         why: why.into(),
         failed: false,
         take_backs: &[],
+        send_now: None,
     }
 }
 
@@ -468,6 +476,9 @@ impl SessionView {
         if let Some(held) = self.session.held() {
             waiting.push((waits(held, self.held_for()), Back::Held));
         }
+        let offer_now = self.daemon.info().supports_send_now()
+            && self.bot_session().is_none()
+            && self.link == Link::Following;
         let queue = self.session.queue();
         for (at, message) in queue.messages.iter().enumerate() {
             let Some(queued) = self.unread.queued.get(&message.turn) else {
@@ -483,11 +494,7 @@ impl SessionView {
                 None if message.steer => AFTER_STEP,
                 None => WHEN_DONE,
             };
-            let why = match &message.from {
-                Some(origin) => format!("{} · {why}", from(origin)),
-                None => why.to_owned(),
-            };
-            let mut unread = waits(&queued.prompt, why);
+            let mut unread = waits(&queued.prompt, with_origin(message, why));
             unread.attached = queued.attached;
             unread.failed = problem.is_some();
             let back = if !takes_back || message.delivered {
@@ -495,6 +502,7 @@ impl SessionView {
             } else if message.from.is_some() {
                 Back::Theirs(message.turn.clone())
             } else {
+                unread.send_now = (offer_now && message.can_send_now).then(|| message.turn.clone());
                 Back::Queued(message.turn.clone())
             };
             waiting.push((unread, back));
@@ -528,10 +536,13 @@ impl SessionView {
         }
     }
 
-    pub(super) fn take_back_handler(view: &WeakEntity<Self>) -> TakeBackHandler {
+    pub(super) fn waiting_handler(view: &WeakEntity<Self>) -> WaitingHandler {
         let view = view.clone();
-        Rc::new(move |at, how, window, cx| {
-            let _ = view.update(cx, |this, cx| this.take_back(at, how, window, cx));
+        Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |this, cx| match action {
+                WaitingAction::TakeBack(at, how) => this.take_back(at, how, window, cx),
+                WaitingAction::SendNow(turn) => this.send_now(turn, cx),
+            });
         })
     }
 

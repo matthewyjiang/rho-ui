@@ -12,7 +12,9 @@ Each channel has its own model, and so does your Rho chat. Set a channel's in **
 
 In your Rho chat, a 👍 on “Should I do that?” counts as a yes. If Rho asks for permission or for confirmation before posting to Discord, a reaction can’t answer that prompt.
 
-A reaction starts a turn just like a typed answer, even if the bot says nothing back. If the bot is already working, it reads the reaction at its next step. A different emoji replaces the first. Pick the same one again to take it back. Once the bot has read it, taking it back tells the bot you changed your mind but doesn’t undo any work.
+Like a message, a reaction starts a turn even if the bot stays silent. A busy bot reads either at its next step. Rho automatically moves eligible shell commands to the [background](./steering#send-now).
+
+Choose another emoji to replace your reaction or the same one to withdraw it. After the bot reads it, withdrawing it signals a change of mind but doesn’t undo work.
 
 When you reply, the bot gets the quoted text even if Rho has since summarized the conversation. You can quote your own messages too.
 
