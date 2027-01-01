@@ -1,6 +1,6 @@
 //! Bot message actions use the chat's connection, not the composer's draft.
 use super::{Link, SessionView};
-use crate::transcript::{ChatAction, Goal};
+use crate::transcript::{ChatAction, Feed, Goal};
 use gpui_kit::{Context, Window};
 use rho_ui_core::{
     chat::{Actions, Chat, Reaction},
@@ -55,7 +55,7 @@ impl SessionView {
                 };
                 self.reactions.pending.push(reaction);
                 self.error = None;
-                self.sync_marks(cx);
+                self.sync_marks(Feed::Live, cx);
                 self.send_reaction(window, cx);
             }
             ChatAction::Jump(_) => {}
@@ -63,14 +63,14 @@ impl SessionView {
         cx.notify();
     }
 
-    pub(super) fn sync_marks(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn sync_marks(&mut self, feed: Feed, cx: &mut Context<'_, Self>) {
         if self.bot_session().is_none() {
             return;
         }
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let pending = self.reactions.pending.iter().filter_map(Reaction::about);
         let marks = rho_ui_core::chat::Marks::new(entries, self.session.queue(), pending);
-        self.transcript.set_reactions(entries, marks, cx);
+        self.transcript.set_reactions(entries, marks, feed, cx);
     }
 
     pub(super) fn send_reaction(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

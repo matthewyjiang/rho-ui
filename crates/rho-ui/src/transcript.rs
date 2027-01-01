@@ -633,6 +633,7 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     pub(crate) reactions: rho_ui_core::chat::Marks,
+    reacting: HashMap<usize, chat::Badge>,
     reaction_images: crate::emoji::ReactionImages,
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
@@ -712,6 +713,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             reactions: rho_ui_core::chat::Marks::default(),
+            reacting: HashMap::new(),
             reaction_images: crate::emoji::ReactionImages::default(),
             chat: None,
             sending: HashMap::new(),
@@ -1129,7 +1131,7 @@ impl Transcript {
     /// `feed` says. A user message among them is one this client saw arrive
     /// only if the last call's came live too: the entries of the call that
     /// ends a replay, and of the first after a rebuild, are history.
-    pub(crate) fn sync(&mut self, entries: &[Entry], feed: Feed, cx: &mut App) {
+    pub(crate) fn sync(&mut self, entries: &[Entry], feed: Feed, cx: &mut App) -> Feed {
         let live = self.feed == Feed::Live && feed == Feed::Live;
         self.feed = feed;
         let synced = self.timeline.sync(entries);
@@ -1203,6 +1205,11 @@ impl Transcript {
         } else if synced.added > 0 {
             self.retell(first_new..rows, entries, cx);
         }
+        if live {
+            Feed::Live
+        } else {
+            Feed::Replay
+        }
     }
 
     /// Whether `row` keeps a gap below it: every row but a child's card above
@@ -1211,7 +1218,8 @@ impl Transcript {
         self.child_at(row, entries).is_none() || self.box_below(row, entries).is_none()
     }
 
-    pub(crate) fn stop_arrivals(&mut self) {
+    pub(crate) fn stop_arrivals(&mut self, cx: &mut App) {
+        self.finish_reactions(cx);
         self.arrivals.clear();
         self.entered.clear();
         self.tail.stop_arrivals();
@@ -1234,7 +1242,7 @@ impl Transcript {
         self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
-        self.stop_arrivals();
+        self.stop_arrivals(cx);
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
         self.details.truncate(from);
@@ -1516,9 +1524,9 @@ impl Transcript {
 
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
-    pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
+    pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant, cx: &mut App) {
         // Keep known previews until resume_posts reconciles the replayed turn.
-        self.stop_arrivals();
+        self.stop_arrivals(cx);
         match &mut self.followed_again {
             Some(attach) => *attach = (elapsed, now),
             None => self.clock.attached(elapsed, now),
@@ -2559,7 +2567,7 @@ fn render_message(
     entry: &Entry,
     ix: Ix,
     shown: &Shown<'_>,
-    mut reactions: Option<BubbleReactions>,
+    reaction: Option<chat::Reaction>,
     controls: Option<message_actions::Controls>,
     handlers: &Handlers,
     cx: &App,
@@ -2583,7 +2591,7 @@ fn render_message(
             // Above the text, the images in their own proportions on one
             // row, then the file chips on the next: one height to a row.
             // IDs number the attachments in the order they were sent.
-            let raised = reactions.is_some();
+            let (mut reactions, above) = chat::badge(reaction);
             let (images, files) = message_attachments(ix, attachments, &mut reactions);
             let quote = rho_ui_core::chat::quote(message.about())
                 .map(|a| message_actions::quote(ix, a, handlers, cx));
@@ -2634,7 +2642,7 @@ fn render_message(
                 .children(switcher);
             Message::new()
                 .id(key)
-                .when(raised, |row| row.mt(chat::ABOVE))
+                .mt(above)
                 .alignment(MessageAlignment::End)
                 .content(content)
                 .into_any_element()

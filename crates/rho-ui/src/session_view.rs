@@ -1259,7 +1259,7 @@ impl SessionView {
         }
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_chat(chat, entries, cx);
-        self.sync_marks(cx);
+        self.sync_marks(Feed::Replay, cx);
         self.sync_kind(window, cx);
         self.sync_settings(window, cx);
         self.sync_reach(window, cx);
@@ -2026,7 +2026,7 @@ impl SessionView {
         match result {
             Ok(attached) => {
                 self.transcript
-                    .attached(attached.turn_elapsed(), TurnInstant::now());
+                    .attached(attached.turn_elapsed(), TurnInstant::now(), cx);
                 if matches!(self.loading, Loading::Ready) {
                     self.transcript.flush(self.session.entries(), cx);
                 }
@@ -2510,8 +2510,8 @@ impl SessionView {
             let cut = self.session.cut_short().filter(|_| failed);
             self.transcript.set_boxed(cut);
             self.transcript.tells_ends = self.daemon.info().tells_past_ends();
-            self.transcript.sync(self.session.entries(), feed, cx);
-            self.sync_marks(cx);
+            let changes = self.transcript.sync(self.session.entries(), feed, cx);
+            self.sync_marks(changes, cx);
             if replaced {
                 self.close_story(window, cx);
             }
@@ -2740,7 +2740,7 @@ impl SessionView {
 
     pub(crate) fn stop_arrivals(&mut self, cx: &mut App) {
         self.composer.update(cx, |composer, _| composer.sent = None);
-        self.transcript.stop_arrivals();
+        self.transcript.stop_arrivals(cx);
         self.surfaces.stop_arrivals(cx);
     }
 
@@ -5400,6 +5400,7 @@ impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.sync_unread(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.advance_reactions(window, cx);
         self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
         self.settle_hooks_notice(Conversation::Stays, window, cx);

@@ -36,7 +36,7 @@ use super::{
     finished::Cut,
     message_style, message_text, more, reach_line, reason,
     scroll::Rows,
-    small_text, Action, CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
+    small_text, Action, CopyText, Feed, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
     REACH_LINE_IN_GAP,
 };
 use crate::{
@@ -66,9 +66,33 @@ const SHOWN: usize = 4;
 const REACTION: Rems = Rems(17. / 16.);
 const RADIUS: Rems = Rems(14. / 16.);
 /// Leave the previous row's controls clear of the top of the mark.
-pub(super) const ABOVE: Rems = Rems(11. / 16.);
+const ABOVE: Rems = Rems(11. / 16.);
 /// The mark reaches half its width past the bubble.
 const BESIDE: Rems = Rems(RADIUS.0 + space::PART.0);
+
+/// Only presence changes animate. The original emoji survives its removal.
+pub(super) struct Badge {
+    at: motion::Arrival,
+    from: f32,
+    emoji: String,
+}
+
+impl Badge {
+    fn size(&self, target: f32, cx: &App) -> f32 {
+        self.at
+            .sample(cx)
+            .map_or(target, |p| p.bubble_size(self.from, target))
+    }
+}
+
+pub(super) struct Reaction {
+    mark: BubbleReactions,
+    above: Rems,
+}
+
+pub(super) fn badge(reaction: Option<Reaction>) -> (Option<BubbleReactions>, Rems) {
+    reaction.map_or((None, rems(0.)), |r| (Some(r.mark), r.above))
+}
 
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -490,23 +514,68 @@ impl Transcript {
         &mut self,
         entries: &[Entry],
         marks: rho_ui_core::chat::Marks,
+        feed: Feed,
         cx: &mut App,
     ) {
+        if feed == Feed::Replay {
+            self.finish_reactions(cx);
+        }
         let previous = std::mem::replace(&mut self.reactions, marks);
         for ix in 0..entries.len() {
-            if previous.get(ix) != self.reactions.get(ix) {
-                self.reacted(ix, cx);
+            let old = previous.get(ix);
+            let new = self.reactions.get(ix);
+            if old.is_some() == new.is_some() {
+                continue;
+            }
+            let Some(item) = self.reaction_item(ix) else {
+                continue;
+            };
+            let last = self.reacting.remove(&ix);
+            if feed == Feed::Live && self.scroll.on_screen(item) {
+                if let Some(at) = motion::Arrival::now(cx) {
+                    let start = f32::from(old.is_some());
+                    let from = last.map_or(start, |b| b.size(start, cx));
+                    let emoji = old.or(new).expect("presence changed").emoji.clone();
+                    self.reacting.insert(ix, Badge { at, from, emoji });
+                    continue;
+                }
+            }
+            self.reacted(item, cx);
+        }
+    }
+
+    fn reaction_item(&self, ix: usize) -> Option<usize> {
+        let row = self.timeline.row_of(ix)?;
+        self.items.borrow().of(row..row + 1).next()
+    }
+
+    pub(super) fn finish_reactions(&mut self, cx: &mut App) {
+        for ix in std::mem::take(&mut self.reacting).into_keys() {
+            if let Some(item) = self.reaction_item(ix) {
+                self.reacted(item, cx);
             }
         }
     }
 
-    fn reacted(&self, ix: usize, cx: &mut App) {
-        let Some(row) = self.timeline.row_of(ix) else {
+    pub(crate) fn advance_reactions(&mut self, window: &Window, cx: &mut App) {
+        if self.reacting.is_empty() {
             return;
-        };
-        let Some(item) = self.items.borrow().of(row..row + 1).next() else {
-            return;
-        };
+        }
+        let mut moving = std::mem::take(&mut self.reacting);
+        moving.retain(|&ix, badge| {
+            let Some(item) = self.reaction_item(ix) else {
+                return false;
+            };
+            self.reacted(item, cx);
+            self.scroll.on_screen(item) && badge.at.sample(cx).is_some()
+        });
+        if !moving.is_empty() {
+            window.request_animation_frame();
+            self.reacting = moving;
+        }
+    }
+
+    fn reacted(&self, item: usize, cx: &mut App) {
         if self.scroll.on_screen(item) && !self.scroll.follows(cx) {
             let bottom = self.scroll.down(item + 1, cx);
             self.scroll.put(item + 1, bottom, cx);
@@ -521,55 +590,62 @@ impl Transcript {
         window: &Window,
         edge: MessageAlignment,
         cx: &App,
-    ) -> Option<BubbleReactions> {
-        let reaction = self.reactions.get(ix)?;
-        let emoji = &reaction.emoji;
+    ) -> Option<Reaction> {
+        let reaction = self.reactions.get(ix);
+        let moving = self.reacting.get(&ix);
+        let emoji = reaction
+            .map(|m| &m.emoji)
+            .or_else(|| moving.map(|b| &b.emoji))?;
+        let size = moving.map_or(1., |b| b.size(f32::from(reaction.is_some()), cx));
+        let radius = RADIUS * size;
+        let ink = REACTION * size;
         let side = REACTION.to_pixels(window.rem_size());
         let bitmap = emojis::get(emoji).and_then(|glyph| {
             self.reaction_images
                 .image(glyph, side, cx.theme().foreground, window, cx)
         });
         let mark = if let Some(image) = bitmap {
-            img(image).size(REACTION).into_any_element()
+            img(image).size(ink).into_any_element()
         } else {
             // A reaction can also be arbitrary text.
             let shown: String = emoji.chars().take(12).collect();
             div()
-                .text_size(rems(REACTION.0 / 1.25))
-                .line_height(REACTION)
-                .max_w(rems(1.5))
+                .text_size(rems(ink.0 / 1.25))
+                .line_height(ink)
+                .max_w(rems(1.5 * size))
                 .truncate()
                 .child(shown)
                 .into_any_element()
         };
-        Some(
-            BubbleReactions::new()
+        Some(Reaction {
+            above: ABOVE * size,
+            mark: BubbleReactions::new()
                 .side(BubbleReactionSide::Top)
-                .top(-RADIUS + rems(1. / 16.))
+                .top(-radius + rems(1. / 16.))
                 .map(|mark| {
                     if matches!(edge, MessageAlignment::Start) {
                         mark.alignment(MessageAlignment::Start)
-                            .left(-RADIUS)
+                            .left(-radius)
                             .bg(cx.theme().background)
                     } else {
                         mark.alignment(MessageAlignment::End)
-                            .right(-RADIUS)
+                            .right(-radius)
                             .bg(cx.theme().muted)
                     }
                 })
                 .p_0()
-                .size(RADIUS * 2.)
+                .size(radius * 2.)
+                .opacity(size)
                 .border_1()
                 .border_color(cx.theme().border)
                 .child(
                     div()
                         .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
                         .test_support()
-                        .when(!reaction.taken, |mark| mark.opacity(0.5))
                         .aria_label(format!("Reacted with {emoji}"))
                         .child(mark),
                 ),
-        )
+        })
     }
 
     /// What was said beyond this session at `place`, if it is that: messages
@@ -722,7 +798,7 @@ impl Transcript {
                         part(CardPart::Text, &said.text).into_any_element()
                     });
                 // The last is the one that @ed the bot.
-                let reactions = reactions.take_if(|_| n + 1 == messages.len());
+                let (reactions, above) = badge(reactions.take_if(|_| n + 1 == messages.len()));
                 let (message, variant) = if said.owner {
                     // The side and the picture say whose it is.
                     let message = Message::new().alignment(MessageAlignment::End);
@@ -730,13 +806,13 @@ impl Transcript {
                 } else {
                     let name = div().min_w_0().truncate();
                     let header = MessageHeader::new()
-                        .when(reactions.is_some(), |header| header.pb(ABOVE))
+                        .pb(above)
                         .child(name.child(part(CardPart::Chip, &said.name)))
                         // A webhook takes any name, the person's too.
                         .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
                     (Message::new().header(header), BubbleVariant::Outline)
                 };
-                let message = message.when(said.owner && reactions.is_some(), |row| row.mt(ABOVE));
+                let message = message.when(said.owner, |row| row.mt(above));
                 let bubble = Bubble::new()
                     .with_variant(variant)
                     .child(text)
@@ -926,10 +1002,7 @@ impl Transcript {
         (body, dots): (impl IntoElement, Option<Dots>),
         (arrived, delivery): (Option<DateTime<Utc>>, Option<Delivery>),
         copy_text: &CopyText,
-        (controls, mark): (
-            Option<super::message_actions::Controls>,
-            Option<BubbleReactions>,
-        ),
+        (controls, mark): (Option<super::message_actions::Controls>, Option<Reaction>),
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -941,8 +1014,9 @@ impl Transcript {
             .child(body);
         let more = more(("post", controls), ix, &reach, copy_text, None, arrived, cx)
             .when_some(delivery, |more, post| more.after(post.at));
+        let (mark, above) = badge(mark);
         let row = v_flex()
-            .when(mark.is_some(), |row| row.mt(ABOVE))
+            .mt(above)
             .id(id.clone())
             .test_support()
             .w_full()
