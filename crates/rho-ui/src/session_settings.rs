@@ -2447,7 +2447,8 @@ fn set_catalog(
     let delegate = list.read(cx).delegate();
     if let Some(row) = model.as_ref().and_then(|pick| delegate.row_for(pick)) {
         list.update(cx, |list, cx| {
-            list.set_selected_index(Some(row), window, cx)
+            list.set_selected_index(Some(row), window, cx);
+            cx.notify();
         });
     } else if delegate.query.is_empty() || delegate.checked_row().is_some() {
         select_checked(list, window, cx);
