@@ -141,12 +141,12 @@ impl Room {
     ) -> Self {
         let driving = driver == Some(BrowserDriver::User);
         let each = pointing.side() + pointing.gap();
-        // The padding, the address with its wider gaps, and the menu.
-        let least = space::SIBLING * 2. + ADDRESS_MIN + space::SIBLING + each;
+        // The padding, the address, its gap to the switch, and the menu.
+        let least = space::SIBLING * 2. + ADDRESS_MIN + pointing.gap() + each;
         let always = match pointing {
             _ if !driving => Rems::ZERO,
-            // The address is set off from what is before it.
-            Pointing::Mouse => space::PART,
+            // Only the editable field gets wider gaps on both sides.
+            Pointing::Mouse => space::PART * 2.,
             // The keyboard's button.
             Pointing::Finger => each,
         };
@@ -376,10 +376,8 @@ impl BrowserSurface {
         div()
             .flex_1()
             .min_w_0()
-            .when(Pointing::of(cx) == Pointing::Mouse, |address| {
-                address
-                    .when(driving, |address| address.ml(space::PART))
-                    .when(driver.is_some(), |address| address.mr(space::PART))
+            .when(driving && Pointing::of(cx) == Pointing::Mouse, |address| {
+                address.mx(space::PART)
             })
             .child(address)
             .into_any_element()
