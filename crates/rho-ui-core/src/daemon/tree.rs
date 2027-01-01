@@ -116,15 +116,17 @@ impl Daemon {
     /// As [`Self::session_tree`], or [`TreeError::Moved`] if the conversation
     /// changed between pages.
     pub async fn history_tree(&self, session: &SessionId) -> Result<SessionTree, TreeError> {
-        use rho_protocol::TreeRowContent;
+        use rho_protocol::{TreeRowContent, TreeTextPage};
         let params = SessionTreeParams::new(session.to_wire());
         let mut tree = self
             .client
-            .request::<methods::SessionTree>(&params.clone().with_full_text(None))
+            .request::<methods::SessionTree>(&params.clone().with_full_text(TreeTextPage::first()))
             .await
             .map_err(refusal)?;
         while let Some(cursor) = tree.next.take() {
-            let query = params.clone().with_full_text(Some(cursor.clone()));
+            let query = params
+                .clone()
+                .with_full_text(TreeTextPage::from_cursor(cursor.clone()));
             let page = self
                 .client
                 .request::<methods::SessionTree>(&query)

@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 
 use super::{message, message_with_action};
-use crate::design::{space, TOOL};
+use crate::design::space;
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::sidebar::SidebarView;
@@ -651,12 +651,13 @@ impl HistorySurface {
                 .w_full()
                 .min_w_0()
                 .flex_wrap()
-                .gap(space::PART)
+                .gap(space::SIBLING)
                 .children(buttons.into_iter().map(|button| {
                     button
                         .secondary()
-                        .with_size(TOOL)
-                        .px_1()
+                        .xsmall()
+                        .h_6()
+                        .px_2()
                         .disabled(shown.moves == Moves::Wait)
                 }))
                 .into_any_element()
