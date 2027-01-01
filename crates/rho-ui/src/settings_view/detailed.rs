@@ -163,7 +163,6 @@ impl DetailedRow {
             .min_w_0()
             .truncate()
             .text_sm()
-            .text_color(cx.theme().foreground)
             .font_weight(gpui_kit::FontWeight::MEDIUM)
             .child(self.title.clone());
         // The name opens the full record: an icon beside each would repeat
@@ -181,7 +180,7 @@ impl DetailedRow {
                 .on_click(move |_, window, cx| row.open(window, cx));
             h_flex().w_full().child(more)
         } else {
-            name
+            name.text_color(cx.theme().foreground)
         };
         let text = v_flex().flex_1().min_w_0().child(heading).child(lines);
         let row = if options.layout().is_vertical() {
