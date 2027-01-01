@@ -36,9 +36,9 @@ Until Rho has a model, Rho UI sets it up, installing Rho if it isn't there. A re
 
 ## Your first session
 
-Choose **Session** on the empty page or under **New** (+). <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) starts a session directly.
+With no projects yet, **New → Session** starts in [No project](./no-project). You can add a folder before sending your first message. If you already have projects, pick one or choose **No project** for work that belongs to none.
 
-Choose **New → Project** to clone a repository or open a folder. You can also start in [No project](./no-project) and add a folder above the prompt. Type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
+<kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) skips the **New** menu. Type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
 
 To work on another machine, add it in **Settings → Machines**: see [Remote machines](./machines). <!-- The id below is an old section anchor of this page: keep it. -->
 Rho UI's own files are listed in <a id="where-rho-ui-keeps-things" href="./files">Where things are kept</a>.
