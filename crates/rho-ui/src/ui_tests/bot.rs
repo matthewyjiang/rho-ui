@@ -1627,25 +1627,7 @@ fn bot_activity() {
     );
     ui.wait_until("delivery", |w, _, _| is_visible(w, "post-3"));
     assert_eq!(ui.label("live-line").as_deref(), Some("Working"));
-    ui.shot("arrival");
-    let row = ui.bounds_of("post-3");
-    let start = ui.bounds_of("post-3-text");
-    ui.cx.advance_clock(Duration::from_millis(50));
-    ui.shot("middle");
-    let middle = ui.bounds_of("post-3-text");
-    ui.settle();
-    ui.shot("landed");
-    let end = ui.bounds_of("post-3-text");
-    assert_eq!(
-        ui.bounds_of("post-3"),
-        row,
-        "the row has its final place throughout"
-    );
-    assert!(
-        start.top() > middle.top() && middle.top() >= end.top(),
-        "{start:?}, {middle:?}, {end:?}"
-    );
-    assert_eq!(start.size, end.size);
+    let end = landing(&mut ui);
     ui.fake().stream(&id, StreamPart::Post(Status::Done, None));
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
@@ -1703,6 +1685,29 @@ fn bot_activity() {
         ui.wait_for_label("live-line", "Working");
         ui.fake().stream(&id, StreamPart::Done(""));
     }
+}
+
+fn landing(ui: &mut Harness) -> Bounds<Pixels> {
+    ui.shot("arrival");
+    let row = ui.bounds_of("post-3");
+    let start = ui.bounds_of("post-3-text");
+    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.shot("middle");
+    let middle = ui.bounds_of("post-3-text");
+    ui.settle();
+    ui.shot("landed");
+    let end = ui.bounds_of("post-3-text");
+    assert_eq!(
+        ui.bounds_of("post-3"),
+        row,
+        "the row has its final place throughout"
+    );
+    assert!(
+        start.top() > middle.top() && middle.top() >= end.top(),
+        "{start:?}, {middle:?}, {end:?}"
+    );
+    assert_eq!(start.size, end.size);
+    end
 }
 
 /// The end of a turn in its private chat is told while the person is away,
