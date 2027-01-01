@@ -172,6 +172,40 @@ fn apply(pair: Signal<Choice>, mut choice: Choice) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ThemePage() -> impl IntoElement {
+        let pair = signal(Choice::default());
+        provide_context(pair);
+        crate::app_window().id("main").content(move || {
+            view()
+                .flex_1()
+                .child(text(move || format!("{:?}", pair.get().mode)).test_id("mode"))
+                .child(page())
+        })
+    }
+
+    /// On a phone with a keyboard, the arrow that scrolls the page must not
+    /// change the appearance of the whole app.
+    #[test]
+    fn only_arrows_along_the_words_change_the_appearance() -> Result<(), String> {
+        for (scale, across, along) in [(1., "down", "right"), (3., "right", "down")] {
+            let mut config = EngineConfig::new(Root::of::<ThemePage>());
+            // Where the driver's Tab stops at views, not only at fields.
+            config.environment.os = Os::Linux;
+            let mut app = Headless::start(config).unwrap();
+            app.set_environment("text size", |e| e.font_scale = scale)?;
+            app.press_key("tab")?;
+            app.press_key(across)?;
+            assert_eq!(app.screen().match_texts("id:mode")?, ["System"], "{across}");
+            app.press_key(along)?;
+            assert_eq!(app.screen().match_texts("id:mode")?, ["Light"], "{along}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn system_keeps_both_themes_across_restarts_and_recovers_each_separately() {

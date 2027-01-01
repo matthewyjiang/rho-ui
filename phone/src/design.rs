@@ -80,6 +80,11 @@ pub(crate) fn bot_fill() -> AdaptiveColor {
     token("bot-fill")
 }
 
+/// Whether a block in `fill` can be told from the `page`.
+pub(crate) fn shows_on(page: nsh_core::Hsla, fill: nsh_core::Hsla) -> bool {
+    page.contrast_ratio(page.blend(fill)) >= 1.08
+}
+
 pub(crate) fn link_on(fill: AdaptiveColor) -> AdaptiveColor {
     let ground = color(nsh_base::theme().background).blend(color(fill));
     if ground.contrast_ratio(ground.blend(color(link()))) < 4.5 {
@@ -108,6 +113,16 @@ pub(crate) fn main_button(
     label: String,
     glyph: Option<nsh_core::element::ImageSrc>,
 ) -> nsh_base::ButtonElement {
+    wide_button(label, glyph, || nsh_base::theme().primary, on_primary)
+}
+
+/// The shape of [`main_button`], in other colors.
+pub(crate) fn wide_button(
+    label: String,
+    glyph: Option<nsh_core::element::ImageSrc>,
+    fill: fn() -> AdaptiveColor,
+    words: fn() -> AdaptiveColor,
+) -> nsh_base::ButtonElement {
     let mut action = nsh_base::button()
         .accessibility_label(label.clone())
         .min_h(px(48.))
@@ -116,19 +131,19 @@ pub(crate) fn main_button(
         .items_center()
         .rounded(px(14.))
         .active(|s| s.opacity(0.65))
-        .bg(|| nsh_base::theme().primary);
+        .bg(fill);
     let mut title = text(label)
         .text_size(BODY)
         .line_height(px(22.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(on_primary);
+        .text_color(words);
     if let Some(src) = glyph {
         title = title.flex_shrink_1().text_center();
         action = action
             .px(px(16.))
             .flex_row()
             .gap(SIBLING)
-            .child(image(src).size(px(20.)).tint_color(on_primary));
+            .child(image(src).size(px(20.)).tint_color(words));
     }
     action.child(title)
 }
