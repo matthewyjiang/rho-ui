@@ -28,6 +28,7 @@ struct Picker {
     bar_focus: FocusHandle,
     cursor: Option<usize>,
     search: Option<Search>,
+    images: emoji::ReactionImages,
 }
 
 struct Search {
@@ -90,6 +91,7 @@ pub(super) fn picker(
         bar_focus: cx.focus_handle(),
         cursor: None,
         search: None,
+        images: emoji::ReactionImages::default(),
     });
     let current = current.map(SharedString::from);
     let pick: Rc<Pick> = Rc::new(pick);
@@ -102,8 +104,10 @@ pub(super) fn picker(
     let padding = window.rem_size() * 0.5;
     let gap = window.rem_size() * 0.25;
     let width = room.width - padding;
-    let extra = current.as_deref().is_some_and(|s| !QUICK.contains(&s));
-    let count = QUICK.len() + 1 + usize::from(extra && picker.search.is_none());
+    let extra = current
+        .as_deref()
+        .filter(|s| picker.search.is_none() && !QUICK.contains(s));
+    let count = QUICK.len() + 1 + extra.map_or(0, |s| 1 + usize::from(emojis::get(s).is_none()));
     let columns = (1..=count).rev().find(|&n| side * n <= width).unwrap_or(1);
     // Four rows under Kit's small input (h_6) and gap_2, as in the design.
     let header = window.rem_size() * 2.;
@@ -129,6 +133,7 @@ pub(super) fn picker(
             if !open {
                 reset.update(cx, |picker, cx| {
                     picker.search = None;
+                    picker.images = emoji::ReactionImages::default();
                     picker.cursor = None;
                     cx.notify();
                 });
@@ -216,9 +221,11 @@ impl Panel {
         cx: &App,
     ) -> Button {
         let panel = Rc::clone(self);
-        let label = emoji.as_deref().map_or("More emoji", |s| {
-            emojis::get(s).map_or(s, emojis::Emoji::name)
-        });
+        let glyph = emoji.as_deref().and_then(emojis::get);
+        let label = glyph
+            .map(emojis::Emoji::name)
+            .or(emoji.as_deref())
+            .unwrap_or("More emoji");
         let selected = emoji.is_some() && emoji == self.current;
         let button = Button::new(emoji.clone().unwrap_or_else(|| "more-emoji".into()))
             .ghost()
@@ -231,9 +238,19 @@ impl Panel {
             .when(self.state.read(cx).cursor == Some(ix), |b| {
                 b.border_1().border_color(cx.theme().ring)
             });
-        match &emoji {
-            Some(s) => button.toggled(selected).child(glyph(s.clone(), window, cx)),
-            None => button.icon(
+        match (glyph, &emoji) {
+            (Some(glyph), _) => button
+                .toggled(selected)
+                .child(self.glyph(glyph, window, cx)),
+            (None, Some(s)) => {
+                // A word like “thanks” needs more room than one emoji.
+                let width = self.side * self.columns.min(2);
+                button
+                    .toggled(selected)
+                    .w(width)
+                    .child(div().max_w(width).truncate().text_xs().child(s.clone()))
+            }
+            (None, None) => button.icon(
                 Icon::new(Lucide::FaceSlightlySmilingPlus).text_color(cx.theme().muted_foreground),
             ),
         }
@@ -339,16 +356,21 @@ impl Panel {
                 |grid| grid.child(list),
             )
     }
-}
 
-fn glyph(s: SharedString, window: &Window, cx: &App) -> AnyElement {
-    let side = window.rem_size() * 1.25;
-    match emoji::image(&s, side, cx.theme().foreground, window, cx) {
-        Some(bitmap) => img(bitmap).size(side).into_any_element(),
-        None => div()
-            .text_size(side)
-            .line_height(side)
-            .child(s)
-            .into_any_element(),
+    fn glyph(&self, glyph: &'static emojis::Emoji, window: &Window, cx: &App) -> AnyElement {
+        let side = window.rem_size() * 1.25;
+        match self
+            .state
+            .read(cx)
+            .images
+            .image(glyph, side, cx.theme().foreground, window, cx)
+        {
+            Some(bitmap) => img(bitmap).size(side).into_any_element(),
+            None => div()
+                .text_size(side)
+                .line_height(side)
+                .child(glyph.as_str())
+                .into_any_element(),
+        }
     }
 }

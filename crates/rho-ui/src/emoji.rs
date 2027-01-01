@@ -106,41 +106,57 @@ impl EmojiImages {
     }
 }
 
-/// An emoji's image and what it was drawn for: the emoji, its side and scale
-/// factor as bits, and its color.
-type Kept = HashMap<(String, u32, u32, u32), Option<Arc<RenderImage>>>;
+/// One transcript's badges or one open picker's buttons. On a change of
+/// scale, size or theme, the previous images leave GPUI's atlas when their
+/// last reference goes away.
+#[derive(Default)]
+pub(crate) struct ReactionImages(RefCell<Rendered>);
 
-thread_local! {
-    /// The images [`image`] drew. They stay, as those of the few emoji that
-    /// are reacted with, at 1 rem and twice the scale, are 4 KiB each.
-    static KEPT: RefCell<Kept> = RefCell::default();
+#[derive(Default)]
+struct Rendered {
+    style: Option<(Pixels, f32, Hsla)>,
+    images: HashMap<&'static str, Option<Arc<RenderImage>>>,
 }
 
-/// The image of `emoji`, `side` wide and high: `None` when no font has it.
-pub(crate) fn image(
-    emoji: &str,
-    side: Pixels,
-    color: Hsla,
-    window: &Window,
-    cx: &App,
-) -> Option<Arc<RenderImage>> {
-    // In a browser only the text system has the device's fonts.
-    if cfg!(target_family = "wasm") {
-        return None;
+impl ReactionImages {
+    /// An emoji the renderer cannot draw stays text.
+    pub(crate) fn image(
+        &self,
+        glyph: &'static emojis::Emoji,
+        side: Pixels,
+        color: Hsla,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Arc<RenderImage>> {
+        // In a browser only the text system has the device's fonts.
+        if cfg!(target_family = "wasm") {
+            return None;
+        }
+        let emoji = glyph.as_str();
+        let mut kept = self.0.borrow_mut();
+        let style = (side, window.scale_factor(), color);
+        if kept.style.replace(style) != Some(style) {
+            kept.images.clear();
+        }
+        kept.images
+            .entry(emoji)
+            .or_insert_with(|| {
+                // Leave room around the glyph for the font's bearings, then
+                // take a square centered on the nontransparent pixels.
+                let side = f32::from(side);
+                let image = rasterize(
+                    emoji,
+                    color.to_rgb().into(),
+                    side * 2.,
+                    side * 2.,
+                    side / 1.25,
+                    window,
+                    cx,
+                )?;
+                centered(&image)
+            })
+            .clone()
     }
-    let color = u32::from(color.to_rgb());
-    let (side_bits, scale) = (f32::from(side).to_bits(), window.scale_factor().to_bits());
-    KEPT.with_borrow_mut(|kept| {
-        let drawn = kept.entry((emoji.to_owned(), side_bits, scale, color));
-        let image = drawn.or_insert_with(|| {
-            // Leave room around the glyph for the font's bearings, then
-            // take a square centered on the nontransparent pixels.
-            let side = f32::from(side);
-            let image = rasterize(emoji, color, side * 2., side * 2., side / 1.25, window, cx)?;
-            centered(&image)
-        });
-        image.clone()
-    })
 }
 
 /// Draws an emoji in the middle of its cells, as big as fits, a black and

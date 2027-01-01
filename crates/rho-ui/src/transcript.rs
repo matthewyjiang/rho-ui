@@ -630,6 +630,7 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     pub(crate) reactions: rho_ui_core::chat::Marks,
+    reaction_images: crate::emoji::ReactionImages,
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
     sending: HashMap<String, bool>,
@@ -708,6 +709,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             reactions: rho_ui_core::chat::Marks::default(),
+            reaction_images: crate::emoji::ReactionImages::default(),
             chat: None,
             sending: HashMap::new(),
             arrivals: Vec::new(),

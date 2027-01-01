@@ -41,7 +41,6 @@ use crate::{
     bot::Details,
     bot_face::{self, face},
     design::space,
-    emoji,
     link::{Link, OpenHandler},
     on_reach::{OnReach, Reach},
     wide_tables,
@@ -504,7 +503,8 @@ impl Transcript {
         let emoji = &reaction.emoji;
         let side = REACTION.to_pixels(window.rem_size());
         let bitmap = emojis::get(emoji).and_then(|glyph| {
-            emoji::image(glyph.as_str(), side, cx.theme().foreground, window, cx)
+            self.reaction_images
+                .image(glyph, side, cx.theme().foreground, window, cx)
         });
         let mark = if let Some(image) = bitmap {
             img(image).size(REACTION).into_any_element()
