@@ -133,6 +133,7 @@ impl SessionView {
             _ if covered || entries.is_empty() || !self.follows_turn() => None,
             Activity::Working(_) | Activity::Queued(_) => Some(match self.bot_session() {
                 Some(bot) => Now::Bot(BotActivity {
+                    sent: self.composer.read(cx).sent,
                     face: bot.face,
                     typing: self.is_typing(),
                 }),

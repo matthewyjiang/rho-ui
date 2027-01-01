@@ -89,9 +89,15 @@ pub(crate) struct OnReach {
     tapped: Rc<Cell<bool>>,
     buttons: AnyElement,
     newest: bool,
+    arrival: Option<crate::motion::Arrival>,
 }
 
 impl OnReach {
+    pub(crate) fn after(mut self, arrival: crate::motion::Arrival) -> Self {
+        self.arrival = Some(arrival);
+        self
+    }
+
     pub(crate) fn newest(mut self) -> Self {
         self.newest = true;
         self
@@ -108,6 +114,7 @@ impl OnReach {
             tapped: Rc::clone(&reach.tapped),
             buttons: buttons.into_any_element(),
             newest: false,
+            arrival: None,
         }
     }
 }
@@ -121,6 +128,13 @@ impl RenderOnce for OnReach {
             .clone();
         let focused = focus.contains_focused(window, cx);
         let shown = self.newest || focused || self.tapped.get();
+        let opacity = self
+            .arrival
+            .filter(|_| self.newest && !focused && !self.tapped.get())
+            .map_or(1., |at| {
+                use gpui_kit::component::ActiveTheme as _;
+                at.reveal_after(cx.theme().motion_tokens().duration_normal * 2, window, cx)
+            });
         div()
             .id(self.id)
             .test_support()
@@ -128,7 +142,7 @@ impl RenderOnce for OnReach {
             .flex_none()
             .track_focus(&focus)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .opacity(if shown { 1. } else { 0. })
+            .opacity(if shown { opacity } else { 0. })
             .group_hover(self.group, |style| style.opacity(1.))
             .child(self.buttons)
             // Over the hidden buttons, so it has a finger's tap before them.

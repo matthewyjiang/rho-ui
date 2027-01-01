@@ -5285,6 +5285,8 @@ fn a_long_reply_streams_in_as_parts() {
     assert_eq!(items(&mut ui), 1 + parts + 2, "a prompt and a short reply");
     let prompt = SharedString::from(format!("user-{entries}"));
     let reply = SharedString::from(format!("reply-{}", entries + 1));
+    // The fake can finish the whole reply while the prompt is still at the composer.
+    ui.settle();
     ui.wait_until("the next turn under the report", |window, _, _| {
         let top = |id: &SharedString| {
             window

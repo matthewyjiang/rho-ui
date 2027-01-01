@@ -95,10 +95,22 @@ fn a_message_joins_the_conversation_where_it_showed() {
         ui.settle();
         ui.fake().hold(Answers::Prompts);
         ui.send("stream");
-        let place = places(&mut ui, "stream");
-        assert_eq!(place.len(), 1, "it shows at once");
+        let start = places(&mut ui, "stream");
+        assert_eq!(start.len(), 1, "it shows at once");
+        ui.halfway();
+        let moving = places(&mut ui, "stream")[0];
+        assert!(moving.left() > start[0].left() && moving.top() < start[0].top());
         ui.fake().release(Answers::Prompts);
-        joins(&mut ui, "stream", Some(place[0]));
+        ui.wait_for_session("the echo", |s| {
+            user_texts(s).iter().any(|said| said == "stream")
+        });
+        assert_eq!(
+            places(&mut ui, "stream"),
+            [moving],
+            "the echo must not restart the flight"
+        );
+        ui.settle();
+        assert!(places(&mut ui, "stream")[0].top() < moving.top());
 
         let id = SessionId::from("s1");
         ui.fake()
@@ -131,8 +143,17 @@ fn a_message_joins_the_conversation_where_it_showed() {
 fn a_steer_read_under_a_conversation_moves_nothing() {
     let mut ui = Harness::start("unread-covered", Script::default());
     open_session(&mut ui);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
     ui.send("stream");
+    let at_send = places(&mut ui, "stream");
     ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.settle();
+    assert_eq!(
+        places(&mut ui, "stream"),
+        at_send,
+        "reduced motion lands at once"
+    );
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
     let id = SessionId::from("s1");
     for part in [
         StreamPart::Reply("I'll ask about the parser."),
@@ -255,4 +276,44 @@ fn a_removed_steer_is_gone() {
     ui.wait_for_session("it gone", |session| session.queue().messages.is_empty());
     assert_eq!(ui.composer_text(), "");
     assert!(ui.label("unread-0").is_none());
+}
+
+/// A tall prompt sent from another client must enter below the previous
+/// message, not through it, even when it pushes the transcript up.
+#[test]
+fn a_remote_prompt_clears_the_message_above() {
+    use rho_ui_core::fake_daemon::Delivered;
+    let (mut ui, id) = super::bot::open_chat("incoming-prompt");
+    let earlier: Vec<_> = (0..12).map(|_| Delivered::Prompt("Any news?")).collect();
+    ui.fake().deliver_messages(&id, &earlier, "");
+    ui.wait_for_session("previous messages", |s| {
+        s.entries().len() >= earlier.len() && !s.state().is_busy()
+    });
+    ui.settle();
+    let next = ui.session().entries().len();
+    ui.fake().start_messages(
+        &id,
+        &[
+            Delivered::Prompt(&LONG.repeat(2)),
+            Delivered::Prompt("And then?"),
+        ],
+    );
+    ui.wait_for_session("incoming messages", |s| s.entries().len() > next + 1);
+    let message = ui.entry_id("user", next);
+    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.shot("entering");
+    let above = ui.bounds_of("user-11");
+    let last = ui.entry_id("user", next + 1);
+    let below = ui.bounds_of(last);
+    let entering = ui.bounds_of(message.clone());
+    assert!(
+        above.bottom() <= entering.top(),
+        "{above:?} and {entering:?} overlap"
+    );
+    assert!(
+        entering.bottom() <= below.top(),
+        "{entering:?} and {below:?} overlap"
+    );
+    ui.settle();
+    assert!(ui.bounds_of(message).top() < entering.top());
 }

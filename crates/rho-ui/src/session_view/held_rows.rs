@@ -712,12 +712,15 @@ impl Holding {
         };
         let (items, has_more) = {
             let view = view.read(cx);
-            let Some(ends) = view.held_items() else {
+            let mut items = view.transcript.leaving_above(first);
+            if let Some(ends) = view.held_items() {
+                items.extend(self.past_edges(view, &ends, first..=last));
+            } else if items.is_empty() {
                 return held;
-            };
+            }
             let count = view.transcript.scroller().read(cx).item_count();
             (
-                self.past_edges(view, &ends, first..=last),
+                items,
                 last + 1 < count || last_bounds.bottom() > area.bottom(),
             )
         };
