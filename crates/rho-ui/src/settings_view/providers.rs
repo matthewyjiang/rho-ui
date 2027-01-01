@@ -279,17 +279,6 @@ impl SettingsView {
             }
         };
 
-        if let Some(load) = &self.providers.load {
-            if let Some(problem) = load.problem {
-                let text = format!("CLIProxyAPI: {}", problem.words());
-                page = page.group(match problem {
-                    wizard::Problem::OlderRho => {
-                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
-                    }
-                    wizard::Problem::Said(_) => status(text),
-                });
-            }
-        }
         let wizard = self.providers.wizard.as_ref();
 
         let loading = self
@@ -335,20 +324,33 @@ impl SettingsView {
         if setup.is_empty() && connected.is_empty() && editor.is_none() {
             page = page.group(status(format!("Rho on {label} has no providers.")));
         }
+        if !connected.is_empty() {
+            page = page.group(Section::named("Connected").items(connected));
+        }
         if !setup.is_empty() {
             page = page.group(Section::new().items(setup));
         }
 
         page = page.groups(editor);
-        if !connected.is_empty() {
-            page = page.group(Section::named("Connected").items(connected));
-        }
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
         let store = Section::new().items(store);
-        page.groups(quota)
-            .group(store.when(self.is_reading_proxy(), Section::reading))
+        page = page
+            .groups(quota)
+            .group(store.when(self.is_reading_proxy(), Section::reading));
+        if let Some(load) = &self.providers.load {
+            if let Some(problem) = load.problem {
+                let text = format!("CLIProxyAPI: {}", problem.words());
+                page = page.group(match problem {
+                    wizard::Problem::OlderRho => {
+                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
+                    }
+                    wizard::Problem::Said(_) => status(text),
+                });
+            }
+        }
+        page
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other

@@ -22,8 +22,6 @@ use crate::window_fit::Room;
 const BACK_ROOM_REMS: f32 = 3.;
 /// A page's padding at each side, Kit's.
 const PAGE_REMS: f32 = 1.;
-/// A group's padding at each side, Kit's.
-const GROUP_REMS: f32 = 1.;
 
 /// What the dialog shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,8 +160,12 @@ impl SettingsView {
 }
 
 /// A page's header with room under the title for [`under_title`].
-pub(super) fn header_over_tools() -> StyleRefinement {
-    page_header().pl(rems(BACK_ROOM_REMS)).pb(rems(2.5))
+pub(super) fn header_over_tools(front: Front, second_line: bool) -> StyleRefinement {
+    let mut header = page_header().pb(rems(if second_line { 5. } else { 2.5 }));
+    if front == Front::Page {
+        header = header.pl(rems(BACK_ROOM_REMS));
+    }
+    header
 }
 
 /// The line of a page's title, `name`, with `beside` right after it and
@@ -194,20 +196,26 @@ pub(super) fn title_line(
 
 /// `tools`, a page's machine, project and the like, in a row of their own
 /// under its title, which has no room beside it for them.
-pub(super) fn under_title(tools: Div, window: &Window, cx: &App) -> Div {
-    let across = dialog_size(window, cx).width / window.rem_size() - 2. * PAGE_REMS;
+pub(super) fn under_title(tools: Div, front: Front, window: &Window, cx: &App) -> Div {
+    let (sidebar, left) = if front == Front::Both {
+        (PAGES_REMS, 0.)
+    } else {
+        (0., PAGE_REMS - BACK_ROOM_REMS)
+    };
+    let across = dialog_size(window, cx).width / window.rem_size() - 2. * PAGE_REMS - sidebar;
     tools
         .absolute()
         .top(rems(2.25))
-        .left(rems(PAGE_REMS - BACK_ROOM_REMS))
+        .left(rems(left))
         .w(rems(across))
+        .text_sm()
         .font_weight(FontWeight::NORMAL)
 }
 
 /// How wide a page's row is in a narrow window, where a control may not fit;
 /// `None` in a wide one, whose rows hold every control.
 pub(super) fn row_width(window: &Window, cx: &App) -> Option<Pixels> {
-    let padding = window.rem_size() * 2. * (PAGE_REMS + GROUP_REMS);
+    let padding = window.rem_size() * 2. * PAGE_REMS;
     (Room::of(window) == Room::Page).then(|| dialog_size(window, cx).width - padding)
 }
 

@@ -38,7 +38,7 @@ pub(super) enum Tab {
 pub(super) struct Page {
     pub(super) title: &'static str,
     icon: Lucide,
-    tabs: &'static [(Tab, &'static str)],
+    pub(super) tabs: &'static [(Tab, &'static str)],
 }
 
 const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static str)]) -> Page {
@@ -57,7 +57,7 @@ const APP: &[Page] = &[
 const MACHINE: &[Page] = &[
     page(
         "Models",
-        Lucide::Sparkles,
+        Lucide::Brain,
         &[
             (Providers, "Providers"),
             (Defaults, "Defaults"),
@@ -91,11 +91,7 @@ const MACHINE: &[Page] = &[
         &[(SourceControl, "Source control"), (Worktrees, "Worktrees")],
     ),
     page("Bots", Lucide::MessageSquare, &[(Bots, "Bots")]),
-    page(
-        "Advanced",
-        Lucide::SlidersHorizontal,
-        &[(Advanced, "Advanced")],
-    ),
+    page("Advanced", Lucide::Settings2, &[(Advanced, "Advanced")]),
 ];
 fn tabs() -> impl Iterator<Item = Tab> {
     APP.iter()
@@ -112,6 +108,9 @@ impl Tab {
         tabs()
             .nth(panel.read(cx).selected_index().page_ix)
             .unwrap_or(General)
+    }
+    pub(super) fn by_machine(self) -> bool {
+        !matches!(self, General | Appearance | Machines)
     }
     pub(super) fn schema(self) -> bool {
         matches!(
@@ -189,6 +188,7 @@ impl SettingsView {
                 menu = menu.child(
                     SidebarMenuItem::new(title)
                         .icon(page.icon)
+                        .label_style(StyleRefinement::default().font_weight(FontWeight::NORMAL))
                         .py_1()
                         .active(active)
                         .on_click(move |_, window, cx| {
@@ -256,18 +256,29 @@ impl SettingsView {
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .child(app)
-                    .child(div().px_2().py_2().min_w_0().child(picker(window, cx)))
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .mt_3()
+                            .mb_1()
+                            .gap_1()
+                            .min_w_0()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(div().flex_shrink_0().child("On this machine"))
+                            .child(picker(window, cx)),
+                    )
                     .child(machine),
             )
     }
 
-    pub(super) fn tabs(&self, tab: Tab, front: Front, cx: &Context<'_, Self>) -> Div {
+    pub(super) fn tabs(tab: Tab, front: Front, view: gpui_kit::WeakEntity<Self>) -> Div {
         let page = tab.page();
-        let row = div().px_4().w_full().flex_shrink_0();
+        let row = div().min_w_0().font_weight(FontWeight::NORMAL);
         if page.tabs.len() == 1 {
             return div();
         }
-        let view = cx.weak_entity();
         if front == Front::Page {
             return row.child(
                 Button::new("settings-tabs")
@@ -286,7 +297,7 @@ impl SettingsView {
                     }),
             );
         }
-        row.child(
+        row.w_full().child(
             TabBar::new("settings-tabs")
                 .underline()
                 .selected_index(
@@ -444,7 +455,8 @@ impl Render for SettingsView {
             let (page, found) = dest.finish(
                 tab,
                 front,
-                &self.panel,
+                self,
+                cx,
                 &lower,
                 (selected == tab).then_some(&query),
             );
@@ -456,15 +468,6 @@ impl Render for SettingsView {
         self.keep_hooks_revealed(cx);
         self.keep_box_in_view(window, cx);
         let sidebar = (front != Front::Page).then(|| self.sidebar(front, &matches, window, cx));
-        let picker = (front == Front::Page && !matches!(selected, General | Appearance | Machines))
-            .then(|| {
-                let picker = self.rho_picker(&scope, cx);
-                div()
-                    .px_4()
-                    .pl(rems(CLOSE_ROOM_REMS))
-                    .pt_2()
-                    .child(picker(window, cx))
-            });
         let panel = gpui_kit::component::setting::Settings::new(if front == Front::List {
             "settings-list"
         } else {
@@ -475,7 +478,7 @@ impl Render for SettingsView {
         .sidebar_style(&StyleRefinement::default().invisible())
         .searchable(false)
         .state(&self.panel)
-        .with_group_variant(GroupBoxVariant::Fill)
+        .with_group_variant(GroupBoxVariant::Normal)
         .pages(content);
         let view = h_flex()
             .id("settings-view")
@@ -503,8 +506,6 @@ impl Render for SettingsView {
                     .min_w_0()
                     .overflow_hidden()
                     .when(front == Front::List, |this| this.invisible())
-                    .children(picker)
-                    .child(self.tabs(selected, front, cx))
                     .child(div().min_h_0().flex_1().child(panel)),
             );
         self.narrowed(view, front, cx)

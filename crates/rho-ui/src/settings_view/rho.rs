@@ -442,6 +442,7 @@ impl SettingsView {
         if scope != Scope::All {
             notes.extend(file_notes(settings));
         }
+        let query = self.panel.read(cx).query(cx);
         let mut pages = HashMap::<Tab, SchemaPage>::new();
         let syncing = shared.settings(&scope).is_some();
         for category in settings.categories() {
@@ -455,6 +456,16 @@ impl SettingsView {
                     page.own.push(spec.label.clone().into());
                     page.terms.extend(keywords(spec, &heading));
                     continue;
+                }
+                if let Some(controller) = inactive(spec, settings) {
+                    // A conflict or failed save still needs attention even if its mode is off.
+                    if self.setting(&scope, &spec.key).problem(cx).is_none()
+                        && (!syncing || shared_lines::lines(shared, &scope, &spec.key).is_empty())
+                        && file_problem(spec, settings).is_none()
+                        && !shared.lacks_one_value(&scope, &SettingKey::new(controller))
+                    {
+                        continue;
+                    }
                 }
                 page.models |= matches!(spec.kind, SettingKind::Model { .. });
                 let setting = self.setting(&scope, &spec.key);
@@ -471,8 +482,39 @@ impl SettingsView {
                     self.setting_item(spec, settings, setting, window, cx)
                         .map(|item| item.keywords(keywords(spec, &heading)))
                 };
-                if let Some(item) = item {
+                if let Some(mut item) = item {
+                    if !query.is_empty()
+                        && matches!(
+                            spec.key.as_str(),
+                            "behavior.advisor_mode" | "behavior.permission_mode"
+                        )
+                    {
+                        let (SettingItem::Item { keywords, .. }
+                        | SettingItem::Element { keywords, .. }) = &mut item;
+                        for hidden in specs(settings)
+                            .filter(|hidden| inactive(hidden, settings) == Some(spec.key.as_str()))
+                        {
+                            keywords.push(hidden.label.clone().into());
+                            keywords.push(hidden.key.to_string().into());
+                        }
+                    }
                     page.push(heading, item);
+                    if spec.key.as_str() == "behavior.advisor_mode"
+                        && !query.is_empty()
+                        && matches!(settings.value(&spec.key), Some(SettingValue::Bool(false)))
+                    {
+                        page.push(
+                            "Advisor".to_owned(),
+                            super::nothing(
+                                "Turn on Advisor mode to choose its model and reasoning.",
+                            )
+                            .keywords([
+                                "Advisor model",
+                                "Advisor reasoning",
+                                "internal_agents.advisor.reasoning",
+                            ]),
+                        );
+                    }
                 }
             }
         }
@@ -933,6 +975,25 @@ fn route(category: &ConfigCategory, spec: &SettingSpec) -> (Tab, String) {
     (tab, title.to_owned())
 }
 
+fn inactive(spec: &SettingSpec, settings: &AgentSettings) -> Option<&'static str> {
+    let advisor = "behavior.advisor_mode";
+    let permission = "behavior.permission_mode";
+    match spec.key.as_str() {
+        "internal_agents.permission-classifier.reasoning" if matches!(settings.value(&SettingKey::new(permission)),Some(SettingValue::Text(mode)) if mode!="auto") => {
+            Some(permission)
+        }
+        "internal_agents.advisor" | "internal_agents.advisor.reasoning"
+            if matches!(
+                settings.value(&SettingKey::new(advisor)),
+                Some(SettingValue::Bool(false))
+            ) =>
+        {
+            Some(advisor)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct SchemaPage {
     groups: Vec<(String, Vec<SettingItem>)>,
@@ -1044,11 +1105,20 @@ fn reset_button(
 /// for a restart.
 fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
     let timing = (spec.applies == Applies::Restart).then_some("After Rho restarts");
-    let rule = settings.can_be_automatic(&spec.key);
-    let rule = rule.then(|| spec.help.clone());
+    let rule = match spec.key.as_str() {
+        "behavior.permission_mode" => Some("What agents may do without asking"),
+        "internal_agents.permission-classifier" => Some("Needed to review actions in Auto"),
+        "behavior.advisor_mode" => Some("A second model to ask"),
+        "compaction.compact_threshold_percent" => Some("When to summarize older messages"),
+        "compaction.compact_target_percent" => Some("How much to keep after summarizing"),
+        "behavior.rtk" => Some("Shorten command output before the model reads it"),
+        "codemode.mode" => Some("Call several tools in one script"),
+        _ if settings.can_be_automatic(&spec.key) => Some(spec.help.as_str()),
+        _ => None,
+    };
     let lines: Vec<String> = file_problem(spec, settings)
         .into_iter()
-        .chain(rule.filter(|rule| !rule.is_empty()))
+        .chain(rule.filter(|rule| !rule.is_empty()).map(str::to_owned))
         .chain(timing.map(str::to_owned))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))

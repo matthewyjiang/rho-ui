@@ -80,6 +80,7 @@ pub(super) fn about_page(
             )
         });
     let rho = Section::named("Rho")
+        .icon(crate::brand::mark())
         .about("About")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();

@@ -13,18 +13,18 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     menu::PopupMenuItem,
-    setting::{SettingGroup, SettingItem, SettingPage, SettingsState},
-    Icon, IconName, Sizable as _,
+    separator::Separator,
+    setting::{SettingGroup, SettingItem, SettingPage},
+    v_flex, Icon, IconName, Sizable as _,
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
-    div, prelude::FluentBuilder, AnyElement, App, Div, Entity, FontWeight, IntoElement,
+    div, prelude::FluentBuilder, AnyElement, App, Context, Div, FontWeight, IntoElement,
     ParentElement as _, SharedString, Styled as _, Window,
 };
 
 pub(super) struct Section {
     title: Option<SharedString>,
-    unboxed: bool,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
     /// What the search finds it by in place of its page's title.
@@ -42,7 +42,6 @@ impl Section {
     pub(super) fn new() -> Self {
         Self {
             title: None,
-            unboxed: false,
             icon: None,
             items: Vec::new(),
             subject: None,
@@ -94,11 +93,6 @@ impl Section {
         self
     }
 
-    pub(super) fn unboxed(mut self) -> Self {
-        self.unboxed = true;
-        self
-    }
-
     fn into_group(
         mut self,
         front: Front,
@@ -137,12 +131,18 @@ impl Section {
         let title = self.title;
         let heading =
             title.map(|title| heading(title, self.icon, self.action, self.keywords, &self.items));
-        let group = front.group(page, heading.into_iter().chain(self.items));
-        if self.unboxed {
-            group.variant(gpui_kit::component::group_box::GroupBoxVariant::Normal)
-        } else {
-            group
+        let mut rows = Vec::new();
+        rows.extend(heading);
+        for (index, item) in self.items.into_iter().enumerate() {
+            if index > 0 && query.is_empty() {
+                // The two half-gaps leave Kit's usual gap around the line.
+                rows.push(SettingItem::render(|_, _, _| {
+                    div().my_neg_2().child(Separator::horizontal())
+                }));
+            }
+            rows.push(item);
         }
+        front.group(page, rows)
     }
 
     pub(super) fn item(self, item: SettingItem) -> Self {
@@ -297,15 +297,21 @@ impl Destination {
         mut self,
         tab: super::Tab,
         front: Front,
-        panel: &Entity<SettingsState>,
+        view: &super::SettingsView,
+        cx: &Context<'_, super::SettingsView>,
         query: &str,
         search: Option<&SharedString>,
     ) -> (SettingPage, bool) {
         let name = tab.page().title;
         let mut page = front.page(SettingPage::new(name).header_style(&page_header()));
+        let panel = &view.panel;
+        let handle = cx.weak_entity();
+        let scoped = front == Front::Page && tab.by_machine();
+        let picker = scoped.then(|| view.rho_picker(&view.rho_scope(cx), cx));
+        let tabbed = tab.page().tabs.len() > 1;
         let below = self.tools.is_some() && front == Front::Page;
-        if below {
-            page = page.header_style(&narrow::header_over_tools());
+        if scoped || tabbed {
+            page = page.header_style(&narrow::header_over_tools(front, below));
         }
         self.terms.extend([name, tab.title()]);
         self.terms.extend(tab.aliases(query));
@@ -385,17 +391,30 @@ impl Destination {
                         }),
                 );
             }
-            let beside = match &self.tools {
-                Some(tools) if below => {
-                    let tools = tools(window, cx).flex_1().flex_nowrap();
-                    narrow::under_title(h_flex().child(tools).child(row), window, cx)
+            let mut beside = row;
+            if let Some(tools) = &self.tools {
+                if !below {
+                    beside = beside.child(tools(window, cx).flex_1().flex_nowrap());
                 }
-                // They share the title's line, so they give way, not wrap.
-                Some(tools) => row.child(tools(window, cx).flex_1().flex_nowrap()),
-                None => row,
+            }
+            let under = if tabbed || scoped {
+                let tabs = super::SettingsView::tabs(tab, front, handle.clone());
+                let mut lines = v_flex().gap(space::SIBLING).child(
+                    h_flex()
+                        .min_w_0()
+                        .justify_between()
+                        .child(tabs)
+                        .children(picker.as_ref().map(|picker| picker(window, cx))),
+                );
+                if let Some(tools) = self.tools.as_ref().filter(|_| below) {
+                    lines = lines.child(tools(window, cx).flex_nowrap());
+                }
+                Some(narrow::under_title(lines, front, window, cx))
+            } else {
+                None
             };
             let action = (self.action.as_ref()).map(|action| at_end(action, window, cx));
-            narrow::title_line(name, beside, action, front, window, cx)
+            narrow::title_line(name, beside, action, front, window, cx).children(under)
         });
         (page, found)
     }

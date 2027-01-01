@@ -136,7 +136,7 @@ const MIN_HEIGHT_REMS: f32 = 24.;
 const MAX_WIDTH_REMS: f32 = 64.;
 /// The page list on the panel's left: room for "Source control" beside
 /// its icon and submenu caret.
-const PAGES_REMS: f32 = 12.;
+const PAGES_REMS: f32 = 14.;
 /// The border Kit's dialog draws inside its width, on each side.
 #[expect(
     clippy::disallowed_methods,
@@ -623,7 +623,10 @@ fn picker_row(dropdown: MachineDropdown) -> impl Fn(&mut Window, &mut App) -> Di
         let row = h_flex().min_w_0().gap(space::SIBLING);
         let row = if dropdown.choices.len() > 1 || dropdown.all.is_some() {
             // Beside other tools in a narrow window, its label gives way.
-            let button = dropdown.render_button(&RenderOptions::new(), None);
+            let button = dropdown.render_button(
+                &RenderOptions::new().with_size(gpui_kit::component::Size::Small),
+                None,
+            );
             row.child(div().min_w_0().child(button))
         } else {
             row.text_sm()
@@ -631,7 +634,7 @@ fn picker_row(dropdown: MachineDropdown) -> impl Fn(&mut Window, &mut App) -> Di
                 .child(dropdown.icon.clone().small())
                 .child(div().min_w_0().truncate().child(dropdown.label.clone()))
         };
-        h_flex().min_w_0().gap(space::SIBLING).flex_wrap().child(
+        h_flex().min_w_0().gap(space::SIBLING).child(
             div()
                 .id("settings-scope")
                 .test_support()
@@ -1021,7 +1024,7 @@ impl SettingsView {
                     ]),
                 ]),
             )
-            .group(Section::new().unboxed().item(custom_themes::item(cx)))
+            .group(Section::new().item(custom_themes::item(cx)))
     }
 }
 
