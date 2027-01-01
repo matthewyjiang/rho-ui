@@ -294,6 +294,7 @@ impl ListedParts {
 /// A question whose contents, including the details being approved, scroll
 /// together while the answers stay visible.
 pub(crate) struct Review {
+    pub(crate) stakes: Stakes,
     pub(crate) icon: Lucide,
     pub(crate) title: SharedString,
     pub(crate) confirm: SharedString,
@@ -309,7 +310,7 @@ impl Review {
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> DialogId {
         let question = Question {
-            stakes: Stakes::Change,
+            stakes: self.stakes,
             title: self.title,
             confirm: self.confirm,
             consequence: None,

@@ -1,5 +1,7 @@
 //! Extensions for the same machine and project as Tools. Only the host reads scripts.
+mod add;
 mod fields;
+mod manage;
 mod review;
 
 use super::{configured::Spot, nothing, Destination, Section, SettingsView, Tab};
@@ -22,6 +24,7 @@ use rho_ui_core::{
 };
 
 pub(super) struct Detail {
+    state: manage::State,
     spot: Spot,
     id: String,
     pub(super) name: SharedString,
@@ -29,6 +32,8 @@ pub(super) struct Detail {
 
 #[derive(Clone)]
 struct Target {
+    view: WeakEntity<SettingsView>,
+    label: SharedString,
     configured: Entity<Configured>,
     daemon: Daemon,
     spot: Spot,
@@ -52,6 +57,32 @@ impl Target {
 }
 
 impl SettingsView {
+    fn open_extension(
+        &mut self,
+        spot: &Spot,
+        id: &str,
+        name: &SharedString,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.choose(Tab::Extensions, window, cx);
+        self.panel.update(cx, |panel, cx| {
+            panel.set_selected_index(
+                gpui_kit::component::setting::SelectIndex {
+                    page_ix: Tab::Extensions.index(),
+                    group_ix: Some(0),
+                },
+                cx,
+            );
+        });
+        self.detail = Some(super::Detail::Extension(Detail {
+            state: manage::State::Idle,
+            spot: spot.clone(),
+            id: id.to_owned(),
+            name: name.clone(),
+        }));
+    }
+
     pub(super) fn has_extensions(&self, cx: &App) -> bool {
         self.configured
             .configured
@@ -68,7 +99,7 @@ impl SettingsView {
         };
         let configured = self.configured.configured.clone();
         let machine = &head.spot.machine;
-        let entries = match &head.reading.extensions {
+        let inventory = match &head.reading.extensions {
             Answer::Listed(entries) => entries,
             Answer::TooOld => {
                 let status = super::configured::too_old(&head.shown(), "extensions");
@@ -105,7 +136,10 @@ impl SettingsView {
             return Destination::new();
         };
         let change = head.configured.extension_change(machine);
+        let entries = &inventory.entries;
         let target = Target {
+            label: head.shown().label.to_owned().into(),
+            view: view.clone(),
             configured,
             daemon,
             spot: head.spot.clone(),
@@ -119,12 +153,23 @@ impl SettingsView {
             }
         }
         let detail = match &self.detail {
-            Some(super::Detail::Extension(detail)) if detail.spot == head.spot => {
-                entries.iter().find(|e| e.id == detail.id)
-            }
+            Some(super::Detail::Extension(detail)) if detail.spot == head.spot => entries
+                .iter()
+                .find(|e| e.id == detail.id)
+                .map(|entry| (detail, entry)),
             _ => None,
         };
-        if let Some(entry) = detail {
+        if let Some((detail, entry)) = detail {
+            if let Some(d) = entry
+                .definition
+                .as_ref()
+                .filter(|d| !d.description.is_empty())
+            {
+                groups.push(Section::new().item(message(d.description.clone().into())));
+            }
+            if entry.install.is_some() {
+                groups.push(manage::actions(entry, &target, &detail.state));
+            }
             groups.extend(fields::sections(entry, &target));
             let entry = entry.clone();
             return Destination::new()
@@ -132,7 +177,17 @@ impl SettingsView {
                 .action(&[], move |_, cx| control(&entry, &target, cx));
         }
         groups.extend(list(entries, &target, &view));
-        let page = head.page(groups);
+        let project = inventory.project.clone();
+        let page = head
+            .page(groups)
+            .action(&["Add extension"], move |window, cx| {
+                let (target, project) = (target.clone(), project.clone());
+                super::navigation::add_button("extension-add", "Add extension…", window, cx)
+                    .disabled(target.busy)
+                    .on_click(move |_, window, cx| {
+                        add::open(target.clone(), project.clone(), window, cx);
+                    })
+            });
         if matches!(self.detail, Some(super::Detail::Extension(_))) {
             self.detail = None;
         }
@@ -165,17 +220,12 @@ fn list(
     target: &Target,
     view: &WeakEntity<SettingsView>,
 ) -> Vec<Section> {
-    if entries.is_empty() {
-        let instruction = if target.spot.workspace.is_some() {
-            "Put a .star file in ~/.rho/extensions/ or this project's .rho/extensions/."
-        } else {
-            "Put a .star file in ~/.rho/extensions/."
-        };
-        return vec![Section::new().item(nothing("No extensions yet").description(instruction))];
-    }
     let mut groups = vec![Section::new().item(message(
         "Small scripts that add to what Rho does. They only run once you turn them on.".into(),
     ))];
+    if entries.is_empty() {
+        groups.push(Section::new().item(nothing("No extensions yet")));
+    }
     for (origin, title) in [
         (ExtensionOrigin::User, "Yours"),
         (ExtensionOrigin::Project, "From this project"),
@@ -241,7 +291,8 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
         if let Some(problem) = problem {
             under = under.child(div().text_color(theme.danger).child(problem));
         }
-        if matches!(entry.status, Status::Disabled | Status::Enabled)
+        if entry.install.is_some()
+            || matches!(entry.status, Status::Disabled | Status::Enabled)
             || (entry.settings.is_some() && needs_review(&entry.status))
         {
             let (view, id, name, spot) = (
@@ -257,21 +308,7 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
                     .label("Configure…")
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            this.choose(Tab::Extensions, window, cx);
-                            this.panel.update(cx, |panel, cx| {
-                                panel.set_selected_index(
-                                    gpui_kit::component::setting::SelectIndex {
-                                        page_ix: Tab::Extensions.index(),
-                                        group_ix: Some(0),
-                                    },
-                                    cx,
-                                );
-                            });
-                            this.detail = Some(super::Detail::Extension(Detail {
-                                spot: spot.clone(),
-                                id: id.clone(),
-                                name: name.clone(),
-                            }));
+                            this.open_extension(&spot, &id, &name, window, cx);
                         });
                     }),
             );

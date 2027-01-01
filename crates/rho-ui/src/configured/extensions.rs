@@ -1,6 +1,7 @@
 //! A write returns the complete inventory for the project it targeted.
 use super::{Answer, Configured};
 use crate::machines::MachineId;
+use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString};
 use rho_ui_core::{Daemon, ExtensionsSetEnabledParams, ExtensionsSetSettingParams};
 use std::{collections::VecDeque, path::PathBuf};
@@ -8,12 +9,28 @@ use std::{collections::VecDeque, path::PathBuf};
 pub(crate) enum ExtensionChange {
     Idle,
     Saving(VecDeque<ExtensionWrite>),
+    Refreshing(oneshot::Sender<()>),
     Failed(Option<PathBuf>, SharedString),
 }
 
 pub(crate) enum ExtensionWrite {
+    Apply(rho_ui_core::ExtensionsApplyParams, oneshot::Sender<()>),
     Approval(ExtensionsSetEnabledParams),
     Setting(ExtensionsSetSettingParams),
+}
+
+impl ExtensionChange {
+    /// A concurrent read invalidated the write's inventory. Wait for its
+    /// replacement before looking up the newly installed entry.
+    pub(super) fn refreshed(&mut self) {
+        *self = match std::mem::replace(self, Self::Idle) {
+            Self::Refreshing(done) => {
+                let _ = done.send(());
+                Self::Idle
+            }
+            other => other,
+        };
+    }
 }
 
 impl Configured {
@@ -49,7 +66,15 @@ impl Configured {
         cx.spawn(async move |this, cx| {
             let mut write = write;
             loop {
+                let mut applied = None;
                 let (workspace, result) = match write {
+                    ExtensionWrite::Apply(params, done) => {
+                        applied = Some(done);
+                        (
+                            params.request.workspace.clone(),
+                            daemon.apply_extension(&params).await,
+                        )
+                    }
                     ExtensionWrite::Approval(params) => (
                         params.workspace.clone(),
                         daemon.set_extension_enabled(params).await,
@@ -77,6 +102,9 @@ impl Configured {
                                 .filter(|read| read.workspace == workspace)
                             {
                                 read.extensions = Answer::Listed(entries);
+                                if let Some(done) = applied {
+                                    let _ = done.send(());
+                                }
                                 cx.notify();
                                 return None;
                             }
@@ -85,7 +113,13 @@ impl Configured {
                             entry.extension_change =
                                 ExtensionChange::Failed(workspace, error.to_string().into());
                         }
-                        Ok(_) => {}
+                        Ok(_) => {
+                            if let Some(done) =
+                                applied.filter(|_| entry.last_asked() == Some(&workspace))
+                            {
+                                entry.extension_change = ExtensionChange::Refreshing(done);
+                            }
+                        }
                     }
                     // Recover the latest revisions after a refusal or a concurrent project read.
                     this.reread(&machine, cx);

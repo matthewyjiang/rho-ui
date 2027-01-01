@@ -306,8 +306,10 @@ pub use rho_protocol::{
 };
 /// The inventory [`Daemon::extensions`] reads and the edits it accepts.
 pub use rho_protocol::{
-    ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting, ExtensionSettingValue,
-    ExtensionSettings, ExtensionStatus, ExtensionsSetEnabledParams, ExtensionsSetSettingParams,
+    ExtensionAction, ExtensionDefinition, ExtensionEntry, ExtensionInstall, ExtensionOrigin,
+    ExtensionReview, ExtensionSetting, ExtensionSettingValue, ExtensionSettings, ExtensionStatus,
+    ExtensionUpdate, ExtensionsApplyParams, ExtensionsListResponse, ExtensionsPrepareParams,
+    ExtensionsPrepareResponse, ExtensionsSetEnabledParams, ExtensionsSetSettingParams,
 };
 /// What a machine's forges are, and what to do to a pull request through
 /// one, as [`Host::forges`] and [`Host::gh_status`] answer and

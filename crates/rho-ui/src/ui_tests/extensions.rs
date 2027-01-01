@@ -1,5 +1,6 @@
 //! Permission reviews and settings must be scoped to the exact listing a person saw.
 use super::*;
+use rho_ui_core::fake_daemon::Answers;
 use rho_ui_core::{
     ExtensionDefinition, ExtensionEntry, ExtensionOrigin, ExtensionSetting,
     ExtensionSettingValue as Value, ExtensionSettings, ExtensionStatus,
@@ -101,7 +102,6 @@ fn review_and_setting_edits_are_independent() {
 /// swallow the subsequent confirmation while that save is in flight.
 #[test]
 fn approving_an_extension_while_the_last_field_saves() {
-    use rho_ui_core::fake_daemon::Answers;
     let mut build = changed();
     build.status = ExtensionStatus::Disabled;
     build.settings.as_mut().unwrap().fields = vec![ExtensionSetting::new(
@@ -139,4 +139,110 @@ fn approving_an_extension_while_the_last_field_saves() {
         entries[0].settings.as_ref().unwrap().fields[0].value,
         Some(Value::Int(8))
     );
+}
+
+use rho_ui_core::{
+    ExtensionAction as Action, ExtensionInstall, ExtensionReview,
+    ExtensionsPrepareParams as Request, ExtensionsPrepareResponse as Response,
+};
+
+fn request(action: Action) -> Request {
+    Request::new(Some("/w/a".into()), action)
+}
+
+fn review(entry: &ExtensionEntry) -> ExtensionReview {
+    ExtensionReview::new(
+        entry.id.clone(),
+        entry.path.clone().unwrap(),
+        entry.install.clone().unwrap(),
+        entry.definition.clone().unwrap(),
+        "proposal".into(),
+    )
+}
+
+/// Selection must preserve the project, source and ref. Applying the preview
+/// opens the installed copy, without authorizing the script to run.
+#[test]
+fn add_a_project_extension_from_a_repository() {
+    let mut ui = super::configured::open_with_s1("extension-install", Script::default());
+    open_settings_page(&mut ui, "Extensions");
+    let source = "https://github.com/atlas/tools";
+    let add = |path| {
+        request(Action::Add {
+            source: source.into(),
+            origin: ExtensionOrigin::Project,
+            git_ref: Some("stable".into()),
+            path,
+        })
+    };
+    let mut build = changed();
+    build.status = ExtensionStatus::Disabled;
+    build.install = Some(ExtensionInstall::new(
+        source.into(),
+        Some("build".into()),
+        Some("stable".into()),
+        Some("83cc454".into()),
+    ));
+    ui.fake().expect_extension_change(
+        add(None),
+        Response::Select {
+            names: vec!["notes".into(), "build".into()],
+        },
+        vec![],
+    );
+    ui.fake().expect_extension_change(
+        add(Some("build".into())),
+        Response::Review {
+            preview: Box::new(review(&build)),
+        },
+        vec![build.clone()],
+    );
+    ui.wait_until("empty list", |w, _, _| is_usable(w, "extension-add"));
+    ui.click("extension-add");
+    ui.wait_until("source", |w, _, _| is_visible(w, "extension-source"));
+    ui.act(|w, cx| w.input(source, cx));
+    ui.click("extension-project");
+    ui.click("extension-options");
+    ui.wait_until("git options", |w, _, _| is_usable(w, "extension-ref"));
+    ui.click("extension-ref");
+    ui.act(|w, cx| w.input("stable", cx));
+    ui.click("extension-continue");
+    ui.wait_until("second package", |w, _, _| {
+        is_usable(w, "extension-choice-1")
+    });
+    ui.click("extension-choice-1");
+    ui.click("extension-continue");
+    ui.wait_for_label("confirm-ok", "Add");
+    assert_eq!(ui.fake().extensions(), []);
+    ui.fake().hold(Answers::EntryWrites);
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("applying the reviewed copy", |fake| {
+        fake.waiting(Answers::EntryWrites) == 1
+    });
+    ui.settle();
+    let before = ui.fake().configured_reads().len();
+    ui.click("configured-refresh");
+    ui.wait_for_daemon("refresh during apply", |fake| {
+        fake.configured_reads().len() > before
+    });
+    ui.wait_until("refresh complete", |w, _, _| {
+        is_usable(w, "configured-refresh")
+    });
+    ui.fake().release(Answers::EntryWrites);
+    ui.wait_for_label("extension-update", "Check for updates");
+    assert_eq!(ui.fake().extensions(), [build.clone()]);
+    ui.fake().expect_extension_change(
+        request(Action::Remove {
+            id: build.id.clone(),
+        }),
+        Response::Review {
+            preview: Box::new(review(&build)),
+        },
+        vec![],
+    );
+    ui.click("extension-remove");
+    ui.wait_for_label("confirm-ok", "Remove");
+    ui.click("confirm-cancel");
+    ui.settle();
+    assert_eq!(ui.fake().extensions(), [build]);
 }

@@ -3540,6 +3540,21 @@ impl SettingsService for Fake {
         self.lock().extensions_list(&params)
     }
 
+    async fn prepare_extension(
+        &self,
+        params: rho_protocol::ExtensionsPrepareParams,
+    ) -> Result<rho_protocol::ExtensionsPrepareResponse, RpcError> {
+        self.lock().extensions_prepare(&params)
+    }
+
+    async fn apply_extension(
+        &self,
+        params: rho_protocol::ExtensionsApplyParams,
+    ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        self.entry_write().await?;
+        self.lock().extensions_apply(&params)
+    }
+
     async fn set_extension_enabled(
         &self,
         params: rho_protocol::ExtensionsSetEnabledParams,

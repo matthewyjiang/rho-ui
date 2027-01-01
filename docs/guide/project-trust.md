@@ -17,6 +17,8 @@ A project can carry its own hooks, plugins and agents. Rho loads them only on a 
 
 Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extensions/` that adjust shell commands or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; extensions stay off until you review their permissions, and pause if their file changes.
 
+You can also add extensions by name, Git repository, or local path, and check for updates or remove ones Rho added. Added extensions start off, updates ask you to review changed permissions, and removing one keeps its settings file.
+
 ## Plugins and agents
 
 These need a variable in the environment Rho UI gives that machine's sessions:
