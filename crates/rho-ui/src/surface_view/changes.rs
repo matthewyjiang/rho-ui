@@ -12,7 +12,7 @@ use gpui_kit::{
     canvas, div, outline, AnyElement, App, BorderStyle, Bounds, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text};
+use rho_ui_core::surface::{Axis, Button, ButtonVariant, Node, Stack, Target, Text, TextStyle};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -31,11 +31,18 @@ struct Before {
     bounds: Option<Rect>,
     parts: HashMap<Target, Part>,
 }
+#[derive(Clone, Copy)]
+enum Kind {
+    Button(ButtonVariant),
+    Text(TextStyle),
+    Answer,
+}
+
 struct Part {
     retained: Cell<bool>,
     bounds: Rect,
     label: String,
-    button: Option<ButtonVariant>,
+    kind: Kind,
 }
 
 impl SurfacePanel {
@@ -44,6 +51,11 @@ impl SurfacePanel {
     }
 
     pub(crate) fn change(&mut self, at: Option<Arrival>) {
+        // Several calls can arrive before the panel paints again. Only a
+        // painted frame can replace the origin of the next transition.
+        if at.is_some() && self.changes.before.is_some() && self.changes.parts.borrow().is_empty() {
+            return;
+        }
         self.changes.before = at.map(|at| Before {
             at,
             bounds: self.waits.bounds(),
@@ -88,7 +100,7 @@ impl SurfacePanel {
         let previous = self
             .changes
             .previous(&button.target)
-            .filter(|(_, part)| part.button.is_some());
+            .filter(|(_, part)| matches!(part.kind, Kind::Button(_)));
         let shown = previous.map_or(1., |(p, _)| p.opacity());
         let line = h_flex()
             .id(self.id(super::Part::Control(&button.target)))
@@ -121,10 +133,12 @@ impl SurfacePanel {
         } else {
             line.into_any_element()
         };
-        Some(
-            self.changes
-                .part(&button.target, button.label.text.clone(), None, line),
-        )
+        Some(self.changes.part(
+            &button.target,
+            button.label.text.clone(),
+            Kind::Answer,
+            line,
+        ))
     }
 }
 
@@ -147,7 +161,7 @@ impl Changes {
         self.part(
             &button.target,
             button.label.text.clone(),
-            Some(button.variant),
+            Kind::Button(button.variant),
             child,
         )
     }
@@ -160,8 +174,16 @@ impl Changes {
             let ghost = crate::decoded::markdown(
                 gpui_kit::SharedString::from(format!("old-{:?}", text.target)),
                 old.label.clone(),
-            )
-            .style(crate::transcript::message_style(cx.theme().font_size, cx));
+            );
+            let ghost = match old.kind {
+                Kind::Text(TextStyle::Caption) => div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ghost),
+                _ => div()
+                    .text_sm()
+                    .child(ghost.style(crate::transcript::message_style(cx.theme().font_size, cx))),
+            };
             div()
                 .relative()
                 .min_w_0()
@@ -179,25 +201,27 @@ impl Changes {
         } else {
             child
         };
-        self.part(&text.target, text.text.clone(), None, child)
+        self.part(
+            &text.target,
+            text.text.clone(),
+            Kind::Text(text.style),
+            child,
+        )
     }
 
     fn previous(&self, target: &Target) -> Option<(Progress, &Part)> {
         Some((self.progress?, self.before.as_ref()?.parts.get(target)?))
     }
 
-    fn part(
-        &self,
-        target: &Target,
-        label: String,
-        button: Option<ButtonVariant>,
-        child: AnyElement,
-    ) -> AnyElement {
+    fn part(&self, target: &Target, label: String, kind: Kind, child: AnyElement) -> AnyElement {
         let parts = Rc::clone(&self.parts);
         let key = target.clone();
         let child = div()
             .min_w_0()
-            .when(button.is_some(), gpui_kit::Styled::flex_shrink_0)
+            .when(
+                matches!(kind, Kind::Button(_)),
+                gpui_kit::Styled::flex_shrink_0,
+            )
             .child(child)
             .on_prepaint(move |bounds, _, _| {
                 parts.borrow_mut().insert(
@@ -206,7 +230,7 @@ impl Changes {
                         retained: Cell::new(false),
                         bounds,
                         label,
-                        button,
+                        kind,
                     },
                 );
             });
@@ -257,8 +281,8 @@ impl Changes {
                     .w(old.bounds.size.width)
                     .h(old.bounds.size.height)
                     .opacity(1. - p.opacity());
-                match old.button {
-                    Some(variant) => line
+                match old.kind {
+                    Kind::Button(variant) => line
                         .justify_center()
                         .rounded(cx.theme().radius)
                         .when(variant == ButtonVariant::Primary, |line| {
@@ -269,7 +293,11 @@ impl Changes {
                             line.border_1().border_color(cx.theme().border)
                         })
                         .child(old.label.clone()),
-                    None => line.child(old.label.clone()),
+                    Kind::Text(TextStyle::Caption) => line
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(old.label.clone()),
+                    Kind::Answer | Kind::Text(TextStyle::Body) => line.child(old.label.clone()),
                 }
             });
         panel
