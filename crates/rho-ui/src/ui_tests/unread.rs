@@ -286,7 +286,9 @@ fn a_remote_prompt_clears_the_message_above() {
     let (mut ui, id) = super::bot::open_chat("incoming-prompt");
     let earlier: Vec<_> = (0..12).map(|_| Delivered::Prompt("Any news?")).collect();
     ui.fake().deliver_messages(&id, &earlier, "");
-    ui.wait_until("previous messages", |w, _, _| is_visible(w, "user-11"));
+    ui.wait_for_session("previous messages", |s| {
+        s.entries().len() >= earlier.len() && !s.state().is_busy()
+    });
     ui.settle();
     let next = ui.session().entries().len();
     ui.fake().start_messages(
