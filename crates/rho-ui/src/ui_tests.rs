@@ -5309,6 +5309,69 @@ fn a_long_reply_streams_in_as_parts() {
     });
 }
 
+/// Typing hides the reply's actions. Scrolling under a still pointer
+/// should show the prompt's actions without moving focus out of the composer.
+#[test]
+fn a_wheel_brings_a_new_message_under_a_still_pointer() {
+    use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
+
+    let mut ui = Harness::start(
+        "wheel-hover",
+        Script {
+            replay_turns: 20,
+            ..Script::default()
+        },
+    );
+    ui.open_whole_old_session();
+    let session = ui.session();
+    let entries = session.entries();
+    let last = entries.len() - 1;
+    let prompt = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::User(_)))
+        .expect("a prompt");
+    let reply = ui.entry_id("reply", last);
+    let user = ui.entry_id("user", prompt);
+    let target = ui.bounds_of(user.clone()).center();
+    let position = point(target.x, ui.bounds_of(reply.clone()).center().y);
+    let distance = position.y - target.y;
+    ui.act(|window, cx| window.pointer_move(position, None, cx));
+    ui.act(|window, cx| {
+        assert!(is_visible(window, format!("{reply}-more")));
+        window.press("a", cx);
+    });
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, format!("{reply}-more")));
+        window.dispatch_event(
+            ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., distance / window.line_height())),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    ui.poll(
+        WAIT,
+        "the prompt's controls without another mouse move",
+        |ui| {
+            ui.cx
+                .update_window(ui.window, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                    window.find(user.clone()).bounds().contains(&position)
+                        && is_visible(window, format!("{user}-more"))
+                        && !is_visible(window, format!("{reply}-more"))
+                })
+                .expect("window open")
+        },
+        Harness::labels_seen,
+    );
+    ui.act(|window, cx| window.input("b", cx));
+    assert_eq!(ui.composer_text(), "ab");
+}
+
 /// A wheel notch glides instead of jumping; `kinetic` owns how it eases.
 #[test]
 fn a_wheel_notch_glides() {

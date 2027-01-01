@@ -30,8 +30,9 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{
-    canvas, point, App, DispatchPhase, InputEvent as _, IntoElement, Modifiers, MouseDownEvent,
-    Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase, Window,
+    canvas, point, App, DispatchPhase, InputEvent, IntoElement, Modifiers, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase,
+    Window,
 };
 
 use crate::{keys::in_page, settings::Settings};
@@ -223,7 +224,7 @@ fn browser_has_notch() -> bool {
 }
 
 /// The glide plus what the GPUI hooks share: whether a replayed event is in
-/// flight (so the hook lets it through), whether a frame is booked, and
+/// flight, whether a frame is booked, and
 /// whether to replay in lines.
 #[derive(Default)]
 pub(crate) struct Kinetic {
@@ -250,6 +251,14 @@ impl Kinetic {
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     scroll.on_scroll(event, phase, window, cx);
                 });
+                // The stationary move changes input modality only. Don't forward
+                // it to selection drags, the terminal or a remote browser.
+                let motion = Rc::clone(&this);
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && motion.replaying.get() {
+                        cx.stop_propagation();
+                    }
+                });
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture {
                         this.glide.borrow_mut().stop();
@@ -268,16 +277,38 @@ impl Kinetic {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if phase != DispatchPhase::Capture
+            || self.replaying.get()
+            || event.source == ScrollSource::Touch
+        {
+            return;
+        }
+        // GPUI keeps hover hidden after typing until it sees mouse input.
+        // A wheel is mouse input too, even if its position hasn't changed.
+        if window.last_input_was_keyboard() {
+            let this = Rc::clone(self);
+            window.defer(cx, move |window, cx| {
+                if window.last_input_was_keyboard()
+                    && window.captured_hitbox().is_none()
+                    && !cx.has_active_drag()
+                {
+                    this.replay(
+                        MouseMoveEvent {
+                            position: window.mouse_position(),
+                            modifiers: window.modifiers(),
+                            pressed_button: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }
         let modified = event.modifiers.control
             || event.modifiers.alt
             || event.modifiers.platform
             || event.modifiers.function;
-        if phase != DispatchPhase::Capture
-            || self.replaying.get()
-            || event.source == ScrollSource::Touch
-            || modified
-            || !cx.global::<Settings>().smooth_scroll.glides(cx)
-        {
+        if modified || !cx.global::<Settings>().smooth_scroll.glides(cx) {
             return;
         }
         let delta = event.delta.pixel_delta(window.line_height());
@@ -303,6 +334,12 @@ impl Kinetic {
         self.book_frame(window);
     }
 
+    fn replay(&self, event: impl InputEvent, window: &mut Window, cx: &mut App) {
+        self.replaying.set(true);
+        window.dispatch_event(event.to_platform_input(), cx);
+        self.replaying.set(false);
+    }
+
     fn book_frame(self: &Rc<Self>, window: &mut Window) {
         if self.ticking.replace(true) {
             return;
@@ -318,8 +355,7 @@ impl Kinetic {
                 } else {
                     ScrollDelta::Pixels(step)
                 };
-                this.replaying.set(true);
-                window.dispatch_event(
+                this.replay(
                     ScrollEvent {
                         position: window.mouse_position(),
                         delta,
@@ -333,11 +369,10 @@ impl Kinetic {
                         },
                         touch_phase: TouchPhase::Moved,
                         source: ScrollSource::Pointer,
-                    }
-                    .to_platform_input(),
+                    },
+                    window,
                     cx,
                 );
-                this.replaying.set(false);
             }
             if this.glide.borrow().is_moving() {
                 this.book_frame(window);
