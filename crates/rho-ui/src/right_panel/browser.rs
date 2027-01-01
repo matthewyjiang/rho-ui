@@ -889,7 +889,19 @@ fn takes_address(browser: Option<&SessionBrowser>) -> bool {
 /// What the surface shows in place of a tab while `browser` has none to
 /// show: it isn't running, or has no tabs, when the person driving may
 /// open one with `new_tab`.
-fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &App) -> AnyElement {
+fn no_tab(
+    browser: Option<&SessionBrowser>,
+    new_tab: Option<AnyElement>,
+    cx: &Context<'_, BrowserSurface>,
+) -> AnyElement {
+    let restart = |label: &'static str| {
+        Button::new("browser-restart")
+            .outline()
+            .small()
+            .label(label)
+            .on_click(cx.listener(|this, _, _, cx| this.restart_browser(cx)))
+            .into_any_element()
+    };
     let globe = || Icon::new(Lucide::Globe);
     match browser.map(|browser| browser.state) {
         Some(BrowserState::Running) => {
@@ -898,14 +910,18 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &Ap
         Some(BrowserState::Starting) => {
             state_of("browser-starting", Spinner::new(), "Starting…", None, cx)
         }
-        Some(BrowserState::Unloaded) => {
-            state_of("browser-unloaded", globe(), "Browser closed", None, cx)
-        }
+        Some(BrowserState::Unloaded) => state_of(
+            "browser-unloaded",
+            globe(),
+            "Browser closed",
+            Some(restart("Reopen")),
+            cx,
+        ),
         Some(BrowserState::Crashed) => state_of(
             "browser-crashed",
             Icon::new(Lucide::TriangleAlert),
             "Browser crashed",
-            None,
+            Some(restart("Restart")),
             cx,
         ),
         // Not started, or a state a newer daemon added.

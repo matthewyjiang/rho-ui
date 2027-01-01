@@ -249,6 +249,28 @@ impl BrowserSurface {
         })
     }
 
+    /// Taking over starts the browser. Keep the previous driver: a failed
+    /// start changes nothing, and a successful one must not stall the agent.
+    pub(super) fn restart_browser(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(browser) = self.browser(cx) else {
+            return;
+        };
+        if !matches!(
+            browser.state,
+            BrowserState::Unloaded | BrowserState::Crashed
+        ) {
+            return;
+        }
+        if browser.driver == BrowserDriver::User {
+            self.take_over(cx);
+        } else {
+            self.act(Refusal::Action, cx, |daemon, session| async move {
+                daemon.take_over_browser(&session, None).await?;
+                daemon.hand_back_browser(&session).await
+            });
+        }
+    }
+
     /// Takes the browser over from the agent, its tabs sized to the
     /// frame's box.
     pub(super) fn take_over(&mut self, cx: &mut Context<'_, Self>) {
