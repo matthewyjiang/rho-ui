@@ -10,13 +10,16 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _},
     h_flex,
+    hover_card::HoverCard,
     input::IndentInline,
+    kbd::Kbd,
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, Size,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Context, Entity, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton,
-    ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TruncateFrom, Window,
+    div, rems, Anchor, App, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyUpEvent, MouseButton, ParentElement as _, Pixels, Rems, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, TruncateFrom, Window,
 };
 
 use super::{Composer, ComposerMode, ComposerState};
@@ -36,8 +39,8 @@ const KEY_WIDTH: Rems = Rems(1.75);
 pub(super) struct Shown {
     /// What the box shows without a suggestion.
     hint: SharedString,
-    /// The width a suggestion has before its key, as last drawn.
-    room: Option<Pixels>,
+    /// The space a suggestion has before its key, as last drawn.
+    room: Option<Bounds<Pixels>>,
     /// The Tab that took a suggestion is still down, so its repeats don't
     /// move the focus on through the page.
     tab_down: bool,
@@ -81,7 +84,7 @@ impl ComposerState {
     ) {
         let words = suggestion.zip(self.shown.room).map_or_else(
             || self.shown.hint.clone(),
-            |(text, room)| cut(text, room, window),
+            |(text, room)| cut(text, room.size.width, window),
         );
         if *self.input.read(cx).presentation().placeholder() != words {
             self.input
@@ -123,7 +126,7 @@ impl ComposerState {
         self.shown.tab_down
     }
 
-    fn drew_room(&mut self, room: Pixels, cx: &mut Context<'_, Self>) {
+    fn drew_room(&mut self, room: Bounds<Pixels>, cx: &mut Context<'_, Self>) {
         if self.shown.room.replace(room) != Some(room) {
             // A notify while the window is drawn schedules no frame.
             let this = cx.entity_id();
@@ -169,31 +172,74 @@ impl Composer {
         let state = self.state.read(cx);
         let shown = state.input.read(cx).presentation().placeholder().clone();
         // Until the room is known the box still shows its hint.
-        let key = (state.shown.room.is_some()).then(|| self.render_key(suggestion, cx));
+        let clipped = state.shown.room.is_some() && shown != suggestion && !by_touch(cx);
+        let hint = (!clipped).then_some("Use suggestion (Tab)");
+        let key = state
+            .shown
+            .room
+            .map(|_| self.render_key(suggestion.clone(), hint, cx));
         let measured = self.state.downgrade();
         let edge = Size::Medium.input_px();
-        h_flex()
-            .absolute()
-            .inset_0()
+        let row = h_flex()
             .px(edge)
             .child(
                 div()
                     .absolute()
+                    .top_0()
                     .left(edge)
                     .right(edge)
                     .pr(space::SIBLING + KEY_WIDTH)
                     .child(div().w_full().on_prepaint(move |bounds, _, cx| {
-                        let _ =
-                            measured.update(cx, |state, cx| state.drew_room(bounds.size.width, cx));
+                        let _ = measured.update(cx, |state, cx| state.drew_room(bounds, cx));
                     })),
             )
             .child(div().min_w_0().w(text_width(&shown, TEXT, window)))
-            .children(key.map(|key| div().flex_shrink_0().ml(space::SIBLING).child(key)))
+            .children(key.map(|key| div().flex_shrink_0().ml(space::SIBLING).child(key)));
+        let Some((room, composer)) = state.shown.room.zip(state.bounds).filter(|_| clipped) else {
+            return row.absolute().inset_0().into_any_element();
+        };
+        let left = room.left() - edge - composer.left();
+        let above = room.top() - composer.top() + rems(0.375).to_pixels(window.rem_size());
+        gpui_kit::container_query(move |size, _, _| {
+            HoverCard::new("suggestion-row")
+                .anchor(Anchor::BottomLeft)
+                .trigger_style(StyleRefinement::default().size_full())
+                .trigger(row.w(size.width).h(size.height))
+                .w(composer.size.width)
+                .ml(-left)
+                .bottom(above)
+                .px_3()
+                .py_2()
+                .content(move |_, _, cx| {
+                    h_flex()
+                        .id("suggestion-preview")
+                        .test_support()
+                        .aria_label(suggestion.clone())
+                        .gap(space::SIBLING)
+                        .text_sm()
+                        .child(div().flex_1().min_w_0().child(suggestion.clone()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Kbd::label("Tab").appearance(false)),
+                        )
+                })
+        })
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
     /// Kit's `Kbd` draws a key too, but only with text on it, which has no
     /// Tab icon, and takes no click.
-    fn render_key(&self, suggestion: SharedString, cx: &App) -> impl IntoElement {
+    fn render_key(
+        &self,
+        suggestion: SharedString,
+        hint: Option<&'static str>,
+        cx: &App,
+    ) -> impl IntoElement {
         let state = self.state.clone();
         let label = format!("Use suggestion: {suggestion}");
         let take = Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -230,7 +276,7 @@ impl Composer {
                 .icon(Icon::new(Lucide::ArrowRightToLine))
                 .rounded(ButtonRounded::Small)
                 .border_b_2()
-                .tooltip("Use suggestion (Tab)")
+                .when_some(hint, Button::tooltip)
                 .into_any_element();
         }
         h_flex()
