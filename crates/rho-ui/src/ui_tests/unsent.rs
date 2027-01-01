@@ -201,6 +201,11 @@ fn a_late_queue_read_does_not_restore_the_next_steer() {
     ui.wait_for_daemon("the first read and answer held", |fake| {
         fake.waiting(Answers::QueueRead(0)) == 1 && fake.waiting(Answers::PromptAnswers) == 1
     });
+    let app = ui.app.clone();
+    let first_send = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).sent_prompt().expect("the first send")
+    });
     ui.fake().release(Answers::PromptAnswers);
     ui.wait_for_answer();
 
@@ -216,9 +221,13 @@ fn a_late_queue_read_does_not_restore_the_next_steer() {
     });
     wait_for_kept(&mut ui, "s1", None);
     assert_eq!(ui.fake().waiting(Answers::QueueRead(0)), 1);
+    // Only the late read still holds the first send. Wait for its UI callback,
+    // not just for the daemon to put the answer on the wire.
+    assert_eq!(first_send.strong_count(), 1);
     ui.fake().release(Answers::QueueRead(0));
-    // RED diagnostic: the late callback has run once the cleared copy returns.
-    wait_for_kept(&mut ui, "s1", Some(second));
+    ui.wait_until("the first read handled", |_, _, _| {
+        first_send.upgrade().is_none()
+    });
 
     let mut ui = ui.reopen("unsent-late-read-back");
     open_session(&mut ui, "session-local-s1");

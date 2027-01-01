@@ -257,6 +257,15 @@ impl SessionView {
         }
     }
 
+    /// Lets a UI test wait until the last reply holding this prompt has run.
+    #[cfg(test)]
+    pub(crate) fn sent_prompt(&self) -> Option<std::rc::Weak<Prompt>> {
+        match &self.outgoing {
+            Some(Outgoing::Sent(prompt)) => Some(Rc::downgrade(prompt)),
+            _ => None,
+        }
+    }
+
     /// Whether `prompt` went as the outgoing message, unanswered yet.
     fn is_outgoing(&self, prompt: &Rc<Prompt>) -> bool {
         matches!(&self.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, prompt))
