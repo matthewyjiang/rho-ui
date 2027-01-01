@@ -32,4 +32,4 @@ These need a variable in the environment Rho UI gives that machine's sessions:
 
 ## Which project Settings shows
 
-Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, and for **Skills** and **Your agents** under **Agents**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.
+Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, for **Skills** and **Your agents** under **Agents**, and for **Extensions**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.

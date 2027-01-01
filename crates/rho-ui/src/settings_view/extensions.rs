@@ -70,7 +70,10 @@ impl SettingsView {
         let machine = &head.spot.machine;
         let entries = match &head.reading.extensions {
             Answer::Listed(entries) => entries,
-            Answer::TooOld => return Destination::new(),
+            Answer::TooOld => {
+                let status = super::configured::too_old(&head.shown(), "extensions");
+                return head.page([Section::new().item(status)]);
+            }
             Answer::Failed(error) => {
                 let error = format!("Couldn't load extensions: {error}");
                 let machine = machine.clone();
@@ -206,10 +209,17 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
     }
     SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
-        let invalid = entry
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.error.is_some() || s.fields.iter().any(|f| f.error.is_some()));
+        let problem = entry.settings.as_ref().and_then(|settings| {
+            if settings.error.is_some() {
+                Some("Couldn't read its settings.")
+            } else {
+                settings
+                    .fields
+                    .iter()
+                    .any(|field| field.error.is_some())
+                    .then_some("A setting has a wrong value.")
+            }
+        });
         let mut end = h_flex()
             .gap(space::SIBLING)
             .flex_wrap()
@@ -228,8 +238,8 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
         if !entry.pending.is_empty() {
             under = under.child(format!("Not yet supported: {}", entry.pending.join(", ")));
         }
-        if invalid {
-            under = under.child(div().text_color(theme.danger).child("Invalid"));
+        if let Some(problem) = problem {
+            under = under.child(div().text_color(theme.danger).child(problem));
         }
         if matches!(entry.status, Status::Disabled | Status::Enabled)
             || (entry.settings.is_some() && needs_review(&entry.status))
