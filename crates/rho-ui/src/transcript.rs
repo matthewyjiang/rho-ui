@@ -1093,12 +1093,29 @@ impl Transcript {
         }
     }
 
+    fn prompt_arrived(&mut self, message: &UserMessage, cx: &App) {
+        let departure = if let Some((stood, departure)) = self.tail.stands(message.text(), cx) {
+            self.stood.insert(message.id().to_owned(), stood);
+            departure
+        } else if message.origin().is_none() && self.scroll.follows(cx) {
+            motion::Arrival::now(cx).map(|at| motion::Departure { at, origin: None })
+        } else {
+            None
+        };
+        if let Some(sent) = departure {
+            self.scroll.shift(sent.at, cx);
+            self.entered
+                .retain(|_, flight| flight.at.sample(cx).is_some());
+            self.entered.insert(message.id().to_owned(), sent);
+        }
+    }
+
     /// Places entries added since the last call in rows, which came as
     /// `feed` says. A user message among them is one this client saw arrive
     /// only if the last call's came live too: the entries of the call that
     /// ends a replay, and of the first after a rebuild, are history.
     pub(crate) fn sync(&mut self, entries: &[Entry], feed: Feed, cx: &mut App) {
-        let live = self.feed == Feed::Live;
+        let live = self.feed == Feed::Live && feed == Feed::Live;
         self.feed = feed;
         let synced = self.timeline.sync(entries);
         if let Some(row) = synced.grew {
@@ -1116,16 +1133,7 @@ impl Transcript {
         for (ix, entry) in entries.iter().enumerate().skip(seen_entries) {
             match entry {
                 Entry::User(message) if live => {
-                    let id = message.id().to_owned();
-                    if let Some((stood, departure)) = self.tail.stands(message.text(), cx) {
-                        if let Some(sent) = departure {
-                            self.scroll.shift(sent.at, cx);
-                            self.entered
-                                .retain(|_, flight| flight.at.sample(cx).is_some());
-                            self.entered.insert(id.clone(), sent);
-                        }
-                        self.stood.insert(id, stood);
-                    }
+                    self.prompt_arrived(message, cx);
                 }
                 _ => {}
             }
@@ -2561,20 +2569,17 @@ fn render_message(
             let quote = rho_ui_core::chat::quote(message.about())
                 .map(|a| message_actions::quote(ix, a, handlers, cx));
             let text = (text.is_some() || quote.is_some()).then(|| {
-                Bubble::new()
-                    .with_variant(BubbleVariant::Muted)
-                    .children(quote)
-                    .children(text.map(|text| {
-                        div()
-                            .id(SharedString::from(format!("user-{ix}")))
-                            .test_support()
-                            .child(wide_tables::draw_in_bubble(
-                                message_text(text, ix.now, None, pictures, links, search),
-                                text,
-                                message_style(small_text(cx), cx),
-                                cx,
-                            ))
-                    }))
+                Bubble::new().children(quote).children(text.map(|text| {
+                    div()
+                        .id(SharedString::from(format!("user-{ix}")))
+                        .test_support()
+                        .child(wide_tables::draw_in_bubble(
+                            message_text(text, ix.now, None, pictures, links, search),
+                            text,
+                            message_style(small_text(cx), cx),
+                            cx,
+                        ))
+                }))
             });
             let mut switcher = offer.and_then(|offer| {
                 offer
@@ -2587,10 +2592,7 @@ fn render_message(
             let body = text
                 .map(|bubble| {
                     let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
-                    match shown.departure {
-                        Some(sent) => sent.bubble(bubble, cx),
-                        None => bubble.into_any_element(),
-                    }
+                    motion::bubble(bubble, BubbleVariant::Muted, shown.departure, cx)
                 })
                 .or_else(|| {
                     controls.as_ref()?;

@@ -18,7 +18,7 @@ use gpui_kit::base::motion::{
     transition_with_status, Easing, MotionStatus, Transition, TransitionState,
 };
 use gpui_kit::component::{
-    bubble::{Bubble, BubbleContent},
+    bubble::{Bubble, BubbleContent, BubbleVariant},
     text::TextViewMotion,
     ActiveTheme as _,
 };
@@ -355,42 +355,65 @@ impl Arrival {
             .background_executor()
             .now()
             .saturating_duration_since(self.0);
-        let duration = cx.theme().motion_tokens().duration_normal * 2;
-        (!cx.reduce_motion() && age < duration)
-            .then(|| Progress(age.as_secs_f32() / duration.as_secs_f32()))
+        let tokens = cx.theme().motion_tokens();
+        let duration = tokens.duration_normal * 2;
+        (!cx.reduce_motion() && age < duration).then(|| {
+            let through = age.as_secs_f32() / duration.as_secs_f32();
+            Progress {
+                through,
+                remaining: 1. - tokens.easing_move.sample(through).clamp(0., 1.),
+            }
+        })
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Departure {
     pub(crate) at: Arrival,
-    pub(crate) origin: Point<Pixels>,
+    /// None for a live message sent from another client.
+    pub(crate) origin: Option<Point<Pixels>>,
 }
 
-impl Departure {
-    pub(crate) fn bubble(self, bubble: Bubble, cx: &App) -> AnyElement {
-        match self.at.sample(cx) {
-            Some(progress) => progress.sent(bubble, self.origin, cx),
-            None => bubble.into_any_element(),
-        }
+pub(crate) fn bubble(
+    bubble: Bubble,
+    variant: BubbleVariant,
+    departure: Option<Departure>,
+    cx: &App,
+) -> AnyElement {
+    let bubble = bubble.with_variant(variant);
+    let Some((progress, origin)) =
+        departure.and_then(|sent| Some((sent.at.sample(cx)?, sent.origin)))
+    else {
+        return bubble.into_any_element();
+    };
+    match origin {
+        Some(from) => progress.sent(bubble, variant, from, cx),
+        None => progress.plain(bubble, cx).into_any_element(),
     }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Progress(f32);
+pub(crate) struct Progress {
+    through: f32,
+    remaining: f32,
+}
 
 impl Progress {
-    fn remaining(self) -> f32 {
-        (1. - self.0).powi(4)
+    pub(crate) fn plain<E: Styled>(self, element: E, cx: &App) -> E {
+        let rise = cx.theme().motion_tokens().distance_short;
+        element
+            .relative()
+            .top(rise * self.remaining)
+            .opacity(1. - self.remaining)
     }
 
     pub(crate) fn position(self, from: Pixels, to: Pixels) -> Pixels {
-        to + (from - to) * self.remaining()
+        to + (from - to) * self.remaining
     }
 
     pub(crate) fn placeholder(self) -> f32 {
         // Let the text clear the field before its hint comes back.
-        (self.0 * 2. - 0.55).clamp(0., 1.)
+        (self.through * 2. - 100. / 180.).clamp(0., 1.)
     }
 
     pub(crate) fn row(self, child: AnyElement, top: Pixels) -> AnyElement {
@@ -402,9 +425,23 @@ impl Progress {
         .into_any_element()
     }
 
-    fn sent(self, bubble: Bubble, from: Point<Pixels>, cx: &App) -> AnyElement {
-        let fill = cx.theme().muted.opacity((self.0 * 2.).min(1.));
-        let bubble = bubble.content(BubbleContent::new().bg(fill));
+    fn sent(
+        self,
+        bubble: Bubble,
+        variant: BubbleVariant,
+        from: Point<Pixels>,
+        cx: &App,
+    ) -> AnyElement {
+        let opacity = (self.through * 2.).min(1.);
+        let surface = BubbleContent::new();
+        let surface = if variant == BubbleVariant::Outline {
+            surface
+                .bg(cx.theme().background.opacity(opacity))
+                .border_color(cx.theme().border.opacity(opacity))
+        } else {
+            surface.bg(cx.theme().muted.opacity(opacity))
+        };
+        let bubble = bubble.content(surface);
         Travel {
             child: Some(bubble.into_any_element()),
             from: FromPlace::Input(from),
@@ -464,7 +501,7 @@ impl Element for Travel {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let left = self.progress.remaining();
+        let left = self.progress.remaining;
         match self.from {
             FromPlace::Row(top) => {
                 let dy = (top - bounds.top()) * left;

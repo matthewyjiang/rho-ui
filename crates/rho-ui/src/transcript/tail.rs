@@ -85,7 +85,7 @@ impl Drawn {
         }
         Some(Departure {
             at: Arrival::now(cx)?,
-            origin: self.waiting_at.get()?,
+            origin: Some(self.waiting_at.get()?),
         })
     }
 }
@@ -362,7 +362,6 @@ impl Transcript {
         let bubble = (text.is_some() || attached.is_some()).then(|| {
             let waiting_at = Rc::clone(&drawn.waiting_at);
             let bubble = Bubble::new()
-                .with_variant(variant)
                 .when_some(most_wide(window), Bubble::max_w)
                 .child(
                     v_flex()
@@ -377,10 +376,8 @@ impl Transcript {
                         .children(text)
                         .children(attached),
                 );
-            match drawn.departure.filter(|_| !self.scroll.reading_above()) {
-                Some(sent) => sent.bubble(bubble, cx),
-                None => bubble.into_any_element(),
-            }
+            let departure = drawn.departure.filter(|_| !self.scroll.reading_above());
+            crate::motion::bubble(bubble, variant, departure, cx)
         });
         let buttons = waits
             .filter(|_| !message.take_backs.is_empty())

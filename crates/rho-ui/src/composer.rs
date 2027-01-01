@@ -891,7 +891,7 @@ impl ComposerState {
         let inset = gpui_kit::point(size.input_px(), size.input_py() + (line - bubble) * 0.5);
         Some(crate::motion::Departure {
             at: crate::motion::Arrival::now(cx)?,
-            origin: self.text_origin.get() + inset,
+            origin: Some(self.text_origin.get() + inset),
         })
     }
 
