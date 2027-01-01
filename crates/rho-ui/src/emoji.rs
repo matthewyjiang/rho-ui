@@ -1,5 +1,6 @@
-//! Emoji, drawn as images on Linux, in a terminal's cells and as a bot's
-//! reaction. GPUI's Linux text system can draw every emoji font, but takes
+//! Emoji images for reactions, and for terminal cells on Linux and FreeBSD.
+//! Reactions center the ink, not the font's advance and line height.
+//! GPUI's Linux text system can draw every emoji font, but takes
 //! an emoji from the text's own font first, which may have it in black and
 //! white (`DejaVu Sans Mono` has U+2705, a check mark), and at the text's
 //! size, wider than the emoji's cells. So an emoji cell is drawn from an SVG
@@ -10,7 +11,7 @@ use std::{cell::RefCell, collections::HashMap, mem, sync::Arc};
 
 use gpui_kit::{px, App, Bounds, Corners, Hsla, Pixels, RenderImage, Size, SvgSize, Window};
 
-/// Whether emoji draw as images here: elsewhere the platform's text
+/// Whether terminal emoji draw as images here: elsewhere the platform's text
 /// system draws them in color itself.
 pub(crate) const AS_IMAGES: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
@@ -30,10 +31,10 @@ pub(crate) fn is_emoji(grapheme: &str) -> bool {
 }
 
 /// The emoji fonts an image takes its emoji from, the first installed:
-/// those GPUI's SVG renderer falls back to on Linux (`EMOJI_FONT_FAMILIES`
+/// those GPUI's SVG renderer falls back to (`EMOJI_FONT_FAMILIES`
 /// in `svg_renderer.rs`). Named, as the default font may have its own
 /// black-and-white emoji: `DejaVu Sans` has U+2705, a check mark.
-const EMOJI_FONTS: &str = "'Noto Color Emoji', 'Emoji One', 'Twitter Color Emoji', JoyPixels";
+const EMOJI_FONTS: &str = "'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', 'Emoji One', 'Twitter Color Emoji', JoyPixels";
 
 /// An emoji's grapheme, its width in cells, and its color as `0xRRGGBBAA`,
 /// which a black-and-white font draws it in.
@@ -123,13 +124,20 @@ pub(crate) fn image(
     window: &Window,
     cx: &App,
 ) -> Option<Arc<RenderImage>> {
+    // In a browser only the text system has the device's fonts.
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
     let color = u32::from(color.to_rgb());
     let (side_bits, scale) = (f32::from(side).to_bits(), window.scale_factor().to_bits());
     KEPT.with_borrow_mut(|kept| {
         let drawn = kept.entry((emoji.to_owned(), side_bits, scale, color));
         let image = drawn.or_insert_with(|| {
-            let key = (emoji.to_owned(), 1, color);
-            draw(&key, gpui_kit::size(side, side), window, cx)
+            // Leave room around the glyph for the font's bearings, then
+            // take a square centered on the nontransparent pixels.
+            let side = f32::from(side);
+            let image = rasterize(emoji, color, side * 2., side * 2., side / 1.25, window, cx)?;
+            centered(&image)
         });
         image.clone()
     })
@@ -152,6 +160,22 @@ fn draw(
     // Noto Color Emoji's are 1.245 em wide (an advance of 1275 of its 1024
     // units) and its line 1.17 em tall (1200 units): 1.25 em fits both.
     let font_size = width.min(height) / 1.25;
+    let image = rasterize(grapheme, *color, width, height, font_size, window, cx)?;
+    let inked = image
+        .as_bytes(0)
+        .is_some_and(|pixels| pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+    inked.then_some(image)
+}
+
+fn rasterize(
+    grapheme: &str,
+    color: u32,
+    width: f32,
+    height: f32,
+    font_size: f32,
+    window: &Window,
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
     let (x, y) = (width / 2., height / 2.);
     let (fill, opacity) = (color >> 8, f64::from(color & 0xff) / 255.);
     let mut svg = format!(
@@ -169,11 +193,31 @@ fn draw(
     let renderer = cx.svg_renderer();
     let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
     let scale = SvgSize::ScaleFactor(window.scale_factor());
-    let image = renderer.render_parsed(&parsed, scale).ok()?;
-    let inked = image
-        .as_bytes(0)
-        .is_some_and(|pixels| pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
-    inked.then_some(image)
+    renderer.render_parsed(&parsed, scale).ok()
+}
+
+fn centered(image: &RenderImage) -> Option<Arc<RenderImage>> {
+    use image::{Frame, ImageBuffer, Rgba};
+
+    let width = u32::try_from(image.size(0).width.0).ok()?;
+    let pixels = ImageBuffer::<Rgba<u8>, _>::from_raw(width, width, image.as_bytes(0)?)?;
+    let (mut left, mut top, mut right, mut bottom) = (width, width, 0, 0);
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        if pixel[3] != 0 {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    if right == 0 {
+        return None;
+    }
+    let side = (width / 2).max(right - left).max(bottom - top);
+    let origin = |a: u32, b: u32| ((a + b).saturating_sub(side) / 2).min(width - side);
+    let (x, y) = (origin(left, right), origin(top, bottom));
+    let crop = ImageBuffer::from_fn(side, side, |i, j| pixels[(x + i, y + j)]);
+    Some(Arc::new(RenderImage::new([Frame::new(crop)])))
 }
 
 /// Draws `image`, from [`EmojiImages::image`], over `bounds`.

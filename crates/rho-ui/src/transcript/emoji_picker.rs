@@ -343,10 +343,7 @@ impl Panel {
 
 fn glyph(s: SharedString, window: &Window, cx: &App) -> AnyElement {
     let side = window.rem_size() * 1.25;
-    match emoji::AS_IMAGES
-        .then(|| emoji::image(&s, side, cx.theme().foreground, window, cx))
-        .flatten()
-    {
+    match emoji::image(&s, side, cx.theme().foreground, window, cx) {
         Some(bitmap) => img(bitmap).size(side).into_any_element(),
         None => div()
             .text_size(side)
