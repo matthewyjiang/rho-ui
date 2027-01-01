@@ -406,7 +406,7 @@ impl AddForm {
             return Some(tag.into_any_element());
         }
         let this = cx.entity();
-        let dropdown = MachineDropdown::new("Machine", machines, &self.key.machine, {
+        let mut dropdown = MachineDropdown::new("Machine", machines, &self.key.machine, {
             move |machine, _, cx| {
                 this.update(cx, |this, cx| {
                     this.key.machine = machine;
@@ -417,6 +417,7 @@ impl AddForm {
                 });
             }
         });
+        dropdown.id = "bot-machine".into();
         let options = RenderOptions::new().with_disabled(self.asking);
         let button = dropdown.among(&among.can).button(&options);
         // The menu opens at the end of what holds it: the button alone.
