@@ -20,6 +20,7 @@ fn open_agents(ui: &mut Harness, project: Option<&str>) {
     });
     open_settings(ui);
     open_settings_page(ui, "Agents");
+    click_label(ui, "Your agents");
     ui.wait_until("the agents", |window, _, _| {
         is_visible(window, "agent-def-new")
     });
@@ -355,6 +356,7 @@ fn an_older_rho_is_too_old_to_list_agents() {
     let mut ui = Harness::start("agents-settings-old", script);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Agents");
+    click_label(&mut ui, "Your agents");
     ui.wait_until("the too-old line", |window, _, _| {
         is_visible(window, "configured-too-old")
     });

@@ -124,7 +124,7 @@ pub(super) fn open_with_s1(name: &'static str, script: Script) -> Harness {
     ui.click("session-local-s1");
     ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui
 }
 
@@ -147,7 +147,7 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
         ["notes: Disabled", "broken: Invalid"].map(|label| Some(label.to_owned())),
     );
     ui.shot("mcp");
-    scroll_page(&mut ui, End::Bottom);
+    click_label(&mut ui, "Hooks");
     let hooks =
         ["hooks-file-project", "hook-project:fmt", "hook-user:notify"].map(|id| row(&mut ui, id));
     assert_eq!(
@@ -180,7 +180,7 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     ui.act(|window, cx| window.input(INVALID_HOOKS_WORKSPACE, cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the read for it", |window, _, _| {
-        is_visible(window, "mcp-config-docs")
+        is_visible(window, "hooks-file-project")
     });
     let picked = read_for(INVALID_HOOKS_WORKSPACE);
     assert_eq!(
@@ -230,7 +230,7 @@ fn an_older_rho_says_it_is_too_old_to_list_them() {
     };
     let mut ui = Harness::start("configured-old", script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("the too-old line", |window, _, _| {
         is_visible(window, "configured-too-old")
     });
@@ -283,7 +283,7 @@ fn a_leads_draft_reads_for_no_project() {
     });
     let before = ui.fake().configured_reads().len();
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("the MCP servers", |window, _, _| {
         is_visible(window, "mcp-config-review/lint")
     });
@@ -387,7 +387,7 @@ fn a_long_server_command_shows_all_in_a_dialog() {
         Projects::default(),
     );
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     let all = "mcp-details-docs-all";
     ui.wait_until("docs' Show all", |window, _, _| {
         window.try_find(all).is_some()
@@ -438,7 +438,7 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
         },
     );
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("this machine's servers", |window, _, _| {
         window.try_find("mcp-config-docs").is_some()
     });
@@ -607,7 +607,7 @@ fn with_no_session_on_screen_rows_say_how_sessions_last_found_them() {
     };
     let mut ui = Harness::start("configured-mcp-seen", script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_for_label("mcp-config-docs", "docs: Connected · 6 tools");
     assert_eq!(
         row(&mut ui, "mcp-config-github").as_deref(),

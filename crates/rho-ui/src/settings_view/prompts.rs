@@ -20,7 +20,6 @@ mod models;
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
     setting::{RenderOptions, SettingItem},

@@ -8,8 +8,7 @@ use gpui_kit::base::ObservedElement;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
-    ActiveTheme as _,
+    setting::{SettingGroup, SettingItem, SettingPage},
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,

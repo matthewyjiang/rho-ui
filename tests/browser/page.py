@@ -150,6 +150,13 @@ class Page:
         found = self.wait_still(f"{id} to click", lambda: self.usable(id))
         self.tab.mouse.click(*middle(found["box"]), button=button)
 
+    def search_settings(self, query):
+        self.wait("settings", lambda: self.find("settings-view"))
+        self.press("Mod+f")
+        self.press("Mod+a")
+        self.type(query)
+        self.wait("the settings query", lambda: self.value("settings-view") == query)
+
     def choose(self, id, *files):
         """Clicks `id`, and chooses `files` in the browser's file picker."""
         self.click(id)

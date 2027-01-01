@@ -658,7 +658,7 @@ fn find_a_machine_and_inspect_it() {
     });
     ui.settle();
     ui.shot("selected");
-    assert_eq!(ui.label("settings-scope").as_deref(), Some("lab-gpu-2"));
+    assert_eq!(ui.label("inspected-machine").as_deref(), Some("lab-gpu-2"));
     super::machines_page::pick_advanced(&mut ui, "Link machines…");
     ui.wait_until("the second machine picker", |window, _, _| {
         is_visible(window, "link-to")
@@ -675,7 +675,7 @@ fn find_a_machine_and_inspect_it() {
     ui.click("link-confirm");
     ui.wait_until("dev-vm in the selected link", |window, _, _| {
         window
-            .try_find("settings-scope")
+            .try_find("inspected-machine")
             .is_some_and(|scope| scope.label().is_some_and(|label| label.contains("dev-vm")))
     });
 }

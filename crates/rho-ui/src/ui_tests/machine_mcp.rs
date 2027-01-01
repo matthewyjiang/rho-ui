@@ -508,7 +508,7 @@ fn pair_on_the_selected_clients_machine() {
     ui.act(|window, cx| window.click(client, cx));
     ui.wait_until("the remote inspector", |window, _, _| {
         window
-            .try_find("settings-scope")
+            .try_find("inspected-machine")
             .is_some_and(|scope| scope.label() == Some("box"))
     });
     ui.click("machines-pair");

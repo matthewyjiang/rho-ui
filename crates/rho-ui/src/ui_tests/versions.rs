@@ -147,7 +147,7 @@ fn updates_alone_says_that_rho_is_behind() {
         }
         close_dialogs(&mut ui);
         open_settings(&mut ui);
-        open_settings_page(&mut ui, "About");
+        search_settings(&mut ui, "About");
         ui.wait_until("About", |window, _, _| {
             is_visible(window, "about-stop-local")
         });
@@ -187,7 +187,7 @@ fn a_failed_check_says_why_and_retries() {
         });
         // The footer says nothing of a failed check alone; About does.
         open_settings(&mut ui);
-        open_settings_page(&mut ui, "About");
+        search_settings(&mut ui, "About");
         shoot(&mut ui, "about");
         ui.click("about-updates");
         ui.wait_until("the Updates dialog", |window, _, _| {
@@ -229,7 +229,7 @@ fn a_development_build_warns_until_closed() {
         !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
     });
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.wait_until("About", |window, _, _| {
         is_visible(window, "about-stop-local")
     });

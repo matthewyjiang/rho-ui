@@ -22,7 +22,6 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::settings_view::{Destination, Section as PageSection};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
     h_flex,

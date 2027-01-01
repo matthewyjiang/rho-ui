@@ -133,6 +133,7 @@ def test_a_menu_and_a_dialog_lie_over_the_panel(page, machine):
 
     # A theme chosen in a dialog changes that color too.
     page.click("open-settings")
+    page.click("Appearance")
     page.click("appearance-light")
 
     def as_the_header():

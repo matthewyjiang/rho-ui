@@ -308,7 +308,7 @@ impl Destination {
             page = page.header_style(&narrow::header_over_tools());
         }
         self.terms.extend([name, tab.title()]);
-        self.terms.extend(tab.aliases());
+        self.terms.extend(tab.aliases(query));
         let mut found = false;
         let count = self
             .sections

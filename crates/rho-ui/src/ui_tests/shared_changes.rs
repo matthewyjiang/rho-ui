@@ -1,4 +1,4 @@
-//! Settings → Rho while machines sync (`settings_view/rho/shared_rows.rs`
+//! Settings while machines sync (`settings_view/rho/shared_rows.rs`
 //! over `shared_changes.rs`): what a person changes for all machines or for
 //! one, and how they settle what differs. The rules behind it are tested in
 //! rho-ui-core (`tests/shared_setup.rs`).
@@ -26,6 +26,9 @@ const MODE: &str = "setting-behavior.permission_mode";
 const MODE_MENU: &str = "setting-behavior.permission_mode-menu";
 const BYPASS: &str = "setting-behavior.permission_mode-bypass";
 const PLAN: &str = "setting-behavior.permission_mode-plan";
+const THRESHOLD_MENU: &str = "setting-compaction.compact_threshold_percent-menu";
+const AGENTS: (&str, &str) = ("Agents", MODE_MENU);
+const ADVANCED: (&str, &str) = ("Advanced", THRESHOLD_MENU);
 const MODE_LINE: &str = "setting-behavior.permission_mode-line-0";
 const MODE_PROBLEM: &str = "setting-behavior.permission_mode-problem";
 const REVIEW: &str = "review-behavior.permission_mode-node0";
@@ -126,14 +129,17 @@ fn edit_elsewhere(fake: &FakeDaemon, key: &str, value: SettingValue) {
     });
 }
 
-/// Settings → Rho, once it shows all machines and each has said what it has.
-fn open_all(ui: &mut Harness) {
+/// Open the shared settings once every machine has answered, before the
+/// page locks in its initial scope.
+fn open_all(ui: &mut Harness, (page, menu): (&str, &'static str)) {
     open_settings(ui);
-    open_settings_page(ui, "Rho");
-    ui.wait_until("the settings of all machines", |window, cx, _| {
+    ui.wait_until("all machines", |window, cx, _| {
         label_of(window, "machine-picker-machine").as_deref() == Some("Machine: All machines")
-            && is_visible(window, MODE_MENU)
             && all_read(cx)
+    });
+    open_settings_page(ui, page);
+    ui.wait_until("the shared settings", |window, _, _| {
+        is_visible(window, menu)
     });
     ui.settle();
 }
@@ -221,7 +227,7 @@ fn add_override(ui: &mut Harness, machine: &str) {
 fn a_change_for_all_spares_an_override_until_it_is_removed() {
     let (local, node0) = two_that_sync();
     let mut ui = open("shared-changes", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     shots_everywhere(&mut ui, "all", End::Top);
     ui.click(BYPASS);
     ui.settle();
@@ -292,7 +298,7 @@ fn a_change_for_all_is_pending_on_a_machine_that_is_away() {
     local.pass_settings_to(&lab);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-away", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     lab.stop();
     ui.wait_until("lab named above", |window, _, _| {
         is_visible(window, "rho-settings-notes")
@@ -310,6 +316,7 @@ fn a_change_for_all_is_pending_on_a_machine_that_is_away() {
     assert_eq!(lab.agent_setting(PERMISSION_MODE), Some(mode("supervised")));
 
     // The threshold, which leads the target's group, isn't reset.
+    open_settings_page(&mut ui, "Advanced");
     ui.click("reset");
     let asked = question(&mut ui);
     let later = asked.lines().find(|line| line.starts_with("When lab"));
@@ -328,7 +335,7 @@ fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
     node0.hold(Answers::SharedReads);
     let mut ui = open("shared-hangs", local, &[("node0", Some(&node0))]);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     ui.wait_until("the settings of all machines", |window, _, _| {
         is_visible(window, MODE_MENU) && is_visible(window, "rho-settings-notes")
     });
@@ -365,11 +372,11 @@ fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
     let local = machine(SharedSettings::Served);
     let mut ui = open("shared-unanswered", local, &[("node0", Some(&node0))]);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     show_machine(&mut ui, "node0");
     ui.wait_until("node0's settings", |window, _, _| is_usable(window, PLAN));
 
-    open_settings_page(&mut ui, "Experimental");
+    super::shared_setup::show_sync_settings(&mut ui);
     node0.hold(Answers::SharedStops);
     node0.hold(Answers::SharedReads);
     ui.click("experimental-sync");
@@ -389,8 +396,10 @@ fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
                 == Some(false)
     });
 
-    open_settings_page(&mut ui, "Rho");
-    show_machine(&mut ui, "node0");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    open_settings_page(&mut ui, "Agents");
     ui.act(|window, _| {
         let shown = label_of(window, "machine-picker-machine");
         assert_eq!(shown.as_deref(), Some("Machine: node0"));
@@ -426,7 +435,7 @@ fn bypass_is_asked_about_while_the_machine_it_changes_is_unread() {
     node0.hold(Answers::SharedReads);
     let mut ui = open("shared-unread-mode", local, &[("node0", Some(&node0))]);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     let uses = [
         "setting-behavior.permission_mode-use-0",
         "setting-behavior.permission_mode-use-1",
@@ -462,7 +471,7 @@ fn a_machine_that_joined_with_another_value_is_asked_about() {
     local.pass_settings_to(&lab);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-joined", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     let keep = "keep-separate-behavior.permission_mode-lab";
     let remove = "remove-override-behavior.permission_mode-lab";
     ui.wait_until("the question", |window, _, _| is_usable(window, keep));
@@ -494,7 +503,7 @@ fn a_machine_that_cannot_say_what_it_has_takes_no_change() {
     let (local, node0) = two_that_sync();
     node0.set_file_trouble(Some(FileTrouble::Broken));
     let mut ui = open("shared-broken", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     shots(&mut ui, "all");
     show_machine(&mut ui, "node0");
     ui.click(BYPASS);
@@ -525,7 +534,7 @@ fn a_shared_mode_the_settings_do_not_list_is_shown() {
         Answer::Use(0),
     );
     let mut ui = open("shared-unlisted", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     shots(&mut ui, "all");
     // The machine's fonts decide whether its choices have room side by side.
     let mut is_list = false;
@@ -538,19 +547,33 @@ fn a_shared_mode_the_settings_do_not_list_is_shown() {
     });
 }
 
-/// A setting that belongs to one machine changes on the one it is changed
-/// for alone. One that another page changes isn't listed with them.
+/// Searching for a machine-only setting explains where to edit it; the
+/// edit then reaches just the selected machine.
 #[test]
 fn a_machine_keeps_a_setting_of_its_own() {
     const SHELL: &str = "tools.shell";
     let (local, node0) = two_that_sync();
     let mut ui = open("shared-own", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
-    let seen = ui.labels_seen();
-    assert!(!seen.contains("Trust projects' hooks"), "{seen}");
+    open_all(&mut ui, ADVANCED);
+    search_settings(&mut ui, SHELL);
+    ui.act(|window, _| {
+        let elements = window.elements();
+        let notes: Vec<_> = elements
+            .iter()
+            .filter_map(|element| element.value())
+            .filter(|text| text.starts_with("Choose a machine to edit "))
+            .collect();
+        assert!(
+            matches!(&notes[..], [note] if note.contains("Shell")),
+            "{notes:?}"
+        );
+        assert!(!labels(window)
+            .iter()
+            .any(|label| label == "Shell" || label.starts_with("Shell on ")));
+    });
     let before = ui.fake().agent_setting(SHELL);
-    click_label(&mut ui, "Shell on node0");
+    show_machine(&mut ui, "node0");
+    click_label(&mut ui, "Shell");
     ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
     ui.act(|window, cx| window.input("zsh", cx));
     ui.act(|window, cx| window.press("enter", cx));
@@ -586,7 +609,7 @@ fn the_page_does_not_turn_as_machines_come_and_go() {
         });
     };
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     ui.wait_until("the mode", |window, _, _| is_visible(window, BYPASS));
 
     sync_all(&[("node0", &node0), ("lab", &lab)], Answer::Use(0));
@@ -616,7 +639,7 @@ fn the_page_does_not_turn_as_machines_come_and_go() {
 
     open_settings_page(&mut ui, "Appearance");
     ui.settle();
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     shows(&mut ui, "Machine: All machines");
     ui.wait_until("their mode", |window, _, _| is_visible(window, MODE_MENU));
 
@@ -668,12 +691,10 @@ fn the_page_does_not_turn_as_machines_come_and_go() {
 fn the_search_finds_a_setting_that_syncs() {
     let (local, node0) = two_that_sync();
     let mut ui = open("shared-search", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("compact threshold", cx));
+    open_all(&mut ui, AGENTS);
+    search_settings(&mut ui, "compact threshold");
     ui.wait_until("the threshold alone", |window, _, _| {
-        let threshold = "setting-compaction.compact_threshold_percent-menu";
-        is_visible(window, threshold) && !is_visible(window, MODE_MENU)
+        is_visible(window, THRESHOLD_MENU) && !is_visible(window, MODE_MENU)
     });
 }
 
@@ -687,16 +708,14 @@ fn a_conflict_is_settled_by_the_value_picked() {
     local.pass_settings_to(&node0);
     node0.pass_settings_to(&local);
     let mut ui = open("shared-conflict", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, ADVANCED);
     let second = "setting-compaction.compact_threshold_percent-use-1";
-    scroll_page(&mut ui, End::Bottom);
     ui.wait_until("both values", |window, _, _| is_usable(window, second));
     ui.settle();
-    shots_everywhere(&mut ui, "conflict", End::Bottom);
+    shots_everywhere(&mut ui, "conflict", End::Top);
     let threshold = |fake: &FakeDaemon| fake.agent_setting(COMPACT_THRESHOLD);
     let (here, there) = (threshold(ui.fake()), threshold(&node0));
     assert_ne!(here, there);
-    scroll_page(&mut ui, End::Bottom);
     ui.click(second);
     ui.wait_until("it settled", |window, _, _| !is_visible(window, second));
     ui.wait_for_daemon("one value on both", |fake| {
@@ -725,8 +744,7 @@ fn a_conflict_also_offers_what_a_machine_joined_with() {
     local.pass_settings_to(&lab);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-three", local, &others);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
+    open_all(&mut ui, ADVANCED);
     let labs = "setting-compaction.compact_threshold_percent-use-2";
     ui.wait_until("lab's value", |window, _, _| {
         label_of(window, labs).as_deref() == Some("Use 60%, from lab")
@@ -770,7 +788,7 @@ fn settling_a_conflict_spares_an_override_the_page_cannot_name() {
     let [local, node0, lab] = fakes;
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-spared", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     let uses = [
         "setting-behavior.permission_mode-use-0",
         "setting-behavior.permission_mode-use-1",
@@ -869,7 +887,7 @@ fn a_value_that_several_machines_wait_to_allow_is_reviewed_on_each() {
         ("mac", Some(mac)),
     ];
     let mut ui = open("shared-reviews", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     for fake in [lab, mac] {
         let shared = "setting-internal_agents.permission-classifier-use-0";
         scroll_to(&mut ui, shared);
@@ -906,7 +924,7 @@ fn a_value_picked_for_a_joined_machine_says_that_it_needs_approval() {
     joins(&lab, &local);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-pick", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     scroll_page(&mut ui, End::Bottom);
     let shared = "setting-internal_agents.permission-classifier-use-0";
     let labels = ["Use small…, from workstation", "Unset, from lab"];
@@ -973,7 +991,7 @@ fn buttons_stay_in_sight_beside_long_values() {
     joins(&lab, &local);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-long", local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
 
     let mut cut_off = Vec::new();
     for (page, opens, on_page, answers) in [
@@ -1034,7 +1052,7 @@ fn a_looser_mode_waits_until_a_person_reviews_it() {
     edit_elsewhere(&local, PERMISSION_MODE, mode("bypass"));
     local.pass_settings_to(&node0);
     let mut ui = open("shared-approval", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     ui.wait_until("the change waits", |window, _, _| is_usable(window, REVIEW));
     ui.settle();
     shots_everywhere(&mut ui, "all", End::Top);
@@ -1083,7 +1101,7 @@ fn a_change_from_another_machine_can_be_turned_down() {
     edit_elsewhere(&local, PERMISSION_MODE, mode("bypass"));
     local.pass_settings_to(&node0);
     let mut ui = open("shared-turned-down", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     ui.wait_until("the change waits", |window, _, _| is_usable(window, REVIEW));
     ui.click(REVIEW);
     let asked = question(&mut ui);
@@ -1108,7 +1126,7 @@ fn an_effect_the_app_cannot_name_cannot_be_approved() {
     edit_elsewhere(&local, PERMISSION_MODE, mode("plan"));
     local.pass_settings_to(&node0);
     let mut ui = open("shared-unknown", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     wait_for_line(&mut ui);
     ui.act(|window, _| assert!(!is_visible(window, REVIEW)));
     shots(&mut ui, "all");
@@ -1131,7 +1149,7 @@ fn a_separate_setting_asks_before_it_is_shared() {
     let fleet = [("workstation", &local), ("node0", &node0)];
     sync_all(&fleet, Answer::KeepSeparate);
     let mut ui = open("shared-separate", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     shots_everywhere(&mut ui, "all", End::Top);
     pick_plan(&mut ui);
     shots(&mut ui, "ask");
@@ -1196,20 +1214,20 @@ fn two_that_keep_theirs() -> [FakeDaemon; 3] {
     [local, node0, lab]
 }
 
-/// Settings → Rho of all machines, once `lab` was read and then went away.
+/// Settings for all machines, once `lab` was read and then went away.
 fn open_without_lab(
     name: &'static str,
     local: FakeDaemon,
     [node0, lab]: [&FakeDaemon; 2],
+    page: (&str, &'static str),
 ) -> Harness {
     let others = [("node0", Some(node0)), ("lab", Some(lab))];
     let mut ui = open(name, local, &others);
-    open_all(&mut ui);
+    open_all(&mut ui, page);
     lab.stop();
     ui.wait_until("lab named above", |window, _, _| {
         is_visible(window, "rho-settings-notes")
     });
-    scroll_page(&mut ui, End::Bottom);
     ui
 }
 
@@ -1243,8 +1261,7 @@ fn a_kept_value_does_not_go_out_with_its_group() {
     override_elsewhere(&local, COMPACT_THRESHOLD, SettingValue::Integer(60));
     let kept = compaction(&local);
     let mut ui = open("shared-kept", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
+    open_all(&mut ui, ADVANCED);
     shots(&mut ui, "all");
     let asked = type_target(&mut ui, "40");
     shots(&mut ui, "ask");
@@ -1274,7 +1291,7 @@ fn a_kept_mode_does_not_go_out_with_the_classifier() {
     sync_all(&fleet, Answer::KeepSeparate);
     override_elsewhere(&local, PERMISSION_MODE, mode("bypass"));
     let mut ui = open("shared-kept-mode", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     scroll_page(&mut ui, End::Bottom);
     ui.click("setting-internal_agents.permission-classifier");
     let large = "setting-model-fake/large";
@@ -1316,7 +1333,7 @@ fn a_machine_whose_network_went_is_away() {
     override_elsewhere(&local, COMPACT_THRESHOLD, SettingValue::Integer(60));
     let (_dir, there, sshd, mut ui) =
         super::reconnect::open_box_beside("shared-network", local, there);
-    open_all(&mut ui);
+    open_all(&mut ui, ADVANCED);
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("box named above", |window, _, _| {
@@ -1324,7 +1341,6 @@ fn a_machine_whose_network_went_is_away() {
     });
     ui.cx.advance_clock(super::reconnect::PAST_A_MOMENT);
     ui.settle();
-    scroll_page(&mut ui, End::Bottom);
     let asked = type_target(&mut ui, "40");
     assert!(asked.contains("box may use it when it wakes"), "{asked}");
     ui.click("confirm-cancel");
@@ -1340,12 +1356,11 @@ fn a_machine_that_was_away_goes_on_keeping_its_values() {
     override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(60));
     let kept = compaction(&node0);
     let mut ui = open("shared-kept-away", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, ADVANCED);
     node0.stop();
     ui.wait_until("node0 named above", |window, _, _| {
         is_visible(window, "rho-settings-notes")
     });
-    scroll_page(&mut ui, End::Bottom);
     let asked = type_target(&mut ui, "40");
     assert!(!asked.contains("When node0"), "{asked}");
     ui.click("confirm-ok");
@@ -1364,7 +1379,7 @@ fn a_machine_that_was_away_goes_on_keeping_its_values() {
 fn a_kept_value_is_shared_only_after_a_yes_to_it() {
     let [local, node0, lab] = two_that_keep_theirs();
     let kept = [&local, &node0, &lab].map(compaction);
-    let mut ui = open_without_lab("shared-kept-both", local, [&node0, &lab]);
+    let mut ui = open_without_lab("shared-kept-both", local, [&node0, &lab], ADVANCED);
     let asked = type_target(&mut ui, "40");
     let lines = [
         "From workstation: 60%",
@@ -1385,7 +1400,6 @@ fn a_kept_value_is_shared_only_after_a_yes_to_it() {
     ui.settle();
     assert!(!is_shared(ui.fake()));
 
-    scroll_page(&mut ui, End::Bottom);
     type_target(&mut ui, "40");
     ui.click("confirm-ok");
     ui.poll(
@@ -1414,8 +1428,7 @@ fn a_value_no_machine_would_use_is_not_shared() {
     node0.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
     let mut ui = open("shared-kept-every", local, &others);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
+    open_all(&mut ui, ADVANCED);
     enter_percent(&mut ui, "Compact target", "40");
     ui.settle();
     let problem = "setting-compaction.compact_target_percent-problem";
@@ -1423,10 +1436,8 @@ fn a_value_no_machine_would_use_is_not_shared() {
     assert_eq!(ui.label(problem).as_deref(), Some(why));
     ui.act(|window, _| assert!(!is_visible(window, "confirm-ok")));
     scale_window(&mut ui, 100, PHONE);
-    scroll_page(&mut ui, End::Bottom);
     shots(&mut ui, "all-phone");
     scale_window(&mut ui, 100, DESKTOP);
-    scroll_page(&mut ui, End::Bottom);
     shots(&mut ui, "all");
     assert!(!is_shared(ui.fake()) && !is_shared(&node0));
 
@@ -1449,7 +1460,7 @@ fn a_kept_bypass_is_shared_only_with_its_warning() {
     sync_all(&fleet, Answer::KeepSeparate);
     override_elsewhere(&local, PERMISSION_MODE, mode("bypass"));
     override_elsewhere(&node0, PERMISSION_MODE, mode("plan"));
-    let mut ui = open_without_lab("shared-kept-bypass", local, [&node0, &lab]);
+    let mut ui = open_without_lab("shared-kept-bypass", local, [&node0, &lab], AGENTS);
     ui.click("setting-internal_agents.permission-classifier");
     let small = "setting-model-fake/small";
     ui.wait_until("the models", |window, _, _| is_visible(window, small));
@@ -1465,7 +1476,7 @@ fn a_kept_bypass_is_shared_only_with_its_warning() {
 #[test]
 fn a_second_change_does_not_share_what_its_question_did_not_say() {
     let [local, node0, lab] = two_that_keep_theirs();
-    let mut ui = open_without_lab("shared-kept-twice", local, [&node0, &lab]);
+    let mut ui = open_without_lab("shared-kept-twice", local, [&node0, &lab], ADVANCED);
     for fake in [ui.fake(), &node0] {
         fake.hold(Answers::SharedWrites);
     }
@@ -1510,8 +1521,7 @@ fn a_second_change_does_not_share_what_its_question_did_not_say() {
 fn a_value_kept_while_the_question_is_open_is_not_shared() {
     let (local, node0) = two_that_differ();
     let mut ui = open("shared-kept-since", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
+    open_all(&mut ui, ADVANCED);
     type_target(&mut ui, "40");
     override_elsewhere(ui.fake(), COMPACT_THRESHOLD, SettingValue::Integer(60));
     ui.wait_until("the override read", |window, _, _| {
@@ -1545,7 +1555,7 @@ fn a_reset_to_bypass_says_what_it_allows() {
     let fleet = [("workstation", &local), ("node0", &node0)];
     sync_all(&fleet, Answer::KeepSeparate);
     let mut ui = open("shared-reset", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     for fake in [ui.fake(), &node0] {
         fake.hold(Answers::SharedWrites);
     }
@@ -1595,8 +1605,7 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     let fleet = [("workstation", &local), ("node0", &node0)];
     sync_all(&fleet, Answer::Use(0));
     let mut ui = open("shared-automatic", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
-    scroll_page(&mut ui, End::Bottom);
+    open_all(&mut ui, ADVANCED);
     shots(&mut ui, "all");
     let says = |ui: &mut Harness, line: &'static str| {
         ui.wait_until(line, |window, _, _| {
@@ -1606,10 +1615,9 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     };
     override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(40));
     says(&mut ui, "Override on node0: 40%");
-    shots_everywhere(&mut ui, "override", End::Bottom);
+    shots_everywhere(&mut ui, "override", End::Top);
 
     show_machine(&mut ui, "node0");
-    scroll_page(&mut ui, End::Bottom);
     says(&mut ui, "All machines: Automatic");
     ui.click("reset");
     let asked = question(&mut ui);
@@ -1622,7 +1630,7 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
         compaction(&node0) == percents(40, 6)
     });
     ui.settle();
-    shots_everywhere(&mut ui, "own", End::Bottom);
+    shots_everywhere(&mut ui, "own", End::Top);
     let buttons = |ui: &mut Harness| {
         let mut shown = [false; 2];
         ui.act(|window, _| {
@@ -1646,7 +1654,6 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     ui.settle();
 
     show_machine(&mut ui, "All machines");
-    scroll_page(&mut ui, End::Bottom);
     enter_percent(&mut ui, "Compact target", "30");
     let target = SettingChange::Set {
         key: SettingKey::new(COMPACT_TARGET),
@@ -1667,7 +1674,7 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
 fn a_change_for_all_that_is_refused_says_so() {
     let (local, node0) = two_that_sync();
     let mut ui = open("shared-refused", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     for fake in [ui.fake(), &node0] {
         fake.set_file_trouble(Some(FileTrouble::BeingSaved));
     }
@@ -1692,7 +1699,7 @@ fn a_change_for_all_that_is_refused_says_so() {
 fn a_machine_that_hangs_during_a_change_lets_the_next_one_out() {
     let (local, node0) = two_that_sync();
     let mut ui = open("shared-stuck", local, &[("node0", Some(&node0))]);
-    open_all(&mut ui);
+    open_all(&mut ui, AGENTS);
     ui.fake().hold(Answers::SharedWrites);
     ui.click(PLAN);
     ui.wait_for_daemon("workstation asked", |fake| {

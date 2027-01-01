@@ -65,7 +65,7 @@ use gpui_kit::component::{
     menu::PopupMenuItem,
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    setting::{RenderOptions, SettingField, SettingItem, SettingPage, SettingsState},
+    setting::{RenderOptions, SettingField, SettingItem, SettingsState},
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -189,7 +189,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
-        if !matches!(start, Start::FirstPage) {
+        if !matches!(start, Start::FirstPage | Start::AddMachine) {
             view.select_one();
         }
         match &start {
@@ -214,10 +214,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
             .p_0();
         holding(dialog, move || view.clone())
     });
-    if Room::of(window) == Room::Page {
-        // Kit would open it in the search box, which raises a phone's keyboard.
-        shown.update(cx, |view, cx| view.focus_view(window, cx));
-    }
+    shown.update(cx, |view, cx| view.focus_view(window, cx));
     if let Start::AddForge(asked) = start {
         shown.update(cx, |view, cx| view.add_forge(&asked.host, window, cx));
     }

@@ -817,7 +817,7 @@ fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
         Opens::Devbox("machine-rho-update-devbox"),
         remote,
     );
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, DEVBOX);
     ui.wait_until("Update", |window, _, _| is_usable(window, UPDATE));

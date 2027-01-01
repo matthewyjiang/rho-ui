@@ -389,7 +389,7 @@ fn each_machines_fields_are_named_after_it() {
     // The box takes this machine's label: each then adds its ID.
     share_the_local_label(&mut ui);
 
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.wait_until(
         "each daemon's Stop, named after its machine",
         |window, _, _| {
@@ -539,7 +539,7 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
     ui.shot("chosen");
     ui.act(|window, cx| window.press("escape", cx));
 
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, "box");
     ui.wait_until("the page on box", |window, _, _| {

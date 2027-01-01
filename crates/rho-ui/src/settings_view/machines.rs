@@ -23,7 +23,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     menu::PopupMenuItem,
     scroll::ScrollableElement as _,
-    setting::{SelectIndex, SettingItem, SettingPage},
+    setting::{SettingItem, SettingPage},
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size as ButtonSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -443,19 +443,6 @@ impl SettingsView {
         self.add_machine(cx);
     }
 
-    /// Opens Settings on `tab`.
-    pub(super) fn start_on(&mut self, tab: super::Tab, cx: &mut Context<'_, Self>) {
-        let page_ix = tab.index();
-        self.show_page();
-        // Kit's reveal_item would tint the whole page.
-        let page = SelectIndex {
-            page_ix,
-            group_ix: None,
-        };
-        self.panel
-            .update(cx, |panel, cx| panel.set_selected_index(page, cx));
-    }
-
     /// Shows `inspected` in the inspector; `None` closes it. Below the
     /// graph, return to the network and the start of the new selection.
     fn inspect(&mut self, inspected: Option<Inspected>, cx: &mut Context<'_, Self>) {
@@ -599,11 +586,12 @@ impl SettingsView {
                     for (machine, label, _) in &mut picker.choices {
                         *label = machines.spoken_label(machine).into();
                     }
+                    picker.id = "machine-inspector-picker".into();
                     picker.label = machines.spoken_label(id).into();
                     picker.name = format!("Machine: {}", picker.label).into();
                     return div().min_w_0().child(
                         div()
-                            .id("settings-scope")
+                            .id("inspected-machine")
                             .test_support()
                             .aria_label(picker.label.clone())
                             .min_w_0()
@@ -629,7 +617,7 @@ impl SettingsView {
                 scope.map_or_else(div, |label| {
                     div().min_w_0().pl(space::SIBLING).child(
                         div()
-                            .id("settings-scope")
+                            .id("inspected-machine")
                             .test_support()
                             .aria_label(SharedString::from(label.clone()))
                             .max_w(rems(CONTROL_REMS))

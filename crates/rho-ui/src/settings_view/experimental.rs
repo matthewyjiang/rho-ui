@@ -2,18 +2,15 @@
 //! whether rho-ui offers it for something new. A setting of rho-ui's own, so
 //! the page has no machine.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    group_box::GroupBoxVariant,
     h_flex,
-    setting::{SettingField, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     switch::Switch,
-    ActiveTheme as _, Sizable as _, Size,
+    Sizable as _, Size,
 };
-use gpui_kit::{div, App, Div, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{ParentElement as _, SharedString, Styled as _};
 
-use super::{narrow::Front, page_header};
 use crate::design::space;
 use crate::experimental::{Feature, FEATURES, SYNC_SETTINGS};
 use crate::settings::{update, Settings};

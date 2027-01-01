@@ -40,7 +40,7 @@ fn mount(ui: &mut Harness, profile: Profile) -> Inbox {
         })));
     });
     open_settings(ui);
-    open_settings_page(ui, "Providers");
+    open_settings_page(ui, "Models");
     ui.wait_until("provider picker", |w, _, _| is_visible(w, "providers-add"));
     inbox
 }
@@ -865,7 +865,7 @@ fn search_while_opening_providers() {
     ui.act(|w, cx| w.press("secondary-f", cx));
     ui.act(|w, cx| w.input("file", cx));
     ui.settle();
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
     ui.wait_until("store stays selected", |w, _, _| {
         is_visible(w, "providers-store-os")
     });

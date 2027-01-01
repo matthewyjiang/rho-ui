@@ -82,7 +82,7 @@ fn private_bots_are_peers() {
     ui.wait_for_label("bot-local:fake-2-title", "Finch");
     assert_eq!(local.bot_by_id(&second).unwrap().look, Some(future));
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.click("bot-menu-local-fake-2");
     click_menu_item(&mut ui, "Delete…");
     ui.wait_until("preview", |window, _, _| is_visible(window, "confirm-kept"));

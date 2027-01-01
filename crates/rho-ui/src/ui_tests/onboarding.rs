@@ -490,7 +490,7 @@ fn this_machine_installs_rho_first() {
     // Settings is in reach, as for adding a remote machine instead.
     ui.click("onboarding-settings");
     ui.wait_until("the settings dialog", |window, _, _| {
-        is_visible(window, "setting-ui-font")
+        is_visible(window, "scroll-off")
     });
     close_dialogs(&mut ui);
 

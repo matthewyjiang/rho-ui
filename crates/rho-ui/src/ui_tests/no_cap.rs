@@ -74,7 +74,7 @@ fn a_cap_found_off_goes_back_to_its_default() {
     assert_eq!(checked(&mut ui), Some(true));
     scale_window(&mut ui, 100, (390., 844.));
     // A narrow window shows the list of pages first.
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Behavior");
     ui.settle();
     shots(&mut ui, "phone");
     ui.click(NO_CAP);

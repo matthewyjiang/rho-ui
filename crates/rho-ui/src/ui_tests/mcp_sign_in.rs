@@ -82,7 +82,7 @@ fn a_row_signs_its_server_in_through_rho_uis_own_listener() {
         };
         let workstation = workstation.as_ref();
         open_settings(&mut ui);
-        open_settings_page(&mut ui, "MCP & hooks");
+        open_settings_page(&mut ui, "Tools");
         if remote {
             ui.click("machine-picker-machine");
             click_menu_item(&mut ui, "workstation");
@@ -133,7 +133,7 @@ fn a_prompt_before_its_answer_keeps_the_listener() {
     };
     let mut ui = Harness::start("mcp-sign-in-late-answer", script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_for_label("mcp-config-github", "github: Needs sign-in");
     reveal(&mut ui, "mcp-sign-in-github");
     ui.fake().hold(Answers::McpLogins);
@@ -169,7 +169,7 @@ fn a_prompt_before_its_answer_keeps_the_listener() {
 fn add_server_signs_in_a_server_its_test_finds_needs_one() {
     let mut ui = Harness::start("mcp-sign-in-add", Script::default());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.click("mcp-paste-open");
     ui.wait_until("the Paste dialog", |window, _, _| {
         is_visible(window, "mcp-paste-text")
@@ -239,7 +239,7 @@ fn a_sessions_mcp_list_signs_a_server_in() {
     });
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_for_label("mcp-config-github", "github: Connected · 1 tool");
     shots(&mut ui, "done");
 }
@@ -289,7 +289,7 @@ fn needs_sign_in(name: &'static str) -> Harness {
     };
     let mut ui = Harness::start(name, script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_for_label("mcp-config-github", "github: Needs sign-in");
     reveal(&mut ui, "mcp-sign-in-github");
     ui

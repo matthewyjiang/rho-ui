@@ -227,7 +227,7 @@ pub(super) fn render_band(
         .when(shown.needs_classifier, |this| {
             this.child(note(
                 "config-started-needs-classifier",
-                "Sessions won't start in Auto until you choose a permission classifier model in Settings → Rho.",
+                "Sessions won't start in Auto until you choose a permission classifier model in Settings → Agents → Behavior.",
                 theme.warning,
             ))
         })

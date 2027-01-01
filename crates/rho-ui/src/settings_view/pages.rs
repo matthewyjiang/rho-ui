@@ -6,11 +6,11 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     input::Input,
     scroll::ScrollableElement as _,
+    setting::SelectIndex,
     sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem},
     tab::{Tab as TabItem, TabBar},
     v_flex,
 };
-use gpui_kit::{Focusable as _, IntoElement as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Tab {
@@ -45,7 +45,10 @@ const fn page(title: &'static str, icon: Lucide, tabs: &'static [(Tab, &'static 
     Page { title, icon, tabs }
 }
 
-use Tab::*;
+use self::Tab::{
+    Advanced, Appearance, Behavior, Bots, Defaults, General, Hooks, Lists, Machines, Mcp, Plugins,
+    Prompts, Providers, Skills, SourceControl, Triggers, WebSearch, Worktrees, YourAgents,
+};
 const APP: &[Page] = &[
     page("General", Lucide::Settings, &[(General, "General")]),
     page("Appearance", Lucide::Palette, &[(Appearance, "Appearance")]),
@@ -58,7 +61,7 @@ const MACHINE: &[Page] = &[
         &[
             (Providers, "Providers"),
             (Defaults, "Defaults"),
-            (Lists, "Lists"),
+            (Lists, "Shown models"),
         ],
     ),
     page(
@@ -130,18 +133,32 @@ impl Tab {
             .expect("listed tab")
             .1
     }
-    pub(super) fn aliases(self) -> &'static [&'static str] {
+    pub(super) fn aliases(self, query: &str) -> &'static [&'static str] {
         match self {
-            Mcp | Hooks => &["MCP & hooks"],
+            Mcp | Hooks if query.contains('&') => &["MCP & hooks"],
             Lists => &["Providers"],
-            YourAgents => &["Agents"],
+            YourAgents => &["internal_agents"],
+            Prompts => &["prompt_templates"],
+            SourceControl => &["forges"],
             _ => &[],
         }
     }
 }
 
 impl SettingsView {
-    fn choose(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Opens Settings on `tab`.
+    pub(super) fn start_on(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
+        self.show_page();
+        // Kit's reveal_item would tint the whole page.
+        let page = SelectIndex {
+            page_ix: tab.index(),
+            group_ix: None,
+        };
+        self.panel
+            .update(cx, |panel, cx| panel.set_selected_index(page, cx));
+    }
+
+    pub(super) fn choose(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.panel
             .update(cx, |panel, cx| panel.set_query("", window, cx));
         self.start_on(tab, cx);
@@ -199,10 +216,12 @@ impl SettingsView {
     ) -> Div {
         let app = self
             .menu(APP, matches, cx)
-            .render("settings-app", window, cx);
+            .render("settings-app", window, cx)
+            .into_any_element();
         let machine = self
             .menu(MACHINE, matches, cx)
-            .render("settings-machine", window, cx);
+            .render("settings-machine", window, cx)
+            .into_any_element();
         let picker = self.rho_picker(&self.rho_scope(cx), cx);
         let search = div()
             .when(front == Front::List, |this| this.pr(rems(CLOSE_ROOM_REMS)))
@@ -210,7 +229,8 @@ impl SettingsView {
                 if this.search.read(cx).value().is_empty() {
                     cx.propagate();
                 } else {
-                    this.search.update(cx, |input, cx| input.clean(window, cx));
+                    this.panel
+                        .update(cx, |state, cx| state.set_query("", window, cx));
                 }
             }))
             .child(
@@ -278,7 +298,7 @@ impl SettingsView {
                 .children(
                     page.tabs
                         .iter()
-                        .map(|(_, title)| TabItem::new().label(*title)),
+                        .map(|(_, title)| TabItem::new().label(*title).aria_label(*title)),
                 )
                 .on_click(move |index, window, cx| {
                     let _ =
@@ -413,7 +433,13 @@ impl Render for SettingsView {
                 }
             }
             if dest.sections.is_empty() {
-                dest = dest.group(Section::new().item(nothing("No settings available")));
+                dest = dest.group(Section::new().item(SettingItem::render(|_, _, _| {
+                    div()
+                        .id("settings-empty")
+                        .test_support()
+                        .text_sm()
+                        .child("No settings available")
+                })));
             }
             let (page, found) = dest.finish(
                 tab,
@@ -427,7 +453,7 @@ impl Render for SettingsView {
             }
             content.push(page);
         }
-        self.keep_hooks_revealed(Hooks.index(), cx);
+        self.keep_hooks_revealed(cx);
         self.keep_box_in_view(window, cx);
         let sidebar = (front != Front::Page).then(|| self.sidebar(front, &matches, window, cx));
         let picker = (front == Front::Page && !matches!(selected, General | Appearance | Machines))
@@ -439,14 +465,18 @@ impl Render for SettingsView {
                     .pt_2()
                     .child(picker(window, cx))
             });
-        let panel = gpui_kit::component::setting::Settings::new("settings-page")
-            .sidebar_width(Pixels::ZERO)
-            .sidebar_size_range(Pixels::ZERO..Pixels::ZERO)
-            .sidebar_style(&StyleRefinement::default().invisible())
-            .searchable(false)
-            .state(&self.panel)
-            .with_group_variant(GroupBoxVariant::Fill)
-            .pages(content);
+        let panel = gpui_kit::component::setting::Settings::new(if front == Front::List {
+            "settings-list"
+        } else {
+            "settings-page"
+        })
+        .sidebar_width(Pixels::ZERO)
+        .sidebar_size_range(Pixels::ZERO..Pixels::ZERO)
+        .sidebar_style(&StyleRefinement::default().invisible())
+        .searchable(false)
+        .state(&self.panel)
+        .with_group_variant(GroupBoxVariant::Fill)
+        .pages(content);
         let view = h_flex()
             .id("settings-view")
             .test_support()

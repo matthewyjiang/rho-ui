@@ -19,7 +19,6 @@ mod words;
 use std::{collections::BTreeSet, path::Path};
 
 use crate::settings_view::{Destination, Section};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,

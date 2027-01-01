@@ -43,7 +43,7 @@ fn a_page_asks_its_browser_only_on_a_click() {
         });
         if ix == 0 {
             open_settings(&mut ui);
-            open_settings_page(&mut ui, "Notifications");
+            search_settings(&mut ui, "Notifications");
         }
         ui.frame();
         let asks = ix == 0;

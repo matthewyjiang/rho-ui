@@ -131,7 +131,7 @@ fn a_stopped_daemon_its_service_starts_connects_by_itself() {
     let local = MachineId::local();
     connected(&mut ui, &local);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "About");
+    search_settings(&mut ui, "About");
     ui.wait_until("the daemon's controls", |window, _, _| {
         is_visible(window, "about-stop-local")
     });

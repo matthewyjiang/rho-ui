@@ -52,7 +52,7 @@ fn fill(ui: &mut Harness, id: &str, text: &str) {
 /// provider.
 fn add_provider(ui: &mut Harness, query: &str) {
     open_settings(ui);
-    open_settings_page(ui, "Providers");
+    open_settings_page(ui, "Models");
     ui.click("providers-add");
     ui.act(|window, cx| window.input(query, cx));
     ui.act(|window, cx| window.press("enter", cx));

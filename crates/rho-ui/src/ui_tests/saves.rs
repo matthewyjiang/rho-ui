@@ -180,6 +180,7 @@ fn a_form_being_saved_can_be_left() {
         server.to_string().contains("npx") && server.to_string().contains("mine")
     });
 
+    click_label(&mut ui, "Hooks");
     ui.wait_until("the hooks", |window, _, _| {
         window
             .try_find("hooks-add")
@@ -196,7 +197,7 @@ fn a_form_being_saved_can_be_left() {
         fake.hooks_file().is_some_and(|file| file.contains("lint"))
     });
 
-    open_settings_page(&mut ui, "Source control");
+    open_settings_page(&mut ui, "Git");
     ui.wait_until("Add forge…", |window, _, _| {
         is_usable(window, "source-control-add")
     });
@@ -363,7 +364,8 @@ fn a_lost_save_that_landed_is_named_before_another_is_added() {
     assert_eq!(skill_md(&ui, "changelog"), Some(first));
     assert_eq!(skill_md(&ui, "news"), Some(text("news", "second")));
 
-    open_settings_page(&mut ui, "Prompts");
+    open_settings_page(&mut ui, "Agents");
+    click_label(&mut ui, "Prompts");
     ui.wait_until("the prompts", |window, _, _| {
         window.try_find("model-prompt-add").is_some()
     });

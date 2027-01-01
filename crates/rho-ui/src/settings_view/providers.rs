@@ -36,7 +36,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     is_aws_login, AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
-    StoreSelectedBy,
+    Daemon, StoreSelectedBy,
 };
 
 use super::{
@@ -59,9 +59,7 @@ pub(super) struct ProvidersFields {
     /// Every machine's sign-ins, which MCP & hooks signs servers in with
     /// too.
     pub(super) auths: Entity<Auths>,
-    adding: Vec<Adding>,
-    /// The machine whose profiles `adding` are.
-    adding_on: Option<MachineId>,
+    adding: BTreeMap<MachineId, Vec<Adding>>,
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     quota: Option<limits::Quota>,
@@ -82,6 +80,8 @@ struct Adding {
 
 /// The key box of one API-key profile.
 struct KeyInput {
+    daemon: Daemon,
+    provider: String,
     state: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -90,12 +90,13 @@ impl KeyInput {
     /// A key box for `auth` on `machine`, which Enter saves.
     fn new(
         machine: &MachineId,
-        auth: &str,
+        profile: &AuthSummary,
+        daemon: Daemon,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let state = sign_in::key_box("API key", window, cx);
-        let (saved_machine, saved_auth) = (machine.clone(), auth.to_owned());
+        let (saved_machine, saved_auth) = (machine.clone(), profile.auth.clone());
         let subscription = cx.subscribe_in(
             &state,
             window,
@@ -116,6 +117,8 @@ impl KeyInput {
             },
         );
         Self {
+            daemon,
+            provider: profile.provider.clone(),
             state,
             _subscription: subscription,
         }
@@ -137,8 +140,7 @@ impl ProvidersFields {
         ];
         Self {
             auths,
-            adding: Vec::new(),
-            adding_on: None,
+            adding: BTreeMap::new(),
             model_refreshes: BTreeMap::new(),
             quota: None,
 
@@ -155,25 +157,35 @@ impl SettingsView {
     /// a session is.
     fn sync_adding(&mut self, machine: &MachineId, cx: &App) {
         let fields = &mut self.providers;
-        if fields.adding_on.as_ref() != Some(machine) {
-            fields.adding.clear();
-            fields.adding_on = Some(machine.clone());
-        }
         let auths = fields.auths.read(cx);
-        // What is listed stays while the profiles are read.
-        if !matches!(auths.profiles(machine), Some(Profiles::Ready(_))) {
-            return;
-        }
-        let signed_out = |auth: &str| {
-            auths
-                .profile(machine, auth)
-                .is_some_and(|profile| profile.status != AuthStatus::SignedIn)
-        };
-        fields.adding.retain(|adding| signed_out(&adding.auth));
+        // A draft belongs to one profile on one connection. Never offer it
+        // to a replacement machine that inherited the same sidebar name.
+        fields.adding.retain(|id, rows| {
+            let Some(daemon) = auths.daemon(id) else {
+                return false;
+            };
+            if matches!(auths.profiles(id), Some(Profiles::Ready(_))) {
+                rows.retain(|row| {
+                    auths.profile(id, &row.auth).is_some_and(|profile| {
+                        profile.status != AuthStatus::SignedIn
+                            && row.key.as_ref().is_none_or(|key| {
+                                key.daemon.is_same_connection(&daemon)
+                                    && key.provider == profile.provider
+                                    && profile.kind == AuthKind::ApiKey
+                            })
+                    })
+                });
+            }
+            !rows.is_empty()
+        });
         if let Some(auth) = auths.login(machine).and_then(Login::auth) {
-            let listed = fields.adding.iter().any(|adding| adding.auth == auth);
-            if !listed && signed_out(auth) {
-                fields.adding.push(Adding {
+            let rows = fields.adding.entry(machine.clone()).or_default();
+            if !rows.iter().any(|adding| adding.auth == auth)
+                && auths
+                    .profile(machine, auth)
+                    .is_some_and(|p| p.status != AuthStatus::SignedIn)
+            {
+                rows.push(Adding {
                     auth: auth.to_owned(),
                     key: None,
                 });
@@ -194,7 +206,10 @@ impl SettingsView {
         let key = if asks_region(profile) {
             None
         } else if profile.kind == AuthKind::ApiKey {
-            let key = KeyInput::new(machine, &profile.auth, window, cx);
+            let Some(daemon) = self.providers.auths.read(cx).daemon(machine) else {
+                return;
+            };
+            let key = KeyInput::new(machine, profile, daemon, window, cx);
             key.state.update(cx, |input, cx| input.focus(window, cx));
             Some(key)
         } else {
@@ -203,17 +218,23 @@ impl SettingsView {
             });
             None
         };
-        self.providers.adding.push(Adding {
-            auth: profile.auth.clone(),
-            key,
-        });
+        self.providers
+            .adding
+            .entry(machine.clone())
+            .or_default()
+            .push(Adding {
+                auth: profile.auth.clone(),
+                key,
+            });
         cx.notify();
     }
 
     /// Takes `auth`, not signed in after all, back off the list, with what
     /// came of its last try.
     fn remove_provider(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
-        self.providers.adding.retain(|adding| adding.auth != auth);
+        if let Some(rows) = self.providers.adding.get_mut(machine) {
+            rows.retain(|adding| adding.auth != auth);
+        }
         self.providers
             .auths
             .update(cx, |auths, cx| auths.dismiss(machine, auth, cx));
@@ -279,7 +300,11 @@ impl SettingsView {
         let profiles = profiles
             .iter()
             .filter(|profile| (!loading && wizard.is_none()) || profile.provider != "cliproxyapi");
-        let adding = &self.providers.adding;
+        let adding = self
+            .providers
+            .adding
+            .get(&machine)
+            .map_or(&[][..], Vec::as_slice);
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
         let offered: Vec<AuthSummary> = profiles
             .clone()
@@ -409,7 +434,7 @@ impl SettingsView {
         super::described(
             SettingItem::new("Credential store", field)
                 .layout(axis)
-                .keywords(["keyring", "file"]),
+                .keywords(["keyring", "file", "behavior.credential_store"]),
             (!lines.is_empty()).then(|| lines.join("\n")),
         )
     }
@@ -447,7 +472,9 @@ impl SettingsView {
         let key = self
             .providers
             .adding
-            .iter()
+            .get(machine)
+            .into_iter()
+            .flatten()
             .find(|adding| adding.auth == profile.auth)
             .and_then(|adding| adding.key.as_ref())
             .map(|key| key.state.clone());

@@ -191,7 +191,7 @@ fn a_bot_is_added_here_while_a_link_is_down() {
     ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
     ui.cx.advance_clock(PAST_A_MOMENT);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.wait_until("one to add", |window, _, _| is_usable(window, "bot-add"));
 }
 

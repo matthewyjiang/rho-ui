@@ -16,7 +16,6 @@ mod file;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{button::Button, setting::SettingItem};
 use gpui_kit::{App, Context, Entity, Task, WeakEntity, Window};
 use rho_ui_core::{SkillAccess, SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus};

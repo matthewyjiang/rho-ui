@@ -125,6 +125,7 @@ fn hooks_with(id: &str, command: &str) -> String {
 #[test]
 fn a_lost_save_of_a_hook_is_settled() {
     let mut ui = open_with_s1("saves-lost-hook", Script::default());
+    click_label(&mut ui, "Hooks");
     let landed = |command: &'static str| {
         move |fake: &FakeDaemon| fake.edit_hooks_file(Some(&hooks_with(command, command)))
     };
@@ -188,7 +189,7 @@ fn a_lost_save_of_a_forge_is_settled() {
     put(ui.fake(), HOST, Some(json!({"gh": "gh", "timeout": "30s"})));
     ui.fake()
         .set_forges(vec![gh_forge(HOST, ForgeSource::Config)]);
-    open_settings_page(&mut ui, "Source control");
+    open_settings_page(&mut ui, "Git");
     // Waits for the list too: a forge that comes or goes above a row closes
     // the row's open menu.
     let refresh = |ui: &mut Harness| {
@@ -458,6 +459,7 @@ fn a_lost_save_of_a_trigger_keeps_the_time_picked_since() {
 #[test]
 fn a_closed_forms_notice_says_only_what_is_known() {
     let mut ui = open_with_s1("saves-closed", Script::default());
+    click_label(&mut ui, "Hooks");
     let told = |ui: &mut Harness, title: &'static str| {
         ui.wait_until(title, |window, _, _| {
             labels(window).iter().any(|label| label == title)

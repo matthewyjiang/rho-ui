@@ -251,7 +251,7 @@ fn a_pick_beside_a_half_typed_key_starts_no_message() {
 /// Types half a provider's key in Settings, which is open, and closes it
 /// with a click outside: Escape empties the key's box first.
 fn half_type_and_close(ui: &mut Harness) {
-    open_settings_page(ui, "Providers");
+    open_settings_page(ui, "Models");
     ui.click("providers-add");
     ui.act(|window, cx| window.input("other", cx));
     ui.act(|window, cx| window.press("enter", cx));

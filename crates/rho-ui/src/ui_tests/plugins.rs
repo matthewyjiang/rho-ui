@@ -66,7 +66,8 @@ fn commit(plugin: &Plugin) -> Option<&str> {
 fn open_plugins(ui: &mut Harness, project: Option<&str>) {
     without_glide(ui);
     open_settings(ui);
-    open_settings_page(ui, "Plugins");
+    open_settings_page(ui, "Tools");
+    click_label(ui, "Plugins");
     ui.wait_until("the plugins", |window, _, _| {
         is_visible(window, "plugins-add")
     });
@@ -189,18 +190,19 @@ fn a_plugin_change_reaches_mcp_and_hooks() {
     let mut ui = Harness::start("plugins-mcp", Script::default());
     let lint = "mcp-config-review/lint";
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("review's server", |window, _, _| {
         window.try_find(lint).is_some()
     });
 
-    open_settings_page(&mut ui, "Plugins");
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Plugins");
     reveal(&mut ui, "plugin-user-review");
     ui.wait_for_label("plugin-user-review", "review: Loaded");
     ui.click("plugin-enabled-user-review");
     ui.wait_for_label("plugin-user-review", "review: Disabled");
 
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("no servers left", |window, _, _| {
         is_visible(window, "mcp-none") && window.try_find(lint).is_none()
     });

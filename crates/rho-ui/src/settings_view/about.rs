@@ -12,7 +12,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     setting::{RenderOptions, SettingField, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, rems, AnyElement, App, Entity, IntoElement as _,
@@ -214,6 +214,7 @@ fn warn_item() -> SettingItem {
             },
         ),
     )
+    .keywords(["warn_other_builds"])
 }
 
 /// What a machine's row shows at its end.

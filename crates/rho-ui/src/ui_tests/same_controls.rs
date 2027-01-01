@@ -44,6 +44,7 @@ struct View {
     panel: bool,
     /// What to click there, by id as text or by label.
     open: Vec<String>,
+    search: Option<String>,
     /// What to right-click then.
     menu: Option<String>,
     /// The window's width and height, for one that opens from none.
@@ -157,6 +158,9 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &P
             window.pointer_up(at, button, cx);
         });
         ui.settle(); // The clock stands still, and what opens slides in.
+    }
+    if let Some(words) = &view.search {
+        super::search_settings(ui, words);
     }
     // Off what it pressed, whose hover may or may not outlast a menu.
     ui.act(|window, cx| window.pointer_move(Point::default(), None, cx));

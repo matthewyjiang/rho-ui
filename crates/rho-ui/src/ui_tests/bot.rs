@@ -30,7 +30,7 @@ fn open_page(name: &'static str) -> Harness {
     };
     let mut ui = Harness::start(name, script);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui
 }
 
@@ -639,7 +639,7 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
         ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
         ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
         open_settings(&mut ui);
-        open_settings_page(&mut ui, "Bot");
+        open_settings_page(&mut ui, "Bots");
         id
     };
     let ids = ["bot-channel-open-c-agents", "bot-channel-open-c-papers"].map(&mut asks);
@@ -2303,7 +2303,7 @@ fn discord_avatars_follow_the_writer() {
     assert_eq!(ui.fake().avatar_requests().len(), got.len() + 1);
     let mut ui = ui.reopen("discord-avatars-history");
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.click("bot-channel-open-c-agents");
     ui.settle();
     ui.wait_for_session("the channel again", |session| {
@@ -2363,7 +2363,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     start_outside(&mut ui, "a draft from its subagent");
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui.click("bot-channel-open-c-agents");
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {

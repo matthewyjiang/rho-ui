@@ -77,7 +77,7 @@ pub(super) fn open_bots(
     ui.wait_until("the page", |window, _, _| {
         !window.find_all_by_label("Bot").is_empty()
     });
-    open_settings_page(&mut ui, "Bot");
+    open_settings_page(&mut ui, "Bots");
     ui
 }
 

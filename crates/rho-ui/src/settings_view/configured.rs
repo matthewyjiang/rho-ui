@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::settings_view::{Destination, Section};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
@@ -45,6 +44,7 @@ use super::{
 };
 use crate::{
     configured::{Answer, Configured, Reading},
+    design::space,
     machines::{MachineId, Machines, Place},
     mcp_status::McpStatus,
     projects::Projects,
@@ -233,10 +233,8 @@ impl SettingsView {
             .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
     }
 
-    /// Shows that row again once the page's read is in, whose MCP servers
-    /// push it down, unless the user went to a page other than `page_ix`,
-    /// this one, or typed a search meanwhile, which showing it would clear.
-    pub(super) fn keep_hooks_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
+    /// Reveal the requested file after the read, unless the user navigated away or searched.
+    pub(super) fn keep_hooks_revealed(&mut self, cx: &mut Context<'_, Self>) {
         let Spot { machine, workspace } = self.configured_target(cx);
         let read = self.configured.configured.read(cx);
         let row = match &self.configured.revealing {
@@ -249,7 +247,8 @@ impl SettingsView {
         }
         self.configured.revealing = None;
         let panel = self.panel.read(cx);
-        if panel.selected_index().page_ix == page_ix && panel.query(cx).is_empty() {
+        if super::Tab::selected(&self.panel, cx) == super::Tab::Hooks && panel.query(cx).is_empty()
+        {
             self.panel
                 .update(cx, |panel, cx| panel.reveal_item(row, cx));
         }

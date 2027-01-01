@@ -894,7 +894,9 @@ fn route(category: &ConfigCategory, spec: &SettingSpec) -> (Tab, String) {
         "behavior.permission_mode"
         | "internal_agents.permission-classifier"
         | "internal_agents.permission-classifier.reasoning" => (Tab::Behavior, "Permissions"),
-        "behavior.enable_subagents" | "behavior.agent_concurrency" => (Tab::Behavior, "Delegation"),
+        "behavior.enable_subagents" | "behavior.agent_concurrency" => {
+            (Tab::Behavior, "Other agents")
+        }
         "behavior.max_session_depth"
         | "behavior.max_peer_conversation_hops"
         | "behavior.provider_max_retries"

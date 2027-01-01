@@ -10,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     menu::PopupMenuItem,
-    setting::{RenderOptions, SelectIndex, SettingItem},
+    setting::{RenderOptions, SettingItem},
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -317,13 +317,7 @@ impl SettingsView {
             }
             Does::SignIn(machine) => {
                 self.pick_machine(machine.clone(), cx);
-                self.panel.update(cx, |panel, cx| {
-                    let providers = SelectIndex {
-                        page_ix: Tab::Providers.index(),
-                        group_ix: None,
-                    };
-                    panel.set_selected_index(providers, cx);
-                });
+                self.choose(Tab::Providers, window, cx);
             }
             // Its button is `UpdateRho`'s own.
             Does::Update(_) => {}

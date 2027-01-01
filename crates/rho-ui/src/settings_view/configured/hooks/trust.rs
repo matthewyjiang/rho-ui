@@ -87,7 +87,7 @@ pub(in crate::settings_view) fn item(
         SettingItem::new(TITLE, field)
             .id(ROW)
             .description(format!("{does} {from}"))
-            .keywords(["RHO_TRUST_PROJECT_HOOKS"]),
+            .keywords(["RHO_TRUST_PROJECT_HOOKS", "behavior.trust_project_hooks"]),
     )
 }
 

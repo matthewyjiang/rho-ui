@@ -598,7 +598,7 @@ fn a_message_that_rho_is_too_old_opens_its_update() {
     close_dialogs(&mut ui);
 
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "MCP & hooks");
+    open_settings_page(&mut ui, "Tools");
     ui.wait_until("Update…", |window, _, _| is_usable(window, UPDATE));
     ui.shot("message");
     ui.click(UPDATE);
@@ -660,7 +660,7 @@ fn a_machine_too_old_to_connect_shows_the_command_that_updates_it() {
     });
     close_dialogs(&mut ui);
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     ui.wait_until("the command", |window, _, _| {
         is_visible(window, "copy-rho-update-local")
     });

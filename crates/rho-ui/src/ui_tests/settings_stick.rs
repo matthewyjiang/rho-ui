@@ -315,14 +315,7 @@ fn every_settings_page_shows_the_machine_picked() {
     });
     open_settings(&mut ui);
     let pages = [
-        "Rho",
-        "Providers",
-        "Source control",
-        "Worktrees",
-        "MCP & hooks",
-        "Plugins",
-        "Prompts",
-        "Agents",
+        "Models", "Agents", "Tools", "Triggers", "Git", "Bots", "Advanced",
     ];
     let shown = |ui: &mut Harness, machine: &str| {
         for page in pages {
@@ -336,15 +329,16 @@ fn every_settings_page_shows_the_machine_picked() {
     };
     shown(&mut ui, "workstation");
 
-    open_settings_page(&mut ui, "Worktrees");
+    open_settings_page(&mut ui, "Git");
+    click_label(&mut ui, "Worktrees");
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, "local");
     shown(&mut ui, "local");
 
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, "workstation");
-    open_settings_page(&mut ui, "Providers");
+    open_settings_page(&mut ui, "Models");
     ui.settle();
     ui.shot("providers");
     ui.click("providers-fake-api-key-logout");
@@ -441,6 +435,7 @@ fn an_empty_number_box_does_not_step() {
         }
         press_step(ui, LABEL, "increment");
         assert_eq!(boxed(ui, LABEL).as_deref().unwrap_or_default(), "");
+        search_settings(ui, "Concurrent agents");
         click_label(ui, OTHER);
         retype(ui, &other.to_string());
         ui.act(|window, cx| window.press("enter", cx));
@@ -448,6 +443,7 @@ fn an_empty_number_box_does_not_step() {
             fake.agent_setting("behavior.agent_concurrency") == Some(SettingValue::Integer(other))
         });
         assert_eq!(ui.fake().agent_setting(KEY), None);
+        search_settings(ui, "compact");
     };
     step_empty(&mut ui, 20);
     shots(&mut ui, "unset");
@@ -478,10 +474,10 @@ fn open_agent_numbers(name: &'static str) -> Harness {
     // GPUI tells a field it lost the keyboard only in an active window.
     ui.act(|window, _| window.activate_window());
     open_settings(&mut ui);
-    search_rho_settings(&mut ui, "agent");
+    search_rho_settings(&mut ui, "compact");
     ui.wait_until("the number boxes", |window, _, _| {
-        let boxes = ["Compact threshold", "Compact target", "Concurrent agents"];
-        boxes.map(|label| window.try_find_by_label(label).is_some()) == [true; 3]
+        let boxes = ["Compact threshold", "Compact target"];
+        boxes.map(|label| window.try_find_by_label(label).is_some()) == [true; 2]
     });
     ui
 }
@@ -498,11 +494,12 @@ fn a_search_typed_before_the_settings_are_read_keeps_its_page() {
     let mut ui = Harness::open("settings-early", target, Some(fake), Projects::default());
     open_settings(&mut ui);
     // Plugins, whose paths hold "agents", is read already.
-    open_settings_page(&mut ui, "Plugins");
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Plugins");
     ui.wait_until("the plugins", |window, _, _| {
         is_visible(window, "plugin-user-fmt")
     });
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Agents");
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("agent", cx));
     ui.settle();
@@ -573,7 +570,7 @@ fn open_rho_on_a_phone(name: &'static str) -> Harness {
     // GPUI tells a field it lost the keyboard only in an active window.
     ui.act(|window, _| window.activate_window());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
+    open_settings_page(&mut ui, "Advanced");
     ui.wait_until("Rho's settings", |window, _, _| {
         window.try_find_by_label("Shell").is_some()
     });

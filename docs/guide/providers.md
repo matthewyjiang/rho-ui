@@ -28,7 +28,7 @@ Account numbers distinguish accounts within one reading. The same number can ref
 
 ## Model lists
 
-Rho fetches models at sign-in. For newer models, refresh under **Settings → Models → Lists** or from an empty search result. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
+Rho fetches models at sign-in. For newer models, refresh under **Settings → Models → Shown models** or from an empty search result. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
 
 ## The credential store
 
