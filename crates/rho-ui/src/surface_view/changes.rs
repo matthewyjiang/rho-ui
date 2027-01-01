@@ -5,7 +5,7 @@ use crate::{
     motion::{Arrival, Progress},
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{ObservedElement,TestSupportExt as _};
+use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
