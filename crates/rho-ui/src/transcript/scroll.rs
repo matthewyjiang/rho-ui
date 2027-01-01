@@ -1047,6 +1047,23 @@ impl Transcript {
         }
     }
 
+    /// An updated card moves under the latest tool call. It is still the
+    /// same visible row, even though it now has a different list index.
+    pub(super) fn carry_card(&self, item: usize, surface: &str, entries: &[rho_ui_core::Entry]) {
+        let mut shift = self.scroll.shift.borrow_mut();
+        let Some(shift) = shift.as_mut() else { return };
+        if !shift.rows.contains_key(&item) {
+            let items = self.items.borrow();
+            let old = shift.rows.iter().rev().find_map(|(&i, bounds)| {
+                let shown = self.surface_row(items.locate(i)?.row, entries)?;
+                (shown.surface() == surface && bounds.size.height > Pixels::ZERO).then_some(*bounds)
+            });
+            if let Some(old) = old {
+                shift.rows.insert(item, old);
+            }
+        }
+    }
+
     /// Kit drops an item as soon as its final position leaves the list.
     /// Keep drawing it until the last of it has moved past the upper edge.
     pub(crate) fn leaving_above(&self, first: usize) -> BTreeSet<usize> {

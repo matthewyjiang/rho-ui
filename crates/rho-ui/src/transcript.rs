@@ -1811,6 +1811,7 @@ impl Transcript {
         // under a later call, or was deleted, takes no room here.
         if let Some(shown) = self.surface_row(row, entries) {
             let panel = surfaces.panel(shown).map(|panel| {
+                self.carry_card(item, shown.surface(), entries);
                 panel.read(cx).limit_entrance(|at| self.scroll.animates(at));
                 div().pb_3().child(panel.clone())
             });

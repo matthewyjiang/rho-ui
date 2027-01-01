@@ -247,7 +247,7 @@ impl Shown {
     ) -> impl IntoElement + use<> {
         let height = self.height.clone();
         let tokens = cx.theme().motion_tokens();
-        let policy = Transition::new(tokens.duration_normal * 2).easing(tokens.easing_move);
+        let policy = Transition::new(tokens.duration_normal * 2).easing(tokens.easing_move.clone());
         let frame = canvas(
             move |bounds, w, cx| height.sample(bounds.size.height, policy, w, cx).value,
             |mut bounds, h, w, cx| {
